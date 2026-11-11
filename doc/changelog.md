@@ -3,6 +3,47 @@
 Entries are grouped by milestone, newest first. See the
 [roadmap](../README.md#roadmap) for what is planned.
 
+## Unreleased - Windows development setup
+
+**Added**
+
+- `rust-toolchain.toml`: pins Rust 1.92.0 with `clippy` and `rustfmt`.
+- `.gitattributes`: LF in the repository, CRLF for `.cmd`/`.bat`/`.ps1`, binary
+  files untouched, so working from Windows leaves no line-ending noise.
+- `scripts/setup-windows.cmd` and `scripts/setup-windows.ps1`: check for Git,
+  rustup (with the pinned toolchain) and the Visual Studio Build Tools, install
+  what is missing through `winget`, and finish with a smoke test (`cargo test`
+  and a debug build of the GUI). `-Check` only reports.
+- README section "Setting up a Windows machine" and git workflow rules for
+  working from more than one machine.
+
+**Not yet**
+
+- The setup script has never been run: the development server has no Windows or
+  PowerShell. A first `scripts\setup-windows.cmd -Check` on a real machine is the
+  safest start.
+
+## M0.5 - 3D preview
+
+**Added**
+
+- `openstl-view` crate: turntable orbit camera with view and projection
+  matrices, selectable up axis (Z or Y), zoom clamped in model radii, pan, fit
+  and clipping planes that always enclose the model. Unit-tested.
+- 3D preview of the loaded model in the window: left-drag rotates, the wheel
+  zooms, Shift+drag or right/middle drag pans, double-click or **Fit** frames
+  the model. Drawn on the GPU with flat shading; surfaces seen from behind are
+  tinted orange to reveal holes and flipped triangles.
+- New window layout: compact Input/Output zones on top, the preview in the
+  middle and the validation report in a resizable panel on the right.
+
+**Not yet**
+
+- The OpenGL drawing and the mouse handling have been compiled and linted for
+  Windows but never run. If the window does not open at all, try
+  `multisampling: 0` in `crates/openstl-gui/src/app.rs`.
+- STEP export (milestone M1).
+
 ## M0 - Project skeleton
 
 **Added**

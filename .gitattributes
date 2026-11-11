@@ -1,0 +1,21 @@
+# Line endings: the repository stores LF. Git converts text files on checkout
+# to the platform default, except where a tool needs a specific ending.
+* text=auto
+
+*.rs text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.md text eol=lf
+*.svg text eol=lf
+
+# Windows scripts are checked out with CRLF everywhere, as cmd.exe expects.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Never touch binary data.
+*.stl binary
+*.step binary
+*.stp binary
+*.png binary
+*.ico binary

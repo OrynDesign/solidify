@@ -1,0 +1,12 @@
+//! Viewing logic of **openSTL**.
+//!
+//! Everything needed to look at a model that does not depend on a GUI toolkit
+//! or on OpenGL: an orbit camera and the matrices that describe it. Drawing is
+//! done by the front end.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+pub mod camera;
+
+pub use camera::{Camera, UpAxis};

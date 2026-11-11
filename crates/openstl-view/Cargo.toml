@@ -1,0 +1,12 @@
+[package]
+name = "openstl-view"
+description = "Viewing logic of openSTL: orbit camera and projection matrices, independent of any GUI toolkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# No dependencies on purpose: plain maths that every front end can reuse.
+[dependencies]

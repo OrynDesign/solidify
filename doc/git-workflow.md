@@ -23,6 +23,18 @@
 
 Nothing is pushed automatically: pushes are approved or run by the maintainer.
 
+### Working from more than one machine
+
+Once the branches are on GitHub they are shared between machines:
+
+- Start every session with `git fetch` and `git pull` on the branch you work on.
+- Never amend, rebase or force-push commits that are already on GitHub. Rebase
+  `doc-dv` only while its commits are still local; after a merge it is simply
+  moved up to the tip of `sw-dev`.
+- Set the name and email of this project in the repository only
+  (`git config user.name ...`, `git config user.email ...`), never globally, so
+  another identity is not used by mistake.
+
 ## Commit messages
 
 - **Tag first**, then the subject: `tag: subject`.
@@ -40,11 +52,12 @@ Nothing is pushed automatically: pushes are approved or run by the maintainer.
 | Tag | Used for |
 |---|---|
 | `core:` | the `openstl-core` library |
+| `view:` | the `openstl-view` crate (camera and viewing logic) |
 | `cli:` | the `openstl` command-line tool |
 | `gui:` | the `openstl-gui` window |
-| `build:` | workspace, manifests, toolchain, release profile |
+| `build:` | workspace, manifests, toolchain, setup scripts, release profile |
 | `test:` | changes that only touch tests |
 | `doc:` | README, `doc/`, logo |
-| `chore:` | repository upkeep such as `.gitignore` |
+| `chore:` | repository upkeep such as `.gitignore` and `.gitattributes` |
 
 Tests that belong to a feature are committed together with that feature.

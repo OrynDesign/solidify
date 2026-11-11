@@ -1,8 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/openstl-core", "crates/openstl-cli", "crates/openstl-gui"]
+members = [
+    "crates/openstl-core",
+    "crates/openstl-view",
+    "crates/openstl-cli",
+    "crates/openstl-gui",
+]
 # Plain `cargo build/test` skips the GUI (and its many dependencies); use `-p openstl-gui`.
-default-members = ["crates/openstl-core", "crates/openstl-cli"]
+default-members = ["crates/openstl-core", "crates/openstl-view", "crates/openstl-cli"]
 
 [workspace.package]
 version = "0.1.0"

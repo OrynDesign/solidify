@@ -12,6 +12,8 @@ mod drop;
 
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod viewer;
 
 #[cfg(windows)]
 fn main() -> eframe::Result {

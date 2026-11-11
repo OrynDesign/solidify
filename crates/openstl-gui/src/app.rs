@@ -1,9 +1,10 @@
 //! The converter window.
 //!
-//! Layout: an *Input* zone and an *Output* zone side by side, a report of the
-//! loaded model below them and a *Convert* button at the bottom. Dropping a
-//! file anywhere in the window selects the model, dropping a folder selects the
-//! destination; clicking a zone opens the native file or folder dialog.
+//! Layout: an *Input* zone and an *Output* zone side by side, the 3D preview of
+//! the loaded model below them, its validation report in a panel on the right
+//! and a *Convert* button at the bottom. Dropping a file anywhere in the window
+//! selects the model, dropping a folder selects the destination; clicking a zone
+//! opens the native file or folder dialog.
 //!
 //! Reading and converting run on worker threads so the window never freezes on
 //! big models.
@@ -19,8 +20,9 @@ use eframe::egui::{
 use openstl_core::{InputFormat, LoadedModel, OutputFormat};
 
 use crate::drop::{DropKind, classify};
+use crate::viewer::Viewer;
 
-const ZONE_HEIGHT: f32 = 130.0;
+const ZONE_HEIGHT: f32 = 84.0;
 const OK_COLOR: Color32 = Color32::from_rgb(70, 170, 90);
 
 /// Opens the window; `initial` pre-selects the input file.
@@ -28,9 +30,12 @@ pub fn run(initial: Option<PathBuf>) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("openSTL")
-            .with_inner_size([760.0, 520.0])
-            .with_min_inner_size([620.0, 440.0])
+            .with_inner_size([1100.0, 720.0])
+            .with_min_inner_size([860.0, 560.0])
             .with_drag_and_drop(true),
+        // The 3D preview needs a depth buffer; multisampling smooths its edges.
+        depth_buffer: 24,
+        multisampling: 4,
         ..Default::default()
     };
     eframe::run_native(
@@ -75,6 +80,8 @@ struct App {
     convert: ConvertState,
     /// Why the last dropped item was ignored.
     notice: Option<String>,
+    /// 3D preview of the loaded model.
+    viewer: Viewer,
 }
 
 impl Default for App {
@@ -87,6 +94,7 @@ impl Default for App {
             load: LoadState::Idle,
             convert: ConvertState::Idle,
             notice: None,
+            viewer: Viewer::default(),
         }
     }
 }
@@ -100,6 +108,7 @@ impl App {
                 self.input_format = format;
                 self.convert = ConvertState::Idle;
                 self.input = Some(path.clone());
+                self.viewer.set_model(None);
                 self.load = LoadState::Loading(spawn(ctx, move || {
                     openstl_core::load(&path).map_err(|e| e.to_string())
                 }));
@@ -138,7 +147,11 @@ impl App {
     fn poll(&mut self) {
         if let LoadState::Loading(rx) = &self.load {
             match rx.try_recv() {
-                Ok(Ok(model)) => self.load = LoadState::Loaded(Arc::new(model)),
+                Ok(Ok(model)) => {
+                    let model = Arc::new(model);
+                    self.viewer.set_model(Some(Arc::clone(&model)));
+                    self.load = LoadState::Loaded(model);
+                }
                 Ok(Err(message)) => self.load = LoadState::Failed(message),
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
@@ -161,7 +174,7 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll();
 
@@ -204,6 +217,14 @@ impl eframe::App for App {
             ui.add_space(8.0);
         });
 
+        egui::Panel::right("report")
+            .resizable(true)
+            .default_size(290.0)
+            .show(ui, |ui| {
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical().show(ui, |ui| self.report(ui));
+            });
+
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(notice) = &self.notice {
                 ui.colored_label(ui.visuals().warn_fg_color, notice);
@@ -213,10 +234,15 @@ impl eframe::App for App {
                 self.input_zone(&mut columns[0], &ctx, hover_input);
                 self.output_zone(&mut columns[1], &ctx, hover_output);
             });
-            ui.add_space(10.0);
-            ui.separator();
-            egui::ScrollArea::vertical().show(ui, |ui| self.report(ui));
+            ui.add_space(8.0);
+            self.viewer.show(ui, frame.gl().map(|gl| gl.as_ref()));
         });
+    }
+
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some(gl) = gl {
+            self.viewer.destroy(gl);
+        }
     }
 }
 

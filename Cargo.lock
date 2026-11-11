@@ -1589,8 +1589,13 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "openstl-core",
+ "openstl-view",
  "rfd",
 ]
+
+[[package]]
+name = "openstl-view"
+version = "0.1.0"
 
 [[package]]
 name = "orbclient"
