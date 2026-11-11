@@ -1,0 +1,528 @@
+//! Planar regions: neighbouring triangles that lie in one plane, found so they
+//! can be written as one CAD face instead of many.
+//!
+//! A region grows over triangle adjacency from its largest triangle: a neighbour
+//! joins when its three corners are within a tolerance of the plane fitted to the
+//! region so far. The tolerance follows the precision of the `f32` coordinates,
+//! because a flat face of a mesh exported from CAD is flat to floating-point
+//! noise and nothing coarser should be called flat: a vertex is off its plane by
+//! at most about `1e-7` times the largest coordinate, and the tolerance is four
+//! units in the last place of that coordinate. Wider would swallow the first
+//! facets of a fillet and move the model by more than the noise of its numbers.
+//! The plane is refitted as the region grows (least squares over the area of
+//! its triangles) and once more at the end, when every corner is checked again.
+//!
+//! The plane keeps the values the design most likely had: a coordinate that is
+//! the `f32` rounding of a round decimal (`25.4`) is written back as that decimal.
+
+use crate::Mesh;
+use crate::step::format::snap;
+use crate::topology::Topology;
+use crate::validate::{cross, dot, norm, sub};
+
+/// Marks a triangle that belongs to no planar region.
+pub(crate) const FREE: u32 = u32::MAX;
+/// A triangle that started a region nobody joined (internal to the growth).
+const LONELY: u32 = u32::MAX - 1;
+
+/// The tolerance is this many units in the last place of the largest coordinate
+/// (the rounding of an `f32` coordinate is at most half of one).
+const ULPS: f64 = 4.0;
+/// ...but never more than this fraction of the size of the model (a part far
+/// smaller than its distance from the origin has coordinates too coarse to
+/// recognise any plane, and nothing is merged).
+const MAX_FRACTION_OF_SIZE: f64 = 1e-3;
+/// A triangle whose smallest height is above this many tolerances has a normal
+/// that can be trusted.
+const TRUSTED_HEIGHT: f64 = 64.0;
+/// How many times a finished region is swept again with its final plane.
+const SWEEPS: usize = 4;
+
+/// A plane `normal · x = offset` with a unit normal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Plane {
+    pub normal: [f64; 3],
+    pub offset: f64,
+}
+
+impl Plane {
+    /// Signed distance of `point` from the plane.
+    pub(crate) fn distance(&self, point: [f64; 3]) -> f64 {
+        dot(self.normal, point) - self.offset
+    }
+}
+
+/// The planar regions of a mesh.
+#[derive(Debug, Clone)]
+pub(crate) struct Regions {
+    /// Region of every triangle, or [`FREE`].
+    pub region_of: Vec<u32>,
+    /// Plane of every region (a region keeps its number when demoted).
+    pub planes: Vec<Plane>,
+    /// How far from its plane a corner of a region may lie.
+    pub tolerance: f64,
+}
+
+impl Regions {
+    /// No region at all: every triangle stays a face of its own.
+    pub(crate) fn none(triangles: usize) -> Self {
+        Regions {
+            region_of: vec![FREE; triangles],
+            planes: Vec::new(),
+            tolerance: 0.0,
+        }
+    }
+
+    /// Number of triangles that belong to a region.
+    #[cfg(test)]
+    pub(crate) fn merged_triangles(&self) -> usize {
+        self.region_of.iter().filter(|&&r| r != FREE).count()
+    }
+
+    /// Turns the marked regions back into free triangles.
+    pub(crate) fn demote(&mut self, bad: &[bool]) {
+        for region in &mut self.region_of {
+            if *region != FREE && bad[*region as usize] {
+                *region = FREE;
+            }
+        }
+    }
+}
+
+/// How far from a plane a corner may lie in this mesh.
+pub(crate) fn tolerance(mesh: &Mesh) -> f64 {
+    let mut largest = 0.0f64;
+    let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for vertex in &mesh.vertices {
+        for axis in 0..3 {
+            let c = f64::from(vertex[axis]);
+            largest = largest.max(c.abs());
+            low[axis] = low[axis].min(c);
+            high[axis] = high[axis].max(c);
+        }
+    }
+    if mesh.vertices.is_empty() {
+        return 0.0;
+    }
+    let size = norm(sub(high, low));
+    (ULPS * f64::from(f32::EPSILON) * largest).min(MAX_FRACTION_OF_SIZE * size)
+}
+
+/// Finds the planar regions of a closed mesh.
+pub(crate) fn grow(mesh: &Mesh, topology: &Topology) -> Regions {
+    let count = mesh.triangles.len();
+    let tolerance = tolerance(mesh);
+    let mut regions = Regions {
+        region_of: vec![FREE; count],
+        planes: Vec::new(),
+        tolerance,
+    };
+    if count == 0 || tolerance <= 0.0 {
+        return regions;
+    }
+
+    let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+    let corners = |t: usize| mesh.triangles[t].map(|i| positions[i as usize]);
+
+    // Seeds: the largest triangles first, whose normals are the most reliable.
+    let areas: Vec<f64> = (0..count)
+        .map(|t| {
+            let [a, b, c] = corners(t);
+            norm(cross(sub(b, a), sub(c, a)))
+        })
+        .collect();
+    let mut order: Vec<u32> = (0..count as u32).collect();
+    order.sort_unstable_by(|&a, &b| areas[b as usize].total_cmp(&areas[a as usize]));
+
+    let neighbour = |t: u32, side: usize| {
+        let [x, y] = topology.edge_triangles[topology.sides[t as usize][side].0 as usize];
+        if x == t { y } else { x }
+    };
+
+    let state = &mut regions.region_of;
+    let mut members: Vec<u32> = Vec::new();
+    let mut stack: Vec<u32> = Vec::new();
+    for &seed in &order {
+        if state[seed as usize] != FREE {
+            continue;
+        }
+        let id = regions.planes.len() as u32;
+        let [a, b, c] = corners(seed as usize);
+        let origin = a;
+        let mut normal = cross(sub(b, a), sub(c, a));
+        let length = norm(normal);
+        if length <= 0.0 {
+            state[seed as usize] = LONELY;
+            continue;
+        }
+        normal = normal.map(|x| x / length);
+        let mut plane = Plane {
+            normal,
+            offset: dot(normal, a),
+        };
+        let reference = normal;
+        let mut moments = Moments::default();
+        moments.add(origin, corners(seed as usize), length / 2.0);
+
+        members.clear();
+        members.push(seed);
+        state[seed as usize] = id;
+        stack.clear();
+        stack.push(seed);
+        let mut refit_at = 2usize;
+
+        for sweep in 0..SWEEPS {
+            let mut joined = false;
+            while let Some(t) = stack.pop() {
+                for side in 0..3 {
+                    let n = neighbour(t, side);
+                    let current = state[n as usize];
+                    if current != FREE && current != LONELY {
+                        continue;
+                    }
+                    if !fits(&corners(n as usize), &plane, tolerance) {
+                        continue;
+                    }
+                    state[n as usize] = id;
+                    members.push(n);
+                    let [pa, pb, pc] = corners(n as usize);
+                    moments.add(
+                        origin,
+                        [pa, pb, pc],
+                        norm(cross(sub(pb, pa), sub(pc, pa))) / 2.0,
+                    );
+                    stack.push(n);
+                    joined = true;
+                    if members.len() >= refit_at {
+                        plane = moments.fit(origin, reference);
+                        refit_at = members.len() + 1 + members.len() / 4;
+                    }
+                }
+            }
+            // Sweep again with the final plane: triangles turned down while the
+            // plane was still rough may fit now.
+            plane = moments.fit(origin, reference);
+            if members.len() < 2 || sweep + 1 == SWEEPS || (sweep > 0 && !joined) {
+                break;
+            }
+            stack.extend(members.iter().copied());
+        }
+
+        // The final plane must hold for every corner: release what does not fit.
+        let mut kept = 0usize;
+        for i in 0..members.len() {
+            let t = members[i];
+            let [pa, pb, pc] = corners(t as usize);
+            let close = [pa, pb, pc]
+                .iter()
+                .all(|&p| plane.distance(p).abs() <= tolerance);
+            if close {
+                members[kept] = t;
+                kept += 1;
+            } else {
+                state[t as usize] = LONELY;
+            }
+        }
+        members.truncate(kept);
+        if members.len() < 2 {
+            for &t in &members {
+                state[t as usize] = LONELY;
+            }
+            continue;
+        }
+        regions.planes.push(plane);
+    }
+    for r in &mut regions.region_of {
+        if *r == LONELY {
+            *r = FREE;
+        }
+    }
+    regions
+}
+
+/// Does a triangle with these corners belong to the plane?
+fn fits(corners: &[[f64; 3]; 3], plane: &Plane, tolerance: f64) -> bool {
+    if corners.iter().any(|&p| plane.distance(p).abs() > tolerance) {
+        return false;
+    }
+    // A triangle folded back on the region (a fin) is not part of it. Only a
+    // triangle with a trustworthy normal is judged by it: the normal of a thin
+    // sliver is mostly noise.
+    let [a, b, c] = *corners;
+    let normal = cross(sub(b, a), sub(c, a));
+    let doubled_area = norm(normal);
+    let longest = norm(sub(b, a)).max(norm(sub(c, b))).max(norm(sub(a, c)));
+    if longest > 0.0 && doubled_area / longest > TRUSTED_HEIGHT * tolerance {
+        return dot(normal, plane.normal) > 0.0;
+    }
+    true
+}
+
+/// Area-weighted moments of the triangles of a region, relative to `origin`.
+#[derive(Default)]
+struct Moments {
+    weight: f64,
+    first: [f64; 3],
+    second: [[f64; 3]; 3],
+}
+
+impl Moments {
+    fn add(&mut self, origin: [f64; 3], corners: [[f64; 3]; 3], area: f64) {
+        let p = corners.map(|c| sub(c, origin));
+        let sum = [
+            p[0][0] + p[1][0] + p[2][0],
+            p[0][1] + p[1][1] + p[2][1],
+            p[0][2] + p[1][2] + p[2][2],
+        ];
+        self.weight += area;
+        for i in 0..3 {
+            self.first[i] += area * sum[i] / 3.0;
+            for j in 0..3 {
+                let sq = p[0][i] * p[0][j] + p[1][i] * p[1][j] + p[2][i] * p[2][j];
+                self.second[i][j] += area / 12.0 * (sq + sum[i] * sum[j]);
+            }
+        }
+    }
+
+    /// The least-squares plane, its normal turned to agree with `reference`.
+    fn fit(&self, origin: [f64; 3], reference: [f64; 3]) -> Plane {
+        let mean = self.first.map(|x| x / self.weight);
+        let mut covariance = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                covariance[i][j] = self.second[i][j] / self.weight - mean[i] * mean[j];
+            }
+        }
+        let mut normal = smallest_eigenvector(covariance);
+        if dot(normal, reference) < 0.0 {
+            normal = normal.map(|x| -x);
+        }
+        let centre = [
+            origin[0] + mean[0],
+            origin[1] + mean[1],
+            origin[2] + mean[2],
+        ];
+        round_plane(normal, centre)
+    }
+}
+
+/// The plane through `centre` with this normal, with values that are the `f32`
+/// rounding of round decimals written back as those decimals.
+fn round_plane(normal: [f64; 3], centre: [f64; 3]) -> Plane {
+    let mut normal = normal.map(snap_value);
+    let length = norm(normal);
+    normal = normal.map(|x| x / length);
+    Plane {
+        normal,
+        offset: snap_value(dot(normal, centre)),
+    }
+}
+
+/// `value` as the shortest decimal of the `f32` it is, when it is one (up to
+/// rounding in the last place of a `f64`); otherwise unchanged. Tiny values
+/// become zero.
+fn snap_value(value: f64) -> f64 {
+    if value.abs() < 1e-12 {
+        return 0.0;
+    }
+    let single = value as f32;
+    if single.is_finite() && (value - f64::from(single)).abs() <= 1e-12 * value.abs().max(1.0) {
+        snap(single)
+    } else {
+        value
+    }
+}
+
+/// Eigenvector of the smallest eigenvalue of a symmetric 3x3 matrix (Jacobi).
+fn smallest_eigenvector(mut a: [[f64; 3]; 3]) -> [f64; 3] {
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for _ in 0..32 {
+        let (mut p, mut q, mut largest) = (0, 1, a[0][1].abs());
+        for (i, j) in [(0, 2), (1, 2)] {
+            if a[i][j].abs() > largest {
+                (p, q, largest) = (i, j, a[i][j].abs());
+            }
+        }
+        let scale = a[0][0].abs() + a[1][1].abs() + a[2][2].abs();
+        if largest <= 1e-15 * scale || largest == 0.0 {
+            break;
+        }
+        let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+        let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
+        let c = 1.0 / (t * t + 1.0).sqrt();
+        let s = t * c;
+        for row in &mut a {
+            let (kp, kq) = (row[p], row[q]);
+            row[p] = c * kp - s * kq;
+            row[q] = s * kp + c * kq;
+        }
+        let rows = [a[p], a[q]];
+        a[p] = std::array::from_fn(|k| c * rows[0][k] - s * rows[1][k]);
+        a[q] = std::array::from_fn(|k| s * rows[0][k] + c * rows[1][k]);
+        for row in &mut v {
+            let (kp, kq) = (row[p], row[q]);
+            row[p] = c * kp - s * kq;
+            row[q] = s * kp + c * kq;
+        }
+    }
+    let smallest = (0..3)
+        .min_by(|&i, &j| a[i][i].total_cmp(&a[j][j]))
+        .expect("three eigenvalues");
+    [v[0][smallest], v[1][smallest], v[2][smallest]]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MeshBuilder;
+    use crate::testutil::{cube, voxels};
+
+    fn mesh_of(triangles: &[[[f32; 3]; 3]]) -> Mesh {
+        let mut builder = MeshBuilder::new();
+        for t in triangles {
+            builder.push_triangle(*t);
+        }
+        builder.finish()
+    }
+
+    fn regions_of(triangles: &[[[f32; 3]; 3]]) -> (Mesh, Regions) {
+        let mesh = mesh_of(triangles);
+        let topology = Topology::build(&mesh).unwrap();
+        let regions = grow(&mesh, &topology);
+        (mesh, regions)
+    }
+
+    fn sizes(regions: &Regions) -> Vec<usize> {
+        let mut sizes = vec![0; regions.planes.len()];
+        for &r in &regions.region_of {
+            if r != FREE {
+                sizes[r as usize] += 1;
+            }
+        }
+        sizes.sort_unstable();
+        sizes
+    }
+
+    #[test]
+    fn the_eigenvector_of_a_diagonal_matrix_is_its_smallest_axis() {
+        let n = smallest_eigenvector([[3.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 2.0]]);
+        assert!((n[1].abs() - 1.0).abs() < 1e-12 && n[0].abs() < 1e-12 && n[2].abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_eigenvector_of_a_full_matrix_is_found() {
+        // Covariance of points spread in the plane x + y + z = 0.
+        let n = smallest_eigenvector([[2.0, -1.0, -1.0], [-1.0, 2.0, -1.0], [-1.0, -1.0, 2.0]]);
+        let third = 1.0 / 3.0f64.sqrt();
+        for x in n {
+            assert!((x.abs() - third).abs() < 1e-9, "{n:?}");
+        }
+    }
+
+    #[test]
+    fn a_cube_has_six_regions_of_two_triangles() {
+        let (_, regions) = regions_of(&cube([0.0; 3], 1.0, false));
+        assert_eq!(sizes(&regions), vec![2; 6]);
+        assert_eq!(regions.merged_triangles(), 12);
+    }
+
+    #[test]
+    fn the_planes_of_a_cube_keep_round_numbers_and_point_outwards() {
+        let (_, regions) = regions_of(&cube([0.0; 3], 25.4, false));
+        let mut offsets: Vec<(usize, f64, f64)> = regions
+            .planes
+            .iter()
+            .map(|p| {
+                let axis = (0..3).find(|&i| p.normal[i] != 0.0).unwrap();
+                assert_eq!(p.normal[axis].abs(), 1.0, "{p:?}");
+                (axis, p.normal[axis], p.offset)
+            })
+            .collect();
+        offsets.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        // Faces at 0 point towards -axis (offset 0), faces at 25.4 towards +axis.
+        for (axis, sign, offset) in &offsets {
+            let expected = if *sign > 0.0 { 25.4 } else { 0.0 };
+            assert_eq!(*offset, expected, "axis {axis}");
+        }
+    }
+
+    #[test]
+    fn a_subdivided_face_is_still_one_region() {
+        // A 6x6x2 slab: each big face is made of many quads.
+        let cells: Vec<[i32; 3]> = (0..6)
+            .flat_map(|x| (0..6).flat_map(move |y| (0..2).map(move |z| [x, y, z])))
+            .collect();
+        let (_, regions) = regions_of(&voxels(&cells, 1.0));
+        assert_eq!(sizes(&regions), vec![24, 24, 24, 24, 72, 72]);
+    }
+
+    #[test]
+    fn noise_below_the_tolerance_does_not_split_a_face() {
+        let mut triangles = voxels(
+            &(0..5)
+                .flat_map(|x| (0..5).map(move |y| [x, y, 0]))
+                .collect::<Vec<_>>(),
+            10.0,
+        );
+        // Move every vertex by a deterministic offset of a few millionths.
+        let jitter = |v: [f32; 3]| -> [f32; 3] {
+            let h = (v[0] * 12.9898 + v[1] * 78.233 + v[2] * 37.719).sin() * 43758.545;
+            let n = |k: f32| ((h * k).fract() - 0.5) * 4e-6;
+            [v[0] + n(1.0), v[1] + n(7.0), v[2] + n(13.0)]
+        };
+        for t in &mut triangles {
+            *t = t.map(jitter);
+        }
+        let (mesh, regions) = regions_of(&triangles);
+        assert!(regions.tolerance > 4e-6, "{}", regions.tolerance);
+        assert_eq!(regions.merged_triangles(), mesh.triangle_count());
+        // top, bottom, four walls
+        assert_eq!(regions.planes.len(), 6, "{:?}", sizes(&regions));
+    }
+
+    #[test]
+    fn a_curved_surface_is_not_flattened() {
+        // A coarse sphere: neighbouring quads differ by 15 degrees.
+        let triangles = crate::testutil::uv_sphere(12, 24, 10.0);
+        let (mesh, regions) = regions_of(&triangles);
+        // Each quad of the middle bands is planar (an isosceles trapezoid), but
+        // no two quads share a plane.
+        let big = sizes(&regions).into_iter().filter(|&s| s > 2).count();
+        assert_eq!(big, 0);
+        assert!(regions.merged_triangles() < mesh.triangle_count());
+    }
+
+    #[test]
+    fn a_fold_is_not_one_plane() {
+        // Two slabs touching along an edge at a right angle: an L profile.
+        let cells = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [1, 2, 0]];
+        let (_, regions) = regions_of(&voxels(&cells, 1.0));
+        // top and bottom, and the walls: more than one plane around the corner.
+        let normals: std::collections::HashSet<[i64; 3]> = regions
+            .planes
+            .iter()
+            .map(|p| p.normal.map(|x| (x * 1000.0).round() as i64))
+            .collect();
+        assert_eq!(normals.len(), 6);
+    }
+
+    #[test]
+    fn a_mesh_without_triangles_has_no_regions() {
+        let regions = grow(
+            &Mesh::default(),
+            &Topology::build(&Mesh::default()).unwrap(),
+        );
+        assert!(regions.planes.is_empty());
+    }
+
+    #[test]
+    fn the_tolerance_follows_the_size_of_the_numbers() {
+        let small = tolerance(&mesh_of(&cube([0.0; 3], 1.0, false)));
+        let large = tolerance(&mesh_of(&cube([0.0; 3], 100.0, false)));
+        assert!(small > 0.0 && large > 50.0 * small, "{small} {large}");
+        // Far from the origin the numbers are coarse, but the tolerance never
+        // reaches the size of the model.
+        let far = mesh_of(&cube([100_000.0, 0.0, 0.0], 1.0, false));
+        assert!(tolerance(&far) <= 1.8e-3 + 1e-12, "{}", tolerance(&far));
+    }
+}

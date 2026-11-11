@@ -7,13 +7,17 @@ STL, the file is sound. This is a development tool, not part of the program.
 
 Setup (once):   python3 -m venv venv && venv/bin/pip install cadquery-ocp
 Usage:          venv/bin/python scripts/verify_step.py model.stl model.step [--unit mm|cm|m|in]
+                                                         [--solids N] [--faces N]
 
 Checks: the STEP is read without errors; it holds the expected number of solids
-and only planar faces; the shape is valid for OpenCASCADE; its bounding box,
-volume and area match the STL (the box to the precision of an f32, 1.5e-7 of its
-value; volume and area to 1e-5 relative). The file holds the shortest decimal of
-each f32 coordinate, so round design values such as 25.4 come out exact. Exit
-status 0 when everything passes.
+(and of faces, when --faces is given) and only planar faces; the shape is valid for
+OpenCASCADE; its bounding box, volume and area match the STL (the box to the
+precision of an f32, 1.5e-7 of its value; volume and area to 1e-5 relative). A
+vertex of the mesh is written as the shortest decimal of its f32 coordinates, so
+round design values such as 25.4 come out exact; a corner of several merged planar
+faces is the exact intersection of their planes. It also reports how many faces
+have holes or more than three edges, which is what merging triangles produced.
+Exit status 0 when everything passes.
 """
 import argparse
 import struct
@@ -28,7 +32,7 @@ from OCP.GeomAbs import GeomAbs_Plane
 from OCP.GProp import GProp_GProps
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPControl import STEPControl_Reader
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID, TopAbs_VERTEX
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID, TopAbs_VERTEX, TopAbs_WIRE
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
 
@@ -77,12 +81,23 @@ def unique(shape, kind):
     return list(seen.values())
 
 
+def count(shape, kind):
+    """How many sub-shapes of a kind a shape has (a shared edge counts once per face)."""
+    explorer = TopExp_Explorer(shape, kind)
+    n = 0
+    while explorer.More():
+        n += 1
+        explorer.Next()
+    return n
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("stl")
     parser.add_argument("step")
     parser.add_argument("--unit", default="mm", choices=MM_PER_UNIT)
     parser.add_argument("--solids", type=int, default=1, help="expected number of solids")
+    parser.add_argument("--faces", type=int, help="expected number of faces")
     args = parser.parse_args()
 
     reader = STEPControl_Reader()
@@ -105,6 +120,12 @@ def main():
     edges, vertices = len(unique(shape, TopAbs_EDGE)), len(unique(shape, TopAbs_VERTEX))
     print(f"{args.step}: {solids} solid(s), {faces} faces, {edges} edges, {vertices} vertices")
     check("solids", solids == args.solids, f"{solids} (expected {args.solids})")
+    if args.faces is not None:
+        check("faces", faces == args.faces, f"{faces} (expected {args.faces})")
+    shapes = [TopoDS.Face(face) for face in face_list]
+    holed = sum(count(face, TopAbs_WIRE) > 1 for face in shapes)
+    big = sum(count(face, TopAbs_WIRE) > 1 or len(unique(face, TopAbs_EDGE)) > 4 for face in shapes)
+    print(f"  faces with a hole: {holed}; with a hole or more than four edges: {big}")
     check("valid shape", BRepCheck_Analyzer(shape).IsValid(), "BRepCheck_Analyzer")
 
     non_planar = sum(

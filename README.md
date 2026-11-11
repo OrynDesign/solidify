@@ -6,11 +6,12 @@
 
 <p align="center"><b>Turn STL meshes into CAD files you can open and edit.</b></p>
 
-> **Status: early development (milestone M1).** openSTL reads and checks STL
-> files, shows them in a 3D preview and writes them as **STEP solids made of
-> planar faces** (one face per triangle). Merging those faces into real CAD
-> faces, and recognising holes and cylinders, is what the next milestones do:
-> see [How close to a native CAD file?](#how-close-to-a-native-cad-file) and the
+> **Status: early development (milestone M2).** openSTL reads and checks STL
+> files, shows them in a 3D preview and writes them as **STEP solids in which
+> flat areas are real faces, with their holes**. Curved areas are still made of
+> flat triangles; recognising cylinders and the other curved surfaces is what the
+> next milestones do: see
+> [How close to a native CAD file?](#how-close-to-a-native-cad-file) and the
 > [roadmap](#roadmap). The window speaks [17 languages](#languages).
 
 ## Goal
@@ -80,14 +81,16 @@ openstl model.stl                        shorthand for `convert`
 
 openstl convert model.stl --unit in      units of the STL: mm (default), cm, m or in
 openstl convert model.stl --overwrite    replace an existing output file
+openstl convert model.stl --triangles    one face per triangle, without merging flat areas
 ```
 
-A conversion looks like this:
+A conversion looks like this (an L-shaped bracket of 20 triangles becomes 8
+faces):
 
 ```text
 $ openstl convert l_bracket.stl
 Read l_bracket.stl: 20 triangles, closed solid
-Wrote l_bracket.step: 1 solid(s), 20 faces, 30 edges, 12 vertices, 12.3 KB
+Wrote l_bracket.step: 1 solid(s), 8 faces (8 planar), 18 edges, 12 vertices, 7.6 KB
 Units: millimetres (an STL has no unit; use --unit to change it).
 ```
 
@@ -148,6 +151,26 @@ An existing output file is never replaced unless you ask (`--overwrite`, or
 written to a temporary file and renamed when complete, so a failure leaves no
 half-written file behind.
 
+### How triangles become faces
+
+Neighbouring triangles that lie in one plane are written as **one face**, with a
+loop for its outline and one for each hole: a plate with 64 holes is one face with
+64 holes, not thousands of triangles, and a part made of 2 million flat triangles
+becomes a handful of faces. The faces and edges that remain are straight, and each
+corner is the exact intersection of the planes that meet there.
+
+- **What counts as flat.** A corner may lie off its plane by what the rounding of
+  the stored numbers can explain (about four units in the last place of the
+  largest coordinate, roughly `5e-7` of it for a binary STL). Anything less flat,
+  such as the first facets of a fillet, stays as triangles, so the result never
+  differs from the STL by more than the noise of its numbers.
+- **What is not recognised stays as triangles**, in the same solid. Today that is
+  every curved surface; each flat strip of a tessellated cylinder is a small
+  planar face of its own until M3 recognises the cylinder.
+- **If a region cannot be a clean face** (its outline is not one loop with holes)
+  it goes back to triangles and the file is still a valid solid.
+- Use `--triangles` to get one face per triangle, as before this stage.
+
 ## What is supported
 
 | Area | Status |
@@ -155,19 +178,26 @@ half-written file behind.
 | Read STL, binary and ASCII (format detected automatically) | Working |
 | Mesh check: watertightness, holes, flipped triangles, non-manifold edges, degenerate triangles, shells, area, volume | Working |
 | Command line (`info`, `convert` with `--unit` and `--overwrite`) | Working |
-| **STEP export**: a closed mesh becomes a solid of planar faces with shared edges, units mm/cm/m/in (AP214) | **Working.** Checked with OpenCASCADE and a strict STEP parser; not yet opened in Fusion |
-| Drag-and-drop window, 3D preview (rotate, zoom, pan, fit, up axis) | Tried on Windows with a preliminary build: it opens, loads the model and the preview works |
-| Convert button with its save dialog, unit selector and overwrite confirmation in the window | Written and compiled for Windows, not yet run |
-| Window in 17 languages, switched at once from a selector (English by default) | Written and compiled for Windows, not yet run. The translations are machine-made and have not been reviewed by native speakers |
-| Windows | Supported target |
+| **STEP export**: a closed mesh becomes a solid, units mm/cm/m/in (AP214) | **Working.** Checked with OpenCASCADE and a strict STEP parser; not yet opened in Fusion |
+| **Planar faces (M2)**: coplanar triangles merged into faces with holes, straight shared edges, exact corners; curved areas stay as triangles | **Working.** Checked with OpenCASCADE on CAD-like parts (valid, same volume and area, the flat faces of the original found again); not yet opened in Fusion |
+| Drag-and-drop window, 3D preview (rotate, zoom, pan, fit, up axis) | Working; tried on Windows 11 |
+| Convert button with its save dialog, unit selector and overwrite confirmation in the window | Working; tried on Windows 11 |
+| Window in 17 languages, switched at once from a selector (English by default) | Working; tried on Windows 11. The translations are machine-made and have not been reviewed by native speakers |
+| Windows | Supported target: the MSVC build is made and tested on Windows 11 |
 | Linux | Command line builds, passes its tests and runs; GUI not yet |
 | macOS | Not tested yet |
 
-Speed (one thread, development server): reading and checking a binary STL with
-2 million triangles (95 MB) takes about 0.7 s. Writing a 200,000-triangle model
-as STEP takes 0.85 s and 28 MB of memory, because the file is streamed; it comes
-out at 147 MB, about 740 bytes per triangle, which is why merging triangles into
-faces (M2) matters.
+Speed (one thread): on the development server reading and checking a binary STL
+with 2 million triangles (95 MB) takes about 0.7 s. Converting, measured on a
+Windows 11 PC with the release build:
+
+| Model (about 2 million triangles) | Time | Memory | STEP file |
+|---|---|---|---|
+| A slab, one huge flat face on top and bottom | 2.3 s | 275 MB | **6 faces, 5.7 KB** (1.3 GB with `--triangles`, 12 s) |
+| A fine sphere, nothing bigger than two triangles is flat | 11.8 s | 534 MB | 1.0 GB (1.5 GB with `--triangles`, 14.7 s) |
+
+A mesh that cannot be merged stays as large as before (about 500 bytes per
+triangle); a part with large flat faces gets orders of magnitude smaller.
 
 Known limits of the input: STL files carry **no units**, so sizes are reported
 without one; curved surfaces are stored as flat triangles, so they are only
@@ -178,10 +208,10 @@ approximated.
 | Milestone | Goal | State |
 |---|---|---|
 | **M0** | Project skeleton, STL reader, mesh validation, command line, minimal GUI | Done |
-| **M0.5** | 3D preview of the loaded model (rotate, zoom, pan) | Done, to be tried on Windows |
+| **M0.5** | 3D preview of the loaded model (rotate, zoom, pan) | Done |
 | **M1** | STEP export of the mesh as a solid of planar faces (each triangle becomes a face) | Done; to be tried in Fusion |
-| **M2** | Merge coplanar triangles into real planar faces with holes | Next |
-| **M3** | Recognise cylinders, cones, spheres and tori (holes, fillets) | Planned |
+| **M2** | Merge coplanar triangles into real planar faces with holes | Done; to be tried in Fusion |
+| **M3** | Recognise cylinders, cones, spheres and tori (holes, fillets) | Next |
 | **M4** | Regularise geometry (parallel, perpendicular, coaxial, equal radii) and report the deviation from the original mesh | Planned |
 | **M5** | Free-form regions as NURBS patches | Idea |
 
@@ -195,8 +225,8 @@ original one, with the dimensions preserved. What each stage delivers:
 
 | Stage | What the CAD sees | Dimensions |
 |---|---|---|
-| **M1** (today) | A real solid, but every triangle is a separate flat face: thousands of faces on a curved part | Exact on flat faces. Curved surfaces stay as facets |
-| **M2** | Flat areas become single faces, with their holes: a bracket's plates are plates | Exact |
+| **M1** | A real solid, but every triangle is a separate flat face: thousands of faces on a curved part | Exact on flat faces. Curved surfaces stay as facets |
+| **M2** (today) | Flat areas become single faces, with their holes: a bracket's plates are plates. Curved areas are still facets | Exact on flat faces, to the precision of the numbers |
 | **M3** | Holes, bosses and fillets become true cylinders, cones, spheres and tori that can be selected, measured and edited | Exact radii (see below) |
 | **M4** | Parallel, perpendicular and equal-radius features snapped as in the original design, plus a report of the largest deviation from the STL | As designed |
 | **M5** | Free-form surfaces as NURBS patches | Approximate, within a stated tolerance |
@@ -257,8 +287,10 @@ is needed. Good to know:
   administrator rights. If the PC belongs to a company, check the licence terms
   of the Build Tools first.
 - If `winget` is missing, the script prints where to download each tool.
-- It has not been run yet (the development server has no Windows or PowerShell),
-  so `-Check` is a good first step.
+- It has been run on a Windows 11 PC and installed Rust and the Build Tools. A
+  terminal (or VS Code) that was open before the installation does not see
+  `cargo` yet: close it and open it again, or refresh `PATH` in that terminal.
+  `-Check` is a good first step.
 - For the first run of the GUI use `cargo run -p openstl-gui`: that debug build
   keeps a console window where start-up errors are printed, which the release
   build does not have.

@@ -8,6 +8,8 @@
 
 use std::fmt;
 
+use crate::brep::{self, Brep};
+use crate::planar::{self, Regions};
 use crate::topology::Topology;
 use crate::validate::{DEGENERATE_RATIO, cross, dot, norm, sub};
 use crate::{Error, LoadedModel, Mesh, Result};
@@ -37,6 +39,17 @@ impl Solid {
     /// Number of edges shared between neighbouring triangles.
     pub fn edges(&self) -> usize {
         self.topology.edges.len()
+    }
+
+    /// The faces of the solid. With `merge_planes`, neighbouring triangles in
+    /// one plane are one face; otherwise every triangle is a face of its own.
+    pub(crate) fn brep(&self, merge_planes: bool) -> std::result::Result<Brep, String> {
+        let regions = if merge_planes {
+            planar::grow(&self.mesh, &self.topology)
+        } else {
+            Regions::none(self.mesh.triangles.len())
+        };
+        brep::build(&self.mesh, &self.topology, regions)
     }
 }
 

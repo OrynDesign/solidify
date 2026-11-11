@@ -6,6 +6,7 @@
 |---|---|
 | `sw-dev` | Software development: everything under `crates/` and the build files |
 | `doc-dv` | Documentation: `README.md` and the `doc/` folder |
+| `gui-dev` | Graphic design and user experience (logo, window layout), kept apart from `sw-dev` until the maintainer decides to merge it |
 | `main` | Stable line. How and when `sw-dev` reaches it is not decided yet |
 
 ### Adding a feature
@@ -14,7 +15,8 @@
 2. Rebase the documentation branch on it: `git switch doc-dv && git rebase sw-dev`
    (this moves `doc-dv` up to the new tip of `sw-dev`).
 3. On `doc-dv`, update the documentation to explain the change (README support
-   table and roadmap, `doc/changelog.md`, other pages if needed) and commit it.
+   table and roadmap, `doc/changelog.md`, other pages if needed) and commit it:
+   **one commit, two at most**.
 4. Merge `doc-dv` into `sw-dev` **always with `--no-ff`**:
    `git switch sw-dev && git merge --no-ff doc-dv`. Every feature thus ends with
    a visible merge commit on `sw-dev`. The merge commit follows the usual rules
@@ -22,13 +24,17 @@
    explains.
 
 Nothing is pushed automatically: pushes are approved or run by the maintainer.
+A force push happens only when the maintainer asks for it explicitly, for the
+branches named in the request, and with `--force-with-lease` naming the remote
+tip that is expected to be replaced.
 
 ### Working from more than one machine
 
 Once the branches are on GitHub they are shared between machines:
 
 - Start every session with `git fetch` and `git pull` on the branch you work on.
-- Never amend, rebase or force-push commits that are already on GitHub. Rebase
+- Do not amend, rebase or force-push commits that are already on GitHub unless
+  the maintainer asks for it (the history was compacted once this way). Rebase
   `doc-dv` only while its commits are still local; after a merge it is simply
   moved up to the tip of `sw-dev`.
 - Set the name and email of this project in the repository only
@@ -42,10 +48,14 @@ Once the branches are on GitHub they are shared between machines:
   `fixed`, `updated`).
 - **Clear and short subject.** Longer explanations go in the **body**.
 - **Files in backticks**: ``fix off-by-one in `stl.rs` ``.
-- **One topic per commit.** Changes about the same feature are grouped, changes
-  about different features are split, even if they were made together.
-- **Repeated work on a file is committed chronologically**: implementing A today
-  and B tomorrow in the same file gives two commits, A then B.
+- **One topic per commit, and compact.** A feature is a few commits, not one per
+  edit or per file. Changes about different features are split, even if they
+  were made together.
+- **Fold follow-ups in.** A fix or a correction to a commit that is not on
+  GitHub yet goes into that commit (amend or squash), not into a new one.
+- **Documentation: one commit per feature, two at most**, plus the merge commit.
+- **Assistant context files** (instructions that only serve the coding
+  assistant) stay local: they are not committed unless the maintainer asks.
 
 ### Tags
 

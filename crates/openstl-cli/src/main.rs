@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use openstl_core::{
-    Error, ExportOptions, InputFormat, LengthUnit, LoadedModel, OutputFormat, export_blockers,
-    human_size,
+    Error, ExportOptions, FaceMode, InputFormat, LengthUnit, LoadedModel, OutputFormat,
+    export_blockers, export_with, human_size,
 };
 
 /// What the user asked for.
@@ -31,6 +31,8 @@ struct Convert {
     output: Option<PathBuf>,
     unit: LengthUnit,
     overwrite: bool,
+    /// One face per triangle instead of merging the triangles of a plane.
+    triangles: bool,
 }
 
 /// Why the program stopped.
@@ -83,6 +85,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
     let mut output = None;
     let mut unit = None;
     let mut overwrite = false;
+    let mut triangles = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -102,6 +105,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
                 }
             }
             Some("--overwrite") => overwrite = true,
+            Some("--triangles") => triangles = true,
             Some(flag) if flag.starts_with('-') => {
                 return Err(format!("unknown option `{flag}`"));
             }
@@ -118,6 +122,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
         output,
         unit: unit.unwrap_or_default(),
         overwrite,
+        triangles,
     }))
 }
 
@@ -165,15 +170,24 @@ fn run_convert(convert: Convert) -> Result<(), String> {
         unit: convert.unit,
         overwrite: convert.overwrite,
     };
-    let report = openstl_core::export(&model, format, &output, &options).map_err(explain)?;
+    let faces = if convert.triangles {
+        FaceMode::Triangles
+    } else {
+        FaceMode::Planar
+    };
+    let report = export_with(&model, format, &output, &options, faces).map_err(explain)?;
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }
+    let faces = if report.planar_faces > 0 {
+        format!("{} faces ({} planar)", report.faces, report.planar_faces)
+    } else {
+        format!("{} faces", report.faces)
+    };
     println!(
-        "Wrote {}: {} solid(s), {} faces, {} edges, {} vertices, {}",
+        "Wrote {}: {} solid(s), {faces}, {} edges, {} vertices, {}",
         report.output.display(),
         report.solids,
-        report.faces,
         report.edges,
         report.vertices,
         human_size(report.bytes)
@@ -260,10 +274,12 @@ fn help() -> String {
          \x20                         An STL has no unit; the numbers are not scaled, the\n\
          \x20                         unit only tells the CAD tool how to read them\n\
          \x20       --overwrite       replace the output file if it already exists\n\
+         \x20       --triangles       write one face per triangle instead of merging the\n\
+         \x20                         triangles that lie in one plane into a single face\n\
          \n\
          SUPPORTED FORMATS:\n\
          \x20   input : {inputs}\n\
-         \x20   output: {outputs} (a solid made of planar faces: one per triangle)\n\
+         \x20   output: {outputs} (a solid: flat regions become faces, the rest stays triangles)\n\
          \n\
          The model must be a closed surface without holes; `openstl info` tells whether it is.\n",
         version = env!("CARGO_PKG_VERSION"),
@@ -287,6 +303,7 @@ mod tests {
             output: None,
             unit: LengthUnit::Millimetre,
             overwrite: false,
+            triangles: false,
         }
     }
 
@@ -340,6 +357,17 @@ mod tests {
         assert_eq!(
             parse(args(&["a.stl", "-o", "b.step", "-u", "IN", "--overwrite"])),
             expected
+        );
+    }
+
+    #[test]
+    fn triangles_asks_for_one_face_per_triangle() {
+        assert_eq!(
+            parse(args(&["a.stl", "--triangles"])),
+            Ok(Command::Convert(Convert {
+                triangles: true,
+                ..convert("a.stl")
+            }))
         );
     }
 

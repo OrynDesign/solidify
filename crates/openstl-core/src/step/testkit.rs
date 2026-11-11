@@ -128,6 +128,8 @@ pub(crate) struct Verified {
     pub edges: usize,
     pub vertices: usize,
     pub solids: usize,
+    /// Loops that are holes of a face.
+    pub holes: usize,
     /// Volume enclosed by all the solids, rebuilt from the faces in the file.
     pub volume: f64,
 }
@@ -154,10 +156,21 @@ fn length(a: [f64; 3]) -> f64 {
 
 /// Checks the file as a CAD system would and rebuilds its geometry: every
 /// reference resolves, every edge is shared by two faces that run along it in
-/// opposite directions, every face loop is closed and lies in its plane with the
-/// plane's normal pointing the way the loop turns, every face belongs to one
-/// shell, and the result encloses a volume. Panics with a message otherwise.
+/// opposite directions, every loop is closed and lies in its plane (the outer loop
+/// turning the way the normal points, each hole the other way, no vertex used
+/// twice), every face belongs to one shell, and the result encloses a volume.
+/// Panics with a message otherwise.
 pub(crate) fn verify(file: &StepFile) -> Verified {
+    // The uncertainty the file declares: how far a vertex may lie from a plane.
+    let uncertainty = {
+        let measure = file.ids_named("UNCERTAINTY_MEASURE_WITH_UNIT");
+        assert_eq!(measure.len(), 1, "one uncertainty expected");
+        let args = file.args(measure[0]);
+        let at = args.find("LENGTH_MEASURE(").expect("a length measure") + "LENGTH_MEASURE(".len();
+        let text = &args[at..at + args[at..].find(')').expect("end of the measure")];
+        text.parse::<f64>().expect("a number")
+    };
+
     // Every reference points to an entity that exists.
     for (id, entity) in &file.entities {
         for target in refs(&entity.args) {
@@ -230,77 +243,109 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
     let origin = file.vertex_position(vertices[0]);
     let faces = file.ids_named("ADVANCED_FACE");
     let mut volume = 0.0;
+    let mut holes = 0;
     for &face in &faces {
         let r = file.refs_of(face);
-        assert_eq!(r.len(), 2, "face #{face}: one bound and one surface");
+        assert!(r.len() >= 2, "face #{face}: bounds and a surface");
         assert!(
             file.args(face).ends_with(".T.)"),
             "face #{face}: same sense expected"
         );
-        assert_eq!(file.entities[&r[0]].name, "FACE_OUTER_BOUND");
-        assert!(file.args(r[0]).ends_with(".T.)"));
-        let lp = file.refs_of(r[0])[0];
-        assert_eq!(file.entities[&lp].name, "EDGE_LOOP");
+        let (surface, bounds) = r.split_last().expect("a face has a surface");
+        assert_eq!(file.entities[surface].name, "PLANE");
 
-        // The loop as a closed chain of vertices.
-        let mut corners = Vec::new();
-        let mut chain: Vec<(u64, u64)> = Vec::new();
-        for oriented in file.refs_of(lp) {
-            let edge = file.refs_of(oriented)[0];
-            let ends = file.refs_of(edge);
-            let (from, to) = if file.args(oriented).ends_with(".T.)") {
-                (ends[0], ends[1])
-            } else {
-                (ends[1], ends[0])
-            };
-            corners.push(sub(file.vertex_position(from), origin));
-            chain.push((from, to));
-        }
-        for k in 0..chain.len() {
-            assert_eq!(
-                chain[k].1,
-                chain[(k + 1) % chain.len()].0,
-                "face #{face}: open loop"
-            );
-        }
-
-        // The plane contains the loop and its normal follows the loop (right-hand rule).
-        let mut area = [0.0; 3];
-        for k in 0..corners.len() {
-            let c = cross(corners[k], corners[(k + 1) % corners.len()]);
-            area = [area[0] + c[0], area[1] + c[1], area[2] + c[2]];
-        }
-        let placement = file.refs_of(r[1])[0];
+        let placement = file.refs_of(*surface)[0];
         let placement_refs = file.refs_of(placement);
-        assert_eq!(file.entities[&r[1]].name, "PLANE");
         let plane_point = sub(file.triple(placement_refs[0]), origin);
         let axis = file.triple(placement_refs[1]);
         assert!(
             (length(axis) - 1.0).abs() < 1e-9,
             "face #{face}: normal not unit"
         );
-        assert!(
-            dot(axis, area) > length(area) * (1.0 - 1e-9),
-            "face #{face}: the plane's normal must follow the loop"
-        );
-        let scale = corners.iter().map(|c| length(*c)).fold(1.0, f64::max);
-        for corner in &corners {
-            let off_plane = dot(sub(*corner, plane_point), axis).abs();
-            assert!(
-                off_plane <= 1e-9 * scale,
-                "face #{face}: a corner is off its plane"
-            );
-        }
         let reference = file.triple(placement_refs[2]);
         assert!(
             dot(reference, axis).abs() < 1e-9,
             "face #{face}: reference not in the plane"
         );
 
-        // Volume contribution (fan from the first corner).
-        for k in 1..corners.len() - 1 {
-            volume += dot(corners[0], cross(corners[k], corners[k + 1])) / 6.0;
+        // A vertex belongs to one place of one loop of a face.
+        let mut used = HashSet::new();
+        let mut total = [0.0; 3];
+        for (i, &bound) in bounds.iter().enumerate() {
+            let expected = if i == 0 {
+                "FACE_OUTER_BOUND"
+            } else {
+                "FACE_BOUND"
+            };
+            assert_eq!(
+                file.entities[&bound].name, expected,
+                "face #{face}: bound {i}"
+            );
+            assert!(file.args(bound).ends_with(".T.)"));
+            let lp = file.refs_of(bound)[0];
+            assert_eq!(file.entities[&lp].name, "EDGE_LOOP");
+
+            // The loop as a closed chain of vertices.
+            let mut corners = Vec::new();
+            let mut chain: Vec<(u64, u64)> = Vec::new();
+            for oriented in file.refs_of(lp) {
+                let edge = file.refs_of(oriented)[0];
+                let ends = file.refs_of(edge);
+                let (from, to) = if file.args(oriented).ends_with(".T.)") {
+                    (ends[0], ends[1])
+                } else {
+                    (ends[1], ends[0])
+                };
+                assert!(
+                    used.insert(from),
+                    "face #{face}: vertex #{from} is used twice by its loops"
+                );
+                corners.push(sub(file.vertex_position(from), origin));
+                chain.push((from, to));
+            }
+            assert!(corners.len() >= 3, "face #{face}: a loop needs 3 edges");
+            for k in 0..chain.len() {
+                assert_eq!(
+                    chain[k].1,
+                    chain[(k + 1) % chain.len()].0,
+                    "face #{face}: open loop"
+                );
+            }
+
+            // The outer loop turns the way the normal points (right-hand rule);
+            // a hole turns the other way. Every corner lies in the plane.
+            let mut area = [0.0; 3];
+            for k in 0..corners.len() {
+                let c = cross(corners[k], corners[(k + 1) % corners.len()]);
+                area = [area[0] + c[0], area[1] + c[1], area[2] + c[2]];
+            }
+            let along = dot(axis, area);
+            if i == 0 {
+                assert!(
+                    along > length(area) * (1.0 - 1e-9),
+                    "face #{face}: the plane's normal must follow the outer loop"
+                );
+            } else {
+                assert!(
+                    along < -length(area) * (1.0 - 1e-9),
+                    "face #{face}: hole {i} must turn against the normal"
+                );
+                holes += 1;
+            }
+            let scale = corners.iter().map(|c| length(*c)).fold(1.0, f64::max);
+            for corner in &corners {
+                let off_plane = dot(sub(*corner, plane_point), axis).abs();
+                assert!(
+                    off_plane <= uncertainty.max(1e-9 * scale),
+                    "face #{face}: a corner is {off_plane:e} off its plane (declared {uncertainty:e})"
+                );
+            }
+            total = [total[0] + area[0], total[1] + area[1], total[2] + area[2]];
         }
+
+        // Volume contribution: a third of the distance of the plane from the
+        // origin times the area of the face (outer loop minus holes).
+        volume += dot(axis, plane_point) * dot(axis, total) / 6.0;
     }
 
     // Shells and solids.
@@ -334,6 +379,7 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
         edges: edge_curves.len(),
         vertices: vertices.len(),
         solids: solids.len(),
+        holes,
         volume,
     }
 }

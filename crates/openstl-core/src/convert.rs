@@ -79,6 +79,18 @@ pub struct ExportOptions {
     pub overwrite: bool,
 }
 
+/// How the triangles of the model become faces of the CAD file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FaceMode {
+    /// Neighbouring triangles that lie in one plane become one face, with holes
+    /// where the face has them; triangles that are not part of such a face stay
+    /// faces of their own.
+    #[default]
+    Planar,
+    /// Every triangle is a face of its own.
+    Triangles,
+}
+
 /// What an export did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportReport {
@@ -90,6 +102,8 @@ pub struct ExportReport {
     pub edges: usize,
     /// Faces in the file.
     pub faces: usize,
+    /// Faces in the file that are made of several triangles.
+    pub planar_faces: usize,
     /// Separate solids in the file.
     pub solids: usize,
     /// Size of the file in bytes.
@@ -111,8 +125,19 @@ pub fn export(
     output: &Path,
     options: &ExportOptions,
 ) -> Result<ExportReport> {
+    export_with(model, format, output, options, FaceMode::default())
+}
+
+/// [`export`] with a choice of how triangles become faces.
+pub fn export_with(
+    model: &LoadedModel,
+    format: OutputFormat,
+    output: &Path,
+    options: &ExportOptions,
+    faces: FaceMode,
+) -> Result<ExportReport> {
     match format {
-        OutputFormat::Step => export_step(model, output, options),
+        OutputFormat::Step => export_step(model, output, options, faces),
     }
 }
 
@@ -120,6 +145,7 @@ fn export_step(
     model: &LoadedModel,
     output: &Path,
     options: &ExportOptions,
+    faces: FaceMode,
 ) -> Result<ExportReport> {
     if is_same_file(&model.path, output) {
         return Err(Error::OutputIsInput(output.to_path_buf()));
@@ -150,6 +176,7 @@ fn export_step(
             .file_name()
             .map_or_else(|| "part.step".into(), |n| n.to_string_lossy().into_owned()),
         created: None,
+        merge_planes: faces == FaceMode::Planar,
     };
     let stats = write_atomically(output, |writer| write_step(&solid, &step_options, writer))?;
     Ok(ExportReport {
@@ -157,6 +184,7 @@ fn export_step(
         vertices: stats.vertices,
         edges: stats.edges,
         faces: stats.faces,
+        planar_faces: stats.planar_faces,
         solids: stats.solids,
         bytes: stats.bytes,
         warnings,
@@ -267,6 +295,27 @@ mod tests {
     }
 
     #[test]
+    fn the_triangles_mode_writes_one_face_per_triangle() {
+        let (file, model) = cube_model("faceted.stl", &unit_cube());
+        let output = file.path().with_extension("step");
+        let report = export_with(
+            &model,
+            OutputFormat::Step,
+            &output,
+            &ExportOptions::default(),
+            FaceMode::Triangles,
+        )
+        .unwrap();
+        assert_eq!(
+            (report.faces, report.edges, report.planar_faces),
+            (12, 18, 0)
+        );
+        let text = fs::read_to_string(&output).unwrap();
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.faces, found.holes), (12, 0));
+    }
+
+    #[test]
     fn export_writes_a_valid_step_solid_next_to_the_input() {
         let (file, model) = cube_model("bracket.stl", &unit_cube());
         let output = file.path().with_extension("step");
@@ -279,8 +328,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             (report.faces, report.edges, report.vertices, report.solids),
-            (12, 18, 8, 1)
+            (6, 12, 8, 1)
         );
+        assert_eq!(report.planar_faces, 6);
         assert!(report.warnings.is_empty());
         let text = fs::read_to_string(&output).unwrap();
         assert_eq!(report.bytes, text.len() as u64);

@@ -1,29 +1,34 @@
-//! The faceted STEP writer.
+//! The STEP writer.
 //!
-//! Every triangle becomes a planar face and neighbouring triangles share their
-//! edge, so the faces close into a shell and the result is a real solid, not a
-//! bag of polygons. The structure is the one CAD systems write for a part (AP214:
-//! product, shape representation, `MANIFOLD_SOLID_BREP` over `ADVANCED_FACE`s on
-//! `PLANE`s bounded by `EDGE_CURVE`s on `LINE`s), so other tools read it as an
-//! ordinary solid they can measure and edit.
+//! The faces of a solid (see [`crate::brep`]) are written the way CAD systems
+//! write a part (AP214: product, shape representation, `MANIFOLD_SOLID_BREP` over
+//! `ADVANCED_FACE`s on `PLANE`s bounded by loops of `EDGE_CURVE`s on `LINE`s), so
+//! other tools read the result as an ordinary solid they can measure and edit.
+//! Coplanar triangles are merged into one face, with holes where the face has
+//! them, and every triangle that is not part of such a face is a face of its own.
 //!
 //! Coordinates are written as the shortest decimal that identifies each `f32`
-//! (see [`snap`]), and directions and lengths are derived from those exact
-//! decimals, so the file is consistent with itself and keeps the model's
-//! dimensions.
+//! (see [`snap`](super::format::snap)) where a vertex is one of the mesh, and as
+//! the exact corner of its planes where it was computed; directions and lengths
+//! are derived from those values, so the file is consistent with itself and keeps
+//! the model's dimensions.
 //!
 //! Entity numbers are computed from indices instead of being kept in a table:
 //! the file is streamed in one pass, however large the model.
 
 use std::io::{self, Write};
 
-use super::format::{snap, string, timestamp, write_derived, write_real};
+use super::format::{real, string, timestamp, write_derived, write_real};
+use crate::brep::{Brep, Face};
 use crate::solid::Solid;
 use crate::unit::LengthUnit;
-use crate::validate::{cross, norm, sub};
+use crate::validate::{cross, dot, norm, sub};
 
-/// Uncertainty written into the file, in the file's length unit.
-const UNCERTAINTY: &str = "1.E-07";
+/// Smallest uncertainty written into the file, in the file's length unit.
+const MIN_UNCERTAINTY: f64 = 1e-7;
+/// The uncertainty is this many times the largest distance of a vertex from the
+/// planes of its faces.
+const UNCERTAINTY_MARGIN: f64 = 4.0;
 /// Entities of the fixed part of the file that do not depend on the unit.
 const FIXED_ENTITIES: u64 = 20;
 /// Extra entities that define the inch in terms of the millimetre.
@@ -42,6 +47,9 @@ pub struct StepOptions {
     pub file_name: String,
     /// Creation time recorded in the header, in Unix seconds; `None` for now.
     pub created: Option<u64>,
+    /// Merge neighbouring triangles that lie in one plane into a single face.
+    /// When false every triangle is a face of its own.
+    pub merge_planes: bool,
 }
 
 impl Default for StepOptions {
@@ -51,6 +59,7 @@ impl Default for StepOptions {
             name: "part".into(),
             file_name: "part.step".into(),
             created: None,
+            merge_planes: true,
         }
     }
 }
@@ -62,8 +71,10 @@ pub struct StepStats {
     pub vertices: usize,
     /// Edges shared between faces.
     pub edges: usize,
-    /// Faces (one per triangle).
+    /// Faces.
     pub faces: usize,
+    /// Faces made of several triangles.
+    pub planar_faces: usize,
     /// Separate solids.
     pub solids: usize,
     /// Size of the file in bytes.
@@ -76,34 +87,25 @@ struct Ids {
     vertex: u64,
     /// Four entities per edge: `EDGE_CURVE`, `LINE`, `VECTOR`, `DIRECTION`.
     edge: u64,
-    /// Nine per face: face, bound, loop, three oriented edges, plane,
-    /// placement, normal.
+    /// The faces, each as many entities as it needs (see [`face_entities`]).
     face: u64,
     /// Two per solid: `CLOSED_SHELL`, `MANIFOLD_SOLID_BREP`.
     shell: u64,
 }
 
-impl Ids {
-    fn new(unit: LengthUnit, vertices: u64, edges: u64, faces: u64) -> Self {
-        let fixed = FIXED_ENTITIES
-            + if unit == LengthUnit::Inch {
-                INCH_ENTITIES
-            } else {
-                0
-            };
-        let point = fixed + 1;
-        let vertex = point + vertices;
-        let edge = vertex + vertices;
-        let face = edge + 4 * edges;
-        let shell = face + 9 * faces;
-        Self {
-            point,
-            vertex,
-            edge,
-            face,
-            shell,
-        }
-    }
+/// Entities of a face: the face itself, a bound and a loop for each of its loops
+/// with one oriented edge for each edge, and the plane with its placement and
+/// normal. A face of several triangles has a direction of its own for the
+/// reference of the placement (the direction of an edge only lies in the plane
+/// up to the noise of the coordinates); a triangle borrows the direction of its
+/// first edge, which lies in its plane exactly.
+fn face_entities(brep: &Brep, face: &Face) -> u64 {
+    4 + u64::from(face.merged)
+        + brep
+            .loops_of(face)
+            .iter()
+            .map(|l| 2 + u64::from(l.len))
+            .sum::<u64>()
 }
 
 struct Counting<W> {
@@ -125,31 +127,52 @@ impl<W: Write> Write for Counting<W> {
 
 /// Writes `solid` as a STEP file.
 pub fn write_step<W: Write>(solid: &Solid, options: &StepOptions, out: W) -> io::Result<StepStats> {
-    let mesh = &solid.mesh;
-    let topology = &solid.topology;
-    let (vertices, edges, faces) = (
-        mesh.vertices.len() as u64,
-        topology.edges.len() as u64,
-        mesh.triangles.len() as u64,
-    );
-    let solids = topology.shells as u64;
-    let ids = Ids::new(options.unit, vertices, edges, faces);
+    let brep = solid.brep(options.merge_planes).map_err(invalid)?;
+    write_brep(&brep, options, out)
+}
+
+fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Result<StepStats> {
+    let (vertices, edges) = (brep.points.len() as u64, brep.edges.len() as u64);
+    let solids = brep.shells as u64;
+
+    // Where the entities of every face start, relative to the first face.
+    let mut face_start = Vec::with_capacity(brep.faces.len() + 1);
+    let mut faces_total = 0u64;
+    for face in &brep.faces {
+        face_start.push(faces_total);
+        faces_total += face_entities(brep, face);
+    }
+
+    let fixed = FIXED_ENTITIES
+        + if options.unit == LengthUnit::Inch {
+            INCH_ENTITIES
+        } else {
+            0
+        };
+    let point = fixed + 1;
+    let vertex = point + vertices;
+    let edge = vertex + vertices;
+    let face = edge + 4 * edges;
+    let ids = Ids {
+        point,
+        vertex,
+        edge,
+        face,
+        shell: face + faces_total,
+    };
     let mut w = Counting {
         inner: out,
         bytes: 0,
     };
 
-    // Coordinates as the exact decimals that are printed; everything derived
-    // from them (directions, normals) uses these same values.
-    let coords: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(snap)).collect();
-
+    let uncertainty = MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * brep.deviation);
     write_header(&mut w, options)?;
-    write_product(&mut w, options, &ids, solids)?;
+    write_product(&mut w, options, &ids, solids, uncertainty)?;
 
     // Points and vertices.
-    for (v, c) in coords.iter().enumerate() {
+    for (v, (c, &moved)) in brep.points.iter().zip(&brep.moved).enumerate() {
         write!(w, "#{}=CARTESIAN_POINT('',(", ids.point + v as u64)?;
-        write_triple(&mut w, *c, write_real)?;
+        write_triple(&mut w, *c, if moved { write_derived } else { write_real })?;
         w.write_all(b"));\n")?;
     }
     for v in 0..vertices {
@@ -161,11 +184,10 @@ pub fn write_step<W: Write>(solid: &Solid, options: &StepOptions, out: W) -> io:
         )?;
     }
 
-    // Edges: a line from the lower to the higher vertex, shared by two faces.
-    for (e, &[low, high]) in topology.edges.iter().enumerate() {
+    // Edges: a straight line from the first to the second vertex, shared by two faces.
+    for (e, &[from, to]) in brep.edges.iter().enumerate() {
         let id = ids.edge + 4 * e as u64;
-        let (from, to) = (coords[low as usize], coords[high as usize]);
-        let delta = sub(to, from);
+        let delta = sub(brep.points[to as usize], brep.points[from as usize]);
         let length = norm(delta);
         if length <= 0.0 || !length.is_finite() {
             return Err(invalid(format!("edge {e} has no length")));
@@ -173,15 +195,15 @@ pub fn write_step<W: Write>(solid: &Solid, options: &StepOptions, out: W) -> io:
         writeln!(
             w,
             "#{id}=EDGE_CURVE('',#{},#{},#{},.T.);",
-            ids.vertex + u64::from(low),
-            ids.vertex + u64::from(high),
+            ids.vertex + u64::from(from),
+            ids.vertex + u64::from(to),
             id + 1
         )?;
         writeln!(
             w,
             "#{}=LINE('',#{},#{});",
             id + 1,
-            ids.point + u64::from(low),
+            ids.point + u64::from(from),
             id + 2
         )?;
         writeln!(w, "#{}=VECTOR('',#{},1.);", id + 2, id + 3)?;
@@ -190,58 +212,81 @@ pub fn write_step<W: Write>(solid: &Solid, options: &StepOptions, out: W) -> io:
         w.write_all(b"));\n")?;
     }
 
-    // Faces: one plane per triangle, its normal pointing out of the solid.
-    for (t, &[a, b, c]) in mesh.triangles.iter().enumerate() {
-        let id = ids.face + 9 * t as u64;
-        let [pa, pb, pc] = [a, b, c].map(|i| coords[i as usize]);
-        let normal = cross(sub(pb, pa), sub(pc, pa));
-        let length = norm(normal);
-        if length <= 0.0 || !length.is_finite() {
-            return Err(invalid(format!("triangle {t} has no area")));
+    // Faces: a plane each, its normal pointing out of the solid, bounded by an
+    // outer loop and one loop for each hole.
+    let mut bounds: Vec<u64> = Vec::new();
+    for (f, face) in brep.faces.iter().enumerate() {
+        let id = ids.face + face_start[f];
+        let loops = brep.loops_of(face);
+        bounds.clear();
+        let mut at = id + 1;
+        for l in loops {
+            bounds.push(at);
+            at += 2 + u64::from(l.len);
         }
-        let sides = topology.sides[t];
-        let edge_curve = |side: usize| ids.edge + 4 * u64::from(sides[side].0);
-        let way = |side: usize| if sides[side].1 { ".T." } else { ".F." };
+        let plane = at;
 
-        writeln!(w, "#{id}=ADVANCED_FACE('',(#{}),#{},.T.);", id + 1, id + 6)?;
-        writeln!(w, "#{}=FACE_OUTER_BOUND('',#{},.T.);", id + 1, id + 2)?;
-        writeln!(
-            w,
-            "#{}=EDGE_LOOP('',(#{},#{},#{}));",
-            id + 2,
-            id + 3,
-            id + 4,
-            id + 5
-        )?;
-        for side in 0..3 {
-            writeln!(
-                w,
-                "#{}=ORIENTED_EDGE('',*,*,#{},{});",
-                id + 3 + side as u64,
-                edge_curve(side),
-                way(side)
-            )?;
+        write!(w, "#{id}=ADVANCED_FACE('',(")?;
+        write_references(&mut w, bounds.iter().copied())?;
+        writeln!(w, "),#{plane},.T.);")?;
+        for (i, l) in loops.iter().enumerate() {
+            let bound = bounds[i];
+            let kind = if i == 0 {
+                "FACE_OUTER_BOUND"
+            } else {
+                "FACE_BOUND"
+            };
+            writeln!(w, "#{bound}={kind}('',#{},.T.);", bound + 1)?;
+            write!(w, "#{}=EDGE_LOOP('',(", bound + 1)?;
+            write_references(&mut w, (0..u64::from(l.len)).map(|k| bound + 2 + k))?;
+            writeln!(w, "));")?;
+            for (k, o) in brep.edges_of(l).iter().enumerate() {
+                writeln!(
+                    w,
+                    "#{}=ORIENTED_EDGE('',*,*,#{},{});",
+                    bound + 2 + k as u64,
+                    ids.edge + 4 * u64::from(o.edge),
+                    if o.forward { ".T." } else { ".F." }
+                )?;
+            }
         }
-        writeln!(w, "#{}=PLANE('',#{});", id + 6, id + 7)?;
+        writeln!(w, "#{plane}=PLANE('',#{});", plane + 1)?;
         // The plane's reference direction is the direction of the first edge,
         // which lies in the plane.
+        let first = brep.edges_of(&loops[0])[0];
+        let reference = if face.merged {
+            plane + 3
+        } else {
+            ids.edge + 4 * u64::from(first.edge) + 3
+        };
         writeln!(
             w,
             "#{}=AXIS2_PLACEMENT_3D('',#{},#{},#{});",
-            id + 7,
-            ids.point + u64::from(a),
-            id + 8,
-            edge_curve(0) + 3
+            plane + 1,
+            ids.point + u64::from(face.origin),
+            plane + 2,
+            reference
         )?;
-        write!(w, "#{}=DIRECTION('',(", id + 8)?;
-        write_triple(&mut w, normal.map(|x| x / length), write_derived)?;
+        write!(w, "#{}=DIRECTION('',(", plane + 2)?;
+        write_triple(&mut w, face.normal, write_derived)?;
         w.write_all(b"));\n")?;
+        if face.merged {
+            let [from, to] = brep.edges[first.edge as usize];
+            let along = sub(brep.points[to as usize], brep.points[from as usize]);
+            write!(w, "#{}=DIRECTION('',(", plane + 3)?;
+            write_triple(
+                &mut w,
+                in_plane_direction(along, face.normal),
+                write_derived,
+            )?;
+            w.write_all(b"));\n")?;
+        }
     }
 
     // One closed shell, and one solid, per separate piece of the model.
-    let mut faces_of_shell: Vec<Vec<u64>> = vec![Vec::new(); topology.shells];
-    for (t, &shell) in topology.shell_of.iter().enumerate() {
-        faces_of_shell[shell as usize].push(ids.face + 9 * t as u64);
+    let mut faces_of_shell: Vec<Vec<u64>> = vec![Vec::new(); brep.shells];
+    for (f, face) in brep.faces.iter().enumerate() {
+        faces_of_shell[face.shell as usize].push(ids.face + face_start[f]);
     }
     for (s, face_ids) in faces_of_shell.iter().enumerate() {
         let shell_id = ids.shell + 2 * s as u64;
@@ -259,12 +304,39 @@ pub fn write_step<W: Write>(solid: &Solid, options: &StepOptions, out: W) -> io:
     w.write_all(b"ENDSEC;\nEND-ISO-10303-21;\n")?;
     w.flush()?;
     Ok(StepStats {
-        vertices: mesh.vertices.len(),
-        edges: topology.edges.len(),
-        faces: mesh.triangles.len(),
-        solids: topology.shells,
+        vertices: brep.points.len(),
+        edges: brep.edges.len(),
+        faces: brep.faces.len(),
+        planar_faces: brep.planar_faces,
+        solids: brep.shells,
         bytes: w.bytes,
     })
+}
+
+/// A unit vector in the plane with this normal, along `along` as far as that
+/// lies in the plane: its component along the normal is taken out, so the
+/// result is exactly perpendicular to the normal. When `along` is (nearly)
+/// parallel to the normal, any direction of the plane will do.
+fn in_plane_direction(along: [f64; 3], normal: [f64; 3]) -> [f64; 3] {
+    let lift = dot(along, normal);
+    let flat = [
+        along[0] - lift * normal[0],
+        along[1] - lift * normal[1],
+        along[2] - lift * normal[2],
+    ];
+    let length = norm(flat);
+    if length > 1e-3 * norm(along) && length > 0.0 {
+        return flat.map(|x| x / length);
+    }
+    // Cross the normal with the axis it is least aligned with.
+    let axis = (0..3)
+        .min_by(|&i, &j| normal[i].abs().total_cmp(&normal[j].abs()))
+        .expect("three axes");
+    let mut unit = [0.0; 3];
+    unit[axis] = 1.0;
+    let perpendicular = cross(normal, unit);
+    let length = norm(perpendicular);
+    perpendicular.map(|x| x / length)
 }
 
 fn invalid(message: String) -> io::Error {
@@ -327,6 +399,7 @@ fn write_product<W: Write>(
     options: &StepOptions,
     ids: &Ids,
     solids: u64,
+    uncertainty: f64,
 ) -> io::Result<()> {
     let name = string(&options.name);
     writeln!(
@@ -394,7 +467,8 @@ fn write_product<W: Write>(
     )?;
     writeln!(
         w,
-        "#20=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({UNCERTAINTY}),#17,"
+        "#20=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#17,",
+        real(uncertainty)
     )?;
     writeln!(w, "  'distance_accuracy_value','confusion accuracy');")?;
     if options.unit == LengthUnit::Inch {
@@ -414,7 +488,7 @@ mod tests {
     use crate::analyze;
     use crate::solid::prepare;
     use crate::step::testkit::{StepFile, verify};
-    use crate::testutil::{cube, model_of, unit_cube, uv_sphere};
+    use crate::testutil::{cube, model_of, unit_cube, uv_sphere, voxels};
 
     fn write(triangles: &[crate::testutil::Tri], options: &StepOptions) -> (String, StepStats) {
         let solid = prepare(&model_of(triangles)).expect("a valid solid");
@@ -435,9 +509,17 @@ mod tests {
         }
     }
 
+    /// One face per triangle, as before neighbouring triangles were merged.
+    fn faceted() -> StepOptions {
+        StepOptions {
+            merge_planes: false,
+            ..fixed_time()
+        }
+    }
+
     #[test]
-    fn a_cube_is_written_as_a_closed_solid() {
-        let (text, stats) = write(&unit_cube(), &fixed_time());
+    fn a_faceted_cube_is_written_as_a_closed_solid() {
+        let (text, stats) = write(&unit_cube(), &faceted());
         let found = verify(&StepFile::parse(&text));
         assert_eq!(
             (found.faces, found.edges, found.vertices, found.solids),
@@ -521,10 +603,10 @@ mod tests {
     }
 
     #[test]
-    fn a_sphere_keeps_its_volume_and_long_lists_wrap() {
+    fn a_faceted_sphere_keeps_its_volume_and_long_lists_wrap() {
         let triangles = uv_sphere(24, 36, 10.0);
         let expected = analyze(&model_of(&triangles).mesh).signed_volume;
-        let (text, stats) = write(&triangles, &fixed_time());
+        let (text, stats) = write(&triangles, &faceted());
         let found = verify(&StepFile::parse(&text));
         assert_eq!(found.faces, triangles.len());
         assert!(
@@ -549,10 +631,10 @@ mod tests {
     }
 
     #[test]
-    fn several_pieces_become_several_solids() {
+    fn several_faceted_pieces_become_several_solids() {
         let mut triangles = cube([0.0; 3], 1.0, false);
         triangles.extend(cube([5.0, 0.0, 0.0], 2.0, false));
-        let (text, stats) = write(&triangles, &fixed_time());
+        let (text, stats) = write(&triangles, &faceted());
         let found = verify(&StepFile::parse(&text));
         assert_eq!((found.solids, found.faces, stats.solids), (2, 24, 2));
         assert!((found.volume - 9.0).abs() < 1e-12);
@@ -591,5 +673,102 @@ mod tests {
         let (text, _) = write(&cube([0.0; 3], 2.0, true), &fixed_time());
         let found = verify(&StepFile::parse(&text));
         assert!((found.volume - 8.0).abs() < 1e-12, "{}", found.volume);
+    }
+
+    #[test]
+    fn a_cube_is_six_faces() {
+        let (text, stats) = write(&unit_cube(), &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(
+            (found.faces, found.edges, found.vertices, found.solids),
+            (6, 12, 8, 1)
+        );
+        assert_eq!((stats.faces, stats.planar_faces, stats.edges), (6, 6, 12));
+        assert!((found.volume - 1.0).abs() < 1e-12, "{}", found.volume);
+        assert_eq!(
+            found.vertices as i64 - found.edges as i64 + found.faces as i64,
+            2
+        );
+        assert_eq!(text.matches("EDGE_LOOP(").count(), 6);
+    }
+
+    #[test]
+    fn a_plate_with_a_hole_has_a_face_with_an_inner_loop() {
+        let cells: Vec<[i32; 3]> = (0..3)
+            .flat_map(|x| (0..3).map(move |y| [x, y, 0]))
+            .filter(|&c| c != [1, 1, 0])
+            .collect();
+        let triangles = voxels(&cells, 10.0);
+        let (text, stats) = write(&triangles, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.faces, found.holes, found.solids), (10, 2, 1));
+        assert_eq!((found.vertices, found.edges), (16, 24));
+        assert!((found.volume - 8000.0).abs() < 1e-9, "{}", found.volume);
+        assert_eq!(text.matches("FACE_BOUND(").count(), 2);
+        assert_eq!(text.matches("FACE_OUTER_BOUND(").count(), 10);
+        assert_eq!(stats.faces, 10);
+    }
+
+    #[test]
+    fn an_l_bracket_is_eight_faces() {
+        let cells = [[0, 0, 0], [1, 0, 0], [0, 1, 0]];
+        let (text, _) = write(&voxels(&cells, 10.0), &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.faces, found.edges, found.vertices), (8, 18, 12));
+        assert!((found.volume - 3000.0).abs() < 1e-9, "{}", found.volume);
+    }
+
+    #[test]
+    fn a_sphere_merges_its_flat_quads_and_keeps_its_volume() {
+        let triangles = uv_sphere(24, 36, 10.0);
+        let expected = analyze(&model_of(&triangles).mesh).signed_volume;
+        let (text, stats) = write(&triangles, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        // 22 bands of 36 quads, and 36 triangles at each pole
+        assert_eq!(stats.planar_faces, 22 * 36);
+        assert_eq!(found.faces, 22 * 36 + 2 * 36);
+        assert!(
+            (found.volume - expected).abs() < 1e-6 * expected,
+            "{} vs {expected}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn merging_makes_the_file_smaller() {
+        let cells: Vec<[i32; 3]> = (0..10)
+            .flat_map(|x| (0..10).flat_map(move |y| (0..3).map(move |z| [x, y, z])))
+            .collect();
+        let triangles = voxels(&cells, 1.0);
+        let (_, merged) = write(&triangles, &fixed_time());
+        let (_, faceted) = write(&triangles, &faceted());
+        assert_eq!((merged.faces, faceted.faces), (6, 2 * (2 * 100 + 4 * 30)));
+        assert!(merged.bytes * 20 < faceted.bytes, "{merged:?} {faceted:?}");
+    }
+
+    #[test]
+    fn a_reference_direction_is_always_in_the_plane() {
+        let normal = [0.0, 0.0, 1.0];
+        // An edge that lies in the plane keeps its direction.
+        assert_eq!(in_plane_direction([3.0, 0.0, 0.0], normal), [1.0, 0.0, 0.0]);
+        // An edge with a little noise along the normal loses it.
+        let d = in_plane_direction([0.0, 2.0, 1e-7], normal);
+        assert_eq!((d[0], d[1], d[2]), (0.0, 1.0, 0.0));
+        // An edge along the normal gives some direction of the plane instead of NaN.
+        let d = in_plane_direction([0.0, 0.0, 1.0], normal);
+        assert!(d[2].abs() < 1e-15 && (norm(d) - 1.0).abs() < 1e-12, "{d:?}");
+    }
+
+    #[test]
+    fn faces_of_every_unit_stay_consistent() {
+        let cells = [[0, 0, 0], [1, 0, 0], [0, 1, 0]];
+        for unit in [LengthUnit::Millimetre, LengthUnit::Inch] {
+            let options = StepOptions {
+                unit,
+                ..fixed_time()
+            };
+            let (text, _) = write(&voxels(&cells, 25.4), &options);
+            verify(&StepFile::parse(&text));
+        }
     }
 }

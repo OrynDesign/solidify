@@ -16,6 +16,8 @@ pub(crate) type SideEdge = (u32, bool);
 pub(crate) struct Topology {
     /// Undirected edges as `[lower, higher]` vertex indices.
     pub edges: Vec<[u32; 2]>,
+    /// The two triangles that share every edge.
+    pub edge_triangles: Vec<[u32; 2]>,
     /// For every triangle, its three sides: side `k` runs from corner `k` to
     /// corner `k + 1`.
     pub sides: Vec<[SideEdge; 3]>,
@@ -62,6 +64,7 @@ impl Topology {
         uses.sort_unstable_by_key(|u| u.key);
 
         let mut edges = Vec::with_capacity(uses.len() / 2);
+        let mut edge_triangles = Vec::with_capacity(uses.len() / 2);
         let mut sides = vec![[(0u32, false); 3]; count];
         let mut joined = DisjointSets::new(count);
         for group in uses.chunk_by(|x, y| x.key == y.key) {
@@ -76,6 +79,7 @@ impl Topology {
             }
             let id = edges.len() as u32;
             edges.push([(first.key >> 32) as u32, first.key as u32]);
+            edge_triangles.push([first.triangle, second.triangle]);
             for u in [first, second] {
                 sides[u.triangle as usize][usize::from(u.side)] = (id, u.forward);
             }
@@ -96,6 +100,7 @@ impl Topology {
         }
         Ok(Topology {
             edges,
+            edge_triangles,
             sides,
             shell_of,
             shells,

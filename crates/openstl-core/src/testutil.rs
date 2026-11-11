@@ -73,29 +73,79 @@ pub fn ascii_stl(name: &str, triangles: &[[[f32; 3]; 3]]) -> String {
     out
 }
 
+/// The six faces of the unit cube `[0, 1]^3` as counter-clockwise quads seen
+/// from outside, with the direction each one faces.
+const CUBE_FACES: [([i32; 3], [[f32; 3]; 4]); 6] = [
+    // -Z
+    (
+        [0, 0, -1],
+        [[0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [1., 0., 0.]],
+    ),
+    // +Z
+    (
+        [0, 0, 1],
+        [[0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]],
+    ),
+    // -Y
+    (
+        [0, -1, 0],
+        [[0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [0., 0., 1.]],
+    ),
+    // +Y
+    (
+        [0, 1, 0],
+        [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]],
+    ),
+    // -X
+    (
+        [-1, 0, 0],
+        [[0., 0., 0.], [0., 0., 1.], [0., 1., 1.], [0., 1., 0.]],
+    ),
+    // +X
+    (
+        [1, 0, 0],
+        [[1., 0., 0.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]],
+    ),
+];
+
 /// Twelve outward-facing triangles of the unit cube `[0, 1]^3`.
 ///
 /// Each face is a counter-clockwise quad seen from outside, split in two
 /// triangles, so the cube is closed, manifold and has volume `1`.
 pub fn unit_cube() -> Vec<[[f32; 3]; 3]> {
-    const FACES: [[[f32; 3]; 4]; 6] = [
-        // -Z
-        [[0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [1., 0., 0.]],
-        // +Z
-        [[0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]],
-        // -Y
-        [[0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [0., 0., 1.]],
-        // +Y
-        [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]],
-        // -X
-        [[0., 0., 0.], [0., 0., 1.], [0., 1., 1.], [0., 1., 0.]],
-        // +X
-        [[1., 0., 0.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]],
-    ];
-    FACES
+    CUBE_FACES
         .iter()
-        .flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
+        .flat_map(|(_, q)| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
         .collect()
+}
+
+/// The boundary of a set of cubes of edge `size` placed on an integer grid: every
+/// side of a cell that has no neighbour is a quad of two outward-facing
+/// triangles, and neighbouring quads share exact vertices, so a large flat face
+/// is made of many coplanar triangles. Cells must not touch another one only
+/// along an edge or at a corner (that would not be a manifold).
+pub fn voxels(cells: &[[i32; 3]], size: f32) -> Vec<Tri> {
+    let occupied: std::collections::HashSet<[i32; 3]> = cells.iter().copied().collect();
+    let mut triangles = Vec::new();
+    for cell in cells {
+        for (direction, quad) in &CUBE_FACES {
+            let next = [
+                cell[0] + direction[0],
+                cell[1] + direction[1],
+                cell[2] + direction[2],
+            ];
+            if occupied.contains(&next) {
+                continue;
+            }
+            let corner = |c: [f32; 3]| -> [f32; 3] {
+                std::array::from_fn(|i| (cell[i] as f32 + c[i]) * size)
+            };
+            let q = quad.map(corner);
+            triangles.push([q[0], q[1], q[2]]);
+            triangles.push([q[0], q[2], q[3]]);
+        }
+    }
+    triangles
 }
 
 /// A loaded model (mesh plus report) built from triangles, as if read from a file.

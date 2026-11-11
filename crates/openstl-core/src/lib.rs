@@ -7,10 +7,12 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod brep;
 pub mod convert;
 pub mod error;
 pub mod format;
 pub mod mesh;
+mod planar;
 pub mod solid;
 pub mod step;
 pub mod stl;
@@ -22,7 +24,9 @@ pub mod warning;
 #[cfg(test)]
 mod testutil;
 
-pub use convert::{ExportOptions, ExportReport, LoadedModel, export, load, load_as};
+pub use convert::{
+    ExportOptions, ExportReport, FaceMode, LoadedModel, export, export_with, load, load_as,
+};
 pub use error::{Error, Result};
 pub use format::{InputFormat, OutputFormat, human_size};
 pub use mesh::{Mesh, MeshBuilder};

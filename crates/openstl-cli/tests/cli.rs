@@ -35,6 +35,33 @@ fn write_tetrahedron(name: &str) -> PathBuf {
     write_tetrahedron_parts(name, 4)
 }
 
+/// Writes a binary STL of the unit cube: twelve triangles, two to a flat face.
+fn write_cube(name: &str) -> PathBuf {
+    // Corners of the six faces, counter-clockwise seen from outside.
+    let faces: [[[f32; 3]; 4]; 6] = [
+        [[0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [1., 0., 0.]],
+        [[0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]],
+        [[0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [0., 0., 1.]],
+        [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]],
+        [[0., 0., 0.], [0., 0., 1.], [0., 1., 1.], [0., 1., 0.]],
+        [[1., 0., 0.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]],
+    ];
+    let mut bytes = vec![0u8; 80];
+    bytes.extend_from_slice(&12u32.to_le_bytes());
+    for q in faces {
+        for triangle in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+            bytes.extend_from_slice(&[0u8; 12]);
+            for coordinate in triangle.iter().flatten() {
+                bytes.extend_from_slice(&coordinate.to_le_bytes());
+            }
+            bytes.extend_from_slice(&[0u8; 2]);
+        }
+    }
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
 fn openstl(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_openstl"))
         .args(args)
@@ -228,6 +255,31 @@ fn info_says_whether_the_model_can_be_exported() {
     assert!(
         stdout.contains("STEP export: not possible yet:"),
         "{stdout}"
+    );
+}
+
+#[test]
+fn flat_triangles_become_one_face_unless_triangles_is_asked_for() {
+    let file = write_cube("cube.stl");
+    fresh(&file.with_extension("step"));
+    let merged = openstl(&["convert", file.to_str().unwrap()]);
+    assert!(merged.status.success(), "{}", text(&merged.stderr));
+    assert!(
+        text(&merged.stdout).contains("1 solid(s), 6 faces (6 planar), 12 edges, 8 vertices"),
+        "{}",
+        text(&merged.stdout)
+    );
+    let faceted = openstl(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--overwrite",
+        "--triangles",
+    ]);
+    assert!(faceted.status.success(), "{}", text(&faceted.stderr));
+    assert!(
+        text(&faceted.stdout).contains("1 solid(s), 12 faces, 18 edges, 8 vertices"),
+        "{}",
+        text(&faceted.stdout)
     );
 }
 

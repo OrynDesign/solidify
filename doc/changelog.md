@@ -3,6 +3,55 @@
 Entries are grouped by milestone, newest first. See the
 [roadmap](../README.md#roadmap) for what is planned.
 
+## M2 - planar faces
+
+**Added**
+
+- Coplanar triangles become **one face**, with a loop for the outline and one for
+  each hole (`FACE_OUTER_BOUND` and `FACE_BOUND`). Edges are straight lines shared
+  by two faces, vertices in the middle of a straight run disappear, and every
+  corner is the exact intersection of the planes that meet there. A plate with 64
+  holes is one face with 64 holes; a part made of 2 million flat triangles is a
+  handful of faces.
+- Triangles that are not part of a flat region stay faces of their own in the same
+  solid (hybrid output), and a region whose outline is not a clean outer loop with
+  holes goes back to triangles, so the result is always a valid solid.
+- `openstl convert --triangles` writes one face per triangle, as before; the
+  conversion message says how many faces are planar. In the library, `FaceMode` and
+  `export_with` expose the choice, and `ExportReport` has a new field
+  `planar_faces` (`ExportOptions` is unchanged).
+- `planar.rs` (regions) and `brep.rs` (faces); `topology.rs` also keeps the two
+  triangles of every edge.
+- `scripts/make_parts.py` builds CAD-like parts with OpenCASCADE; `verify_step.py`
+  takes `--faces` and reports the faces with holes.
+
+**Changed**
+
+- The STEP writer writes any solid of faces with several loops. The uncertainty it
+  declares is `1.E-07` or four times the measured deviation of a vertex from the
+  planes of its faces, whichever is larger (a vertex shared by four or more faces
+  cannot lie exactly on all of them when the coordinates carry `f32` noise).
+- A cube is 6 faces, 12 edges and 8 vertices instead of 12, 18 and 8; the
+  20-triangle L-bracket is 8 faces and 7.6 KB instead of 20 faces and 12.3 KB.
+
+**Verified**
+
+- By an independent reader in the tests (loops, holes, uncertainty, volume) and by
+  OpenCASCADE on CAD-like parts: valid solids, volume and area equal to the STL to
+  between `1e-16` and `3e-9`, and the flat faces of the original found again (a
+  bracket's 7, the 50 of a gear, the two faces with 64 holes of a plate). Also on a
+  noisy sphere, a rotated slab and a part with coordinates up to 4331.
+- Speed on a Windows 11 PC: 2 million flat triangles in 2.3 s and 275 MB (6 faces,
+  5.7 KB); 2 million triangles that cannot be merged in 11.8 s and 534 MB.
+- By the maintainer on Windows 11 with the MSVC release build: the window, the
+  Convert button with its save dialog, the unit and language selectors.
+
+**Not done yet**
+
+- Opening the files in Autodesk Fusion.
+- Curved surfaces: a cylinder is still a ring of small planar faces (M3).
+- Repairs of models that are not closed (holes, flipped triangles, cavities).
+
 ## Window: save dialog and languages
 
 **Added**
