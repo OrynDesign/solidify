@@ -81,11 +81,30 @@ impl OutputFormat {
         }
     }
 
+    /// File extensions (without the dot) used by this format; the first is the
+    /// one used when writing.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            OutputFormat::Step => &["step", "stp"],
+        }
+    }
+
     /// File extension (without the dot) used when writing this format.
     pub fn extension(self) -> &'static str {
-        match self {
-            OutputFormat::Step => "step",
+        self.extensions()[0]
+    }
+
+    /// `path` with this format's extension added when it has none, so a file
+    /// saved as `part` becomes `part.step`. A name that already has an extension,
+    /// whichever it is, is the user's choice and is left alone.
+    pub fn ensure_extension(self, path: &Path) -> PathBuf {
+        if path.extension().is_some() {
+            return path.to_path_buf();
         }
+        let mut name = path.as_os_str().to_os_string();
+        name.push(".");
+        name.push(self.extension());
+        PathBuf::from(name)
     }
 
     /// Default output path for `input`: same file name with the new extension,
@@ -139,6 +158,36 @@ mod tests {
         let out = OutputFormat::Step
             .default_output_path(Path::new("models/part.v2.STL"), Some(Path::new("out")));
         assert_eq!(out, Path::new("out/part.v2.step"));
+    }
+
+    #[test]
+    fn a_missing_extension_is_added_and_an_existing_one_is_respected() {
+        let step = OutputFormat::Step;
+        assert_eq!(
+            step.ensure_extension(Path::new("out/part")),
+            Path::new("out/part.step")
+        );
+        assert_eq!(
+            step.ensure_extension(Path::new("part.step")),
+            Path::new("part.step")
+        );
+        assert_eq!(
+            step.ensure_extension(Path::new("part.STP")),
+            Path::new("part.STP")
+        );
+        // Whatever the user typed after the dot is their choice.
+        assert_eq!(
+            step.ensure_extension(Path::new("part.v2")),
+            Path::new("part.v2")
+        );
+    }
+
+    #[test]
+    fn the_output_extension_is_the_first_of_the_list() {
+        for format in OutputFormat::ALL {
+            assert_eq!(format.extension(), format.extensions()[0]);
+        }
+        assert_eq!(OutputFormat::Step.extensions(), ["step", "stp"]);
     }
 
     #[test]

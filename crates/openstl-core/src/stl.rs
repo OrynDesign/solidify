@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::{Error, Mesh, MeshBuilder, Result};
+use crate::{Error, Mesh, MeshBuilder, Result, Warning};
 
 const HEADER_LEN: usize = 80;
 const BODY_START: usize = HEADER_LEN + 4;
@@ -45,7 +45,7 @@ pub struct ParsedStl {
     /// Which flavour of STL the data was.
     pub kind: StlKind,
     /// Non-fatal oddities found while reading.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
 }
 
 /// Reads and parses the STL file at `path`.
@@ -76,7 +76,7 @@ enum Detected {
     Ascii,
 }
 
-fn detect(bytes: &[u8], warnings: &mut Vec<String>) -> Result<Detected> {
+fn detect(bytes: &[u8], warnings: &mut Vec<Warning>) -> Result<Detected> {
     // Triangle count declared by a would-be binary header.
     let declared = bytes
         .get(HEADER_LEN..BODY_START)
@@ -99,10 +99,7 @@ fn detect(bytes: &[u8], warnings: &mut Vec<String>) -> Result<Detected> {
     if let Some(count) = declared {
         match expected_len(count) {
             Some(len) if len < bytes.len() => {
-                warnings.push(format!(
-                    "ignored {} trailing bytes after the last triangle",
-                    bytes.len() - len
-                ));
+                warnings.push(Warning::TrailingBytes(bytes.len() - len));
                 return Ok(Detected::Binary(count));
             }
             Some(len) => {
@@ -294,8 +291,8 @@ mod tests {
         bytes.extend_from_slice(&[0u8; 7]);
         let parsed = parse(&bytes).unwrap();
         assert_eq!(parsed.mesh.triangle_count(), 12);
-        assert_eq!(parsed.warnings.len(), 1);
-        assert!(parsed.warnings[0].contains("7 trailing bytes"));
+        assert_eq!(parsed.warnings, [Warning::TrailingBytes(7)]);
+        assert!(parsed.warnings[0].to_string().contains("7 trailing bytes"));
     }
 
     #[test]

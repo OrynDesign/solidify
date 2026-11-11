@@ -129,7 +129,8 @@ def main():
 
     props = GProp_GProps()
     BRepGProp.VolumeProperties_s(shape, props)
-    wanted = volume * scale**3
+    # A model turned inside out has a negative signed volume; openSTL turns it around.
+    wanted = abs(volume) * scale**3
     rel = abs(props.Mass() - wanted) / wanted
     check("volume", rel < 1e-5, f"{props.Mass():.6f} mm3 vs {wanted:.6f} (relative {rel:.1e})")
     props = GProp_GProps()

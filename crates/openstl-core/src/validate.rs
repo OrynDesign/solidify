@@ -67,37 +67,69 @@ impl MeshReport {
         self.is_closed() && self.is_consistently_oriented() && self.signed_volume > 0.0
     }
 
-    /// Human readable list of everything wrong with the mesh (empty when fine).
-    pub fn problems(&self) -> Vec<String> {
+    /// Everything wrong with the mesh, as data a user interface can word in any
+    /// language (empty when fine).
+    pub fn issues(&self) -> Vec<Issue> {
         let mut out = Vec::new();
         if self.boundary_edges > 0 {
-            out.push(format!(
-                "{} boundary edges: the surface has holes and is not watertight",
-                self.boundary_edges
-            ));
+            out.push(Issue::BoundaryEdges(self.boundary_edges));
         }
         if self.non_manifold_edges > 0 {
-            out.push(format!(
-                "{} non-manifold edges shared by more than two triangles",
-                self.non_manifold_edges
-            ));
+            out.push(Issue::NonManifoldEdges(self.non_manifold_edges));
         }
         if self.inconsistent_edges > 0 {
-            out.push(format!(
-                "{} edges with inconsistent orientation: some triangles are flipped",
-                self.inconsistent_edges
-            ));
+            out.push(Issue::InconsistentEdges(self.inconsistent_edges));
         }
         if self.is_inverted() {
-            out.push("normals point inward (the volume is negative)".into());
+            out.push(Issue::Inverted);
         }
         if self.degenerate_triangles > 0 {
-            out.push(format!(
-                "{} degenerate triangles (zero area)",
-                self.degenerate_triangles
-            ));
+            out.push(Issue::DegenerateTriangles(self.degenerate_triangles));
         }
         out
+    }
+
+    /// [`issues`](Self::issues) as English sentences (empty when fine).
+    pub fn problems(&self) -> Vec<String> {
+        self.issues().iter().map(ToString::to_string).collect()
+    }
+}
+
+/// A defect found in a mesh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Issue {
+    /// Edges used by a single triangle: the surface has holes.
+    BoundaryEdges(usize),
+    /// Edges shared by more than two triangles.
+    NonManifoldEdges(usize),
+    /// Edges whose two triangles run along them the same way: flipped triangles.
+    InconsistentEdges(usize),
+    /// The mesh is closed and consistent but its normals point inward.
+    Inverted,
+    /// Triangles with a repeated corner or numerically zero area.
+    DegenerateTriangles(usize),
+}
+
+impl fmt::Display for Issue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Issue::BoundaryEdges(n) => write!(
+                f,
+                "{n} boundary edges: the surface has holes and is not watertight"
+            ),
+            Issue::NonManifoldEdges(n) => {
+                write!(
+                    f,
+                    "{n} non-manifold edges shared by more than two triangles"
+                )
+            }
+            Issue::InconsistentEdges(n) => write!(
+                f,
+                "{n} edges with inconsistent orientation: some triangles are flipped"
+            ),
+            Issue::Inverted => f.write_str("normals point inward (the volume is negative)"),
+            Issue::DegenerateTriangles(n) => write!(f, "{n} degenerate triangles (zero area)"),
+        }
     }
 }
 
@@ -109,12 +141,12 @@ impl fmt::Display for MeshReport {
         writeln!(
             f,
             "Bounding box  : {} x {} x {} (STL has no units)",
-            num(x),
-            num(y),
-            num(z)
+            format_number(x),
+            format_number(y),
+            format_number(z)
         )?;
-        writeln!(f, "Surface area  : {}", num(self.surface_area))?;
-        writeln!(f, "Volume        : {}", num(self.signed_volume))?;
+        writeln!(f, "Surface area  : {}", format_number(self.surface_area))?;
+        writeln!(f, "Volume        : {}", format_number(self.signed_volume))?;
         writeln!(f, "Shells        : {}", self.shells)?;
         writeln!(
             f,
@@ -133,8 +165,9 @@ impl fmt::Display for MeshReport {
     }
 }
 
-/// Formats a number with up to six decimals and no trailing zeros.
-fn num(value: f64) -> String {
+/// Formats a number with up to six decimals and no trailing zeros, as the
+/// report does (`2.5`, `12`, `0.333333`).
+pub fn format_number(value: f64) -> String {
     let s = format!("{value:.6}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
@@ -422,5 +455,33 @@ mod tests {
         assert!(text.contains("1 x 1 x 1"), "{text}");
         assert!(text.contains("Watertight    : yes"), "{text}");
         assert!(text.contains("Volume        : 1\n"), "{text}");
+    }
+
+    #[test]
+    fn issues_are_data_and_problems_are_their_english_sentences() {
+        let mut open = unit_cube();
+        open.truncate(10);
+        let report = analyze(&mesh_of(&open));
+        assert_eq!(report.issues(), [Issue::BoundaryEdges(4)]);
+        assert_eq!(report.problems(), [Issue::BoundaryEdges(4).to_string()]);
+
+        let flipped: Vec<Tri> = unit_cube().iter().map(|t| [t[0], t[2], t[1]]).collect();
+        assert_eq!(analyze(&mesh_of(&flipped)).issues(), [Issue::Inverted]);
+
+        let mut one_flipped = unit_cube();
+        one_flipped[0] = [one_flipped[0][0], one_flipped[0][2], one_flipped[0][1]];
+        assert_eq!(
+            analyze(&mesh_of(&one_flipped)).issues(),
+            [Issue::InconsistentEdges(3)]
+        );
+        assert!(analyze(&mesh_of(&unit_cube())).issues().is_empty());
+    }
+
+    #[test]
+    fn numbers_are_trimmed_like_the_report_prints_them() {
+        assert_eq!(format_number(2.5), "2.5");
+        assert_eq!(format_number(12.0), "12");
+        assert_eq!(format_number(1.0 / 3.0), "0.333333");
+        assert_eq!(format_number(0.0), "0");
     }
 }

@@ -7,17 +7,19 @@ Cargo.toml              workspace (release profile: speed, LTO, stripped binary)
 .cargo/config.toml      static C runtime for the Windows MSVC target
 rust-toolchain.toml     pinned Rust version (1.92.0) with clippy and rustfmt
 .gitattributes          LF in the repository, CRLF for Windows scripts, binaries untouched
-scripts/                setup-windows.ps1 (+ .cmd wrapper); verify_step.py (OpenCASCADE check)
+scripts/                setup-windows.ps1 (+ .cmd wrapper); verify_step.py (OpenCASCADE check);
+                        make_cjk_fonts.py and check_fonts.py (the fonts of the window)
 crates/
   openstl-core/         library, no dependencies
     format.rs             InputFormat / OutputFormat (mirror the GUI selectors)
     error.rs              Error / Result
+    warning.rs            Warning: notices that do not stop the work (data, not text)
     mesh.rs               indexed Mesh + MeshBuilder (vertex welding, fast hasher)
     stl.rs                binary + ASCII STL parser
-    validate.rs           MeshReport: topology, area, volume, degenerate triangles
+    validate.rs           MeshReport and Issue: topology, area, volume, degenerate triangles
     unit.rs               LengthUnit (mm, cm, m, in)
     topology.rs           shared edges and shells of a closed mesh
-    solid.rs              what can become a solid: checks, fixes, refusals
+    solid.rs              what can become a solid: checks, fixes, refusals (Blocker)
     step/format.rs        STEP numbers, text, dates; snapping f32 to its decimal
     step/writer.rs        the faceted STEP writer (streamed)
     step/testkit.rs       independent STEP reader used by the tests
@@ -26,9 +28,15 @@ crates/
     camera.rs             orbit camera, view/projection matrices
   openstl-cli/          `openstl` executable, no dependencies (hand-written parser)
   openstl-gui/          `openstl-gui` executable (eframe/egui + rfd), Windows only
-    drop.rs               portable rule "file = model, folder = destination"
+    drop.rs               portable rule "a model file is an input, anything else is refused"
+    i18n/                 the texts of the window in 17 languages (portable, tested everywhere)
+      mod.rs                Lang, fill(), words Issue/Blocker/Warning/Error
+      msg.rs                Msg: the list of messages
+      langs/                one file per language
+    fonts.rs              egui's fonts plus the two CJK subsets (Windows only)
     app.rs                the window (compiled on Windows only)
     viewer.rs             3D preview: OpenGL drawing + mouse navigation (Windows only)
+    assets/fonts/         Noto Sans SC and JP subsets and their licence (OFL.txt)
 doc/                    documentation (this folder), logo in doc/logo
 ```
 
@@ -160,6 +168,101 @@ were actually taken.
 
 The core has **no dependencies** (std only): fast to build, nothing to audit,
 and the CLI stays tiny. The GUI pulls in about 150 crates for Windows.
+
+## The window
+
+A header (title and language selector), an *Input* zone and an *Output* block side
+by side, the 3D preview below them, the report of the model in a panel on the right
+and the *Convert* button at the bottom.
+
+- **Input.** What is dropped on the window, or picked with the Input zone, goes
+  through `drop.rs`: a `.stl` file is a model; a folder, or any other file, a STEP
+  file included (it is what openSTL writes, never what it reads), is refused with a
+  note.
+- **Output.** The format (only STEP for now) and the units. There is nothing to
+  drop: *Convert* opens the native save dialog (`rfd`), with the name of the model
+  and the `.step` extension, in the folder of the last file saved or of the model.
+  The system asks before replacing a file. If the chosen name has no extension one
+  is added (`OutputFormat::ensure_extension`); that file was not confirmed by the
+  dialog, so the export refuses to replace it unless it is new: nothing is
+  overwritten silently.
+- **Threads.** Reading and converting run on worker threads and send their result
+  back as typed values (`Result<_, openstl_core::Error>`), so the window never
+  freezes on a big model.
+- **State is data, not sentences.** What the window keeps (a `Notice`, a `Failure`,
+  the blockers, the report of the export) is never a ready-made sentence: the
+  sentence is built each time the window is drawn, in the language of the moment.
+  See [Languages](#languages).
+
+## Languages
+
+The window speaks English (the default), Italian, French, German, Spanish,
+Portuguese (Portugal), Dutch, Polish, Swedish, Czech, Greek, Romanian, Hungarian,
+Ukrainian, Russian, Simplified Chinese and Japanese. A selector in the header
+changes the language at once; the choice is not remembered, and the command line
+stays English.
+
+**Design** (`crates/openstl-gui/src/i18n/`).
+
+- Every text is a variant of `Msg` (79 today); its doc comment is the English text.
+  Each language is a module with **one exhaustive `match` over `Msg`**, so a missing
+  translation is a compile error, not a blank in a window.
+- Texts with values use numbered placeholders (`{0}`, `{1}`), filled in by `fill`,
+  so a language may reorder them. They are worded as *label: value* ("Boundary
+  edges: 12. The surface has holes...") and never put a number inside a sentence
+  that would need a plural: languages disagree wildly on plurals (Polish, Russian
+  and Czech have three or four forms, Chinese and Japanese none) and a hand-made
+  table cannot cover them.
+- The library does not write sentences for the window. It reports `Issue`,
+  `Blocker`, `Warning` and `Error` as data (their `Display` is the English text
+  the command line prints) and `Lang::issue`, `blocker`, `warning` and `error` word
+  them. Together with the state described above, this is why a language change is
+  instant, also for the messages already on screen, and why nothing is cached.
+- The module has no window code, so its tests run on any platform: every language
+  keeps the placeholders of English, no text is empty or padded, a table that
+  mostly repeats English is rejected, every description shows its numbers.
+- Not translated: the details that come with the data (why an STL file is invalid,
+  the message of the OpenGL driver, the text of an operating-system error), the
+  library's English for errors the window cannot produce, the standard dialogs of
+  Windows (only their title and file type follow the window) and the decimal point.
+
+**Fonts.** egui draws Latin (all the European diacritics, checked), Greek and
+Cyrillic with the fonts it brings, but has nothing for Chinese or Japanese, and a
+complete CJK font is 10-20 MB, against the aim of a light program. So the window
+embeds Noto Sans SC and Noto Sans JP (SIL OFL 1.1) cut down to the characters of
+the Chinese and Japanese tables and the two language names: 223 and 225
+characters, 53 KB and 50 KB, fixed at the Regular weight (`scripts/make_cjk_fonts.py`
+subsets the variable fonts first and then instances `wght=400`).
+
+- Both subsets are **always loaded**, because the selector writes every language
+  name whichever language is active. The same Han character is shaped differently
+  in Chinese and in Japanese, so the font of the active language comes first: the
+  family is Ubuntu Light, the active CJK font, the other one, then the emoji
+  fonts, and egui takes, character by character, the first font that has it.
+  The fonts are replaced only when that order changes (Japanese against the rest).
+- `scripts/check_fonts.py` rebuilds that stack for each language and looks up every
+  character of its texts, of the language names and of the selector icon, and
+  insists that Chinese and Japanese texts come from their own font. Run it, after
+  `make_cjk_fonts.py`, whenever those texts change.
+- Checked so far, without opening the window: all 17 languages pass the script;
+  the subsets agree with the original fonts at the same weight to within the
+  rounding of TrueType coordinates (at most 0.5 of 1000 units); and the files
+  parse with `skrifa` and shape with `harfrust`, the libraries of egui 0.35, with
+  every character mapped to a drawable glyph. How they *look* in the window has
+  not been seen.
+- Limit: a character outside the tables, such as Chinese or Japanese letters in a
+  file name, is drawn as an empty box. Loading a system font as a last fallback
+  would fix it, at the cost of the program no longer being self-contained.
+
+**Adding a language.** Copy `langs/en.rs` to `langs/<code>.rs` and translate it, add
+the module to `langs/mod.rs` and a line to the `languages!` list in `i18n/mod.rs`
+(variant, name in its own language, module); the compiler and the tests then
+insist on completeness. A language in another script needs a font: extend
+`fonts.rs`, `make_cjk_fonts.py` and `check_fonts.py`. Right-to-left languages are
+not covered (text layout and mirroring would need testing).
+
+Status: the translations were written without a native review. The window has been
+compiled and linted for Windows but never run.
 
 ## 3D preview
 
@@ -330,7 +433,7 @@ machine.
 
 ## Testing
 
-About 130 tests run with `cargo test --workspace`:
+About 145 tests run with `cargo test --workspace`:
 
 - Core: unit tests next to the code, with a small toolkit (`testutil.rs`) that
   builds cubes, spheres and models and writes binary and ASCII STL; the STEP
@@ -338,9 +441,11 @@ About 130 tests run with `cargo test --workspace`:
 - View: unit tests of the camera (drag directions, clamping, matrices, up axes,
   degenerate bounds).
 - CLI: unit tests of the parser and end-to-end tests running the real executable.
-- GUI: the drop-classification rule is tested; the window is compiled and linted
-  for Windows but has no automated test.
-- Outside `cargo test`: `scripts/verify_step.py` (OpenCASCADE), described above.
+- GUI: the drop-classification rule and the translation tables are tested (see
+  [Languages](#languages)); the window is compiled and linted for Windows but has
+  no automated test.
+- Outside `cargo test`: `scripts/verify_step.py` (OpenCASCADE), described above, and
+  `scripts/check_fonts.py` (every text can be drawn), described under Languages.
 - Planned: round-trip tests (CadQuery model -> STL -> openstl -> compare volume,
   area, deviation and face counts with the original STEP) once M2 gives something
   to compare.

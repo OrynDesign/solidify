@@ -3,6 +3,53 @@
 Entries are grouped by milestone, newest first. See the
 [roadmap](../README.md#roadmap) for what is planned.
 
+## Window: save dialog and languages
+
+**Added**
+
+- A language selector at the top of the window: English (the default), Italian,
+  French, German, Spanish, Portuguese (Portugal), Dutch, Polish, Swedish, Czech,
+  Greek, Romanian, Hungarian, Ukrainian, Russian, Simplified Chinese and
+  Japanese. The change is instant, also for the messages already on screen; it is
+  not remembered between runs.
+- The `i18n` module of the window: 79 messages, one exhaustive `match` per
+  language so that a missing translation does not compile, numbered placeholders
+  and *label: value* wording that avoids plural rules. Tested on every platform:
+  placeholders, completeness, no table that just repeats English, descriptions of
+  every problem, warning and error.
+- Chinese and Japanese: Noto Sans SC and Noto Sans JP cut down to the characters
+  the texts use (223 and 225 characters, about 50 KB each, SIL OFL 1.1, licence
+  in `crates/openstl-gui/assets/fonts/OFL.txt`). `scripts/make_cjk_fonts.py`
+  builds them; `scripts/check_fonts.py` checks that every text of every language
+  can be drawn.
+- In the core, `Warning`, `Issue` and `Blocker` describe problems as data (their
+  `Display` is the unchanged English text of the command line), and
+  `OutputFormat` knows its file extensions (`extensions`, `ensure_extension`).
+
+**Changed**
+
+- **Convert** opens a save dialog for the folder and the name of the STEP file. It
+  starts next to the model, with the model's name, and later in the folder used
+  last; Windows asks before replacing a file.
+- The Output drop zone is gone: there is nothing to drop for the output. The Output
+  block keeps the format selector (only STEP for now) and the units. A dropped
+  folder or STEP file is refused with a note.
+- The report of the model in the window is a table of translated labels instead of
+  the English text of the library, and what the window remembers (notes, failures,
+  blockers) is data that is worded again whenever the language changes.
+- The worker threads send typed errors instead of strings.
+
+**Not yet**
+
+- The window with the selector, the fonts and the save dialog has been compiled and
+  linted for Windows but never run. Checked without opening it: all 17 languages
+  pass `check_fonts.py`, and the Chinese and Japanese fonts parse and shape with
+  the libraries egui uses.
+- The translations have not been reviewed by native speakers.
+- Chinese or Japanese letters in a file name are drawn as empty boxes (the fonts
+  hold only the characters of the texts).
+- The choice of language is not remembered.
+
 ## M1 - STEP export
 
 **Added**

@@ -11,7 +11,7 @@
 > planar faces** (one face per triangle). Merging those faces into real CAD
 > faces, and recognising holes and cylinders, is what the next milestones do:
 > see [How close to a native CAD file?](#how-close-to-a-native-cad-file) and the
-> [roadmap](#roadmap).
+> [roadmap](#roadmap). The window speaks [17 languages](#languages).
 
 ## Goal
 
@@ -38,19 +38,23 @@ Design goals:
 
 ### Graphical interface (Windows)
 
-1. Start `openstl-gui.exe` (or drag a model onto the executable's icon).
+1. Start `openstl-gui.exe` (or drag a model onto the executable's icon). The
+   window starts in English; the selector at the top right (with a globe) changes
+   the language at once, see [Languages](#languages).
 2. **Input:** drop an `.stl` file on the window, or click the *Input* zone to
-   browse for one.
-3. **Output:** optionally drop a folder on the window, or click the *Output*
-   zone to choose where the result is saved. By default it is saved next to the
-   input file. Pick the **units** the numbers of the STL are in (millimetres by
-   default): an STL has no unit, so openSTL cannot know. The numbers are never
-   scaled; the unit only tells the CAD tool how to read them.
+   browse for one. Anything else (a folder, a STEP file) is refused with a note.
+3. **Output:** choose the format (for now only STEP) and the **units** the
+   numbers of the STL are in (millimetres by default): an STL has no unit, so
+   openSTL cannot know. The numbers are never scaled; the unit only tells the CAD
+   tool how to read them. There is nothing to drop here: you choose where to save
+   when you convert.
 4. The model appears in the **3D preview** and its check report on the right,
-   which also says whether it can be exported. Press **Convert**. If the output
-   file already exists you are asked before it is replaced.
+   which also says whether it can be exported. Press **Convert**: a save dialog
+   asks for the folder and the name of the STEP file. It starts next to the model
+   with the model's name (and later in the folder you used last), and Windows
+   asks before an existing file is replaced.
 
-Both zones have a format selector; for now it only offers STL (input) and STEP
+Both blocks have a format selector; for now it only offers STL (input) and STEP
 (output).
 
 **Navigating the 3D preview**
@@ -106,6 +110,29 @@ Verdict: valid closed solid.
 
 Exit codes: `0` success, `1` the command failed, `2` wrong usage.
 
+### Languages
+
+The selector at the top right of the window lists every language by its own
+name: English (the default), Italiano, Français, Deutsch, Español, Português
+(Portugal), Nederlands, Polski, Svenska, Čeština, Ελληνικά, Română, Magyar,
+Українська, Русский, 简体中文 and 日本語. Choosing one changes every text at once,
+including the messages already on screen; the choice is not remembered between
+runs, so the window always starts in English. The command line is English only.
+
+Good to know:
+
+- The translations were written without a native review, so wording that sounds
+  odd to a native speaker is a bug to report. The texts are in
+  `crates/openstl-gui/src/i18n/langs/`, one small file per language.
+- Details that come from the file or from the system are shown as they are, after
+  the translated sentence that introduces them: why an STL file is not valid, the
+  message of the OpenGL driver, the error text of Windows. The standard Windows
+  dialogs (open and save) use the language of Windows; only their title and the
+  name of the file type follow the window.
+- Numbers keep a decimal point in every language.
+- A file name with Chinese or Japanese letters is drawn with empty boxes: the
+  window embeds only the characters its own texts need (see below).
+
 ### What can be exported
 
 The model must be a **closed surface**. openSTL checks it first and:
@@ -130,7 +157,8 @@ half-written file behind.
 | Command line (`info`, `convert` with `--unit` and `--overwrite`) | Working |
 | **STEP export**: a closed mesh becomes a solid of planar faces with shared edges, units mm/cm/m/in (AP214) | **Working.** Checked with OpenCASCADE and a strict STEP parser; not yet opened in Fusion |
 | Drag-and-drop window, 3D preview (rotate, zoom, pan, fit, up axis) | Tried on Windows with a preliminary build: it opens, loads the model and the preview works |
-| Convert button, unit selector and overwrite confirmation in the window | Written and compiled for Windows, not yet run |
+| Convert button with its save dialog, unit selector and overwrite confirmation in the window | Written and compiled for Windows, not yet run |
+| Window in 17 languages, switched at once from a selector (English by default) | Written and compiled for Windows, not yet run. The translations are machine-made and have not been reviewed by native speakers |
 | Windows | Supported target |
 | Linux | Command line builds, passes its tests and runs; GUI not yet |
 | macOS | Not tested yet |
@@ -244,3 +272,19 @@ is needed. Good to know:
 ## License
 
 Apache License 2.0, see [LICENSE](LICENSE).
+
+### Fonts in the window
+
+The window draws its text with fonts that come with, or are embedded in, the
+program:
+
+- **Noto Sans SC** and **Noto Sans JP**, cut down to the few hundred characters of
+  the Chinese and Japanese texts (about 50 KB each), for those two languages.
+  Copyright 2014-2021 Adobe, SIL Open Font License 1.1: the licence is
+  [`crates/openstl-gui/assets/fonts/OFL.txt`](crates/openstl-gui/assets/fonts/OFL.txt).
+  `scripts/make_cjk_fonts.py` rebuilds them from the original fonts.
+- The fonts of the [egui](https://github.com/emilk/egui) toolkit (crate
+  `epaint_default_fonts`): Ubuntu Light (Ubuntu Font Licence 1.0), Hack (MIT and
+  the Bitstream Vera licence), Noto Emoji (SIL Open Font License 1.1) and
+  emoji-icon-font (MIT), which cover Latin, Greek, Cyrillic and the symbols.
+  Their licence files are in that crate.

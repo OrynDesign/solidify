@@ -9,9 +9,13 @@
 // Used by the Windows window only; the logic itself is portable and tested everywhere.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod drop;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod i18n;
 
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod fonts;
 #[cfg(windows)]
 mod viewer;
 

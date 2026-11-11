@@ -4,6 +4,8 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
+use crate::solid::Blocker;
+
 /// Convenient result alias used across the crate.
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -24,7 +26,7 @@ pub enum Error {
     /// The requested feature is planned but not implemented yet.
     NotImplemented(&'static str),
     /// The model cannot be exported as a solid; each entry says why.
-    Unsuitable(Vec<String>),
+    Unsuitable(Vec<Blocker>),
     /// The output file already exists and overwriting was not requested.
     OutputExists(PathBuf),
     /// The output file would replace the input file.

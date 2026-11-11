@@ -1,8 +1,8 @@
 //! Decides what a dropped (or picked) path means for the converter.
 //!
-//! The window does not rely on *where* a file lands: a file is the model to
-//! convert and a folder is the destination. That keeps dropping robust and is
-//! easy to test without a window.
+//! Only models are dropped: the destination of the result is chosen in the save
+//! dialog when converting. The rule is kept apart from the window so it can be
+//! tested without one.
 
 use std::path::Path;
 
@@ -13,27 +13,20 @@ use openstl_core::InputFormat;
 pub enum DropKind {
     /// A model file in a supported input format.
     Input(InputFormat),
-    /// A folder to write the result into.
-    OutputFolder,
-    /// Something the converter cannot use, with the reason to show the user.
-    Unsupported(String),
+    /// A folder: it cannot be converted.
+    Folder,
+    /// A file in a format the converter cannot read (a STEP file, for instance).
+    Unsupported,
 }
 
-/// Classifies `path`: folders are destinations, files are inputs by extension.
+/// Classifies `path`: files are inputs by extension, anything else is refused.
 pub fn classify(path: &Path) -> DropKind {
     if path.is_dir() {
-        return DropKind::OutputFolder;
+        return DropKind::Folder;
     }
     match InputFormat::from_path(path) {
         Some(format) => DropKind::Input(format),
-        None => {
-            let supported: Vec<_> = InputFormat::ALL.iter().map(|f| f.name()).collect();
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            DropKind::Unsupported(format!(
-                "`{name}` is not a supported input file (supported: {})",
-                supported.join(", ")
-            ))
-        }
+        None => DropKind::Unsupported,
     }
 }
 
@@ -54,18 +47,15 @@ mod tests {
     }
 
     #[test]
-    fn folders_are_output_destinations() {
-        assert_eq!(classify(&std::env::temp_dir()), DropKind::OutputFolder);
+    fn folders_are_not_models() {
+        assert_eq!(classify(&std::env::temp_dir()), DropKind::Folder);
     }
 
     #[test]
-    fn other_files_are_rejected_with_a_reason() {
-        let DropKind::Unsupported(reason) = classify(Path::new("dir/model.obj")) else {
-            panic!("an .obj file must not be accepted");
-        };
-        assert!(
-            reason.contains("`model.obj`") && reason.contains("STL"),
-            "{reason}"
-        );
+    fn other_files_are_refused_and_so_is_the_output_format() {
+        assert_eq!(classify(Path::new("dir/model.obj")), DropKind::Unsupported);
+        // A STEP file is what the converter writes, never what it reads.
+        assert_eq!(classify(Path::new("result.step")), DropKind::Unsupported);
+        assert_eq!(classify(Path::new("noextension")), DropKind::Unsupported);
     }
 }

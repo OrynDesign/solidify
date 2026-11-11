@@ -18,6 +18,8 @@ use glow::HasContext as _;
 use openstl_core::{LoadedModel, Mesh};
 use openstl_view::{Camera, UpAxis};
 
+use crate::i18n::{Lang, Msg};
+
 /// Colour of surfaces seen from the outside.
 const FRONT_COLOR: [f32; 3] = [0.69, 0.75, 0.86];
 /// Colour of surfaces seen from behind: with a correctly oriented closed mesh
@@ -55,6 +57,43 @@ void main() {
 }
 "#;
 
+/// Why the 3D preview cannot be shown. It is data, not a sentence, so it can be
+/// worded in the language of the window each time it is drawn.
+enum Problem {
+    /// The graphics driver offers less than OpenGL 3.1.
+    NeedsOpenGl,
+    /// More triangles than OpenGL can index in one draw call.
+    TooLarge,
+    /// OpenGL refused something; the detail is the driver's own message.
+    OpenGl(String),
+}
+
+impl Problem {
+    /// The reason, as the end of "3D preview unavailable: ...".
+    fn text(&self, lang: Lang) -> String {
+        match self {
+            Problem::NeedsOpenGl => lang.t(Msg::ProblemNeedsOpenGl).to_string(),
+            Problem::TooLarge => lang.t(Msg::ProblemTooLarge).to_string(),
+            Problem::OpenGl(detail) => lang.tf(Msg::ProblemOpenGl, &[detail]),
+        }
+    }
+}
+
+/// OpenGL reports its failures as text (`glow` returns `Result<_, String>`).
+impl From<String> for Problem {
+    fn from(detail: String) -> Self {
+        Problem::OpenGl(detail)
+    }
+}
+
+/// The name of an up axis in `lang`.
+fn axis_name(lang: Lang, axis: UpAxis) -> &'static str {
+    lang.t(match axis {
+        UpAxis::Z => Msg::UpZ,
+        UpAxis::Y => Msg::UpY,
+    })
+}
+
 /// A model living on the GPU.
 struct GlMesh {
     program: glow::Program,
@@ -70,13 +109,12 @@ struct GlMesh {
 
 impl GlMesh {
     /// Compiles the shaders and uploads the vertices and indices of `mesh`.
-    fn upload(gl: &glow::Context, mesh: &Mesh) -> Result<Self, String> {
+    fn upload(gl: &glow::Context, mesh: &Mesh) -> Result<Self, Problem> {
         let version = egui_glow::ShaderVersion::get(gl);
         if !version.is_new_shader_interface() {
-            return Err("it needs OpenGL 3.1 or newer".into());
+            return Err(Problem::NeedsOpenGl);
         }
-        let index_count = i32::try_from(mesh.triangles.len() * 3)
-            .map_err(|_| "the model is too large for the preview".to_string())?;
+        let index_count = i32::try_from(mesh.triangles.len() * 3).map_err(|_| Problem::TooLarge)?;
         let vertices: Vec<u8> = mesh
             .vertices
             .iter()
@@ -175,7 +213,7 @@ impl GlMesh {
 unsafe fn build_program(
     gl: &glow::Context,
     version: egui_glow::ShaderVersion,
-) -> Result<glow::Program, String> {
+) -> Result<glow::Program, Problem> {
     // SAFETY: forwarded to the caller.
     unsafe {
         let program = gl.create_program()?;
@@ -196,7 +234,7 @@ unsafe fn build_program(
                 gl.delete_shader(shader);
                 shaders.iter().for_each(|s| gl.delete_shader(*s));
                 gl.delete_program(program);
-                return Err(format!("shader compilation failed: {log}"));
+                return Err(Problem::OpenGl(format!("shader compilation failed: {log}")));
             }
             gl.attach_shader(program, shader);
             shaders.push(shader);
@@ -211,7 +249,7 @@ unsafe fn build_program(
         }
         if !linked {
             gl.delete_program(program);
-            return Err(format!("shader linking failed: {log}"));
+            return Err(Problem::OpenGl(format!("shader linking failed: {log}")));
         }
         Ok(program)
     }
@@ -230,7 +268,7 @@ pub struct Viewer {
     generation: u64,
     uploaded_generation: Option<u64>,
     /// Why the preview cannot be shown.
-    problem: Option<String>,
+    problem: Option<Problem>,
 }
 
 impl Viewer {
@@ -268,26 +306,28 @@ impl Viewer {
                     *slot = Some(mesh);
                 }
             }
-            Err(reason) => self.problem = Some(reason),
+            Err(problem) => self.problem = Some(problem),
         }
     }
 
-    /// Draws the toolbar and the 3D view, filling the space that is left.
-    pub fn show(&mut self, ui: &mut egui::Ui, gl: Option<&glow::Context>) {
+    /// Draws the toolbar and the 3D view, filling the space that is left, with
+    /// its texts in `lang`.
+    pub fn show(&mut self, ui: &mut egui::Ui, gl: Option<&glow::Context>, lang: Lang) {
         if let Some(gl) = gl {
             self.sync_gpu(gl);
         }
-        self.toolbar(ui);
+        self.toolbar(ui, lang);
 
         let size = ui.available_size().max(Vec2::splat(MIN_VIEWPORT));
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         ui.painter()
             .rect_filled(rect, 6.0, ui.visuals().extreme_bg_color);
 
+        let unavailable = |reason: &str| lang.tf(Msg::PreviewUnavailable, &[&reason]);
         let message = match (&self.model, &self.problem, gl) {
-            (None, _, _) => Some("Load a model to preview it here.".to_string()),
-            (_, Some(reason), _) => Some(format!("3D preview unavailable: {reason}")),
-            (_, _, None) => Some("3D preview unavailable: no OpenGL context.".to_string()),
+            (None, _, _) => Some(lang.t(Msg::PreviewPlaceholder).to_string()),
+            (_, Some(problem), _) => Some(unavailable(&problem.text(lang))),
+            (_, _, None) => Some(unavailable(lang.t(Msg::ProblemNoContext))),
             _ => None,
         };
         if let Some(text) = message {
@@ -319,11 +359,11 @@ impl Viewer {
         });
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
+    fn toolbar(&mut self, ui: &mut egui::Ui, lang: Lang) {
         ui.horizontal(|ui| {
             let fit = ui
-                .button("Fit")
-                .on_hover_text("Frame the whole model (or double-click the view)");
+                .button(lang.t(Msg::Fit))
+                .on_hover_text(lang.t(Msg::FitHint));
             if fit.clicked()
                 && let Some(camera) = &mut self.camera
             {
@@ -332,10 +372,10 @@ impl Viewer {
 
             let before = self.up_axis;
             egui::ComboBox::from_id_salt("up_axis")
-                .selected_text(self.up_axis.name())
+                .selected_text(axis_name(lang, self.up_axis))
                 .show_ui(ui, |ui| {
                     for axis in UpAxis::ALL {
-                        ui.selectable_value(&mut self.up_axis, axis, axis.name());
+                        ui.selectable_value(&mut self.up_axis, axis, axis_name(lang, axis));
                     }
                 });
             if self.up_axis != before
@@ -344,12 +384,7 @@ impl Viewer {
                 camera.set_up_axis(self.up_axis);
             }
 
-            ui.label(
-                RichText::new(
-                    "Drag: rotate   Shift+drag / right-drag: pan   Wheel: zoom   Double-click: fit",
-                )
-                .weak(),
-            );
+            ui.label(RichText::new(lang.t(Msg::ControlsHint)).weak());
         });
     }
 

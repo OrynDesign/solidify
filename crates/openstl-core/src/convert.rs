@@ -14,7 +14,7 @@ use crate::step::{StepOptions, write_step};
 use crate::stl::{self, StlKind};
 use crate::unit::LengthUnit;
 use crate::validate::{MeshReport, analyze};
-use crate::{Error, InputFormat, Mesh, OutputFormat, Result};
+use crate::{Error, InputFormat, Mesh, OutputFormat, Result, Warning};
 
 /// A model that has been read and validated.
 #[derive(Debug)]
@@ -30,7 +30,7 @@ pub struct LoadedModel {
     /// Validation findings.
     pub report: MeshReport,
     /// Non-fatal oddities found while reading.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
 }
 
 /// Reads and validates `path`, choosing the format from its extension.
@@ -95,7 +95,7 @@ pub struct ExportReport {
     /// Size of the file in bytes.
     pub bytes: u64,
     /// Things the user should know about, such as a model that was turned around.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
 }
 
 /// Writes `model` to `output` in the given CAD `format`.
@@ -131,17 +131,10 @@ fn export_step(
 
     let mut warnings = Vec::new();
     if solid.flipped {
-        warnings.push(
-            "every normal pointed inwards: the model was turned inside out so the solid \
-             faces outwards"
-                .to_string(),
-        );
+        warnings.push(Warning::TurnedInsideOut);
     }
     if solid.dropped_triangles > 0 {
-        warnings.push(format!(
-            "{} triangles that had collapsed to a line were left out",
-            solid.dropped_triangles
-        ));
+        warnings.push(Warning::DroppedTriangles(solid.dropped_triangles));
     }
 
     let name = model
@@ -388,12 +381,8 @@ mod tests {
             &ExportOptions::default(),
         )
         .unwrap();
-        assert_eq!(report.warnings.len(), 1);
-        assert!(
-            report.warnings[0].contains("inside out"),
-            "{:?}",
-            report.warnings
-        );
+        assert_eq!(report.warnings, [Warning::TurnedInsideOut]);
+        assert!(report.warnings[0].to_string().contains("inside out"));
         let found = verify(&StepFile::parse(&fs::read_to_string(&output).unwrap()));
         assert!((found.volume - 8.0).abs() < 1e-12);
         assert!(

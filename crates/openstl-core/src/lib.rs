@@ -17,6 +17,7 @@ pub mod stl;
 mod topology;
 pub mod unit;
 pub mod validate;
+pub mod warning;
 
 #[cfg(test)]
 mod testutil;
@@ -25,7 +26,8 @@ pub use convert::{ExportOptions, ExportReport, LoadedModel, export, load, load_a
 pub use error::{Error, Result};
 pub use format::{InputFormat, OutputFormat, human_size};
 pub use mesh::{Mesh, MeshBuilder};
-pub use solid::{Solid, blockers as export_blockers, prepare};
+pub use solid::{Blocker, Solid, blockers as export_blockers, prepare};
 pub use stl::{ParsedStl, StlKind};
 pub use unit::LengthUnit;
-pub use validate::{MeshReport, analyze};
+pub use validate::{Issue, MeshReport, analyze, format_number};
+pub use warning::Warning;
