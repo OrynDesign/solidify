@@ -1,0 +1,133 @@
+//! File formats known to openSTL.
+//!
+//! The two enums mirror the "input format" and "output format" selectors of the
+//! GUI and the options of the command line. New formats are added as variants.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+/// Formats that can be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InputFormat {
+    /// STL triangle mesh (binary or ASCII).
+    Stl,
+}
+
+impl InputFormat {
+    /// Every supported input format, in the order shown to the user.
+    pub const ALL: &'static [InputFormat] = &[InputFormat::Stl];
+
+    /// Human readable name.
+    pub fn name(self) -> &'static str {
+        match self {
+            InputFormat::Stl => "STL",
+        }
+    }
+
+    /// Lower-case file extensions (without the dot) used by this format.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            InputFormat::Stl => &["stl"],
+        }
+    }
+
+    /// Guesses the format from a file extension (case-insensitive).
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|f| f.extensions().contains(&ext.as_str()))
+    }
+}
+
+impl fmt::Display for InputFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Formats that can be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutputFormat {
+    /// STEP (ISO 10303-21) boundary representation.
+    Step,
+}
+
+impl OutputFormat {
+    /// Every supported output format, in the order shown to the user.
+    pub const ALL: &'static [OutputFormat] = &[OutputFormat::Step];
+
+    /// Human readable name.
+    pub fn name(self) -> &'static str {
+        match self {
+            OutputFormat::Step => "STEP",
+        }
+    }
+
+    /// File extension (without the dot) used when writing this format.
+    pub fn extension(self) -> &'static str {
+        match self {
+            OutputFormat::Step => "step",
+        }
+    }
+
+    /// Default output path for `input`: same file name with the new extension,
+    /// placed in `dir` or, when `dir` is `None`, next to the input file.
+    pub fn default_output_path(self, input: &Path, dir: Option<&Path>) -> PathBuf {
+        // Build the name by hand: `with_extension` would treat the `v2` in
+        // `part.v2` as an extension and drop it.
+        let mut name = input.file_stem().unwrap_or_default().to_os_string();
+        name.push(".");
+        name.push(self.extension());
+        let folder = match dir {
+            Some(d) => d,
+            None => input.parent().unwrap_or(Path::new("")),
+        };
+        folder.join(name)
+    }
+}
+
+impl fmt::Display for OutputFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_format_is_detected_case_insensitively() {
+        assert_eq!(
+            InputFormat::from_path(Path::new("a/b.stl")),
+            Some(InputFormat::Stl)
+        );
+        assert_eq!(
+            InputFormat::from_path(Path::new("B.STL")),
+            Some(InputFormat::Stl)
+        );
+        assert_eq!(InputFormat::from_path(Path::new("b.obj")), None);
+        assert_eq!(InputFormat::from_path(Path::new("noext")), None);
+    }
+
+    #[test]
+    fn output_path_defaults_next_to_input() {
+        let out = OutputFormat::Step.default_output_path(Path::new("models/part.stl"), None);
+        assert_eq!(out, Path::new("models/part.step"));
+    }
+
+    #[test]
+    fn output_path_honours_destination_folder() {
+        let out = OutputFormat::Step
+            .default_output_path(Path::new("models/part.v2.STL"), Some(Path::new("out")));
+        assert_eq!(out, Path::new("out/part.v2.step"));
+    }
+
+    #[test]
+    fn names_are_user_facing() {
+        assert_eq!(InputFormat::Stl.to_string(), "STL");
+        assert_eq!(OutputFormat::Step.to_string(), "STEP");
+    }
+}

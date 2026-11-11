@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">openSTL</title>
+  <desc id="desc">An isometric cube. Its left face is a raw triangle mesh (orange wireframe); its top and right faces are clean solid CAD surfaces (blue): a mesh turning into a solid.</desc>
+
+  <!-- Solid CAD faces (top, right) -->
+  <polygon points="128,24 218.07,76 128,128 37.93,76" fill="#5B8CFF"/>
+  <polygon points="218.07,76 218.07,180 128,232 128,128" fill="#2F58D6"/>
+
+  <!-- Mesh face (left): 2 x 2 grid of quads, each split in two triangles -->
+  <g fill="none" stroke="#FF8A3D" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M37.93 76 L128 128 L128 232 L37.93 180 Z"/>
+    <path d="M37.93 128 L128 180 M82.97 102 L82.97 206"/>
+    <path d="M37.93 76 L128 232 M82.97 102 L128 180 M37.93 128 L82.97 206"/>
+  </g>
+  <g fill="#FF8A3D">
+    <circle cx="37.93" cy="76" r="6"/>
+    <circle cx="82.97" cy="102" r="6"/>
+    <circle cx="128" cy="128" r="6"/>
+    <circle cx="37.93" cy="128" r="6"/>
+    <circle cx="82.97" cy="154" r="6"/>
+    <circle cx="128" cy="180" r="6"/>
+    <circle cx="37.93" cy="180" r="6"/>
+    <circle cx="82.97" cy="206" r="6"/>
+    <circle cx="128" cy="232" r="6"/>
+  </g>
+</svg>

@@ -1,0 +1,18 @@
+[package]
+name = "openstl-cli"
+description = "Command-line converter of openSTL"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "openstl"
+path = "src/main.rs"
+
+# Argument parsing is hand-written on purpose: two commands do not justify a
+# dependency, and the executable stays small.
+[dependencies]
+openstl-core = { path = "../openstl-core" }
