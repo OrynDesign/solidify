@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! openstl model.stl                 convert next to the input
-//! openstl convert model.stl -o out.step
+//! openstl convert model.stl -o out.step --unit mm
 //! openstl info model.stl            validation report only
 //! ```
 
@@ -10,20 +10,27 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use openstl_core::{InputFormat, LoadedModel, OutputFormat};
+use openstl_core::{
+    Error, ExportOptions, InputFormat, LengthUnit, LoadedModel, OutputFormat, export_blockers,
+    human_size,
+};
 
 /// What the user asked for.
 #[derive(Debug, PartialEq)]
 enum Command {
     Help,
     Version,
-    Info {
-        input: PathBuf,
-    },
-    Convert {
-        input: PathBuf,
-        output: Option<PathBuf>,
-    },
+    Info { input: PathBuf },
+    Convert(Convert),
+}
+
+/// The options of a conversion.
+#[derive(Debug, PartialEq)]
+struct Convert {
+    input: PathBuf,
+    output: Option<PathBuf>,
+    unit: LengthUnit,
+    overwrite: bool,
 }
 
 /// Why the program stopped.
@@ -74,6 +81,8 @@ fn parse(args: Vec<OsString>) -> Result<Command, String> {
 fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
     let mut input = None;
     let mut output = None;
+    let mut unit = None;
+    let mut overwrite = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -83,6 +92,16 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
                     return Err("`-o` given more than once".into());
                 }
             }
+            Some("-u" | "--unit") => {
+                let value = args
+                    .next()
+                    .ok_or("`--unit` needs a unit (mm, cm, m or in)")?;
+                let value = value.to_str().ok_or("the unit is not valid text")?;
+                if unit.replace(value.parse::<LengthUnit>()?).is_some() {
+                    return Err("`--unit` given more than once".into());
+                }
+            }
+            Some("--overwrite") => overwrite = true,
             Some(flag) if flag.starts_with('-') => {
                 return Err(format!("unknown option `{flag}`"));
             }
@@ -94,7 +113,12 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
         }
     }
     let input = input.ok_or("missing input file")?;
-    Ok(Command::Convert { input, output })
+    Ok(Command::Convert(Convert {
+        input,
+        output,
+        unit: unit.unwrap_or_default(),
+        overwrite,
+    }))
 }
 
 fn single_input(args: Vec<OsString>, command: &str) -> Result<PathBuf, String> {
@@ -123,18 +147,52 @@ fn run(command: Command) -> Result<(), String> {
             print_report(&model);
             Ok(())
         }
-        Command::Convert { input, output } => {
-            let model = openstl_core::load(&input).map_err(|e| e.to_string())?;
-            println!("{}", summary_line(&model));
-            for warning in &model.warnings {
-                eprintln!("warning: {warning}");
-            }
-            let format = OutputFormat::Step;
-            let output = output.unwrap_or_else(|| format.default_output_path(&input, None));
-            openstl_core::export(&model, format, &output).map_err(|e| e.to_string())?;
-            println!("Wrote {}", output.display());
-            Ok(())
-        }
+        Command::Convert(convert) => run_convert(convert),
+    }
+}
+
+fn run_convert(convert: Convert) -> Result<(), String> {
+    let model = openstl_core::load(&convert.input).map_err(|e| e.to_string())?;
+    println!("{}", summary_line(&model));
+    for warning in &model.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let format = OutputFormat::Step;
+    let output = convert
+        .output
+        .unwrap_or_else(|| format.default_output_path(&convert.input, None));
+    let options = ExportOptions {
+        unit: convert.unit,
+        overwrite: convert.overwrite,
+    };
+    let report = openstl_core::export(&model, format, &output, &options).map_err(explain)?;
+    for warning in &report.warnings {
+        eprintln!("warning: {warning}");
+    }
+    println!(
+        "Wrote {}: {} solid(s), {} faces, {} edges, {} vertices, {}",
+        report.output.display(),
+        report.solids,
+        report.faces,
+        report.edges,
+        report.vertices,
+        human_size(report.bytes)
+    );
+    println!(
+        "Units: {} (an STL has no unit; use --unit to change it).",
+        convert.unit.name()
+    );
+    Ok(())
+}
+
+/// The error message, with what to do about it where there is something to do.
+fn explain(error: Error) -> String {
+    match error {
+        Error::OutputExists(path) => format!(
+            "{} already exists; use --overwrite to replace it or -o to choose another file",
+            path.display()
+        ),
+        other => other.to_string(),
     }
 }
 
@@ -172,6 +230,15 @@ fn print_report(model: &LoadedModel) {
             println!("  - {problem}");
         }
     }
+    let blockers = export_blockers(model);
+    if blockers.is_empty() {
+        println!("STEP export: possible.");
+    } else {
+        println!("STEP export: not possible yet:");
+        for blocker in blockers {
+            println!("  - {blocker}");
+        }
+    }
 }
 
 fn help() -> String {
@@ -182,15 +249,25 @@ fn help() -> String {
          \n\
          USAGE:\n\
          \x20   openstl <INPUT>                        convert INPUT (shorthand for `convert`)\n\
-         \x20   openstl convert <INPUT> [-o <OUTPUT>]  convert INPUT; OUTPUT defaults to INPUT\n\
-         \x20                                          with the new extension, next to it\n\
+         \x20   openstl convert <INPUT> [OPTIONS]      convert INPUT to a CAD file\n\
          \x20   openstl info <INPUT>                   check a model and print a report\n\
          \x20   openstl --help | --version\n\
          \n\
+         CONVERT OPTIONS:\n\
+         \x20   -o, --output <FILE>   where to write the result (default: INPUT with the new\n\
+         \x20                         extension, next to it)\n\
+         \x20   -u, --unit <UNIT>     unit of the coordinates: {units} (default: mm).\n\
+         \x20                         An STL has no unit; the numbers are not scaled, the\n\
+         \x20                         unit only tells the CAD tool how to read them\n\
+         \x20       --overwrite       replace the output file if it already exists\n\
+         \n\
          SUPPORTED FORMATS:\n\
          \x20   input : {inputs}\n\
-         \x20   output: {outputs} (writer not available yet: planned for milestone M1)\n",
+         \x20   output: {outputs} (a solid made of planar faces: one per triangle)\n\
+         \n\
+         The model must be a closed surface without holes; `openstl info` tells whether it is.\n",
         version = env!("CARGO_PKG_VERSION"),
+        units = names(LengthUnit::ALL.iter().map(|u| u.symbol()).collect()),
         inputs = names(InputFormat::ALL.iter().map(|f| f.name()).collect()),
         outputs = names(OutputFormat::ALL.iter().map(|f| f.name()).collect()),
     )
@@ -204,6 +281,15 @@ mod tests {
         list.iter().map(OsString::from).collect()
     }
 
+    fn convert(input: &str) -> Convert {
+        Convert {
+            input: input.into(),
+            output: None,
+            unit: LengthUnit::Millimetre,
+            overwrite: false,
+        }
+    }
+
     #[test]
     fn no_arguments_shows_help() {
         assert_eq!(parse(args(&[])), Ok(Command::Help));
@@ -212,28 +298,49 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_file_means_convert() {
+    fn a_bare_file_means_convert_with_millimetres() {
         assert_eq!(
             parse(args(&["part.stl"])),
-            Ok(Command::Convert {
-                input: "part.stl".into(),
-                output: None
-            })
+            Ok(Command::Convert(convert("part.stl")))
         );
     }
 
     #[test]
-    fn convert_accepts_an_output_before_or_after_the_input() {
-        let expected = Ok(Command::Convert {
-            input: "a.stl".into(),
+    fn convert_accepts_its_options_in_any_order() {
+        let expected = Ok(Command::Convert(Convert {
             output: Some("b.step".into()),
-        });
-        assert_eq!(parse(args(&["convert", "a.stl", "-o", "b.step"])), expected);
+            unit: LengthUnit::Inch,
+            overwrite: true,
+            ..convert("a.stl")
+        }));
         assert_eq!(
-            parse(args(&["convert", "--output", "b.step", "a.stl"])),
+            parse(args(&[
+                "convert",
+                "a.stl",
+                "-o",
+                "b.step",
+                "--unit",
+                "in",
+                "--overwrite"
+            ])),
             expected
         );
-        assert_eq!(parse(args(&["a.stl", "-o", "b.step"])), expected);
+        assert_eq!(
+            parse(args(&[
+                "convert",
+                "--overwrite",
+                "-u",
+                "inch",
+                "--output",
+                "b.step",
+                "a.stl"
+            ])),
+            expected
+        );
+        assert_eq!(
+            parse(args(&["a.stl", "-o", "b.step", "-u", "IN", "--overwrite"])),
+            expected
+        );
     }
 
     #[test]
@@ -260,5 +367,25 @@ mod tests {
         assert!(parse(args(&["convert", "a.stl", "b.stl"])).is_err());
         assert!(parse(args(&["a.stl", "-o", "x", "-o", "y"])).is_err());
         assert!(parse(args(&["convert", "a.stl", "--wat"])).is_err());
+        assert!(parse(args(&["a.stl", "--unit"])).is_err());
+        assert!(parse(args(&["a.stl", "-u", "mm", "-u", "cm"])).is_err());
+    }
+
+    #[test]
+    fn an_unknown_unit_says_what_is_accepted() {
+        let message = parse(args(&["a.stl", "--unit", "furlong"])).unwrap_err();
+        assert!(
+            message.contains("furlong") && message.contains("mm, cm, m, in"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn an_existing_output_error_suggests_the_way_out() {
+        let message = explain(Error::OutputExists("out.step".into()));
+        assert!(
+            message.contains("--overwrite") && message.contains("-o"),
+            "{message}"
+        );
     }
 }

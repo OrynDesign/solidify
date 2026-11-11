@@ -3,7 +3,49 @@
 Entries are grouped by milestone, newest first. See the
 [roadmap](../README.md#roadmap) for what is planned.
 
-## Unreleased - Windows development setup
+## M1 - STEP export
+
+**Added**
+
+- STEP export (AP214): a closed mesh becomes a solid of planar faces, one per
+  triangle, with edges shared between neighbouring faces and normals pointing
+  outwards. Several separate pieces become several solids.
+- Exact numbers: each coordinate is written as the shortest decimal that
+  identifies the stored `f32`, so a value designed as `25.4` is exported as
+  `25.4`; directions and normals are derived from those decimals.
+- Units: millimetres (default), centimetres, metres or inches, written into the
+  file. The numbers are never scaled.
+- Export checks: a model whose normals all point inwards is turned around and
+  triangles that collapsed to a line are left out, both with a note; holes,
+  non-manifold edges, flipped triangles, degenerate triangles, cavities and flat
+  shells are refused with the reasons and nothing is written.
+- Safe writing: temporary file renamed when complete, no replacement of an
+  existing file unless asked, the input file is never overwritten.
+- Command line: `--unit`, `--overwrite`, a summary of the result and the unit used,
+  and `openstl info` says whether the model can be exported.
+- Window: units selector, the report says why a model cannot be exported and the
+  Convert button is disabled then, Replace/Cancel before overwriting, result with
+  faces and size.
+- `scripts/verify_step.py`: checks a STEP file with OpenCASCADE against its STL.
+
+**Verified**
+
+- An independent STEP reader in the tests (references, shared edges, closed loops,
+  planes, shells, rebuilt volume), OpenCASCADE on eight sample models (box, inch
+  cube, L-bracket, hexagonal prism, 48-segment cylinder, sphere, two separate
+  boxes, centimetres) and on a 199,080-face sphere, and a strict Part 21 parser.
+- Measured, one thread: 200,000 triangles written in 0.85 s using 28 MB of memory
+  (147 MB file, about 740 bytes per triangle).
+
+**Not yet**
+
+- Opening the files in Autodesk Fusion.
+- The new controls of the window have been compiled and linted for Windows, not
+  run.
+- Every triangle is still its own face: merging them into real faces is M2.
+- Repairing the models that are refused (holes, flipped triangles, cavities).
+
+## Windows development setup
 
 **Added**
 

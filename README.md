@@ -6,10 +6,12 @@
 
 <p align="center"><b>Turn STL meshes into CAD files you can open and edit.</b></p>
 
-> **Status: early development (milestone M0.5).** openSTL can already read and
-> validate STL files and show them in a 3D preview, but it cannot write STEP
-> files yet. STEP export is the next milestone (M1). See
-> [What is supported](#what-is-supported) and the [roadmap](#roadmap).
+> **Status: early development (milestone M1).** openSTL reads and checks STL
+> files, shows them in a 3D preview and writes them as **STEP solids made of
+> planar faces** (one face per triangle). Merging those faces into real CAD
+> faces, and recognising holes and cylinders, is what the next milestones do:
+> see [How close to a native CAD file?](#how-close-to-a-native-cad-file) and the
+> [roadmap](#roadmap).
 
 ## Goal
 
@@ -18,6 +20,11 @@ precisely, select its faces or edit it like a real part. **openSTL** converts
 such meshes into boundary-representation CAD files (first target: **STEP**), so
 the result opens in tools like Autodesk Fusion with real faces, edges and exact
 measurements.
+
+The aim is a STEP file that, in your CAD, **behaves as if it had come out of the
+original one, with the dimensions of the model preserved**. That needs more than
+converting triangles: see [How close to a native CAD file?](#how-close-to-a-native-cad-file)
+for what each stage delivers and where the limits are.
 
 Design goals:
 
@@ -36,9 +43,12 @@ Design goals:
    browse for one.
 3. **Output:** optionally drop a folder on the window, or click the *Output*
    zone to choose where the result is saved. By default it is saved next to the
-   input file.
-4. The model appears in the **3D preview** and its check report on the right.
-   Look at it, then press **Convert**.
+   input file. Pick the **units** the numbers of the STL are in (millimetres by
+   default): an STL has no unit, so openSTL cannot know. The numbers are never
+   scaled; the unit only tells the CAD tool how to read them.
+4. The model appears in the **3D preview** and its check report on the right,
+   which also says whether it can be exported. Press **Convert**. If the output
+   file already exists you are asked before it is replaced.
 
 Both zones have a format selector; for now it only offers STL (input) and STEP
 (output).
@@ -60,9 +70,21 @@ The preview needs OpenGL 3.1 or newer.
 ### Command line
 
 ```text
-openstl info model.stl                   check the model and print a report
+openstl info model.stl                   check the model and say if it can be exported
 openstl convert model.stl -o part.step   convert (output defaults to model.step)
 openstl model.stl                        shorthand for `convert`
+
+openstl convert model.stl --unit in      units of the STL: mm (default), cm, m or in
+openstl convert model.stl --overwrite    replace an existing output file
+```
+
+A conversion looks like this:
+
+```text
+$ openstl convert l_bracket.stl
+Read l_bracket.stl: 20 triangles, closed solid
+Wrote l_bracket.step: 1 solid(s), 20 faces, 30 edges, 12 vertices, 12.3 KB
+Units: millimetres (an STL has no unit; use --unit to change it).
 ```
 
 Example report:
@@ -84,22 +106,40 @@ Verdict: valid closed solid.
 
 Exit codes: `0` success, `1` the command failed, `2` wrong usage.
 
+### What can be exported
+
+The model must be a **closed surface**. openSTL checks it first and:
+
+- **fixes**, with a note: a model whose normals all point inwards (it is turned
+  around) and triangles that collapsed to a line (they are left out);
+- **refuses**, listing the reasons and writing nothing: holes, edges shared by
+  more than two triangles, flipped triangles, degenerate triangles with no area,
+  and cavities (inner shells). Repairing these is not available yet.
+
+An existing output file is never replaced unless you ask (`--overwrite`, or
+*Replace* in the window), the input file is never overwritten, and the result is
+written to a temporary file and renamed when complete, so a failure leaves no
+half-written file behind.
+
 ## What is supported
 
 | Area | Status |
 |---|---|
 | Read STL, binary and ASCII (format detected automatically) | Working |
 | Mesh check: watertightness, holes, flipped triangles, non-manifold edges, degenerate triangles, shells, area, volume | Working |
-| Command line (`info`, `convert`) | Working (`convert` stops after the check) |
-| Drag-and-drop window with input/output zones | Written and compiled for Windows, not yet run on a real Windows PC |
-| 3D preview: rotate, zoom, pan, fit, choice of up axis | Written and compiled for Windows, not yet run on a real Windows PC |
-| **STEP export** | **Not available yet (milestone M1)** |
+| Command line (`info`, `convert` with `--unit` and `--overwrite`) | Working |
+| **STEP export**: a closed mesh becomes a solid of planar faces with shared edges, units mm/cm/m/in (AP214) | **Working.** Checked with OpenCASCADE and a strict STEP parser; not yet opened in Fusion |
+| Drag-and-drop window, 3D preview (rotate, zoom, pan, fit, up axis) | Tried on Windows with a preliminary build: it opens, loads the model and the preview works |
+| Convert button, unit selector and overwrite confirmation in the window | Written and compiled for Windows, not yet run |
 | Windows | Supported target |
 | Linux | Command line builds, passes its tests and runs; GUI not yet |
 | macOS | Not tested yet |
 
-Speed: reading and checking a binary STL with 2 million triangles (95 MB) takes
-about 0.7 s on a single thread (measured on the development server).
+Speed (one thread, development server): reading and checking a binary STL with
+2 million triangles (95 MB) takes about 0.7 s. Writing a 200,000-triangle model
+as STEP takes 0.85 s and 28 MB of memory, because the file is streamed; it comes
+out at 147 MB, about 740 bytes per triangle, which is why merging triangles into
+faces (M2) matters.
 
 Known limits of the input: STL files carry **no units**, so sizes are reported
 without one; curved surfaces are stored as flat triangles, so they are only
@@ -111,8 +151,8 @@ approximated.
 |---|---|---|
 | **M0** | Project skeleton, STL reader, mesh validation, command line, minimal GUI | Done |
 | **M0.5** | 3D preview of the loaded model (rotate, zoom, pan) | Done, to be tried on Windows |
-| **M1** | STEP export of the mesh as a faceted solid (each triangle becomes a planar face) | Next |
-| **M2** | Merge coplanar triangles into real planar faces | Planned |
+| **M1** | STEP export of the mesh as a solid of planar faces (each triangle becomes a face) | Done; to be tried in Fusion |
+| **M2** | Merge coplanar triangles into real planar faces with holes | Next |
 | **M3** | Recognise cylinders, cones, spheres and tori (holes, fillets) | Planned |
 | **M4** | Regularise geometry (parallel, perpendicular, coaxial, equal radii) and report the deviation from the original mesh | Planned |
 | **M5** | Free-form regions as NURBS patches | Idea |
@@ -120,10 +160,37 @@ approximated.
 Later: Linux and macOS builds, more input formats (OBJ, 3MF, PLY) and more
 output formats.
 
-A note on expectations: STEP stores geometry, not the feature history of a CAD
-program. The result is a solid with exact faces that can be measured and edited
-directly (push/pull, fillets, holes), but it will not come with the original
-sketches and feature tree.
+## How close to a native CAD file?
+
+The goal is a STEP file that behaves in your CAD as if it had come out of the
+original one, with the dimensions preserved. What each stage delivers:
+
+| Stage | What the CAD sees | Dimensions |
+|---|---|---|
+| **M1** (today) | A real solid, but every triangle is a separate flat face: thousands of faces on a curved part | Exact on flat faces. Curved surfaces stay as facets |
+| **M2** | Flat areas become single faces, with their holes: a bracket's plates are plates | Exact |
+| **M3** | Holes, bosses and fillets become true cylinders, cones, spheres and tori that can be selected, measured and edited | Exact radii (see below) |
+| **M4** | Parallel, perpendicular and equal-radius features snapped as in the original design, plus a report of the largest deviation from the STL | As designed |
+| **M5** | Free-form surfaces as NURBS patches | Approximate, within a stated tolerance |
+
+Why exact dimensions are realistic: a mesh exported from a CAD system has its
+vertices **on** the true surface, and only the triangles are chords between
+them. Fitting a cylinder or a plane through those vertices therefore recovers
+the true radius or position, to the precision of the STL (about 7 significant
+digits), not merely to the tolerance of the tessellation. openSTL already
+exports coordinates as the shortest decimal that identifies each stored number,
+so a value designed as `25.4` is written as `25.4`.
+
+Limits to know:
+
+- **STEP carries geometry, not feature history.** A STEP exported from the
+  original CAD has no sketches or timeline either: what you get is a solid with
+  exact faces, edited directly (push/pull, fillets, holes). That is the sense in
+  which the result can behave like the original.
+- STL stores numbers with about 7 significant digits and **no unit**.
+- Features smaller than the triangles that describe them cannot be recovered,
+  and meshes from scans or heavy decimation have no exact surface to recover.
+- Free-form surfaces can only be approximated.
 
 ## Building from source
 

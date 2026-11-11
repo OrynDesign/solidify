@@ -3,6 +3,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::{InputFormat, LoadedModel, MeshBuilder, analyze};
+
+/// A triangle given by its three corners.
+pub type Tri = [[f32; 3]; 3];
+
 /// A file in the temporary directory that is deleted when dropped.
 ///
 /// Every instance lives in its own folder (process id + counter), so tests
@@ -91,4 +96,73 @@ pub fn unit_cube() -> Vec<[[f32; 3]; 3]> {
         .iter()
         .flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
         .collect()
+}
+
+/// A loaded model (mesh plus report) built from triangles, as if read from a file.
+pub fn model_of(triangles: &[Tri]) -> LoadedModel {
+    let mut builder = MeshBuilder::new();
+    for t in triangles {
+        builder.push_triangle(*t);
+    }
+    let mesh = builder.finish();
+    let report = analyze(&mesh);
+    LoadedModel {
+        path: PathBuf::from("test.stl"),
+        format: InputFormat::Stl,
+        stl_kind: None,
+        mesh,
+        report,
+        warnings: Vec::new(),
+    }
+}
+
+/// A cube of the given edge length at `corner`, optionally turned inside out.
+pub fn cube(corner: [f32; 3], size: f32, inside_out: bool) -> Vec<Tri> {
+    unit_cube()
+        .into_iter()
+        .map(|t| {
+            let t: Tri = t.map(|v| std::array::from_fn(|i| corner[i] + v[i] * size));
+            if inside_out { [t[0], t[2], t[1]] } else { t }
+        })
+        .collect()
+}
+
+/// A closed sphere around the origin (poles on the Z axis), made of
+/// `2 * slices * (stacks - 1)` outward-facing triangles that share exact vertices.
+pub fn uv_sphere(stacks: usize, slices: usize, radius: f32) -> Vec<Tri> {
+    use std::f64::consts::PI;
+    let vertex = |i: usize, j: usize| -> [f32; 3] {
+        if i == 0 {
+            return [0.0, 0.0, radius];
+        }
+        if i == stacks {
+            return [0.0, 0.0, -radius];
+        }
+        let theta = PI * i as f64 / stacks as f64;
+        let phi = 2.0 * PI * (j % slices) as f64 / slices as f64;
+        let r = f64::from(radius);
+        [
+            (r * theta.sin() * phi.cos()) as f32,
+            (r * theta.sin() * phi.sin()) as f32,
+            (r * theta.cos()) as f32,
+        ]
+    };
+    let mut triangles = Vec::new();
+    for i in 0..stacks {
+        for j in 0..slices {
+            let (a, b, c, d) = (
+                vertex(i, j),
+                vertex(i + 1, j),
+                vertex(i + 1, j + 1),
+                vertex(i, j + 1),
+            );
+            if i != stacks - 1 {
+                triangles.push([a, b, c]);
+            }
+            if i != 0 {
+                triangles.push([a, c, d]);
+            }
+        }
+    }
+    triangles
 }

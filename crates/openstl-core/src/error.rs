@@ -23,6 +23,12 @@ pub enum Error {
     UnsupportedFormat(String),
     /// The requested feature is planned but not implemented yet.
     NotImplemented(&'static str),
+    /// The model cannot be exported as a solid; each entry says why.
+    Unsuitable(Vec<String>),
+    /// The output file already exists and overwriting was not requested.
+    OutputExists(PathBuf),
+    /// The output file would replace the input file.
+    OutputIsInput(PathBuf),
 }
 
 impl Error {
@@ -42,6 +48,18 @@ impl fmt::Display for Error {
             Error::InvalidStl(msg) => write!(f, "invalid STL file: {msg}"),
             Error::UnsupportedFormat(msg) => write!(f, "unsupported format: {msg}"),
             Error::NotImplemented(what) => write!(f, "not implemented yet: {what}"),
+            Error::Unsuitable(reasons) => {
+                write!(f, "this model cannot be exported as a solid yet:")?;
+                reasons.iter().try_for_each(|r| write!(f, "\n  - {r}"))
+            }
+            Error::OutputExists(path) => write!(f, "{} already exists", path.display()),
+            Error::OutputIsInput(path) => {
+                write!(
+                    f,
+                    "the output would overwrite the input file {}",
+                    path.display()
+                )
+            }
         }
     }
 }

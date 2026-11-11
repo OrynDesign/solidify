@@ -17,7 +17,10 @@ use std::thread;
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
-use openstl_core::{InputFormat, LoadedModel, OutputFormat};
+use openstl_core::{
+    ExportOptions, ExportReport, InputFormat, LengthUnit, LoadedModel, OutputFormat,
+    export_blockers, human_size,
+};
 
 use crate::drop::{DropKind, classify};
 use crate::viewer::Viewer;
@@ -56,7 +59,8 @@ pub fn run(initial: Option<PathBuf>) -> eframe::Result {
 enum LoadState {
     #[default]
     Idle,
-    Loading(Receiver<Result<LoadedModel, String>>),
+    /// The model, and what stands in the way of exporting it (empty if nothing).
+    Loading(Receiver<Result<(LoadedModel, Vec<String>), String>>),
     Loaded(Arc<LoadedModel>),
     Failed(String),
 }
@@ -66,17 +70,23 @@ enum LoadState {
 enum ConvertState {
     #[default]
     Idle,
-    Running(Receiver<Result<PathBuf, String>>),
-    Done(PathBuf),
+    /// The output file exists: waiting for the user to decide.
+    ConfirmOverwrite(PathBuf),
+    Running(Receiver<Result<ExportReport, String>>),
+    Done(ExportReport),
     Failed(String),
 }
 
 struct App {
     input_format: InputFormat,
     output_format: OutputFormat,
+    /// What the numbers of the STL mean (an STL has no unit).
+    unit: LengthUnit,
     input: Option<PathBuf>,
     output_dir: Option<PathBuf>,
     load: LoadState,
+    /// Why the loaded model cannot be exported yet; empty when it can.
+    blockers: Vec<String>,
     convert: ConvertState,
     /// Why the last dropped item was ignored.
     notice: Option<String>,
@@ -89,9 +99,11 @@ impl Default for App {
         Self {
             input_format: InputFormat::ALL[0],
             output_format: OutputFormat::ALL[0],
+            unit: LengthUnit::default(),
             input: None,
             output_dir: None,
             load: LoadState::Idle,
+            blockers: Vec::new(),
             convert: ConvertState::Idle,
             notice: None,
             viewer: Viewer::default(),
@@ -109,8 +121,14 @@ impl App {
                 self.convert = ConvertState::Idle;
                 self.input = Some(path.clone());
                 self.viewer.set_model(None);
+                self.blockers.clear();
                 self.load = LoadState::Loading(spawn(ctx, move || {
-                    openstl_core::load(&path).map_err(|e| e.to_string())
+                    openstl_core::load(&path)
+                        .map(|model| {
+                            let blockers = export_blockers(&model);
+                            (model, blockers)
+                        })
+                        .map_err(|e| e.to_string())
                 }));
             }
             DropKind::OutputFolder => {
@@ -131,15 +149,26 @@ impl App {
         )
     }
 
-    fn start_convert(&mut self, ctx: &egui::Context) {
+    /// The Convert button: asks first when the output file already exists.
+    fn request_convert(&mut self, ctx: &egui::Context) {
+        match self.output_path() {
+            Some(path) if path.exists() => self.convert = ConvertState::ConfirmOverwrite(path),
+            Some(_) => self.start_convert(ctx, false),
+            None => {}
+        }
+    }
+
+    fn start_convert(&mut self, ctx: &egui::Context, overwrite: bool) {
         let (LoadState::Loaded(model), Some(output)) = (&self.load, self.output_path()) else {
             return;
         };
         let (model, format) = (Arc::clone(model), self.output_format);
+        let options = ExportOptions {
+            unit: self.unit,
+            overwrite,
+        };
         self.convert = ConvertState::Running(spawn(ctx, move || {
-            openstl_core::export(&model, format, &output)
-                .map(|()| output)
-                .map_err(|e| e.to_string())
+            openstl_core::export(&model, format, &output, &options).map_err(|e| e.to_string())
         }));
     }
 
@@ -147,7 +176,8 @@ impl App {
     fn poll(&mut self) {
         if let LoadState::Loading(rx) = &self.load {
             match rx.try_recv() {
-                Ok(Ok(model)) => {
+                Ok(Ok((model, blockers))) => {
+                    self.blockers = blockers;
                     let model = Arc::new(model);
                     self.viewer.set_model(Some(Arc::clone(&model)));
                     self.load = LoadState::Loaded(model);
@@ -161,7 +191,7 @@ impl App {
         }
         if let ConvertState::Running(rx) = &self.convert {
             match rx.try_recv() {
-                Ok(Ok(path)) => self.convert = ConvertState::Done(path),
+                Ok(Ok(report)) => self.convert = ConvertState::Done(report),
                 Ok(Err(message)) => self.convert = ConvertState::Failed(message),
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
@@ -285,13 +315,32 @@ impl App {
 
     fn output_zone(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, highlight: bool) {
         ui.label(RichText::new("OUTPUT").strong());
-        egui::ComboBox::from_id_salt("output_format")
-            .selected_text(self.output_format.name())
-            .show_ui(ui, |ui| {
-                for format in OutputFormat::ALL {
-                    ui.selectable_value(&mut self.output_format, *format, format.name());
-                }
-            });
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("output_format")
+                .selected_text(self.output_format.name())
+                .show_ui(ui, |ui| {
+                    for format in OutputFormat::ALL {
+                        ui.selectable_value(&mut self.output_format, *format, format.name());
+                    }
+                });
+            ui.label("units:");
+            let before = self.unit;
+            egui::ComboBox::from_id_salt("unit")
+                .selected_text(self.unit.name())
+                .show_ui(ui, |ui| {
+                    for unit in LengthUnit::ALL {
+                        ui.selectable_value(&mut self.unit, unit, unit.name());
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "An STL has no unit: say what its numbers mean. They are never scaled; \
+                     the unit only tells the CAD tool how to read them.",
+                );
+            if self.unit != before {
+                self.convert = ConvertState::Idle;
+            }
+        });
         ui.add_space(6.0);
 
         let (title, detail) = match &self.output_dir {
@@ -366,33 +415,95 @@ impl App {
                         ui.colored_label(ui.visuals().warn_fg_color, format!("- {problem}"));
                     }
                 }
+                ui.add_space(6.0);
+                ui.label(RichText::new("STEP export").strong());
+                if self.blockers.is_empty() {
+                    ui.colored_label(OK_COLOR, "Ready: it can be exported as a solid.");
+                } else {
+                    ui.colored_label(ui.visuals().warn_fg_color, "Not possible yet:");
+                    for blocker in &self.blockers {
+                        ui.colored_label(ui.visuals().warn_fg_color, format!("- {blocker}"));
+                    }
+                }
             }
         }
     }
 
     fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
-            let ready = matches!(self.load, LoadState::Loaded(_))
-                && !matches!(self.convert, ConvertState::Running(_));
-            let button = egui::Button::new(RichText::new("Convert").size(16.0))
-                .min_size(Vec2::new(140.0, 34.0));
-            if ui.add_enabled(ready, button).clicked() {
-                self.start_convert(ctx);
-            }
-            match &self.convert {
-                ConvertState::Idle => {}
-                ConvertState::Running(_) => {
-                    ui.spinner();
-                    ui.label("Converting...");
+        /// What the user decided about an existing output file.
+        enum Answer {
+            Replace,
+            Cancel,
+        }
+        let mut answer = None;
+        let mut convert_clicked = false;
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                let loaded = matches!(self.load, LoadState::Loaded(_));
+                let waiting = matches!(
+                    self.convert,
+                    ConvertState::Running(_) | ConvertState::ConfirmOverwrite(_)
+                );
+                let ready = loaded && self.blockers.is_empty() && !waiting;
+                let button = egui::Button::new(RichText::new("Convert").size(16.0))
+                    .min_size(Vec2::new(140.0, 34.0));
+                let mut response = ui.add_enabled(ready, button);
+                if loaded && !self.blockers.is_empty() {
+                    response = response.on_disabled_hover_text(
+                        "This model cannot be exported yet: see the report.",
+                    );
                 }
-                ConvertState::Done(path) => {
-                    ui.colored_label(OK_COLOR, format!("Saved {}", path.display()));
+                convert_clicked = response.clicked();
+
+                match &self.convert {
+                    ConvertState::Idle => {}
+                    ConvertState::ConfirmOverwrite(path) => {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            format!("{} already exists.", file_name(path)),
+                        );
+                        if ui.button("Replace").clicked() {
+                            answer = Some(Answer::Replace);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            answer = Some(Answer::Cancel);
+                        }
+                    }
+                    ConvertState::Running(_) => {
+                        ui.spinner();
+                        ui.label("Converting...");
+                    }
+                    ConvertState::Done(report) => {
+                        ui.colored_label(
+                            OK_COLOR,
+                            format!(
+                                "Saved {} ({} faces, {})",
+                                report.output.display(),
+                                report.faces,
+                                human_size(report.bytes)
+                            ),
+                        );
+                    }
+                    ConvertState::Failed(message) => {
+                        ui.colored_label(ui.visuals().error_fg_color, message);
+                    }
                 }
-                ConvertState::Failed(message) => {
-                    ui.colored_label(ui.visuals().error_fg_color, message);
+            });
+            if let ConvertState::Done(report) = &self.convert {
+                for warning in &report.warnings {
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("Note: {warning}"));
                 }
             }
         });
+
+        if convert_clicked {
+            self.request_convert(ctx);
+        }
+        match answer {
+            Some(Answer::Replace) => self.start_convert(ctx, true),
+            Some(Answer::Cancel) => self.convert = ConvertState::Idle,
+            None => {}
+        }
     }
 }
 

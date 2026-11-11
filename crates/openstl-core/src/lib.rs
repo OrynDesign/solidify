@@ -11,15 +11,21 @@ pub mod convert;
 pub mod error;
 pub mod format;
 pub mod mesh;
+pub mod solid;
+pub mod step;
 pub mod stl;
+mod topology;
+pub mod unit;
 pub mod validate;
 
 #[cfg(test)]
 mod testutil;
 
-pub use convert::{LoadedModel, export, load, load_as};
+pub use convert::{ExportOptions, ExportReport, LoadedModel, export, load, load_as};
 pub use error::{Error, Result};
-pub use format::{InputFormat, OutputFormat};
+pub use format::{InputFormat, OutputFormat, human_size};
 pub use mesh::{Mesh, MeshBuilder};
+pub use solid::{Solid, blockers as export_blockers, prepare};
 pub use stl::{ParsedStl, StlKind};
+pub use unit::LengthUnit;
 pub use validate::{MeshReport, analyze};

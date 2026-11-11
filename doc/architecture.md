@@ -7,7 +7,7 @@ Cargo.toml              workspace (release profile: speed, LTO, stripped binary)
 .cargo/config.toml      static C runtime for the Windows MSVC target
 rust-toolchain.toml     pinned Rust version (1.92.0) with clippy and rustfmt
 .gitattributes          LF in the repository, CRLF for Windows scripts, binaries untouched
-scripts/                Windows setup: setup-windows.ps1 and its .cmd wrapper
+scripts/                setup-windows.ps1 (+ .cmd wrapper); verify_step.py (OpenCASCADE check)
 crates/
   openstl-core/         library, no dependencies
     format.rs             InputFormat / OutputFormat (mirror the GUI selectors)
@@ -15,6 +15,12 @@ crates/
     mesh.rs               indexed Mesh + MeshBuilder (vertex welding, fast hasher)
     stl.rs                binary + ASCII STL parser
     validate.rs           MeshReport: topology, area, volume, degenerate triangles
+    unit.rs               LengthUnit (mm, cm, m, in)
+    topology.rs           shared edges and shells of a closed mesh
+    solid.rs              what can become a solid: checks, fixes, refusals
+    step/format.rs        STEP numbers, text, dates; snapping f32 to its decimal
+    step/writer.rs        the faceted STEP writer (streamed)
+    step/testkit.rs       independent STEP reader used by the tests
     convert.rs            load() and export(): the entry points of CLI and GUI
   openstl-view/         library, no dependencies: viewing logic, no GUI toolkit
     camera.rs             orbit camera, view/projection matrices
@@ -35,7 +41,7 @@ the GUI is built with `-p openstl-gui`.
 ```text
 file --stl::parse--> MeshBuilder (welds vertices while reading)
      --> Mesh (indexed triangles) --validate::analyze--> MeshReport
-     --> LoadedModel --export (M1+)--> STEP file
+     --> LoadedModel --solid::prepare--> Solid --step::write_step--> STEP file
 ```
 
 `load` and `export` are separate on purpose: the GUI shows the report before the
@@ -53,8 +59,83 @@ Notable details:
 - **Volume relative to the box centre.** The signed-volume formula sums terms of
   size distance³; far from the origin it would cancel catastrophically.
   Computing relative to the centre of the bounding box keeps it exact.
-- **No units.** STL has none, so reports and (later) STEP files carry plain
-  numbers; a unit option is planned together with M1.
+- **No units.** STL has none, so reports carry plain numbers. The user declares
+  the unit of the STL (millimetres by default); the numbers are never scaled and
+  the unit is only written into the STEP file, so a CAD tool reads the model at
+  exactly its size.
+
+## STEP export
+
+**Structure.** AP214, the structure CAD systems write for a part and OpenCASCADE
+reads and writes daily. Entity numbers come from indices, so the file is streamed
+in one pass and no entity table is kept in memory:
+
+| Group | Entities | Per |
+|---|---|---|
+| Fixed block | product, shape representation, units, uncertainty (`#1`-`#20`, `#23` with inches) | file |
+| Points | `CARTESIAN_POINT` | vertex |
+| Vertices | `VERTEX_POINT` | vertex |
+| Edges | `EDGE_CURVE`, `LINE`, `VECTOR` (magnitude 1), `DIRECTION` | edge shared by two faces |
+| Faces | `ADVANCED_FACE`, `FACE_OUTER_BOUND`, `EDGE_LOOP`, 3 `ORIENTED_EDGE`, `PLANE`, `AXIS2_PLACEMENT_3D`, `DIRECTION` | triangle |
+| Shells | `CLOSED_SHELL`, `MANIFOLD_SOLID_BREP` | separate piece |
+
+Neighbouring triangles share one `EDGE_CURVE`, run in opposite directions by their
+two faces, so the faces close into a shell and the result is a real solid. Every
+face normal points out of the solid; a plane's reference direction is the
+direction of its first edge. Long entities and the shell's list of faces are broken
+over several lines for readers with fixed-size line buffers.
+
+**Exact numbers.**
+
+- A coordinate is written as the **shortest decimal that identifies the stored
+  `f32`** (`snap`): `25.4` is stored as `25.399999618530273`, and the file says
+  `25.4`. CAD models are designed with round numbers, so this recovers the intent
+  instead of exporting the storage error (a cube of 25.4 gets the volume 25.4³ =
+  16387.064, where the `f32` values would give 16387.0633).
+- Directions, normals and lengths are derived from those exact decimals, so the
+  file is consistent with itself, and printed with 12 decimals, trimmed.
+- STEP is strict: reals always carry a decimal point (`25.`), the exponent is a
+  capital `E` (`1.E-7`), text escapes quotes, backslashes and non-ASCII characters.
+
+**What is exported** (`solid.rs`). A STEP solid must be a closed, consistently
+oriented surface with outward normals.
+
+| Situation | What happens |
+|---|---|
+| Closed, consistent, outward | Exported |
+| Several separate closed pieces, all outward | Exported as several solids |
+| Every normal points inwards | Turned around, with a note |
+| Triangles that repeat a corner | Left out (they have no edges), with the vertices only they used, with a note |
+| Holes, non-manifold edges, flipped triangles | Refused with the reasons; nothing is written |
+| Degenerate triangles with (almost) no area | Refused: no plane can be defined |
+| Cavities (an inward inner shell with outward ones) | Refused for now: they need `BREP_WITH_VOIDS` |
+| Flat shells that enclose nothing | Refused |
+
+Repairs (closing holes, reorienting flipped triangles, removing slivers) are
+deliberately left to a later step: they are a job of their own on real meshes.
+
+**Writing.** The file is written to a temporary name next to the destination and
+renamed when complete, so a failure never leaves a half-written file; an existing
+output is replaced only on request; the input file is never overwritten.
+Measured on one thread: 200,000 triangles in 0.85 s using 28 MB of memory,
+producing 147 MB (about 740 bytes per triangle).
+
+**Verification** at three independent levels:
+
+1. `step/testkit.rs` reads the file back in the tests, without using the writer:
+   every reference resolves, every edge is used by exactly two faces in opposite
+   directions, every loop is closed and lies in its plane with the normal following
+   the loop, every face belongs to one shell, and the volume rebuilt from the file
+   equals the mesh's.
+2. `scripts/verify_step.py` reads the file with **OpenCASCADE** (the kernel behind
+   FreeCAD and many CAD tools) and compares it with the STL: valid solid, only
+   planar faces, same bounding box, volume and area, in every unit. All the sample
+   models passed (box, inch cube, L-bracket, hexagonal prism, 48-segment cylinder,
+   sphere, two separate boxes), and so did a 199,080-face sphere.
+3. A strict Part 21 parser (`steputils`) accepts the files: OpenCASCADE is lenient,
+   so this checks the syntax independently.
+
+Not yet verified: opening the files in Autodesk Fusion.
 
 ## Technology choices
 
@@ -137,26 +218,80 @@ Not measured yet: the Windows executables. They compile and pass Clippy for the
 `x86_64-pc-windows-msvc` and `-gnu` targets, but they have not been linked or
 run on Windows yet, so their size and start-up time are still unknown.
 
-## Conversion strategy (towards STEP)
+## Conversion strategy (towards a native-like STEP)
 
 | Level | Result | Milestone |
 |---|---|---|
-| Faceted | each triangle becomes a planar face, sewn into a solid; opens in any CAD but has thousands of faces | M1 |
+| Faceted | each triangle is a planar face of a closed solid; opens in any CAD but has thousands of faces | M1 (done) |
 | Planar faces | coplanar triangles merged into real faces with holes | M2 |
 | Analytic surfaces | cylinders, cones, spheres, tori recognised; edges from surface intersections | M3 |
 | Regularised | parallel/perpendicular/coaxial/equal-radius snapping, deviation report | M4 |
 | Free-form | NURBS patches for organic regions | M5 |
 
-Segmentation uses region growing on the angle between normals plus RANSAC for
-primitives, refined by least squares. The hard part is the topology: building a
-valid shell where near-tangent surfaces (fillets) meet.
+**Why exact dimensions are realistic.** In a mesh exported from a CAD system the
+vertices lie **on** the true surface and the triangles are chords between them. A
+plane or cylinder fitted through the vertices therefore recovers the true position
+and radius to the precision of the stored numbers (about 7 digits), not to the
+tolerance of the tessellation. Meshes from scans or decimation have no exact
+surface to recover; features smaller than the triangles cannot be seen.
 
-For M1 the plan is to write ISO 10303-21 text (AP214) directly: a faceted solid
-needs no geometry kernel. If hand-written B-rep construction proves too fragile
-for M3, OpenCASCADE can be reconsidered for that part only.
+The writer is built for what follows: faces already have the general shape (a
+plane or surface, a loop of oriented edges shared by two faces), so M2 and M3
+add geometry, not a new file structure. If hand-written B-rep construction proves
+too fragile for M3, OpenCASCADE can be reconsidered for that part only.
+
+### M2 - planar faces (design)
+
+1. **Planar regions.** Region growing over triangle adjacency: a neighbour joins a
+   region when its normal is within a small angle of the region's normal and its
+   vertices lie within a distance tolerance of the plane fitted so far (least
+   squares). The tolerance follows the `f32` precision and the model size, since a
+   planar face of a CAD-exported mesh is flat to floating-point noise. The plane is
+   refitted at the end and every vertex re-checked; a region that fails is split.
+2. **Boundaries.** The boundary edges of a region (the other side belongs to a
+   different region) chain into loops: one outer loop and any number of holes.
+3. **Edges between regions.** The polyline two regions share is cut at *junction
+   vertices* (where three or more regions meet) and becomes one `EDGE_CURVE` on a
+   `LINE`; vertices in the middle of a straight run disappear. Two planes meet in a
+   line: a run that is not straight within tolerance means the segmentation is
+   wrong, and that part falls back to triangles.
+4. **Exact geometry.** Face planes come from the fit, not from one triangle. A
+   corner where three planes meet is *their* intersection (least squares when
+   more meet), so every face is exactly planar and every edge exactly the
+   intersection of its two planes, with no floating-point noise inherited from the
+   triangles.
+5. **Faces with holes.** `FACE_OUTER_BOUND` for the outer loop and `FACE_BOUND`
+   with the opposite sense for each hole.
+6. **Hybrid output.** Whatever is not recognised stays as M1 triangles in the same
+   solid, so partial recognition never loses geometry.
+
+Checks: a cube gives 6 faces, 12 edges and 8 vertices; the L-bracket 8 faces; a
+plate with a square hole a face with an inner loop; always valid for OpenCASCADE,
+same volume and bounding box.
+
+### M3 - analytic surfaces (design)
+
+- Curved regions grow over *smooth* adjacency (small dihedral angles) and are
+  tested against primitives, with RANSAC for robustness and least squares for the
+  result: cylinder (normals perpendicular to one axis), cone, sphere, torus.
+- Radii and positions come from the vertices, which lie on the true surface.
+- A plane meets a cylinder in a circle (perpendicular) or an ellipse; edges become
+  `CIRCLE` or `ELLIPSE` curves, as arcs or full circles. A full cylindrical face
+  needs its seam edge, which appears twice in its loop.
+- Holes are cylinders with two circular edges; fillets are cylinders or tori
+  tangent to two faces; chamfers are planes or cones.
+- The hard part is the topology where near-tangent surfaces meet (fillets): the
+  intersection curves must close consistently around every face.
+
+### M4 and M5
+
+M4 snaps what the original design most likely had (parallel and perpendicular
+planes, coaxial axes, equal radii, round numbers within tolerance) and reports
+the largest and mean distance between the STL's vertices and the result. M5 fits
+NURBS patches to what remains free-form.
 
 Out of scope: reconstructing the original feature tree. STEP carries geometry,
-not history.
+not history, even when it comes from the original CAD.
 
 ## Development setup on Windows
 
@@ -195,12 +330,17 @@ machine.
 
 ## Testing
 
-- Core: unit tests next to the code, with a small unit-cube/tetrahedron toolkit
-  (`testutil.rs`) that writes binary and ASCII STL.
+About 130 tests run with `cargo test --workspace`:
+
+- Core: unit tests next to the code, with a small toolkit (`testutil.rs`) that
+  builds cubes, spheres and models and writes binary and ASCII STL; the STEP
+  writer is checked by an independent reader (`step/testkit.rs`).
 - View: unit tests of the camera (drag directions, clamping, matrices, up axes,
   degenerate bounds).
-- CLI: end-to-end tests running the real executable.
-- GUI: the drop-classification rule is tested; the window itself is compiled and
-  linted for Windows but has no automated test.
+- CLI: unit tests of the parser and end-to-end tests running the real executable.
+- GUI: the drop-classification rule is tested; the window is compiled and linted
+  for Windows but has no automated test.
+- Outside `cargo test`: `scripts/verify_step.py` (OpenCASCADE), described above.
 - Planned: round-trip tests (CadQuery model -> STL -> openstl -> compare volume,
-  area, deviation and face counts with the original STEP).
+  area, deviation and face counts with the original STEP) once M2 gives something
+  to compare.
