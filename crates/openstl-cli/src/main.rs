@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 use openstl_core::{
     Error, ExportOptions, FaceMode, InputFormat, LengthUnit, LoadedModel, OutputFormat,
-    export_blockers, export_with, human_size,
+    export_blockers, export_with, format_distance, human_size,
 };
 
 /// What the user asked for.
@@ -35,6 +35,9 @@ struct Convert {
     triangles: bool,
     /// Merge the triangles of a plane but do not recognise cylinders.
     planar: bool,
+    /// Recognise shapes but leave them as they were fitted: do not make them
+    /// parallel, perpendicular, coaxial or equal in radius.
+    shapes: bool,
 }
 
 /// Why the program stopped.
@@ -89,6 +92,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
     let mut overwrite = false;
     let mut triangles = false;
     let mut planar = false;
+    let mut shapes = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -110,6 +114,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
             Some("--overwrite") => overwrite = true,
             Some("--triangles") => triangles = true,
             Some("--planar") => planar = true,
+            Some("--shapes") => shapes = true,
             Some(flag) if flag.starts_with('-') => {
                 return Err(format!("unknown option `{flag}`"));
             }
@@ -128,6 +133,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
         overwrite,
         triangles,
         planar,
+        shapes,
     }))
 }
 
@@ -179,8 +185,10 @@ fn run_convert(convert: Convert) -> Result<(), String> {
         FaceMode::Triangles
     } else if convert.planar {
         FaceMode::Planar
-    } else {
+    } else if convert.shapes {
         FaceMode::Analytic
+    } else {
+        FaceMode::Aligned
     };
     let report = export_with(&model, format, &output, &options, faces).map_err(explain)?;
     for warning in &report.warnings {
@@ -210,6 +218,12 @@ fn run_convert(convert: Convert) -> Result<(), String> {
         report.edges,
         report.vertices,
         human_size(report.bytes)
+    );
+    println!(
+        "Deviation: {} {unit} at most, {} {unit} on average (distance from the vertices of the STL to the result).",
+        format_distance(report.max_deviation),
+        format_distance(report.mean_deviation),
+        unit = convert.unit.symbol()
     );
     println!(
         "Units: {} (an STL has no unit; use --unit to change it).",
@@ -293,6 +307,9 @@ fn help() -> String {
          \x20                         An STL has no unit; the numbers are not scaled, the\n\
          \x20                         unit only tells the CAD tool how to read them\n\
          \x20       --overwrite       replace the output file if it already exists\n\
+         \x20       --shapes          recognise flat faces, cylinders, cones, tori and spheres,\n\
+         \x20                         but leave them as they were fitted: do not make them\n\
+         \x20                         parallel, perpendicular, coaxial or equal in radius\n\
          \x20       --planar          merge the triangles that lie in one plane into a single\n\
          \x20                         face, but do not recognise cylinders (holes, bosses,\n\
          \x20                         fillets stay rings of small flat faces)\n\
@@ -326,6 +343,7 @@ mod tests {
             overwrite: false,
             triangles: false,
             planar: false,
+            shapes: false,
         }
     }
 
@@ -388,6 +406,17 @@ mod tests {
             parse(args(&["a.stl", "--planar"])),
             Ok(Command::Convert(Convert {
                 planar: true,
+                ..convert("a.stl")
+            }))
+        );
+    }
+
+    #[test]
+    fn shapes_asks_for_recognition_without_alignment() {
+        assert_eq!(
+            parse(args(&["a.stl", "--shapes"])),
+            Ok(Command::Convert(Convert {
+                shapes: true,
                 ..convert("a.stl")
             }))
         );

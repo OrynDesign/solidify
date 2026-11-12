@@ -18,7 +18,9 @@
 //!                           Light mode
 //!                           PC mode         (follow the computer)
 //!           Language >      English, Italiano...
-//!           Surfaces >      Recognise shapes       flat faces, cylinders (the default)
+//!           Surfaces >      Recognise and align shapes   (the default) shapes, then
+//!                                                  parallel, perpendicular, coaxial
+//!                           Recognise shapes       flat faces, cylinders, as fitted
 //!                           Merge flat faces       cylinders stay small flat faces
 //!                           One face per triangle
 //!           ----------
@@ -166,6 +168,7 @@ impl App {
                     Entry::submenu(
                         lang.t(Msg::MenuSurfaces),
                         vec![
+                            surface(lang.t(Msg::SurfacesAligned), Surfaces::Aligned),
                             surface(lang.t(Msg::SurfacesShapes), Surfaces::Shapes),
                             surface(lang.t(Msg::SurfacesMerge), Surfaces::Flat),
                             surface(lang.t(Msg::SurfacesTriangles), Surfaces::Triangles),

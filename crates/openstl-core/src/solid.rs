@@ -10,10 +10,10 @@ use std::fmt;
 
 use crate::brep::{self, Brep};
 use crate::planar::{self, Regions};
-use crate::shapes;
 use crate::topology::Topology;
 use crate::validate::{DEGENERATE_RATIO, cross, dot, norm, sub};
 use crate::{Error, LoadedModel, Mesh, Result};
+use crate::{regular, shapes};
 
 /// A shell whose volume is below this fraction of the cube of the model's size
 /// is treated as flat: it encloses nothing.
@@ -44,11 +44,15 @@ impl Solid {
 
     /// The faces of the solid. With `merge_planes`, neighbouring triangles in
     /// one plane are one face (and with `cylinders` the facets of a cylinder
-    /// are one face too); otherwise every triangle is a face of its own.
+    /// are one face too, and the cones, tori and spheres next to it); otherwise
+    /// every triangle is a face of its own. With `align` the planes and the
+    /// surfaces that the numbers cannot tell apart are made parallel,
+    /// perpendicular, coaxial and equal in radius (see [`crate::regular`]).
     pub(crate) fn brep(
         &self,
         merge_planes: bool,
         cylinders: bool,
+        align: bool,
     ) -> std::result::Result<Brep, String> {
         let mut regions = if merge_planes {
             planar::grow(&self.mesh, &self.topology)
@@ -57,6 +61,9 @@ impl Solid {
         };
         if merge_planes && cylinders {
             shapes::find(&self.mesh, &self.topology, &mut regions);
+        }
+        if merge_planes && align {
+            regular::align(&self.mesh, &mut regions);
         }
         brep::build(&self.mesh, &self.topology, regions)
     }

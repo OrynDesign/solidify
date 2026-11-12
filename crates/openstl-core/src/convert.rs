@@ -82,11 +82,17 @@ pub struct ExportOptions {
 /// How the triangles of the model become faces of the CAD file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FaceMode {
+    /// As [`FaceMode::Analytic`], and then the faces that the numbers cannot tell
+    /// apart are made to agree: parallel planes get one normal, a hole is square
+    /// to the face it is drilled in, surfaces on one line share it, equal radii are
+    /// equal. Nothing moves further than the noise of the coordinates.
+    #[default]
+    Aligned,
     /// Neighbouring triangles that lie in one plane become one face, with holes
     /// where the face has them, and the facets of a cylinder (a hole, a boss, a
-    /// fillet) become one cylindrical face with its true radius; triangles that
-    /// are not part of such a face stay faces of their own.
-    #[default]
+    /// fillet) become one cylindrical face with its true radius, and the cones,
+    /// tori and spheres next to it too; triangles that are not part of such a face
+    /// stay faces of their own.
     Analytic,
     /// Neighbouring triangles that lie in one plane become one face, with holes
     /// where the face has them; a cylinder stays a ring of small flat faces.
@@ -120,6 +126,13 @@ pub struct ExportReport {
     pub solids: usize,
     /// Size of the file in bytes.
     pub bytes: u64,
+    /// The largest distance between a vertex of the model and the result, in the
+    /// unit of the coordinates: how far the faces are from the triangles they
+    /// were made of. Only the vertices are measured; a tessellated curve cuts
+    /// inside the true surface between its vertices, and the result has the surface.
+    pub max_deviation: f64,
+    /// The mean of that distance over all the vertices.
+    pub mean_deviation: f64,
     /// Things the user should know about, such as a model that was turned around.
     pub warnings: Vec<Warning>,
 }
@@ -196,7 +209,8 @@ fn export_step(
             .map_or_else(|| "part.step".into(), |n| n.to_string_lossy().into_owned()),
         created: None,
         merge_planes: faces != FaceMode::Triangles,
-        cylinders: faces == FaceMode::Analytic,
+        cylinders: matches!(faces, FaceMode::Aligned | FaceMode::Analytic),
+        align: faces == FaceMode::Aligned,
     };
     let stats = write_atomically(output, |writer| write_step(&solid, &step_options, writer))?;
     Ok(ExportReport {
@@ -211,6 +225,8 @@ fn export_step(
         spherical_faces: stats.spherical_faces,
         solids: stats.solids,
         bytes: stats.bytes,
+        max_deviation: stats.max_distance,
+        mean_deviation: stats.mean_distance,
         warnings,
     })
 }
@@ -380,6 +396,40 @@ mod tests {
             ),
             (4 * 48, 0, 0)
         );
+    }
+
+    #[test]
+    fn the_report_says_how_far_the_result_is_from_the_vertices() {
+        // A pin of 32 sides: its vertices lie on a circle to the rounding of f32.
+        let (file, model) = cube_model(
+            "round.stl",
+            &prism(&polygon(32, 5.0, [10.0, 20.0], 0.3), 0.0, 12.0),
+        );
+        let output = file.path().with_extension("step");
+        for mode in [FaceMode::Analytic, FaceMode::Planar, FaceMode::Triangles] {
+            let options = ExportOptions {
+                overwrite: true,
+                ..ExportOptions::default()
+            };
+            let report = export_with(&model, OutputFormat::Step, &output, &options, mode).unwrap();
+            assert!(
+                report.mean_deviation <= report.max_deviation && report.max_deviation < 5e-6,
+                "{mode:?}: mean {} max {}",
+                report.mean_deviation,
+                report.max_deviation
+            );
+        }
+        // Whole numbers, flat faces: nothing moves.
+        let (file, model) = cube_model("whole.stl", &cube([0.0, 0.0, 0.0], 10.0, false));
+        let output = file.path().with_extension("step");
+        let report = export(
+            &model,
+            OutputFormat::Step,
+            &output,
+            &ExportOptions::default(),
+        )
+        .unwrap();
+        assert!(report.max_deviation < 1e-12, "{}", report.max_deviation);
     }
 
     #[test]

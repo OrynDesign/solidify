@@ -222,6 +222,23 @@ fn convert_writes_a_step_solid_next_to_the_input() {
 }
 
 #[test]
+fn the_deviation_from_the_vertices_is_reported_in_the_chosen_unit() {
+    let file = write_tetrahedron("deviation.stl");
+    fresh(&file.with_extension("step"));
+    let out = openstl(&["convert", file.to_str().unwrap(), "--unit", "cm"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    let line = stdout
+        .lines()
+        .find(|l| l.starts_with("Deviation: "))
+        .unwrap_or_else(|| panic!("no deviation line in {stdout}"));
+    assert!(
+        line.contains(" cm at most, ") && line.contains(" cm on average"),
+        "{line}"
+    );
+}
+
+#[test]
 fn a_bare_file_argument_behaves_like_convert() {
     let file = write_tetrahedron("bare.stl");
     let step = fresh(&file.with_extension("step"));
@@ -388,6 +405,15 @@ fn a_round_pin_becomes_one_cylindrical_face_unless_planar_is_asked_for() {
     );
     let step = std::fs::read_to_string(&output).unwrap();
     assert!(!step.contains("CYLINDRICAL_SURFACE"), "{step}");
+
+    // `--shapes` recognises the cylinder too, and only leaves it unaligned.
+    let shapes = openstl(&["convert", file.to_str().unwrap(), "--overwrite", "--shapes"]);
+    assert!(shapes.status.success(), "{}", text(&shapes.stderr));
+    assert!(
+        text(&shapes.stdout).contains("3 faces (2 planar, 1 cylindrical)"),
+        "{}",
+        text(&shapes.stdout)
+    );
 }
 
 #[test]

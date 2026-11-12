@@ -145,6 +145,35 @@ impl Curved {
         }
     }
 
+    /// The same surface turned about the point of its axis nearest to `near` so that
+    /// the axis is `axis` (a unit direction, pointing the same general way as the
+    /// old one), with the reference direction every circle round that axis starts
+    /// from. Nothing else about it changes: not the radii, the angle or the
+    /// heights of its points along the axis.
+    pub(crate) fn with_axis(&self, axis: [f64; 3], near: [f64; 3]) -> Curved {
+        let (old, origin) = (self.axis(), self.origin());
+        let pivot_height = dot(sub(near, origin), old);
+        // The origin sits at `-pivot_height` from the pivot, along the axis: it keeps
+        // that distance along the new one (and does not move at all when the axis
+        // does not change).
+        let moved: [f64; 3] =
+            std::array::from_fn(|i| origin[i] + pivot_height * (old[i] - axis[i]));
+        self.placed(axis, moved)
+    }
+
+    /// The same surface with its axis through `origin`, along `axis`.
+    pub(crate) fn placed(&self, axis: [f64; 3], origin: [f64; 3]) -> Curved {
+        let ref_dir = crate::cylinder::start_direction(axis);
+        let mut surface = *self;
+        match &mut surface {
+            Curved::Cylinder(c) => (c.origin, c.axis, c.ref_dir) = (origin, axis, ref_dir),
+            Curved::Cone(c) => (c.apex, c.axis, c.ref_dir) = (origin, axis, ref_dir),
+            Curved::Torus(t) => (t.centre, t.axis, t.ref_dir) = (origin, axis, ref_dir),
+            Curved::Sphere(s) => (s.centre, s.axis, s.ref_dir) = (origin, axis, ref_dir),
+        }
+        surface
+    }
+
     /// Height along the axis from the origin, and distance from the axis.
     pub(crate) fn profile(&self, p: [f64; 3]) -> (f64, f64) {
         let axis = self.axis();

@@ -10,6 +10,8 @@ This is a development tool, not part of the program.
 
 Setup (once):   python -m venv venv && venv/bin/pip install cadquery-ocp
 Usage:          venv/bin/python scripts/make_parts.py out-folder [part ...]
+                (a part named `part+turned` is the same part turned about a skew axis and
+                moved, to try how openstl aligns faces that lie in a generic position)
 Then:           openstl convert out-folder/bracket.stl -o out-folder/bracket.step
                 venv/bin/python scripts/verify_step.py out-folder/bracket.stl out-folder/bracket.step
 
@@ -300,7 +302,19 @@ def main():
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     for name in sys.argv[2:] or PARTS:
-        shape = PARTS[name]()
+        # `part+turned` is the part in a generic position: turned about a skew axis and
+        # moved, so that no face is parallel to a coordinate plane and the numbers are
+        # as noisy as a part exported from anywhere.
+        base, _, how = name.partition("+")
+        shape = PARTS[base]()
+        if how == "turned":
+            turn = gp_Trsf()
+            turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(3, -1, 2)), 1.1)
+            move = gp_Trsf()
+            move.SetTranslation(gp_Vec(35.0, -20.0, 15.0))
+            shape = BRepBuilderAPI_Transform(shape, move.Multiplied(turn), True).Shape()
+        elif how:
+            sys.exit(f"unknown variant `+{how}` (only `+turned`)")
         write_stl(shape, out / f"{name}.stl")
         raw, clean = surface_kinds(shape), surface_kinds(unified(shape))
         print(

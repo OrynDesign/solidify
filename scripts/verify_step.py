@@ -115,6 +115,13 @@ def main():
     parser.add_argument("--cones", type=int, help="expected number of conical faces")
     parser.add_argument("--tori", type=int, help="expected number of toroidal faces")
     parser.add_argument("--spheres", type=int, help="expected number of spherical faces")
+    parser.add_argument(
+        "--aligned",
+        action="store_true",
+        help="require the normals of the planes and the axes of the surfaces to be exactly "
+        "parallel or perpendicular to one another (1e-11: the file has twelve decimals) where "
+        "they are meant to be (within 1e-4)",
+    )
     args = parser.parse_args()
 
     reader = STEPControl_Reader()
@@ -191,6 +198,43 @@ def main():
         print(f"    torus R={t.MajorRadius():.6g} r={t.MinorRadius():.6g}")
     for face in by_kind["spheres"]:
         print(f"    sphere r={BRepAdaptor_Surface(face).Sphere().Radius():.6g}")
+
+    # How exactly the faces that are meant to be parallel or perpendicular are so: for
+    # every pair of normals of planes and axes of curved faces, the smaller of the sine of
+    # the angle between them and the cosine of it (pairs at any other angle, 1e-4 or more
+    # from both, are not meant to be anything).
+    directions = []
+    for face in shapes:
+        surface = BRepAdaptor_Surface(face)
+        kind = surface.GetType()
+        if kind == GeomAbs_Plane:
+            d = surface.Plane().Axis().Direction()
+        elif kind == GeomAbs_Cylinder:
+            d = surface.Cylinder().Axis().Direction()
+        elif kind == GeomAbs_Cone:
+            d = surface.Cone().Axis().Direction()
+        elif kind == GeomAbs_Torus:
+            d = surface.Torus().Axis().Direction()
+        else:
+            continue
+        directions.append((d.X(), d.Y(), d.Z()))
+    directions = list({tuple(round(x, 13) for x in d): d for d in directions}.values())
+    worst_relation = 0.0
+    for i, a in enumerate(directions):
+        for b in directions[i + 1 :]:
+            dot = abs(sum(x * y for x, y in zip(a, b)))
+            # The cross product itself: sqrt(1 - dot^2) cannot see below 1.5e-8.
+            cross = math.sqrt(
+                (a[1] * b[2] - a[2] * b[1]) ** 2
+                + (a[2] * b[0] - a[0] * b[2]) ** 2
+                + (a[0] * b[1] - a[1] * b[0]) ** 2
+            )
+            off = min(cross, dot)
+            if off < 1e-4:
+                worst_relation = max(worst_relation, off)
+    print(f"  directions: {len(directions)}; worst departure from parallel or perpendicular {worst_relation:.2e}")
+    if args.aligned:
+        check("aligned", worst_relation < 1e-11, f"{worst_relation:.2e}")
 
     box = Bnd_Box()
     BRepBndLib.AddOptimal_s(shape, box, False, False)
