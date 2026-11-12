@@ -4,16 +4,19 @@
 The window cannot show a missing glyph as anything but an empty box, and a
 translation is easy to write with a character that no font has. This script
 rebuilds the font stack of `crates/openstl-gui/src/fonts.rs` for each language
-(the Latin font of egui, then the Chinese and Japanese subsets in the order of
-the language, then egui's emoji fonts) and looks every character of the
-following up in it:
+(the Open Sans subset, the Latin font of egui, then the Chinese and Japanese
+subsets in the order of the language, then egui's emoji fonts) and looks every
+character of the following up in it:
 
   - the texts of the language, from `src/i18n/langs/<code>.rs`;
-  - the names of all languages (the selector shows them whatever the language);
-  - the icon of the selector (`LANGUAGE_ICON` in `src/app.rs`).
+  - the names of all languages (the Language submenu of the Settings menu shows
+    them whatever the language).
 
 It also insists that the Chinese texts are drawn by the Chinese font and the
-Japanese texts by the Japanese one, so that a text is never mixed from both.
+Japanese texts by the Japanese one, so that a text is never mixed from both, and
+that both weights of Open Sans (Regular and SemiBold) have every non-CJK
+character of every table, so that no letter of a text ever comes from another
+font than its neighbours (rebuild them with `scripts/make_latin_fonts.py`).
 
 Usage:
     pip install fonttools
@@ -37,15 +40,15 @@ ROOT = Path(__file__).resolve().parent.parent
 GUI = ROOT / "crates" / "openstl-gui"
 TABLES = GUI / "src" / "i18n" / "langs"
 LANGUAGES = GUI / "src" / "i18n" / "mod.rs"
-APP = GUI / "src" / "app.rs"
 ASSETS = GUI / "assets" / "fonts"
 
 # `    Id => "text",` in a table; `    Variant: "Name", module;` in the language list.
 TEXT = re.compile(r'^\s*\w+ => "(.*)",\s*$', re.MULTILINE)
 NAME = re.compile(r'^\s*\w+: "(.*)", (\w+);\s*$', re.MULTILINE)
-ICON = re.compile(r'const LANGUAGE_ICON: &str = "(.*)";')
 
-LATIN = "Ubuntu-Light"
+OPEN_SANS = "OpenSans-Regular-subset"
+OPEN_SANS_SEMIBOLD = "OpenSans-SemiBold-subset"
+LATIN = "Ubuntu-Light"  # the fallback of egui, behind Open Sans
 EMOJI = ["NotoEmoji-Regular", "emoji-icon-font"]
 CHINESE = "NotoSansSC-Regular-subset"
 JAPANESE = "NotoSansJP-Regular-subset"
@@ -71,6 +74,8 @@ def find_egui_fonts(given):
 
 def load_cmaps(egui_fonts):
     paths = {
+        OPEN_SANS: ASSETS / f"{OPEN_SANS}.ttf",
+        OPEN_SANS_SEMIBOLD: ASSETS / f"{OPEN_SANS_SEMIBOLD}.ttf",
         LATIN: egui_fonts / "Ubuntu-Light.ttf",
         "NotoEmoji-Regular": egui_fonts / "NotoEmoji-Regular.ttf",
         "emoji-icon-font": egui_fonts / "emoji-icon-font.ttf",
@@ -86,7 +91,7 @@ def load_cmaps(egui_fonts):
 def stack(code):
     """The proportional family while language `code` is active (see fonts.rs)."""
     cjk = [JAPANESE, CHINESE] if code == "ja" else [CHINESE, JAPANESE]
-    return [LATIN, *cjk, *EMOJI]
+    return [OPEN_SANS, LATIN, *cjk, *EMOJI]
 
 
 def describe(chars):
@@ -104,14 +109,26 @@ def main():
     modules = sorted(p.stem for p in TABLES.glob("*.rs") if p.stem != "mod")
     names = NAME.findall(LANGUAGES.read_text(encoding="utf-8"))
     native = {module: name for name, module in names}
-    icon = ICON.search(APP.read_text(encoding="utf-8"))
     if sorted(native) != modules:
         sys.exit(f"languages listed in mod.rs {sorted(native)} != tables {modules}")
-    if not icon:
-        sys.exit("LANGUAGE_ICON not found in app.rs")
 
-    everywhere = "".join(native.values()) + icon.group(1)
+    everywhere = "".join(native.values())
     failed = False
+
+    # Open Sans, both weights, must have every non-CJK character of the texts.
+    all_text = everywhere + "".join(
+        "".join(TEXT.findall((TABLES / f"{code}.rs").read_text(encoding="utf-8")))
+        for code in modules
+    )
+    latin_wanted = {
+        c for c in all_text if not c.isspace() and ord(c) < 0x2E80
+    }
+    for font in (OPEN_SANS, OPEN_SANS_SEMIBOLD):
+        lacking = {c for c in latin_wanted if ord(c) not in cmaps[font]}
+        if lacking:
+            failed = True
+            print(f"{font} lacks: {describe(lacking)}")
+            print("  rebuild it with scripts/make_latin_fonts.py")
     for code in modules:
         text = "".join(TEXT.findall((TABLES / f"{code}.rs").read_text(encoding="utf-8")))
         wanted = {c for c in text + everywhere if not c.isspace()}
@@ -126,6 +143,7 @@ def main():
                 c
                 for c in text
                 if not c.isspace()
+                and ord(c) not in cmaps[OPEN_SANS]
                 and ord(c) not in cmaps[LATIN]
                 and ord(c) not in cmaps[own]
             }

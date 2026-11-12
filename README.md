@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="doc/logo/openstl-logo.svg" alt="openSTL logo" width="140">
+  <img src="doc/logo/openstl-logo.svg" alt="openSTL logo" width="128">
 </p>
 
 <h1 align="center">openSTL</h1>
@@ -40,23 +40,118 @@ Design goals:
 ### Graphical interface (Windows)
 
 1. Start `openstl-gui.exe` (or drag a model onto the executable's icon). The
-   window starts in English; the selector at the top right (with a globe) changes
-   the language at once, see [Languages](#languages).
-2. **Input:** drop an `.stl` file on the window, or click the *Input* zone to
-   browse for one. Anything else (a folder, a STEP file) is refused with a note.
-3. **Output:** choose the format (for now only STEP) and the **units** the
-   numbers of the STL are in (millimetres by default): an STL has no unit, so
-   openSTL cannot know. The numbers are never scaled; the unit only tells the CAD
-   tool how to read them. There is nothing to drop here: you choose where to save
-   when you convert.
-4. The model appears in the **3D preview** and its check report on the right,
-   which also says whether it can be exported. Press **Convert**: a save dialog
-   asks for the folder and the name of the STEP file. It starts next to the model
-   with the model's name (and later in the folder you used last), and Windows
-   asks before an existing file is replaced.
+   first time the window is dark and in English; after that it comes back as you
+   left it. **Settings** in the menu bar changes the look, the language and how
+   flat faces are made, see [Menus and settings](#menus-and-settings) below and
+   [Languages](#languages).
+2. **Open a model:** drop an `.stl` file on the window, or click the drop card, or
+   use **File > Import...**, or pick one of the last eight in **File > Open
+   Recent**. Anything else (a folder, a STEP file) is refused with a note that goes
+   away by itself.
+3. The model appears large in the **3D preview**; the **inspector** floats at the
+   right. It says first whether the model can be exported (and, if not, why),
+   then lists its measurements and what the check found.
+4. **Output**, at the foot of the inspector: the format (for now only STEP) and the
+   **units** the numbers of the STL are in (millimetres by default). An STL has no
+   unit, so openSTL cannot know: the numbers are never scaled, the unit only tells
+   the CAD tool how to read them. The **?** next to *OUTPUT* opens a short
+   explanation of the format, the units and the Convert button.
+5. Press **Convert**: a save dialog asks for the folder and the name of the STEP
+   file. It starts next to the model with the model's name (and later in the folder
+   you used last), and Windows asks before an existing file is replaced. The result
+   (saved, or why not, and how many faces are flat ones made of several triangles)
+   appears above the button. **File > Show in folder** then opens the folder with the
+   STEP file selected.
 
-Both blocks have a format selector; for now it only offers STL (input) and STEP
-(output).
+The format selectors (STL for the input, STEP for the output) are on the drop card
+and in the inspector; for now each offers one format.
+
+#### Menus and settings
+
+The menu bar, at the top left, has drop-down menus in the manner of macOS: an entry
+that has options of its own shows a right-pointing arrow and opens a submenu beside
+it, a plain action has no arrow, the current option has a check mark and an action
+that cannot be used now is greyed. The type gets smaller at each level.
+
+```text
+File       Import...                         opens the file dialog, like the drop card
+           Open Recent >   bracket.stl       the last 8 models, the newest first
+                           ...               (the whole path shows when the pointer rests on one)
+                           ----------
+                           Clear menu
+           ----------
+           Export as STEP...                 the Convert button (greyed when it is)
+           Show in folder                    the saved STEP file, else the loaded model
+           ----------
+           Close model                       back to the drop card
+           Exit
+Settings   Theme >         Dark mode         the current choice has a check mark
+                           Light mode
+                           PC mode           follow the computer's setting (also while running)
+           Language >      English, Italiano, ... 日本語
+           Surfaces >      Merge flat faces  the default, see "How triangles become faces"
+                           One face per triangle
+           ----------
+           Reset settings...                 after a question: back to the defaults
+Help                                         there but without entries yet
+```
+
+A few details:
+
+- **Open Recent** lists the models that were opened, newest first (a model that is
+  opened again moves to the top). A model whose file has since been moved or deleted
+  stays in the list, greyed, so the list does not change under the hand; **Clear
+  menu** empties it.
+- **Show in folder** opens the file manager with the file selected: Explorer on
+  Windows, Finder on macOS, and on Linux the folder through `xdg-open`. The
+  arguments of the three commands are checked by tests, but none of them has been
+  run on a real system yet.
+- **Close model** also stops reading a model that is still being read. While a STEP
+  file is being written **Export**, **Close model** and **Exit** are greyed, so that
+  no half-written file is left behind.
+- The window is **dark** until you choose otherwise. **PC mode** makes it follow the
+  light or dark setting of the computer, also when that changes while the program
+  runs.
+- **Reset settings...** asks first. If you agree, the settings file is deleted and
+  the window goes back at once to dark, English, flat faces merged and an empty
+  recent list.
+
+The look, the language, the way faces are made and the recent models are **remembered
+between runs** in a small text file in your own configuration folder (nothing is
+installed, and the program stays portable):
+
+| System | The settings file |
+|---|---|
+| Windows | `%APPDATA%\openSTL\settings.txt` (that is `C:\Users\<you>\AppData\Roaming\openSTL\settings.txt`) |
+| macOS | `~/Library/Application Support/openSTL/settings.txt` |
+| Linux | `$XDG_CONFIG_HOME/openstl/settings.txt`, or `~/.config/openstl/settings.txt` |
+
+It is plain text, one setting per line. **It holds the full paths of the models you
+opened last** (at most eight lines `recent = ...`), so look at it before you share or
+publish it:
+
+```text
+theme = dark
+language = en
+surfaces = merge
+recent = C:\Users\you\models\bracket.stl
+recent = C:\Users\you\models\gear-housing.stl
+```
+
+`theme` is `dark`, `light` or `system` (PC mode), `language` is the code of the
+language (`it`, `fr`, `de`...) and `surfaces` is `merge` or `triangles`. **To reset
+everything use Settings > Reset settings..., or delete the file.** A line that makes
+no sense is ignored; if the file cannot be read or written, openSTL says nothing and
+uses the defaults.
+
+#### The look
+
+The logo is a charcoal tile with a cube whose faces are white and silver and whose
+mesh is blue (the "Charcoal blue" colourway, `doc/logo/openstl-logo.svg`), and the
+window takes its colours from it: charcoal in the dark look, white and silver in the
+light one, and the blue of the mesh (`#3D6CF0`) as the one accent colour for the
+Convert button, the highlighted menu entry, the active toggle and the
+drag-and-drop highlight.
 
 **Navigating the 3D preview**
 
@@ -65,10 +160,11 @@ Both blocks have a format selector; for now it only offers STL (input) and STEP
 | Drag with the left button | Rotate |
 | Mouse wheel | Zoom in and out |
 | Shift + drag, or drag with the right or middle button | Pan |
-| Double-click, or the **Fit** button | Frame the whole model |
-| **Z up / Y up** selector | Which model axis points up (STL does not say; Fusion exports Y-up by default) |
+| Double-click, or **Fit** in the toolbar at the bottom of the view | Frame the whole model |
+| **Z up / Y up** in the toolbar | Which model axis points up (STL does not say; Fusion exports Y-up by default) |
 
-Surfaces seen from behind are tinted orange. On a closed, correctly oriented
+The mouse controls are also written over the view until you first move the
+camera. Surfaces seen from behind are tinted orange. On a closed, correctly oriented
 model they stay hidden, so seeing orange means holes or flipped triangles.
 The preview needs OpenGL 3.1 or newer.
 
@@ -115,12 +211,13 @@ Exit codes: `0` success, `1` the command failed, `2` wrong usage.
 
 ### Languages
 
-The selector at the top right of the window lists every language by its own
+**Settings > Language** lists every language by its own
 name: English (the default), Italiano, Français, Deutsch, Español, Português
 (Portugal), Nederlands, Polski, Svenska, Čeština, Ελληνικά, Română, Magyar,
 Українська, Русский, 简体中文 and 日本語. Choosing one changes every text at once,
-including the messages already on screen; the choice is not remembered between
-runs, so the window always starts in English. The command line is English only.
+including the messages already on screen. The choice is remembered between runs (see
+[Menus and settings](#menus-and-settings)); with no saved choice the window starts in
+English. The command line is English only.
 
 Good to know:
 
@@ -169,7 +266,10 @@ corner is the exact intersection of the planes that meet there.
   planar face of its own until M3 recognises the cylinder.
 - **If a region cannot be a clean face** (its outline is not one loop with holes)
   it goes back to triangles and the file is still a valid solid.
-- Use `--triangles` to get one face per triangle, as before this stage.
+- Use `--triangles` (or **Settings > Surfaces > One face per triangle** in the
+  window) to get one face per triangle, as before this stage. With merging on, the
+  result card of the window also says how many faces are made of several triangles
+  (*Flat faces*).
 
 ## What is supported
 
@@ -180,9 +280,9 @@ corner is the exact intersection of the planes that meet there.
 | Command line (`info`, `convert` with `--unit` and `--overwrite`) | Working |
 | **STEP export**: a closed mesh becomes a solid, units mm/cm/m/in (AP214) | **Working.** Checked with OpenCASCADE and a strict STEP parser; not yet opened in Fusion |
 | **Planar faces (M2)**: coplanar triangles merged into faces with holes, straight shared edges, exact corners; curved areas stay as triangles | **Working.** Checked with OpenCASCADE on CAD-like parts (valid, same volume and area, the flat faces of the original found again); not yet opened in Fusion |
-| Drag-and-drop window, 3D preview (rotate, zoom, pan, fit, up axis) | Working; tried on Windows 11 |
+| Drag-and-drop window with the drop card, 3D preview (rotate, zoom, pan, fit, up axis), floating inspector, File and Settings menus (recent models, show in folder, surfaces), dark, light and PC look, saved settings | Working; tried on Windows 11 with earlier builds of this design. The menus, PC mode, the saved settings file, recent models, Show in folder, the choice of surfaces in the window and the Charcoal blue logo and colours have so far only been drawn without a display (tests and pictures) |
 | Convert button with its save dialog, unit selector and overwrite confirmation in the window | Working; tried on Windows 11 |
-| Window in 17 languages, switched at once from a selector (English by default) | Working; tried on Windows 11. The translations are machine-made and have not been reviewed by native speakers |
+| Window in 17 languages, switched at once from Settings > Language (English by default) | Working; tried on Windows 11. The translations are machine-made and have not been reviewed by native speakers |
 | Windows | Supported target: the MSVC build is made and tested on Windows 11 |
 | Linux | Command line builds, passes its tests and runs; GUI not yet |
 | macOS | Not tested yet |
@@ -266,7 +366,17 @@ cargo test                               # core and command-line tests
 
 On Windows the C runtime is linked statically (see `.cargo/config.toml`) so the
 executables are meant to run on a clean PC without the Visual C++
-Redistributable.
+Redistributable. The icon and the version information of `openstl-gui.exe` are
+put in by the Windows SDK's resource compiler (`rc.exe`, part of the Build Tools
+workload above) through a build script; without it the build still works and
+only the icon is missing.
+
+The logo and the icon are drawn in `doc/logo/openstl-logo.svg` and the two
+simplified drawings in `crates/openstl-gui/assets/icons/`;
+`scripts/make_icons.py` (Pillow and Edge or Chrome) turns them into `openstl.ico`
+and the window icon. The fonts are rebuilt with `scripts/make_latin_fonts.py` and
+`scripts/make_cjk_fonts.py` (fonttools) and checked with `scripts/check_fonts.py`,
+see [Fonts in the window](#fonts-in-the-window).
 
 ### Setting up a Windows machine
 
@@ -307,16 +417,23 @@ Apache License 2.0, see [LICENSE](LICENSE).
 
 ### Fonts in the window
 
-The window draws its text with fonts that come with, or are embedded in, the
-program:
+The window draws its text with fonts that are embedded in the program, so it looks
+the same on every platform:
 
+- **Open Sans** (Regular and SemiBold), cut down to the characters of the 17
+  languages plus ASCII and Latin-1 (about 26 KB each), for Latin, Greek and
+  Cyrillic. Copyright 2020 The Open Sans Project Authors, SIL Open Font License
+  1.1: the licence is
+  [`crates/openstl-gui/assets/fonts/OFL-OpenSans.txt`](crates/openstl-gui/assets/fonts/OFL-OpenSans.txt).
+  `scripts/make_latin_fonts.py` rebuilds them from the original variable font.
 - **Noto Sans SC** and **Noto Sans JP**, cut down to the few hundred characters of
-  the Chinese and Japanese texts (about 50 KB each), for those two languages.
+  the Chinese and Japanese texts (about 60 KB each), for those two languages.
   Copyright 2014-2021 Adobe, SIL Open Font License 1.1: the licence is
   [`crates/openstl-gui/assets/fonts/OFL.txt`](crates/openstl-gui/assets/fonts/OFL.txt).
   `scripts/make_cjk_fonts.py` rebuilds them from the original fonts.
 - The fonts of the [egui](https://github.com/emilk/egui) toolkit (crate
   `epaint_default_fonts`): Ubuntu Light (Ubuntu Font Licence 1.0), Hack (MIT and
   the Bitstream Vera licence), Noto Emoji (SIL Open Font License 1.1) and
-  emoji-icon-font (MIT), which cover Latin, Greek, Cyrillic and the symbols.
-  Their licence files are in that crate.
+  emoji-icon-font (MIT). Ubuntu Light is only the fallback for a letter Open Sans
+  lacks (a rare one in a file name); the emoji fonts are the last fallback. Their
+  licence files are in that crate.

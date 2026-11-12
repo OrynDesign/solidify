@@ -23,3 +23,9 @@ openstl-view = { path = "../openstl-view" }
 eframe = { version = "0.35", default-features = false, features = ["glow", "default_fonts"] }
 # Native open-file and choose-folder dialogs.
 rfd = "0.18"
+
+# Build time only (nothing of it ends up in the program): puts the icon and the
+# version information in the .exe through the Windows SDK's resource compiler.
+# Without its default features it needs nothing but `version_check`.
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }

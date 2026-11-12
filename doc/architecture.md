@@ -8,8 +8,9 @@ Cargo.toml              workspace (release profile: speed, LTO, stripped binary)
 rust-toolchain.toml     pinned Rust version (1.92.0) with clippy and rustfmt
 .gitattributes          LF in the repository, CRLF for Windows scripts, binaries untouched
 scripts/                setup-windows.ps1 (+ .cmd wrapper); verify_step.py (OpenCASCADE check)
-                        and make_parts.py (CAD-like test parts); make_cjk_fonts.py and
-                        check_fonts.py (the fonts of the window)
+                        and make_parts.py (CAD-like test parts); make_latin_fonts.py,
+                        make_cjk_fonts.py and check_fonts.py (the fonts of the window);
+                        make_icons.py (the icon from the logo)
 crates/
   openstl-core/         library, no dependencies
     format.rs             InputFormat / OutputFormat (mirror the GUI selectors)
@@ -31,15 +32,28 @@ crates/
     camera.rs             orbit camera, view/projection matrices
   openstl-cli/          `openstl` executable, no dependencies (hand-written parser)
   openstl-gui/          `openstl-gui` executable (eframe/egui + rfd), Windows only
+    build.rs              icon and version information in the .exe (Windows SDK rc.exe)
     drop.rs               portable rule "a model file is an input, anything else is refused"
     i18n/                 the texts of the window in 17 languages (portable, tested everywhere)
       mod.rs                Lang, fill(), words Issue/Blocker/Warning/Error
       msg.rs                Msg: the list of messages
       langs/                one file per language
-    fonts.rs              egui's fonts plus the two CJK subsets (Windows only)
-    app.rs                the window (compiled on Windows only)
-    viewer.rs             3D preview: OpenGL drawing + mouse navigation (Windows only)
-    assets/fonts/         Noto Sans SC and JP subsets and their licence (OFL.txt)
+    theme.rs              colours (light, dark), sizes, type scale, the egui style (Windows only)
+    fonts.rs              Open Sans, the two CJK subsets and egui's fonts as fallback
+    icons.rs              the logo and the small icons, drawn with the painter
+    widgets.rs            main button, segmented control, rows, glass panels
+    app.rs                state, worker threads, the frame, the tests of the window
+    topbar.rs             logo, the menus as data (File, Settings, Help), tagline
+    menu.rs               reusable macOS-style menus: Menu, Entry, bar()
+    settings.rs           the look, language, surfaces and recent files remembered between runs (portable)
+    reveal.rs             "Show in folder": the command of each system (portable)
+    hero.rs               the drop card: welcome, reading, read errors
+    inspector.rs          floating panel: verdict, measurements, output, Convert, help popover
+    overlay.rs            toolbar, mouse hint, drag highlight, note about a refused drop
+    viewer.rs             3D preview: OpenGL drawing + mouse navigation
+    preview.rs            (tests only) software picture of the window, see Testing
+    assets/fonts/         Open Sans, Noto Sans SC and JP subsets and their licences
+    assets/icons/         the two small drawings of the logo, openstl.ico, window-64.rgba
 doc/                    documentation (this folder), logo in doc/logo
 ```
 
@@ -188,19 +202,117 @@ and the CLI stays tiny. The GUI pulls in about 150 crates for Windows.
 
 ## The window
 
-A header (title and language selector), an *Input* zone and an *Output* block side
-by side, the 3D preview below them, the report of the model in a panel on the right
-and the *Convert* button at the bottom.
+One flow: drop a model, see it large, read what the check found, press
+*Convert*. The window is a top bar and one stage under it, with panels that float
+over the stage instead of boxes. Everything about the look (colours of the light
+and the dark theme, sizes, type scale, the egui style) is in `theme.rs`; the
+controls and icons are drawn by hand with the painter (`widgets.rs`, `icons.rs`),
+so there is no icon font and no image to load.
 
-- **Input.** What is dropped on the window, or picked with the Input zone, goes
-  through `drop.rs`: a `.stl` file is a model; a folder, or any other file, a STEP
-  file included (it is what openSTL writes, never what it reads), is refused with a
-  note.
-- **Output.** The format (only STEP for now) and the units. There is nothing to
-  drop: *Convert* opens the native save dialog (`rfd`), with the name of the model
-  and the `.step` extension, in the folder of the last file saved or of the model.
-  The system asks before replacing a file. If the chosen name has no extension one
-  is added (`OutputFormat::ensure_extension`); that file was not confirmed by the
+- **Top bar** (`topbar.rs`). The logo and the name, then the menus, and at the
+  right the tagline. The menus are described as data in `topbar.rs`
+  (`App::menus`) and drawn by `menu.rs`, which is the pattern for every menu, now
+  and later: a `Menu` has a title and a list of `Entry` values, each a plain action
+  (no arrow; it can be disabled, which greys it, and can have a tooltip), a `Choice`
+  (check mark when it is the current one), a `Submenu` (a right-pointing arrow; it
+  opens beside the entry as soon as the pointer is on it, by egui's `SubMenu`) or a
+  separator, and a menu with no entries is only a title. A label is a
+  `Cow<'static, str>`, so it may be a translation or a text made on the spot (a file
+  name). The items are drawn by hand in the manner of macOS (rounded accent
+  highlight, check mark in a column at the left, arrow at the right, padding inside
+  the item); opening, hovering and closing are egui's. The type gets smaller at each
+  level: `theme::MENU_TEXT` is 13.5 for the titles of the bar, 12.5 for the entries
+  of a drop-down and 10.5 for the entries of a submenu (a deeper level stays at
+  10.5). What a choice does is the `match` in `App::top_bar`.
+
+  ```text
+  File      Import...                    the file dialog of the drop card
+            Open Recent >  <file names>  last 8, newest first; tooltip = whole path;
+                           ----------    a missing file is greyed; empty: "No recent files"
+                           Clear menu
+            ----------
+            Export as STEP...            as the Convert button, disabled when it is
+            Show in folder               the saved STEP, else the loaded model
+            ----------
+            Close model                  back to the drop card
+            Exit
+  Settings  Theme >     Dark / Light / PC mode
+            Language >  17 names in their own language
+            Surfaces >  Merge flat faces / One face per triangle
+            ----------
+            Reset settings...            native yes/no question, then the defaults
+  Help                                   no entries yet: only a title, because egui
+                                         opens an empty menu as a tiny blank blob
+  ```
+
+  *Close model* and *Exit* are the one place where state and menu meet: a model
+  being read can be closed (the worker's answer is simply dropped), but a conversion
+  in progress is writing a file, so *Export*, *Close model* and *Exit* are disabled
+  until it ends (leaving then could leave a temporary file behind). *Open Recent*
+  loads like *Import...* (`App::accept`); whether the files still exist is asked of
+  the disk at most every two seconds (`Existence`), not every frame. *Show in
+  folder* (`reveal.rs`) runs `explorer /select,"<path>"` on Windows (the argument is
+  passed whole with `raw_arg`, because Explorer does its own quoting), `open -R
+  <path>` on macOS and `xdg-open <folder>` elsewhere, with only the standard
+  library; the commands are built by a pure function that the tests check for the
+  three systems, but none has been run on a real machine.
+- **Look and settings** (`settings.rs`, `theme.rs`). The look is dark by default;
+  *PC mode* is egui's `ThemePreference::System` (it follows the computer, also while
+  the program runs) and the native title bar follows the choice through
+  `ViewportCommand::SetTheme`. What is remembered goes in a plain-text file in the
+  per-user configuration folder, found from environment variables with no dependency
+  (`%APPDATA%\openSTL\settings.txt`, `~/Library/Application
+  Support/openSTL/settings.txt`, `$XDG_CONFIG_HOME/openstl/settings.txt` or
+  `~/.config/openstl/settings.txt`): `theme = dark|light|system`,
+  `language = <code>`, `surfaces = merge|triangles` and up to eight lines
+  `recent = <full path>` (the models opened last, newest first). The reader is
+  tolerant (unknown keys, bad values and lines without `=` are ignored; paths keep
+  their case and spaces; a path with a line break cannot be stored and is left
+  out), it is read at start-up and the file is written whenever a setting changes or
+  a model is opened. Anything unreadable means the defaults (dark, English, flat
+  faces merged, no recent files) and a file that cannot be written is not written,
+  silently. *Reset settings...* deletes the file and puts the defaults in effect at
+  once, without writing it again. The module is portable and tested on every
+  platform, and the window tests set no settings path, so they never touch the
+  settings of whoever runs them. The file holds paths of the user's own files, which
+  the README says.
+- **Surfaces.** *Settings > Surfaces* picks the `FaceMode` that Convert passes to
+  `export_with`: `Planar` (merge coplanar triangles into faces with holes, the
+  default, M2) or `Triangles` (one face per triangle, as in M1). Changing it does
+  not clear the last result card (the units do, because they change the file's
+  meaning). When faces were merged the card adds a *Flat faces: N* note, N being
+  `ExportReport::planar_faces` (faces made of several triangles), and only if N is
+  above zero.
+- **Welcome** (`hero.rs`). Until there is a model the stage is one drop card with
+  the logo, "Drop a STL file here", "or click to browse" and the STL -> STEP
+  selectors. It lifts under the mouse, grows and takes the accent colour while a
+  model is dragged over the window, and is also where reading a model and a read
+  error are shown.
+- **Input.** What is dropped on the window, or picked with the card, with the file
+  card of the inspector or with *Import...*, goes through `drop.rs`: a `.stl` file
+  is a model; a folder, or any other file, a STEP file included (it is what
+  openSTL writes, never what it reads), is refused with a note that disappears
+  after a few seconds.
+- **Model** (`viewer.rs`, `overlay.rs`). The 3D view fills the stage. The model is
+  framed in the part of it that the inspector does not cover: the projection matrix
+  is scaled and shifted in clip space (`fit_into`, unit-tested). Over the view
+  float the toolbar (Fit and Z up / Y up), the mouse hint (until the first move of
+  the camera), the highlight shown while a model is dragged over a loaded window,
+  and the note about a refused drop.
+- **Inspector** (`inspector.rs`). What scrolls: the file card (a click chooses
+  another model), whether the model can be exported and, if not, why (first,
+  because it is what one wants to know), the measurements and what the check
+  found. What stays in view at the foot: the output settings (the format and the
+  units side by side), the Convert button, and above them the result of the last
+  conversion. The **?** next to *OUTPUT* opens a popover that explains the format,
+  the units (an STL has no unit, the numbers are never scaled, the unit only tells
+  the CAD tool how to read them, millimetres by default) and Convert; it opens
+  under the mark when there is room and above it when there is not, and closes with
+  a click elsewhere or Escape.
+- **Convert** opens the native save dialog (`rfd`), with the name of the model and
+  the `.step` extension, in the folder of the last file saved or of the model. The
+  system asks before replacing a file. If the chosen name has no extension one is
+  added (`OutputFormat::ensure_extension`); that file was not confirmed by the
   dialog, so the export refuses to replace it unless it is new: nothing is
   overwritten silently.
 - **Threads.** Reading and converting run on worker threads and send their result
@@ -210,18 +322,38 @@ and the *Convert* button at the bottom.
   the blockers, the report of the export) is never a ready-made sentence: the
   sentence is built each time the window is drawn, in the language of the moment.
   See [Languages](#languages).
+- **Logo and icon.** `doc/logo/openstl-logo.svg` is a charcoal rounded tile with a
+  cube: white and silver solid faces (top and right) and a blue mesh on the left
+  face, a mesh turning into a solid (the "Charcoal blue" colourway). The logo
+  gives the window its colours: the neutrals are the charcoal of the tile (dark
+  theme) and the white and silver of the cube (light theme), and the blue of the
+  mesh, `#3D6CF0` (`BRAND_BLUE` in `theme.rs`), is the one brand colour, the accent
+  of both themes (white text on it reads at 4.6 : 1). Text that is not on an accent
+  fill is drawn in the text colour: the accent is for fills, outlines and washes
+  (the drop label and the title of the drop card used to be accent-coloured, about
+  3 : 1 against the wash, and are not any more). Orange is not a brand colour:
+  it marks warnings and the back faces of the 3D view. Because the mesh turns into
+  noise when small there are
+  three drawings (the full one, `openstl-medium.svg`, `openstl-small.svg`), and
+  `scripts/make_icons.py` renders them with a headless Edge or Chrome into
+  `openstl.ico` (9 sizes: the small drawing up to 48 px, the medium one at 64, the
+  full one from 128) and `window-64.rgba`. `build.rs` embeds the icon and the
+  version information in the .exe with `rc.exe` through the `winresource` build
+  dependency (nothing of it ends up in the program; without `rc.exe` the build goes
+  on and only the icon is missing); the window icon is set at run time. The logo
+  inside the window is the same drawing, painted by `icons::logo`.
 
 ## Languages
 
 The window speaks English (the default), Italian, French, German, Spanish,
 Portuguese (Portugal), Dutch, Polish, Swedish, Czech, Greek, Romanian, Hungarian,
-Ukrainian, Russian, Simplified Chinese and Japanese. A selector in the header
-changes the language at once; the choice is not remembered, and the command line
-stays English.
+Ukrainian, Russian, Simplified Chinese and Japanese. *Settings > Language*
+changes the language at once; the choice is remembered between runs (see
+[The window](#the-window)), and the command line stays English.
 
 **Design** (`crates/openstl-gui/src/i18n/`).
 
-- Every text is a variant of `Msg` (79 today); its doc comment is the English text.
+- Every text is a variant of `Msg` (100 today); its doc comment is the English text.
   Each language is a module with **one exhaustive `match` over `Msg`**, so a missing
   translation is a compile error, not a blank in a window.
 - Texts with values use numbered placeholders (`{0}`, `{1}`), filled in by `fill`,
@@ -243,30 +375,49 @@ stays English.
   library's English for errors the window cannot produce, the standard dialogs of
   Windows (only their title and file type follow the window) and the decimal point.
 
-**Fonts.** egui draws Latin (all the European diacritics, checked), Greek and
-Cyrillic with the fonts it brings, but has nothing for Chinese or Japanese, and a
-complete CJK font is 10-20 MB, against the aim of a light program. So the window
-embeds Noto Sans SC and Noto Sans JP (SIL OFL 1.1) cut down to the characters of
-the Chinese and Japanese tables and the two language names: 223 and 225
-characters, 53 KB and 50 KB, fixed at the Regular weight (`scripts/make_cjk_fonts.py`
-subsets the variable fonts first and then instances `wght=400`).
+**Fonts.** Latin, Greek and Cyrillic are drawn with **Open Sans** (SIL OFL 1.1, no
+reserved font name; licence `assets/fonts/OFL-OpenSans.txt`), a humanist sans that
+looks like Segoe UI and, unlike it, exists as the same files on every platform. It
+is embedded as two subsets, Regular and SemiBold (titles, the main button), cut
+from the variable font of Google Fonts by `scripts/make_latin_fonts.py` to the
+characters of the 17 languages, printable ASCII and Latin-1 (330 characters, 25.7
+KB each, kerning kept, hinting dropped). It was chosen against Noto Sans, Source
+Sans 3, Inter and Selawik: Selawik has no Greek or Cyrillic in its release, Source
+Sans 3 is small and has a reserved font name (a subset would have to be renamed),
+Inter is a different, wide design, and Noto Sans is close to Open Sans but half
+as big again as a subset. Open Sans is a little larger than Segoe UI at the same
+size, so the type scale in `theme.rs` is half a point smaller than it would be.
+egui's Ubuntu Light stays behind it as the fallback for a letter the subset lacks
+(a rare one in a file name).
 
-- Both subsets are **always loaded**, because the selector writes every language
-  name whichever language is active. The same Han character is shaped differently
+Chinese and Japanese have nothing in those, and a complete CJK font is 10-20 MB,
+against the aim of a light program. So the window also embeds Noto Sans SC and
+Noto Sans JP (SIL OFL 1.1) cut down to the characters of the Chinese and Japanese
+tables and the two language names: 253 and 242 characters, 61 KB and 64 KB, fixed
+at the Regular weight (`scripts/make_cjk_fonts.py` subsets the variable fonts
+first and then instances `wght=400`).
+
+- Both CJK subsets are **always loaded**, because the Language submenu writes every
+  language name whichever language is active (at the third menu level, 10.5 points:
+  the Greek, Cyrillic and CJK names were checked in pictures). The same Han character is shaped differently
   in Chinese and in Japanese, so the font of the active language comes first: the
-  family is Ubuntu Light, the active CJK font, the other one, then the emoji
-  fonts, and egui takes, character by character, the first font that has it.
+  family is Open Sans, Ubuntu Light, the active CJK font, the other one, then the
+  emoji fonts, and egui takes, character by character, the first font that has it.
   The fonts are replaced only when that order changes (Japanese against the rest).
+  The `semibold` family used for titles is the same stack with Open Sans SemiBold
+  in front.
 - `scripts/check_fonts.py` rebuilds that stack for each language and looks up every
-  character of its texts, of the language names and of the selector icon, and
-  insists that Chinese and Japanese texts come from their own font. Run it, after
-  `make_cjk_fonts.py`, whenever those texts change.
-- Checked so far, without opening the window: all 17 languages pass the script;
-  the subsets agree with the original fonts at the same weight to within the
-  rounding of TrueType coordinates (at most 0.5 of 1000 units); and the files
-  parse with `skrifa` and shape with `harfrust`, the libraries of egui 0.35, with
-  every character mapped to a drawable glyph. How they *look* in the window has
-  not been seen.
+  character of its texts and of the language names, insists
+  that Chinese and Japanese texts come from their own font, and insists that both
+  weights of Open Sans have every non-CJK character of every table. Run it after
+  `make_latin_fonts.py` and `make_cjk_fonts.py` whenever the texts change.
+- Checked, without opening the window: all 17 languages pass the script; the CJK
+  subsets agree with the original fonts at the same weight to within the rounding
+  of TrueType coordinates; and the files parse with `skrifa` and shape with
+  `harfrust`, the libraries of egui 0.35. The text of every screen was drawn in
+  memory in all 17 languages (see Testing), including checks that nothing spills
+  out or overlaps. How the fonts *look* in the real window has been seen by the
+  maintainer only for an earlier build, before Open Sans.
 - Limit: a character outside the tables, such as Chinese or Japanese letters in a
   file name, is drawn as an empty box. Loading a system font as a last fallback
   would fix it, at the cost of the program no longer being self-contained.
@@ -278,8 +429,10 @@ insist on completeness. A language in another script needs a font: extend
 `fonts.rs`, `make_cjk_fonts.py` and `check_fonts.py`. Right-to-left languages are
 not covered (text layout and mirroring would need testing).
 
-Status: the translations were written without a native review. The window has been
-compiled and linted for Windows but never run.
+Status: the translations were written without a native review (the 14 texts of the
+File and Settings menus included). An earlier build of the new window was tried by
+the maintainer on Windows; the latest changes (menus, settings, recent files, help
+popover, Open Sans) have only been drawn without a display.
 
 ## 3D preview
 
@@ -307,11 +460,12 @@ inside the egui window.
 Why the GPU: a CPU rasteriser would be easier to test on a server but too slow
 for multi-million-triangle models, and the window already needs OpenGL anyway.
 
-Status: the camera maths are unit-tested. The OpenGL drawing and the mouse
-handling are compiled and linted for Windows but have never been run, so the
-first real run on Windows may still reveal problems. If the window does not open
-at all, `multisampling` in `crates/openstl-gui/src/app.rs` is the first thing to
-set to `0`.
+Status: the camera maths and the framing of the model next to the inspector are
+unit-tested. The OpenGL drawing and the mouse handling were tried by the maintainer
+on Windows with a preliminary build and with an earlier build of the new design;
+the colours of the model on the new light and dark stages have not been seen
+there. If the window does not open at all, `multisampling` in
+`crates/openstl-gui/src/app.rs` is the first thing to set to `0`.
 
 ### Portability on Windows
 
@@ -506,7 +660,7 @@ machine.
 
 ## Testing
 
-About 180 tests run with `cargo test --workspace`:
+About 210 tests run with `cargo test --workspace`:
 
 - Core: unit tests next to the code, with a small toolkit (`testutil.rs`) that
   builds cubes, spheres, models made of cells (`voxels`: big flat faces made of many
@@ -516,9 +670,30 @@ About 180 tests run with `cargo test --workspace`:
 - View: unit tests of the camera (drag directions, clamping, matrices, up axes,
   degenerate bounds).
 - CLI: unit tests of the parser and end-to-end tests running the real executable.
-- GUI: the drop-classification rule and the translation tables are tested (see
-  [Languages](#languages)); the window is compiled and linted for Windows but has
-  no automated test.
+- GUI: the drop-classification rule and the translation tables are tested on every
+  platform (see [Languages](#languages)). On Windows the whole window is drawn
+  without a display: egui lays a frame out into shapes in memory
+  (`Context::run_ui` with `eframe::Frame::_new_kittest`), which is enough to test
+  that every language draws in both themes and sizes, that the inspector stays in
+  the window with the button at its foot, that no text spills out sideways or
+  overlaps another in 17 languages on every screen, that the help popover and every
+  menu and submenu (File, Open Recent, Settings, Theme, Language, Surfaces) open on
+  a click and fit in 17 languages at 860 x 560, that the looks, the language and the
+  surfaces can be chosen and are saved and restored, that a recent file opens from
+  the menu, is remembered and can be cleared, that the Surfaces choice really
+  changes the faces in the STEP file (a cube: 6 faces merged, 12 with one per
+  triangle) and the result card says so, which menu entries are enabled in each
+  state (nothing loaded, loaded, cannot be exported, loading, converting), what
+  *Show in folder* targets, that *Close model* obeys its rules and that the reset
+  puts every default in effect, and the projection maths of the 3D view. The
+  settings module (defaults, reading, recent files, the folder of each system) and
+  the commands of *Show in folder* are tested on every platform. The OpenGL drawing
+  itself, the dialogs and the real launch of the file manager have no test.
+- GUI pictures: `preview.rs` is a small software renderer of those shapes, with the
+  glyphs of the font atlas, that writes PPM pictures: `OPENSTL_PREVIEW_DIR=dir cargo
+  test -p openstl-gui render_previews -- --ignored`. The 3D view is a disc where the
+  model would be. It is how the layout was judged without opening the window; it is
+  not part of a normal test run.
 - Outside `cargo test`: `scripts/make_parts.py` and `scripts/verify_step.py`
   (OpenCASCADE builds a part, tessellates it, openstl converts it, OpenCASCADE reads
   the result and compares volume, area, bounding box and the number of faces), and

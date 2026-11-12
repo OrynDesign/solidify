@@ -11,13 +11,35 @@
 mod drop;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod i18n;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod reveal;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod settings;
 
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
 mod fonts;
 #[cfg(windows)]
+mod hero;
+#[cfg(windows)]
+mod icons;
+#[cfg(windows)]
+mod inspector;
+#[cfg(windows)]
+mod menu;
+#[cfg(windows)]
+mod overlay;
+#[cfg(all(windows, test))]
+mod preview;
+#[cfg(windows)]
+mod theme;
+#[cfg(windows)]
+mod topbar;
+#[cfg(windows)]
 mod viewer;
+#[cfg(windows)]
+mod widgets;
 
 #[cfg(windows)]
 fn main() -> eframe::Result {

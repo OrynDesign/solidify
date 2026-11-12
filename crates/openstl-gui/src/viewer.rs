@@ -8,26 +8,27 @@
 //! derivatives of the position, so no normals have to be stored or uploaded.
 //!
 //! Controls: drag to rotate, Shift+drag or right/middle drag to pan, mouse wheel
-//! to zoom, double-click (or the *Fit* button) to frame the whole model.
+//! to zoom, double-click (or the *Fit* button of the toolbar) to frame the whole
+//! model. The toolbar and the stage behind the model belong to the window
+//! (`app.rs`); this module only draws the model and moves the camera. The colour
+//! of the model comes from the palette of the theme in use.
 
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{self, Align2, CursorIcon, FontId, PointerButton, RichText, Sense, Vec2};
+use eframe::egui::{self, CursorIcon, FontId, PointerButton, Rect};
 use eframe::{egui_glow, glow};
 use glow::HasContext as _;
 use openstl_core::{LoadedModel, Mesh};
 use openstl_view::{Camera, UpAxis};
 
 use crate::i18n::{Lang, Msg};
+use crate::theme::Palette;
 
-/// Colour of surfaces seen from the outside.
-const FRONT_COLOR: [f32; 3] = [0.69, 0.75, 0.86];
 /// Colour of surfaces seen from behind: with a correctly oriented closed mesh
 /// they are hidden, so seeing it flags holes or flipped triangles.
 const BACK_COLOR: [f32; 3] = [0.95, 0.55, 0.25];
 /// Zoom per point of mouse wheel scrolling (about 10% per wheel notch).
 const ZOOM_PER_POINT: f64 = 0.002;
-const MIN_VIEWPORT: f32 = 120.0;
 
 // The `#version` line is added at run time to match the OpenGL context.
 const VERTEX_SHADER: &str = r#"
@@ -87,7 +88,7 @@ impl From<String> for Problem {
 }
 
 /// The name of an up axis in `lang`.
-fn axis_name(lang: Lang, axis: UpAxis) -> &'static str {
+pub fn axis_name(lang: Lang, axis: UpAxis) -> &'static str {
     lang.t(match axis {
         UpAxis::Z => Msg::UpZ,
         UpAxis::Y => Msg::UpY,
@@ -160,7 +161,7 @@ impl GlMesh {
     }
 
     /// Draws the model into the rectangle egui set up for the paint callback.
-    fn paint(&self, gl: &glow::Context, view: &[f32; 16], proj: &[f32; 16]) {
+    fn paint(&self, gl: &glow::Context, view: &[f32; 16], proj: &[f32; 16], front: [f32; 3]) {
         // SAFETY: as in `upload`; egui_glow restores its own state after the callback.
         unsafe {
             gl.enable(glow::DEPTH_TEST);
@@ -175,12 +176,7 @@ impl GlMesh {
             gl.use_program(Some(self.program));
             gl.uniform_matrix_4_f32_slice(self.u_view.as_ref(), false, view);
             gl.uniform_matrix_4_f32_slice(self.u_proj.as_ref(), false, proj);
-            gl.uniform_3_f32(
-                self.u_front.as_ref(),
-                FRONT_COLOR[0],
-                FRONT_COLOR[1],
-                FRONT_COLOR[2],
-            );
+            gl.uniform_3_f32(self.u_front.as_ref(), front[0], front[1], front[2]);
             gl.uniform_3_f32(
                 self.u_back.as_ref(),
                 BACK_COLOR[0],
@@ -255,7 +251,8 @@ unsafe fn build_program(
     }
 }
 
-/// The preview panel: camera, navigation and the GPU copy of the model.
+/// The preview: camera, navigation and the GPU copy of the model. The window
+/// draws the stage behind it and the controls over it.
 #[derive(Default)]
 pub struct Viewer {
     up_axis: UpAxis,
@@ -269,6 +266,8 @@ pub struct Viewer {
     uploaded_generation: Option<u64>,
     /// Why the preview cannot be shown.
     problem: Option<Problem>,
+    /// Whether the user has moved the camera since this model was loaded.
+    touched: bool,
 }
 
 impl Viewer {
@@ -279,6 +278,7 @@ impl Viewer {
             .map(|m| Camera::fit(m.report.bounds_min, m.report.bounds_max, self.up_axis));
         self.model = model;
         self.problem = None;
+        self.touched = false;
         self.generation += 1;
     }
 
@@ -290,6 +290,31 @@ impl Viewer {
             mesh.delete(gl);
         }
         self.uploaded_generation = None;
+    }
+
+    /// Which model axis points up.
+    pub fn up_axis(&self) -> UpAxis {
+        self.up_axis
+    }
+
+    /// Chooses which model axis points up and turns the view to match.
+    pub fn set_up_axis(&mut self, axis: UpAxis) {
+        self.up_axis = axis;
+        if let Some(camera) = &mut self.camera {
+            camera.set_up_axis(axis);
+        }
+    }
+
+    /// Frames the whole model again.
+    pub fn fit(&mut self) {
+        if let Some(camera) = &mut self.camera {
+            camera.reset();
+        }
+    }
+
+    /// Whether the user has already moved the camera of this model.
+    pub fn touched(&self) -> bool {
+        self.touched
     }
 
     /// Brings the GPU copy in line with the current model.
@@ -310,47 +335,55 @@ impl Viewer {
         }
     }
 
-    /// Draws the toolbar and the 3D view, filling the space that is left, with
-    /// its texts in `lang`.
-    pub fn show(&mut self, ui: &mut egui::Ui, gl: Option<&glow::Context>, lang: Lang) {
+    /// Draws the model into `rect` (the whole stage) and reacts to the mouse over
+    /// `response`. The model is framed as if the view were only `free`, the part
+    /// of `rect` that no floating panel covers. When the preview cannot be drawn,
+    /// says why in the middle of `free`, in `lang`.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &View<'_>,
+        gl: Option<&glow::Context>,
+        lang: Lang,
+    ) {
         if let Some(gl) = gl {
             self.sync_gpu(gl);
         }
-        self.toolbar(ui, lang);
 
-        let size = ui.available_size().max(Vec2::splat(MIN_VIEWPORT));
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-        ui.painter()
-            .rect_filled(rect, 6.0, ui.visuals().extreme_bg_color);
-
-        let unavailable = |reason: &str| lang.tf(Msg::PreviewUnavailable, &[&reason]);
-        let message = match (&self.model, &self.problem, gl) {
-            (None, _, _) => Some(lang.t(Msg::PreviewPlaceholder).to_string()),
-            (_, Some(problem), _) => Some(unavailable(&problem.text(lang))),
-            (_, _, None) => Some(unavailable(lang.t(Msg::ProblemNoContext))),
+        let (rect, free) = (view.rect, view.free);
+        let unavailable = match (&self.problem, gl) {
+            (Some(problem), _) => Some(problem.text(lang)),
+            (None, None) => Some(lang.t(Msg::ProblemNoContext).to_string()),
             _ => None,
         };
-        if let Some(text) = message {
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
+        if let Some(reason) = unavailable {
+            let text = lang.tf(Msg::PreviewUnavailable, &[&reason]);
+            let wrap = (free.width() - 48.0).clamp(120.0, 440.0);
+            let painter = ui.painter();
+            let galley = painter.layout(
                 text,
-                FontId::proportional(15.0),
-                ui.visuals().weak_text_color(),
+                FontId::proportional(14.5),
+                view.palette.text_soft,
+                wrap,
             );
+            let at = free.center() - galley.size() / 2.0;
+            painter.galley(at, galley, view.palette.text_soft);
             return;
         }
 
-        self.navigate(ui, &response, rect);
+        self.navigate(ui, view.response, rect);
         let Some(camera) = &self.camera else { return };
-        let aspect = f64::from(rect.width() / rect.height());
-        let (view, proj) = (camera.view_matrix(), camera.projection_matrix(aspect));
+        let aspect = f64::from(free.width() / free.height().max(1.0));
+        let view_matrix = camera.view_matrix();
+        let mut proj = camera.projection_matrix(aspect);
+        fit_into(&mut proj, rect, free);
+        let front = view.palette.model;
         let slot = Arc::clone(&self.gl_mesh);
         let callback = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(guard) = slot.lock()
                 && let Some(mesh) = guard.as_ref()
             {
-                mesh.paint(painter.gl(), &view, &proj);
+                mesh.paint(painter.gl(), &view_matrix, &proj, front);
             }
         });
         ui.painter().add(egui::PaintCallback {
@@ -359,37 +392,8 @@ impl Viewer {
         });
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui, lang: Lang) {
-        ui.horizontal(|ui| {
-            let fit = ui
-                .button(lang.t(Msg::Fit))
-                .on_hover_text(lang.t(Msg::FitHint));
-            if fit.clicked()
-                && let Some(camera) = &mut self.camera
-            {
-                camera.reset();
-            }
-
-            let before = self.up_axis;
-            egui::ComboBox::from_id_salt("up_axis")
-                .selected_text(axis_name(lang, self.up_axis))
-                .show_ui(ui, |ui| {
-                    for axis in UpAxis::ALL {
-                        ui.selectable_value(&mut self.up_axis, axis, axis_name(lang, axis));
-                    }
-                });
-            if self.up_axis != before
-                && let Some(camera) = &mut self.camera
-            {
-                camera.set_up_axis(self.up_axis);
-            }
-
-            ui.label(RichText::new(lang.t(Msg::ControlsHint)).weak());
-        });
-    }
-
     /// Turns mouse input over the view into camera movement.
-    fn navigate(&mut self, ui: &egui::Ui, response: &egui::Response, rect: egui::Rect) {
+    fn navigate(&mut self, ui: &egui::Ui, response: &egui::Response, rect: Rect) {
         let Some(camera) = self.camera.as_mut() else {
             return;
         };
@@ -400,21 +404,26 @@ impl Viewer {
             || (response.dragged_by(PointerButton::Primary) && ui.input(|i| i.modifiers.shift));
         if panning {
             camera.pan(dx, dy, f64::from(rect.height()));
+            self.touched = true;
         } else if response.dragged_by(PointerButton::Primary) {
             camera.orbit(dx, dy);
+            self.touched = true;
         }
 
         if response.hovered() {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             if scroll != 0.0 {
                 camera.zoom((f64::from(scroll) * ZOOM_PER_POINT).exp());
+                self.touched = true;
             }
             if pinch != 1.0 {
                 camera.zoom(f64::from(pinch));
+                self.touched = true;
             }
         }
         if response.double_clicked() {
             camera.reset();
+            self.touched = true;
         }
 
         if response.dragged() {
@@ -422,5 +431,80 @@ impl Viewer {
         } else if response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
+    }
+}
+
+/// Where and how the viewer is drawn this frame.
+pub struct View<'a> {
+    /// The whole stage, the area the OpenGL surface is drawn into.
+    pub rect: Rect,
+    /// The part of the stage that nothing floats over: the model is centred and
+    /// framed here.
+    pub free: Rect,
+    /// The mouse over the stage.
+    pub response: &'a egui::Response,
+    pub palette: &'a Palette,
+}
+
+/// Changes a column-major projection matrix that was made for a viewport the size
+/// of `free` so that it draws into `free` while the OpenGL viewport is the larger
+/// `rect`: the picture is scaled and shifted sideways in clip space (`x' = scale *
+/// x + shift * w`).
+fn fit_into(proj: &mut [f32; 16], rect: Rect, free: Rect) {
+    let half = (rect.width() / 2.0).max(0.5);
+    let scale = free.width() / (2.0 * half);
+    let shift = (free.center().x - rect.center().x) / half;
+    for column in proj.chunks_exact_mut(4) {
+        column[0] = scale * column[0] + shift * column[3];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{pos2, vec2};
+
+    /// The x of a point in normalised device coordinates after `proj`.
+    fn ndc_x(proj: &[f32; 16], point: [f32; 3]) -> f32 {
+        let clip = |row: usize| {
+            (0..4)
+                .map(|c| proj[c * 4 + row] * if c < 3 { point[c] } else { 1.0 })
+                .sum::<f32>()
+        };
+        clip(0) / clip(3)
+    }
+
+    #[test]
+    fn the_model_is_framed_in_the_free_part_of_the_view() {
+        // x' = x, w = -z: a plain perspective matrix with no field of view.
+        let mut proj = [0.0; 16];
+        proj[0] = 1.0;
+        proj[5] = 1.0;
+        proj[10] = -1.0;
+        proj[11] = -1.0;
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0));
+        // The right 300 points are covered by a panel.
+        let free = Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 600.0));
+        fit_into(&mut proj, rect, free);
+
+        // Where the middle of the free part lies on screen, in points.
+        let screen = |x: f32| rect.center().x + x * rect.width() / 2.0;
+        assert!((screen(ndc_x(&proj, [0.0, 0.0, -1.0])) - free.center().x).abs() < 1e-3);
+        // The edges of the free part are the edges of the picture.
+        assert!((screen(ndc_x(&proj, [-1.0, 0.0, -1.0])) - free.left()).abs() < 1e-3);
+        assert!((screen(ndc_x(&proj, [1.0, 0.0, -1.0])) - free.right()).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_free_part_as_wide_as_the_view_changes_nothing() {
+        let mut proj = [0.0; 16];
+        proj[0] = 2.0;
+        proj[5] = 2.0;
+        proj[10] = -1.0;
+        proj[11] = -1.0;
+        let before = proj;
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(800.0, 500.0));
+        fit_into(&mut proj, rect, rect);
+        assert_eq!(proj, before);
     }
 }
