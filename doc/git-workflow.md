@@ -6,8 +6,21 @@
 |---|---|
 | `sw-dev` | Software development: everything under `crates/` and the build files |
 | `doc-dv` | Documentation: `README.md` and the `doc/` folder |
-| `gui-dev` | Graphic design and user experience (logo, window layout), kept apart from `sw-dev` until the maintainer decides to merge it |
-| `main` | Stable line. How and when `sw-dev` reaches it is not decided yet |
+| `main` | Stable line: what the maintainer has approved. It is what GitHub shows first |
+| worker branches | Temporary branches for a job done in parallel (for example `gui-dev` for the window and `logo-dev` for the logo): one branch per worker, kept apart from `sw-dev` until the maintainer decides to merge it |
+
+`sw-dev` is the **reference branch**: everything flows into it, never out of it.
+
+- **A worker branch goes into `sw-dev`**: `git switch sw-dev && git merge --no-ff <branch>`.
+  Nothing from `sw-dev` is ever merged into a worker branch. A worker that needs
+  what `sw-dev` gained since it branched **rebases its own branch onto `sw-dev`**
+  (its commits are local) and keeps its history short and linear: a few commits,
+  one `doc:` commit, no merge commits.
+- **`sw-dev` goes into `main`** when the maintainer says so, with
+  `git merge --no-ff sw-dev` on `main`, so that every release leaves a visible
+  merge commit. Once `main` is pushed, every other branch is rebased onto it
+  (`git rebase main`), which moves the branches that are already merged up to the
+  tip of `main`.
 
 ### Adding a feature
 
@@ -24,9 +37,10 @@
    explains.
 
 Nothing is pushed automatically: pushes are approved or run by the maintainer.
-A force push happens only when the maintainer asks for it explicitly, for the
-branches named in the request, and with `--force-with-lease` naming the remote
-tip that is expected to be replaced.
+When everything is a continuation of what is on GitHub the push is a plain
+fast-forward. A force push happens only when the maintainer asks for it
+explicitly, for the branches named in the request, and with `--force-with-lease`
+naming the remote tip that is expected to be replaced.
 
 ### Working from more than one machine
 
