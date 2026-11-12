@@ -38,6 +38,17 @@ const MAX_FRACTION_OF_SIZE: f64 = 1e-3;
 const TRUSTED_HEIGHT: f64 = 64.0;
 /// How many times a finished region is swept again with its final plane.
 const SWEEPS: usize = 4;
+/// A triangle whose area is below this fraction of its region's is a sliver as far as
+/// the plane is concerned: it has hardly any say in where the plane lies.
+const SLIVER_AREA: f64 = 0.05;
+/// ...and it only stays in the region if its corners are within this fraction of the
+/// tolerance of the plane. The corners of a face that is flat are off its plane by the
+/// noise of the numbers, a fraction of the tolerance (4 units in the last place against
+/// less than 1); the sliver of a fillet that runs off a face tangentially is off it by
+/// the geometry, and with the tolerance growing with the distance of the model from the
+/// origin it comes inside the full tolerance and takes the facet it touches with it: the
+/// facet then has a corner on another surface and is no facet of a cylinder.
+const SLIVER_DISTANCE: f64 = 0.5;
 
 /// A plane `normal · x = offset` with a unit normal.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -244,14 +255,19 @@ pub(crate) fn grow(mesh: &Mesh, topology: &Topology) -> Regions {
             stack.extend(members.iter().copied());
         }
 
-        // The final plane must hold for every corner: release what does not fit.
+        // The final plane must hold for every corner: release what does not fit. A small
+        // triangle is held to a stricter distance (see `SLIVER_AREA`).
+        let region_area: f64 = members.iter().map(|&t| areas[t as usize]).sum();
         let mut kept = 0usize;
         for i in 0..members.len() {
             let t = members[i];
             let [pa, pb, pc] = corners(t as usize);
-            let close = [pa, pb, pc]
+            let worst = [pa, pb, pc]
                 .iter()
-                .all(|&p| plane.distance(p).abs() <= tolerance);
+                .map(|&p| plane.distance(p).abs())
+                .fold(0.0, f64::max);
+            let small = areas[t as usize] < SLIVER_AREA * region_area;
+            let close = worst <= tolerance && !(small && worst > SLIVER_DISTANCE * tolerance);
             if close {
                 members[kept] = t;
                 kept += 1;
@@ -357,7 +373,7 @@ fn round_plane(normal: [f64; 3], centre: [f64; 3]) -> Plane {
 /// `value` as the shortest decimal of the `f32` it is, when it is one (up to
 /// rounding in the last place of a `f64`); otherwise unchanged. Tiny values
 /// become zero.
-fn snap_value(value: f64) -> f64 {
+pub(crate) fn snap_value(value: f64) -> f64 {
     if value.abs() < 1e-12 {
         return 0.0;
     }
@@ -514,6 +530,80 @@ mod tests {
         assert_eq!(regions.merged_triangles(), mesh.triangle_count());
         // top, bottom, four walls
         assert_eq!(regions.planes.len(), 6, "{:?}", sizes(&regions));
+    }
+
+    /// A slab 10 by 10 by 10 at (100, 100, 0) whose top face stops 0.05 short of the front
+    /// edge, where a narrow strip runs down to `drop` below the top, then the front wall:
+    /// the way a tessellated fillet leaves a flat face, tangentially and with a sliver.
+    fn slab_with_a_strip(drop: f32) -> Vec<[[f32; 3]; 3]> {
+        let (x0, x1, y0, y1, z1) = (100.0f32, 110.0f32, 100.0f32, 110.0f32, 10.0f32);
+        let centre = [105.0f32, 105.0, 5.0];
+        let mut triangles = Vec::new();
+        // A convex polygon in one plane, as a fan, turned to face away from the centre.
+        let mut polygon = |corners: &[[f32; 3]]| {
+            let normal = cross(
+                sub(corners[1].map(f64::from), corners[0].map(f64::from)),
+                sub(corners[2].map(f64::from), corners[0].map(f64::from)),
+            );
+            let out = sub(corners[0].map(f64::from), centre.map(f64::from));
+            let flip = dot(normal, out) < 0.0;
+            for k in 1..corners.len() - 1 {
+                let t = [corners[0], corners[k], corners[k + 1]];
+                triangles.push(if flip { [t[0], t[2], t[1]] } else { t });
+            }
+        };
+        let down = z1 - drop;
+        polygon(&[[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]]); // bottom
+        polygon(&[[x0, y0, 0.0], [x1, y0, 0.0], [x1, y0, down], [x0, y0, down]]); // front
+        polygon(&[
+            [x0, y0, down],
+            [x1, y0, down],
+            [x1, y0 + 0.05, z1],
+            [x0, y0 + 0.05, z1],
+        ]); // the strip
+        polygon(&[
+            [x0, y0 + 0.05, z1],
+            [x1, y0 + 0.05, z1],
+            [x1, y1, z1],
+            [x0, y1, z1],
+        ]); // top
+        polygon(&[[x0, y1, 0.0], [x1, y1, 0.0], [x1, y1, z1], [x0, y1, z1]]); // back
+        polygon(&[
+            [x1, y0, 0.0],
+            [x1, y1, 0.0],
+            [x1, y1, z1],
+            [x1, y0 + 0.05, z1],
+            [x1, y0, down],
+        ]); // right
+        polygon(&[
+            [x0, y0, 0.0],
+            [x0, y1, 0.0],
+            [x0, y1, z1],
+            [x0, y0 + 0.05, z1],
+            [x0, y0, down],
+        ]); // left
+        triangles
+    }
+
+    #[test]
+    fn a_sliver_off_the_plane_by_nearly_the_tolerance_is_not_part_of_the_face() {
+        let tolerance = 4.0 * f64::from(f32::EPSILON) * 110.0;
+        let top = |regions: &Regions| {
+            let r = regions
+                .planes
+                .iter()
+                .position(|p| p.normal[2] > 0.99999)
+                .expect("a top face") as u32;
+            regions.region_of.iter().filter(|&&x| x == r).count()
+        };
+        // The strip falls 0.9 tolerances below the top over 0.05: the triangles of
+        // the strip are off by the geometry, not by noise: the top is its two triangles.
+        let (_, regions) = regions_of(&slab_with_a_strip((0.9 * tolerance) as f32));
+        assert!((regions.tolerance - tolerance).abs() < 1e-9);
+        assert_eq!(top(&regions), 2, "{:?}", sizes(&regions));
+        // The same strip falling 0.2 tolerances is as flat as the noise: the face keeps it.
+        let (_, regions) = regions_of(&slab_with_a_strip((0.2 * tolerance) as f32));
+        assert_eq!(top(&regions), 4, "{:?}", sizes(&regions));
     }
 
     #[test]

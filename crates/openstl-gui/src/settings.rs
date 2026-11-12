@@ -72,10 +72,14 @@ impl ThemeChoice {
 /// How the triangles of a model become the faces of the CAD file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Surfaces {
-    /// Flat areas become one face each, and what is a cylinder (a hole, a boss, a
-    /// rounded edge) becomes a cylindrical face: the converter's own way, and the
-    /// default.
+    /// What `Shapes` does, and then the faces that the numbers cannot tell apart are
+    /// made parallel, perpendicular, coaxial and equal in radius: the converter's own
+    /// way, and the default.
     #[default]
+    Aligned,
+    /// Flat areas become one face each, and what is a cylinder, a cone, a torus or a
+    /// sphere (a hole, a boss, a rounded edge) becomes a face of its own kind, as it
+    /// was fitted.
     Shapes,
     /// Neighbouring triangles in one plane become one face; cylinders stay rings
     /// of small flat faces.
@@ -86,21 +90,30 @@ pub enum Surfaces {
 
 impl Surfaces {
     /// The choices, in the order of the menu.
-    pub const ALL: [Surfaces; 3] = [Surfaces::Shapes, Surfaces::Flat, Surfaces::Triangles];
+    pub const ALL: [Surfaces; 4] = [
+        Surfaces::Aligned,
+        Surfaces::Shapes,
+        Surfaces::Flat,
+        Surfaces::Triangles,
+    ];
 
     fn key(self) -> &'static str {
         match self {
-            Surfaces::Shapes => "shapes",
+            Surfaces::Aligned => "aligned",
+            // Not `shapes`: that is what the version before the alignment saved as its
+            // default, and it is read as the default now (see `from_key`).
+            Surfaces::Shapes => "shapes-only",
             Surfaces::Flat => "flat",
             Surfaces::Triangles => "triangles",
         }
     }
 
     fn from_key(key: &str) -> Option<Self> {
-        // `merge` is what an earlier version called its only way of merging, then
-        // the default: whoever has it saved did not ask for less than the default.
-        if key == "merge" {
-            return Some(Surfaces::Shapes);
+        // `merge` and `shapes` are what earlier versions called their only way of
+        // merging and then their default, and saved with it: whoever has them did not
+        // ask for less than the default.
+        if key == "merge" || key == "shapes" {
+            return Some(Surfaces::Aligned);
         }
         Self::ALL.into_iter().find(|choice| choice.key() == key)
     }
@@ -282,11 +295,11 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_are_dark_english_shapes_and_no_recent_files() {
+    fn the_defaults_are_dark_english_aligned_shapes_and_no_recent_files() {
         let settings = Settings::default();
         assert_eq!(settings.theme, ThemeChoice::Dark);
         assert_eq!(settings.language, Lang::English);
-        assert_eq!(settings.surfaces, Surfaces::Shapes);
+        assert_eq!(settings.surfaces, Surfaces::Aligned);
         assert!(settings.recent.is_empty());
         assert_eq!(Settings::parse(""), settings);
     }
@@ -316,16 +329,24 @@ mod tests {
         let parsed = Settings::parse(text);
         assert_eq!(parsed.theme, ThemeChoice::Light);
         assert_eq!(parsed.language, Lang::Italian);
-        assert_eq!(parsed.surfaces, Surfaces::Shapes);
+        assert_eq!(parsed.surfaces, Surfaces::Aligned);
 
         // A wrong value leaves the other setting alone and the default for itself.
         let parsed = Settings::parse("theme = nonsense\nlanguage = de\nsurfaces = TRIANGLES\n");
         assert_eq!(parsed.theme, ThemeChoice::Dark);
         assert_eq!(parsed.language, Lang::German);
         assert_eq!(parsed.surfaces, Surfaces::Triangles);
-        // `merge`, saved by the first versions as their default, is the default now.
+        // `merge` and `shapes`, saved by earlier versions as their default, are the
+        // default now; recognising shapes without aligning them has a word of its own.
+        for old in ["merge", "shapes"] {
+            assert_eq!(
+                Settings::parse(&format!("surfaces = {old}\n")).surfaces,
+                Surfaces::Aligned,
+                "{old}"
+            );
+        }
         assert_eq!(
-            Settings::parse("surfaces = merge\n").surfaces,
+            Settings::parse("surfaces = shapes-only\n").surfaces,
             Surfaces::Shapes
         );
         assert_eq!(

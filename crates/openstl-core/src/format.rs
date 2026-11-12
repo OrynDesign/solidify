@@ -22,6 +22,30 @@ pub fn human_size(bytes: u64) -> String {
     }
 }
 
+/// A small distance for people, with three significant digits: `0.0123`, `1.23`,
+/// `3.8e-7`. Anything below `1e-12` is `0` (it is under the last digit of the numbers
+/// of an STL file, however small the model is).
+pub fn format_distance(value: f64) -> String {
+    if !value.is_finite() {
+        return "?".into();
+    }
+    let value = value.abs();
+    if value < 1e-12 {
+        return "0".into();
+    }
+    if value < 1e-3 {
+        return format!("{value:.1e}");
+    }
+    let before_the_point = value.log10().floor() as i32 + 1;
+    let decimals = (3 - before_the_point).max(0) as usize;
+    let text = format!("{value:.decimals$}");
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        text
+    }
+}
+
 /// Formats that can be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InputFormat {
@@ -197,6 +221,22 @@ mod tests {
         assert_eq!(human_size(1536), "1.5 KB");
         assert_eq!(human_size(5 * 1024 * 1024), "5.0 MB");
         assert_eq!(human_size(3 * 1024 * 1024 * 1024), "3.0 GB");
+    }
+
+    #[test]
+    fn distances_have_three_significant_digits() {
+        assert_eq!(format_distance(0.0), "0");
+        assert_eq!(format_distance(4e-13), "0");
+        assert_eq!(format_distance(3.8e-7), "3.8e-7");
+        assert_eq!(format_distance(0.000_123_4), "1.2e-4");
+        assert_eq!(format_distance(0.0123), "0.0123");
+        assert_eq!(format_distance(0.5), "0.5");
+        assert_eq!(format_distance(1.234), "1.23");
+        assert_eq!(format_distance(12.0), "12");
+        assert_eq!(format_distance(12.34), "12.3");
+        assert_eq!(format_distance(123.4), "123");
+        assert_eq!(format_distance(1234.5), "1234");
+        assert_eq!(format_distance(f64::NAN), "?");
     }
 
     #[test]

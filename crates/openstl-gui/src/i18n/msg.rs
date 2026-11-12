@@ -28,6 +28,9 @@ pub enum Msg {
     ThemeSystem,
     /// "Surfaces"
     MenuSurfaces,
+    /// "Recognise and align shapes" (the shapes are found, then made parallel,
+    /// perpendicular, coaxial and equal in radius where the numbers allow it)
+    SurfacesAligned,
     /// "Recognise shapes" (flat faces and cylinders become real faces)
     SurfacesShapes,
     /// "Merge flat faces"
@@ -58,6 +61,9 @@ pub enum Msg {
     FlatFaces,
     /// "Curved faces: {0}" (cylinders, cones, tori and spheres)
     CurvedFaces,
+    /// "Deviation: up to {0}, mean {1}" (how far the faces are from the vertices of the
+    /// model: two lengths with their unit)
+    Deviation,
     /// "Help"
     Help,
     /// "Drop a {0} file here"
@@ -229,6 +235,7 @@ impl Msg {
         Msg::ThemeDark,
         Msg::ThemeSystem,
         Msg::MenuSurfaces,
+        Msg::SurfacesAligned,
         Msg::SurfacesShapes,
         Msg::SurfacesMerge,
         Msg::SurfacesTriangles,
@@ -244,6 +251,7 @@ impl Msg {
         Msg::MenuExit,
         Msg::FlatFaces,
         Msg::CurvedFaces,
+        Msg::Deviation,
         Msg::Help,
         Msg::DropFileHere,
         Msg::OrClickToBrowse,

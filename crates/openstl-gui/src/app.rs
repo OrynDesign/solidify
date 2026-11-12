@@ -403,6 +403,7 @@ impl App {
             overwrite,
         };
         let faces = match self.surfaces {
+            Surfaces::Aligned => FaceMode::Aligned,
             Surfaces::Shapes => FaceMode::Analytic,
             Surfaces::Flat => FaceMode::Planar,
             Surfaces::Triangles => FaceMode::Triangles,
@@ -1467,7 +1468,7 @@ mod tests {
         assert_eq!(app.theme, ThemeChoice::Dark);
         assert_eq!(ctx.theme(), Theme::Dark);
         assert_eq!(app.lang, Lang::English);
-        assert_eq!(app.surfaces, Surfaces::Shapes);
+        assert_eq!(app.surfaces, Surfaces::Aligned);
         assert!(app.recent.is_empty());
         // The window goes on working in the language it fell back to.
         frame(&ctx, &mut app, Vec2::new(860.0, 560.0), 0.0);
@@ -1735,15 +1736,17 @@ mod tests {
         );
         assert!(row(&languages, "English").checked);
 
-        // Surfaces: recognising shapes is the default.
+        // Surfaces: recognising the shapes and aligning them is the default.
         let surfaces = app.menu_rows(0.0, &["Settings", "Surfaces"]);
-        assert_eq!(surfaces.len(), 3);
-        assert!(row(&surfaces, "Recognise shapes").checked);
+        assert_eq!(surfaces.len(), 4);
+        assert!(row(&surfaces, "Recognise and align shapes").checked);
+        assert!(!row(&surfaces, "Recognise shapes").checked);
         assert!(!row(&surfaces, "Merge flat faces").checked);
         assert!(!row(&surfaces, "One face per triangle").checked);
         app.surfaces = Surfaces::Triangles;
         let surfaces = app.menu_rows(0.0, &["Settings", "Surfaces"]);
         assert!(row(&surfaces, "One face per triangle").checked);
+        assert!(!row(&surfaces, "Recognise and align shapes").checked);
         assert!(!row(&surfaces, "Recognise shapes").checked);
         assert!(!row(&surfaces, "Merge flat faces").checked);
     }
@@ -1860,6 +1863,7 @@ mod tests {
         let size = Vec2::new(1100.0, 720.0);
         let ctx = context(Theme::Light, Cjk::Chinese);
         for (surfaces, faces, flat) in [
+            (Surfaces::Aligned, 6, 6),
             (Surfaces::Shapes, 6, 6),
             (Surfaces::Flat, 6, 6),
             (Surfaces::Triangles, 12, 0),
@@ -1895,6 +1899,14 @@ mod tests {
                 flat > 0,
                 "{surfaces:?}"
             );
+            // And how far the faces are from the vertices, whichever way they were made
+            // (a cube of whole numbers: nothing moved).
+            assert!(
+                shown
+                    .iter()
+                    .any(|t| t.2.contains("Deviation: up to 0 mm, mean 0 mm")),
+                "{surfaces:?}: {shown:?}"
+            );
             assert!(
                 text_problems(&out).is_empty(),
                 "{surfaces:?}: {:?}",
@@ -1912,6 +1924,7 @@ mod tests {
         let ctx = context(Theme::Light, Cjk::Chinese);
         // (choice, faces, flat faces, cylindrical faces)
         for (surfaces, faces, flat, round) in [
+            (Surfaces::Aligned, 3, 2, 1),
             (Surfaces::Shapes, 3, 2, 1),
             (Surfaces::Flat, 50, 50, 0),
             (Surfaces::Triangles, 192, 0, 0),

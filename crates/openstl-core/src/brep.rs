@@ -139,6 +139,11 @@ pub(crate) struct Brep {
     /// noise of the coordinates, since a vertex shared by four or more faces
     /// cannot lie exactly on all their surfaces.
     pub deviation: f64,
+    /// The largest distance between a vertex of the mesh and the result (see
+    /// [`vertex_distances`]).
+    pub max_distance: f64,
+    /// The mean of that distance over all the vertices of the mesh.
+    pub mean_distance: f64,
 }
 
 impl Brep {
@@ -1016,6 +1021,9 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         }
     }
 
+    let (max_distance, mean_distance) =
+        vertex_distances(cx, regions, &points, &brep_id[..vertices]);
+
     Ok(Attempt::Done(Box::new(Brep {
         points,
         moved,
@@ -1036,7 +1044,59 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         toroidal_faces,
         spherical_faces,
         deviation: deviation.max(segments.deviation),
+        max_distance,
+        mean_distance,
     })))
+}
+
+/// How far the result is from the mesh it was made of: for every vertex of the
+/// mesh, the largest and the mean distance (the largest first) from it to what the
+/// result has in its place.
+///
+/// A vertex that became a corner of the result is measured to that corner, which is
+/// where it was moved to. Any other vertex lies in a face (or along an edge) and is
+/// measured to the surfaces of the faces it is a corner of: it is the distance a
+/// vertex of a flat face is from its plane, or one of a cylinder from the cylinder.
+/// A vertex that only touches single triangles is exactly where it was, apart from
+/// the rounding of its numbers to the shortest decimals that give the same `f32`.
+///
+/// Only the vertices are measured. The flat triangles of a tessellated cylinder
+/// cut inside the true surface between their corners, and that gap belongs to the
+/// mesh, not to the result, which has the surface itself.
+fn vertex_distances(
+    cx: &Context,
+    regions: &Regions,
+    points: &[[f64; 3]],
+    brep_id: &[u32],
+) -> (f64, f64) {
+    let vertices = cx.positions.len();
+    if vertices == 0 {
+        return (0.0, 0.0);
+    }
+    let mut distance = vec![0.0f64; vertices];
+    for (t, &r) in regions.region_of.iter().enumerate() {
+        if r == FREE {
+            continue;
+        }
+        for &v in &cx.mesh.triangles[t] {
+            let p = cx.positions[v as usize];
+            let d = if regions.is_curved(r) {
+                regions.curved(r).distance(p)
+            } else {
+                regions.planes[r as usize].distance(p)
+            };
+            distance[v as usize] = distance[v as usize].max(d.abs());
+        }
+    }
+    for (v, &id) in brep_id.iter().enumerate() {
+        if id != NONE {
+            let moved = norm(sub(points[id as usize], cx.positions[v]));
+            distance[v] = distance[v].max(moved);
+        }
+    }
+    let largest = distance.iter().copied().fold(0.0, f64::max);
+    let mean = distance.iter().sum::<f64>() / vertices as f64;
+    (largest, mean)
 }
 
 /// The next boundary half-edge of the same region after `(triangle, side)`,
@@ -1531,6 +1591,68 @@ mod tests {
             })
             .expect("an arc of radius 1.5");
         assert!(seam[2].abs() < 1e-9, "its axis is horizontal: {seam:?}");
+    }
+
+    #[test]
+    fn a_cube_of_whole_numbers_is_exactly_where_it_was() {
+        let brep = brep_of(&cube([0.0, 0.0, 0.0], 10.0, false), true);
+        assert!(brep.max_distance < 1e-12, "{}", brep.max_distance);
+        assert!(brep.mean_distance <= brep.max_distance);
+    }
+
+    #[test]
+    fn rounding_to_decimals_is_part_of_the_distance() {
+        // 25.4 is stored as 25.399999619: the file has 25.4, 3.8e-7 further out on
+        // each axis, so a corner of the cube is 3.8e-7 * sqrt(3) from its vertex.
+        let brep = brep_of(&cube([0.0, 0.0, 0.0], 25.4, false), true);
+        assert!(
+            (6.0e-7..7.2e-7).contains(&brep.max_distance),
+            "{}",
+            brep.max_distance
+        );
+        assert!(brep.mean_distance > 0.0 && brep.mean_distance <= brep.max_distance);
+    }
+
+    #[test]
+    fn a_vertex_off_its_plane_is_measured_and_the_mean_stays_small() {
+        // The centre of the top fan of a hexagonal prism, one step of the last digit
+        // above its plane: inside the tolerance, so it is part of the face.
+        let mut triangles = prism(&polygon(6, 5.0, [10.0, 10.0], 0.0), 10.0, 20.0);
+        let lift = 1.907_348_6e-6_f32;
+        let mut lifted = 0;
+        for t in &mut triangles {
+            for v in t.iter_mut() {
+                if v[0] == 10.0 && v[1] == 10.0 && v[2] == 20.0 {
+                    v[2] += lift;
+                    lifted += 1;
+                }
+            }
+        }
+        assert_eq!(lifted, 6, "the six triangles of the fan share the vertex");
+        let brep = brep_of(&triangles, true);
+        assert_eq!(
+            brep.planar_faces, 8,
+            "the lifted vertex is still in the top"
+        );
+        assert!(
+            (1.0e-6..2.0e-6).contains(&brep.max_distance),
+            "{}",
+            brep.max_distance
+        );
+        assert!(
+            brep.mean_distance < brep.max_distance / 2.0,
+            "{} of {}",
+            brep.mean_distance,
+            brep.max_distance
+        );
+    }
+
+    #[test]
+    fn the_vertices_of_a_cylinder_are_within_the_noise_of_its_surface() {
+        let brep = brep_with_cylinders(&prism(&polygon(32, 5.0, [10.0, 20.0], 0.3), 0.0, 12.0));
+        assert_eq!(brep.cylindrical_faces, 1);
+        assert!(brep.max_distance < 5e-6, "{}", brep.max_distance);
+        assert!(brep.mean_distance <= brep.max_distance);
     }
 
     #[test]

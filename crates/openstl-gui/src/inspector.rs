@@ -11,7 +11,8 @@ use eframe::egui::{
     Response, RichText, ScrollArea, Sense, Stroke, UiBuilder, Vec2, vec2,
 };
 use openstl_core::{
-    LengthUnit, LoadedModel, MeshReport, OutputFormat, StlKind, format_number, human_size,
+    LengthUnit, LoadedModel, MeshReport, OutputFormat, StlKind, format_distance, format_number,
+    human_size,
 };
 
 use crate::app::{App, ConvertState, LoadState, file_name, shorten};
@@ -282,6 +283,17 @@ impl App {
                 if report.curved_faces() > 0 {
                     notes.push(lang.tf(Msg::CurvedFaces, &[&report.curved_faces()]));
                 }
+                // How far the result is from the vertices of the model, in the unit
+                // the file was written in.
+                let unit = self.unit.symbol();
+                let length = |value: f64| format!("{} {unit}", format_distance(value));
+                notes.push(lang.tf(
+                    Msg::Deviation,
+                    &[
+                        &length(report.max_deviation),
+                        &length(report.mean_deviation),
+                    ],
+                ));
                 notes.extend(
                     report
                         .warnings

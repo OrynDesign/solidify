@@ -474,6 +474,24 @@ pub fn square_with_round_hole(
     )
 }
 
+/// The triangles turned about the origin by three angles (radians, about the x axis,
+/// then the y axis, then the z axis) and moved by `shift`, with the numbers rounded to
+/// `f32` as an exporter writes them: flat faces and round holes of a part that lies
+/// in any position, with the noise of the numbers.
+pub fn turned(triangles: &[Tri], angles: [f64; 3], shift: [f64; 3]) -> Vec<Tri> {
+    let [(sx, cx), (sy, cy), (sz, cz)] = angles.map(f64::sin_cos);
+    let turn = |p: [f64; 3]| {
+        let (x, y, z) = (p[0], p[1] * cx - p[2] * sx, p[1] * sx + p[2] * cx);
+        let (x, z) = (x * cy + z * sy, -x * sy + z * cy);
+        let (x, y) = (x * cz - y * sz, x * sz + y * cz);
+        [x + shift[0], y + shift[1], z + shift[2]]
+    };
+    triangles
+        .iter()
+        .map(|t| t.map(|v| turn(v.map(f64::from)).map(|x| x as f32)))
+        .collect()
+}
+
 /// A loaded model (mesh plus report) built from triangles, as if read from a file.
 pub fn model_of(triangles: &[Tri]) -> LoadedModel {
     let mut builder = MeshBuilder::new();

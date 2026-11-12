@@ -56,6 +56,9 @@ pub struct StepOptions {
     /// Recognise the facets of a cylinder and write them as one cylindrical
     /// face (it needs `merge_planes`).
     pub cylinders: bool,
+    /// Make the faces that the numbers cannot tell apart parallel, perpendicular,
+    /// coaxial and equal in radius (it needs `merge_planes`).
+    pub align: bool,
 }
 
 impl Default for StepOptions {
@@ -67,12 +70,13 @@ impl Default for StepOptions {
             created: None,
             merge_planes: true,
             cylinders: true,
+            align: true,
         }
     }
 }
 
 /// What was written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StepStats {
     /// Vertices.
     pub vertices: usize,
@@ -94,6 +98,11 @@ pub struct StepStats {
     pub solids: usize,
     /// Size of the file in bytes.
     pub bytes: u64,
+    /// The largest distance between a vertex of the mesh and the result, in the
+    /// unit of the coordinates.
+    pub max_distance: f64,
+    /// The mean of that distance over all the vertices of the mesh.
+    pub mean_distance: f64,
 }
 
 /// First entity number of every group of entities.
@@ -157,7 +166,7 @@ impl<W: Write> Write for Counting<W> {
 /// Writes `solid` as a STEP file.
 pub fn write_step<W: Write>(solid: &Solid, options: &StepOptions, out: W) -> io::Result<StepStats> {
     let brep = solid
-        .brep(options.merge_planes, options.cylinders)
+        .brep(options.merge_planes, options.cylinders, options.align)
         .map_err(invalid)?;
     write_brep(&brep, options, out)
 }
@@ -437,6 +446,8 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
         spherical_faces: brep.spherical_faces,
         solids: brep.shells,
         bytes: w.bytes,
+        max_distance: brep.max_distance,
+        mean_distance: brep.mean_distance,
     })
 }
 
@@ -617,7 +628,7 @@ mod tests {
     use crate::step::testkit::{StepFile, verify};
     use crate::testutil::{
         arc, cube, holed_prism, model_of, polygon, prism, revolution, rounded_box, rounded_square,
-        slab_with_top_edge, square_with_round_hole, unit_cube, uv_sphere, voxels,
+        slab_with_top_edge, square_with_round_hole, turned, unit_cube, uv_sphere, voxels,
     };
 
     fn write(triangles: &[crate::testutil::Tri], options: &StepOptions) -> (String, StepStats) {
@@ -950,6 +961,44 @@ mod tests {
         );
         // The wall of the hole looks into it.
         assert!(text.contains(".F.);"), "{text}");
+    }
+
+    #[test]
+    fn a_turned_plate_is_exact_once_aligned_and_moves_only_by_the_noise() {
+        // A plate with a hole in any position, its numbers rounded to f32. Fitted face
+        // by face, the axis of the hole is a hair off the normal of the plate (1e-7), so
+        // the circle where it meets the plate is not quite in the plane of the plate;
+        // aligned, the hole is square to the plate, and the reader that judges the file
+        // by its own numbers (1e-9) has no complaint.
+        let (outer, inner) = square_with_round_hole(20.0, 16, 6.0);
+        let part = turned(
+            &holed_prism(&outer, &inner, 0.0, 8.0),
+            [0.3, -0.7, 1.1],
+            [100.0, -50.0, 30.0],
+        );
+        let exact = 40.0 * 40.0 * 8.0 - std::f64::consts::PI * 36.0 * 8.0;
+        let (text, stats) = write(&part, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.faces, found.cylinders, found.holes), (7, 1, 2));
+        assert!(
+            (found.volume - exact).abs() < 5e-5 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+        // Within the noise of numbers that big (1e-5), and says so.
+        assert!(
+            stats.max_distance > 0.0 && stats.max_distance < 5e-5,
+            "{}",
+            stats.max_distance
+        );
+
+        let plain = StepOptions {
+            align: false,
+            ..fixed_time()
+        };
+        let (_, unaligned) = write(&part, &plain);
+        assert_eq!(unaligned.cylindrical_faces, 1);
+        assert!(unaligned.max_distance < 5e-5, "{}", unaligned.max_distance);
     }
 
     #[test]
