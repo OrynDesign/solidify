@@ -31,7 +31,8 @@ corner), chamfered_plate (the same with a chamfer: planes along the edges, a qua
 of a cone at each corner) and rounded_box (a box with every edge rounded: twelve
 cylinders and eight spheres), combo (a plate with rounded corners and a chamfered
 top edge, a boss with a rounded base and four countersunk holes: every kind
-of surface at once).
+of surface at once) and oval (an oval plate with an oval hole: walls swept by a curve that is no circle;
+the facets of an ellipse are partly cylinders and partly free-form walls).
 """
 import math
 import sys
@@ -40,8 +41,10 @@ from pathlib import Path
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepBuilderAPI import (
+    BRepBuilderAPI_MakeEdge,
     BRepBuilderAPI_MakeFace,
     BRepBuilderAPI_MakePolygon,
+    BRepBuilderAPI_MakeWire,
     BRepBuilderAPI_Transform,
 )
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
@@ -53,7 +56,9 @@ from OCP.BRepPrimAPI import (
     BRepPrimAPI_MakeSphere,
 )
 from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Plane
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
+from OCP.GeomAPI import GeomAPI_Interpolate
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Elips, gp_Pnt, gp_Trsf, gp_Vec
+from OCP.collections import HArray1_gp_Pnt
 from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCP.StlAPI import StlAPI_Writer
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
@@ -271,6 +276,38 @@ def rounded_box():
     return maker.Shape()
 
 
+def outline_face(edge, z):
+    """A planar face bounded by one edge (in the plane at height z)."""
+    return BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(edge).Wire()).Face()
+
+
+def ellipse_edge(a, b, z):
+    return BRepBuilderAPI_MakeEdge(gp_Elips(gp_Ax2(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1)), a, b)).Edge()
+
+
+def spline_edge(points, z):
+    """A smooth closed B-spline through the points (x, y) at height z."""
+    array = HArray1_gp_Pnt(1, len(points))
+    for i, (x, y) in enumerate(points):
+        array.SetValue(i + 1, gp_Pnt(x, y, z))
+    interpolation = GeomAPI_Interpolate(array, True, 1e-7)
+    interpolation.Perform()
+    return BRepBuilderAPI_MakeEdge(interpolation.Curve()).Edge()
+
+
+def extruded(outline, height, hole=None):
+    """A plate of the outline (a function of z that returns an edge), with a hole of another."""
+    plate = BRepPrimAPI_MakePrism(outline_face(outline(0.0), 0.0), gp_Vec(0, 0, height)).Shape()
+    if hole is None:
+        return plate
+    cutter = BRepPrimAPI_MakePrism(outline_face(hole(-1.0), -1.0), gp_Vec(0, 0, height + 2)).Shape()
+    return cut(plate, cutter)
+
+
+def oval():
+    return extruded(lambda z: ellipse_edge(12, 8, z), 6, lambda z: ellipse_edge(5, 2, z))
+
+
 PARTS = {
     "bracket": bracket,
     "stepped": stepped,
@@ -286,6 +323,7 @@ PARTS = {
     "chamfered_plate": chamfered_plate,
     "rounded_box": rounded_box,
     "combo": combo,
+    "oval": oval,
 }
 
 

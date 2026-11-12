@@ -747,8 +747,8 @@ mod tests {
         regions
             .curved
             .iter()
-            .copied()
             .filter(|c| c.kind() == kind)
+            .cloned()
             .collect()
     }
 

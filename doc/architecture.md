@@ -72,9 +72,12 @@ the GUI is built with `-p openstl-gui`.
 file --stl::parse--> MeshBuilder (welds vertices while reading)
      --> Mesh (indexed triangles) --validate::analyze--> MeshReport
      --> LoadedModel --solid::prepare--> Solid
-     --planar::grow--> Regions --shapes::find--> Regions
+     --planar::grow--> Regions --shapes::find--> Regions --regular::align--> Regions
      --brep::build--> Brep --step::write_step--> STEP file
 ```
+
+`shapes::find` and `regular::align` are optional (see `FaceMode`): the flat faces
+only, the shapes as they were fitted, or the shapes aligned (the default).
 
 `load` and `export` are separate on purpose: the GUI shows the report before the
 user decides to convert, and conversions run on worker threads.
@@ -156,7 +159,9 @@ seams of the faces on either side of it meet.
   deviation of a vertex from the planes of its faces is larger: a vertex shared by
   four or more faces cannot lie exactly on all their planes when the coordinates
   carry `f32` noise, so the file then declares four times the largest deviation
-  instead of a promise it cannot keep.
+  instead of a promise it cannot keep. (That is the distance of the corners from the
+  surfaces they bound, written into the file; the deviation of M4.1 below is the
+  distance of every vertex of the STL from the result, and is only reported.)
 - STEP is strict: reals always carry a decimal point (`25.`), the exponent is a
   capital `E` (`1.E-7`), text escapes quotes, backslashes and non-ASCII characters.
 
@@ -276,7 +281,8 @@ so there is no icon font and no image to load.
             Exit
   Settings  Theme >     Dark / Light / PC mode
             Language >  17 names in their own language
-            Surfaces >  Recognise shapes / Merge flat faces / One face per triangle
+            Surfaces >  Recognise and align shapes / Recognise shapes / Merge flat
+                        faces / One face per triangle
             ----------
             Reset settings...            native yes/no question, then the defaults
   Help                                   no entries yet: only a title, because egui
@@ -302,31 +308,37 @@ so there is no icon font and no image to load.
   (`%APPDATA%\openSTL\settings.txt`, `~/Library/Application
   Support/openSTL/settings.txt`, `$XDG_CONFIG_HOME/openstl/settings.txt` or
   `~/.config/openstl/settings.txt`): `theme = dark|light|system`,
-  `language = <code>`, `surfaces = merge|triangles` and up to eight lines
+  `language = <code>`, `surfaces = aligned|shapes-only|flat|triangles` and up to eight lines
   `recent = <full path>` (the models opened last, newest first). The reader is
   tolerant (unknown keys, bad values and lines without `=` are ignored; paths keep
   their case and spaces; a path with a line break cannot be stored and is left
   out), it is read at start-up and the file is written whenever a setting changes or
-  a model is opened. Anything unreadable means the defaults (dark, English, flat
-  faces merged, no recent files) and a file that cannot be written is not written,
+  a model is opened. Anything unreadable means the defaults (dark, English, shapes
+  recognised and aligned, no recent files) and a file that cannot be written is not written,
   silently. *Reset settings...* deletes the file and puts the defaults in effect at
   once, without writing it again. The module is portable and tested on every
   platform, and the window tests set no settings path, so they never touch the
   settings of whoever runs them. The file holds paths of the user's own files, which
   the README says.
 - **Surfaces.** *Settings > Surfaces* picks the `FaceMode` that Convert passes to
-  `export_with`: `Analytic` (*Recognise shapes*, the default: flat faces with their
-  holes, M2, and cylinders, M3.1), `Planar` (*Merge flat faces*: coplanar triangles
-  become faces with holes, cylinders stay rings of small flat faces) or `Triangles`
-  (one face per triangle, as in M1). A converter should recognise a cylinder by
-  itself, so the first is the default and the others are for whoever wants less.
-  Changing it does not clear the last result card (the units do, because they
-  change the file's meaning). The card adds a *Flat faces: N* note, N being
-  `ExportReport::planar_faces` (faces made of several triangles), and a
-  *Cylindrical faces: N* note with `cylindrical_faces`, each only if above zero. The
-  settings file says `surfaces = shapes`, `flat` or `triangles`; the value `merge`,
-  which the files of the first versions hold because it was then the default, reads
-  as `shapes`.
+  `export_with`: `Aligned` (*Recognise and align shapes*, the default: what `Analytic`
+  does, and then the planes and axes that the numbers cannot tell apart are made
+  parallel, perpendicular, coaxial and equal in radius, M4), `Analytic` (*Recognise
+  shapes*: flat faces with their holes, M2, and cylinders, cones, tori and spheres,
+  M3, as they were fitted), `Planar` (*Merge flat faces*: coplanar triangles become
+  faces with holes, cylinders stay rings of small flat faces) or `Triangles` (one face
+  per triangle, as in M1). The four are the levels of the conversion strategy, each
+  doing what the one below does and more; a converter should do the most by itself,
+  so the first is the default and the others are for whoever wants less. Changing it
+  does not clear the last result card (the units do, because they change the file's
+  meaning). The card adds a *Flat faces: N* note, N being
+  `ExportReport::planar_faces` (faces made of several triangles), a *Curved faces: N*
+  note with `curved_faces()`, each only if above zero, and always *Deviation: up to X,
+  mean Y* with `max_deviation` and `mean_deviation` in the unit of the file
+  (`format_distance`: three significant digits). The settings file says
+  `surfaces = aligned`, `shapes-only`, `flat` or `triangles`; the values `merge` and
+  `shapes`, which the files of earlier versions hold because it was then the default,
+  read as `aligned`: whoever has them did not ask for less than the default.
 - **Welcome** (`hero.rs`). Until there is a model the stage is one drop card with
   the logo, "Drop a STL file here", "or click to browse" and the STL -> STEP
   selectors. It lifts under the mouse, grows and takes the accent colour while a
@@ -555,6 +567,13 @@ Now the march is linear (points are found in a grid of cells, the profile is che
 against the curve and fitted again only when the points have doubled) and a march that
 failed marks what it has been over, so that the sphere is walked over once.
 
+With the alignment (M4), the same sphere takes 26 s with `--shapes`, 14 s with `--planar`
+and 28 s by default: its 910 thousand flat faces are unrelated, and what the alignment
+does with them is a hash lookup each and a check of their corners. The slab takes 3 s in
+every mode. (The directions are found through a hash of their cell and the lines through
+a hash of where they cross a plane, because a search through all of them would be
+quadratic.)
+
 Sizes of the Windows executables (release): `openstl.exe` 0.62 MB,
 `openstl-gui.exe` about 7.3 MB.
 
@@ -564,9 +583,9 @@ Sizes of the Windows executables (release): `openstl.exe` 0.62 MB,
 |---|---|---|
 | Faceted | each triangle is a planar face of a closed solid; opens in any CAD but has thousands of faces | M1 (done) |
 | Planar faces | coplanar triangles merged into real faces with holes | M2 (done) |
-| Analytic surfaces | cylinders, cones, tori, spheres recognised; edges from surface intersections | M3.1 cylinders and M3.2 cones, tori and spheres round circles (done), M3.3 the rest |
-| Regularised | parallel/perpendicular/coaxial/equal-radius snapping, deviation report | M4 |
-| Free-form | NURBS patches for organic regions | M5 |
+| Analytic surfaces | cylinders, cones, tori, spheres recognised; edges from surface intersections | M3.1 cylinders, M3.2 cones, tori and spheres round circles, M3.3 the rest (done) |
+| Regularised | parallel/perpendicular/coaxial/equal-radius snapping, deviation report | M4 (done) |
+| Free-form | walls swept by a B-spline (M5.1, done); NURBS patches for organic regions and B-spline edges between surfaces (M5) | M5 |
 
 **Why exact dimensions are realistic.** In a mesh exported from a CAD system the
 vertices lie **on** the true surface and the triangles are chords between them. A
@@ -739,7 +758,8 @@ across a shaft) stays as flat faces: its boundary would be a saddle curve, which
 or later has to describe. A cylinder that ends against facets that are no band is
 refused. An arc of fewer than three facets stays flat. A very coarse tessellation (a
 ring of fewer than 8 facets) is taken for a prism. Models from scans have no exact
-cylinder to find. Not yet opened in Autodesk Fusion.
+cylinder to find. Opened in Autodesk Fusion by the maintainer with the sample parts:
+imported correctly (2026-11-12).
 
 ### M3.2 - cones, tori and spheres round circles (done)
 
@@ -809,8 +829,9 @@ sphere (nothing to start from).
 
 **Limits.** M3.2 found whole rings only; M3.3 lifts that. A ring whose axis is not the one
 of the circle the march starts from is not found. A cone or a torus not next to a circular
-edge, a flat face or a cylinder that is recognised, is not found either. Not yet opened in
-Autodesk Fusion.
+edge, a flat face or a cylinder that is recognised, is not found either. Opened in Autodesk
+Fusion by the maintainer with the sample parts, the rounded and chamfered plates, the
+rounded box and the plate with every feature among them: imported correctly (2026-11-12).
 
 ### M3.3 - parts of rings (done)
 
@@ -862,12 +883,195 @@ a curve that is no circle or line (a hole drilled across a shaft: the edge is a 
 curve, which STEP wants as a B-spline with the pcurves a CAD system needs), free-form
 surfaces, and bands next to nothing recognised. They are for M5, with the NURBS patches.
 
-### M4 and M5
+### M4 - the deviation and the alignment (done)
 
-M4 snaps what the original design most likely had (parallel and perpendicular
-planes, coaxial axes, equal radii, round numbers within tolerance) and reports
-the largest and mean distance between the STL's vertices and the result. M5 fits
-NURBS patches to what remains free-form.
+Implemented in `brep.rs` (the report), `regular.rs` (the alignment), `curved.rs`
+(turning a surface) and `planar.rs` (a fix found on the way). M4 snaps what the
+original design most likely had (parallel and perpendicular planes, coaxial axes,
+equal radii, round numbers within tolerance) and reports the largest and mean distance
+between the STL's vertices and the result.
+
+**M4.1 - the deviation.** `vertex_distances` measures, for every vertex of the mesh, how
+far it is from what the result has in its place: a vertex that became a corner is
+measured to that corner (where it was moved, up to eight tolerances), any other vertex
+to the surfaces of the faces it is a corner of (the largest of them), and a vertex that
+only touches single triangles is where it was, apart from the rounding of its numbers to
+their shortest decimals (a cube of 25.4 is 3.8e-7 per axis from its vertices, 6.6e-7
+at a corner). The largest and the mean over all the vertices go into `Brep`,
+`StepStats` and `ExportReport` (`max_deviation`, `mean_deviation`); the command line
+prints them after the *Wrote* line and the window on the result card, with
+`format_distance` (three significant digits). What it is not: only vertices are
+measured. The chord of a tessellated cylinder cuts inside the true surface between its
+corners (a facet of 0.05 radian on a radius of 4 by 1.2e-3), and that gap belongs to
+the mesh, not to the result, which has the cylinder itself. What it tells: for a mesh
+of CAD faces the rounding of its numbers (the largest is 3.7e-6 for coordinates around
+20, from 2e-5 to 3e-4 for parts about 100 mm from the origin, and the mean is 3.6e-4 at
+4,500 mm, which is half a unit of the last digit of an `f32` there); for a rough mesh,
+how far the planes and cylinders that were fitted are from it. The largest figure is
+often a corner where a fillet runs off a face tangentially: it is determined only along
+the tangent, so it can slide up to eight tolerances (2.5e-4 on a turned plate with a
+rounded top edge whose mean is 1.3e-6, 1.3e-2 on the block 4,500 mm from the origin):
+the report shows it, and the mean says how the rest of the model is.
+
+**M4.2 - the alignment.** After `shapes::find`, `regular::align` goes over the planes
+and curved surfaces that are still faces (a facet that a cylinder took over is not).
+
+1. **What may change.** A face may end up this far from its surface: the tolerance of the
+   mesh (four units in the last place of the largest coordinate), or 1.05 times what it
+   already was if that is more. That is the distance that decided it was flat or round,
+   and the noise of the numbers is a fraction of it (a vertex is off by half a unit of the
+   last digit, the tolerance is eight of them), so nothing moves further than the noise,
+   and a slope of 2 mm in a thousand is not touched (tested). Every change is checked on
+   the corners of the face (`deviation_of_plane`, `deviation_of_surface`) and refused if
+   it fails: the face keeps what it was fitted to. A direction is turned by at most 5e-3
+   radians (and by less than the limit over the reach of the face).
+2. **Directions.** The normal of a plane and the axis of a cylinder, a cone or a torus are
+   directions (a sphere has no axis). They are taken heaviest first, by area (a large face
+   has the best normal), against what is settled: first the three axes of the coordinate
+   system, then the directions of the faces before it. One that is parallel to a settled
+   one takes it exactly (found through a hash of the cell of the direction, in both
+   signs, so that the work does not grow with the number of directions: a sphere of
+   910 thousand unrelated planes takes 2 s). Otherwise it is made perpendicular to the
+   settled ones it is perpendicular to (Gram-Schmidt over the 32 heaviest, skipping one
+   that is not perpendicular to those already used; all of them if the face allows it,
+   else only the heaviest) and settles itself for the lighter faces. The offset of a plane
+   is recomputed from the centre of its area and rounded to its decimal if it is one.
+3. **Lines.** Surfaces whose axis is the same direction are on one line if they cross a
+   plane perpendicular to it within the limit of each other (found through a hash of the
+   crossing point): the lighter one is moved onto the heavier one's line, only if its
+   corners allow it. A surface that starts a line has its origin rounded to the decimal of
+   the design when the axis is along a coordinate axis.
+4. **Radii.** The radius of a cylinder, the tube of a torus and the radius of a sphere that
+   are the same number within the limit form a class. The class gets the mean of its radii
+   weighted by area (each carries the noise of its own corners, the mean has less), at a
+   round decimal if the mean is near one; a member whose corners would not allow it keeps
+   its own. (The heaviest member's value was tried first: a fillet of 25.4/6 came out 1.3e-5
+   off, which is the noise of one arc.)
+
+`FaceMode::Aligned` is the new default (`StepOptions::align`, `Solid::brep`);
+`FaceMode::Analytic` is the same without the alignment. The command line has `--shapes`,
+the window the choice *Recognise shapes* (`surfaces = shapes-only`).
+
+**What turning the parts showed.** The alignment was made for parts that lie in any
+position, and `scripts/make_parts.py` gained `part+turned` (about a skew axis, moved) to
+try it. The first run left the `domed` part, turned, as 8,964 faces instead of 29. The
+tolerance of the mesh is four units in the last place of its *largest coordinate*, so it
+grows with the distance of the model from the origin, from 3.8e-5 to 4.7e-5 here. Where a
+fillet runs off a face tangentially, the tessellation has a sliver whose far corner is off
+the plane of the facet by the geometry, 4.3e-5, and from that tolerance on it was inside
+and joined the facet. The facet then had a corner on another surface (the other vertices
+were at 1e-6), was no facet of a cylinder, the strip broke in two, and the verdict of
+`shapes::resolve` took the whole corner with it. `planar::grow` now holds a triangle of
+less than 5% of its region's area to half the tolerance (`SLIVER_AREA`, `SLIVER_DISTANCE`):
+it has hardly any say in where the plane lies, and the noise of a flat face is a fraction
+of the tolerance. Released, it is a free triangle, which the search for spheres and cones
+works with. The same strip in a part along the axes (tolerance 3.8e-5, below the 4.3e-5)
+had never shown the fault; the only other change is two more triangle faces in the shaft
+part, which is flat there by design.
+
+**Checked.** All 14 parts of `make_parts.py`, plain and turned and moved, converted with
+and without the alignment (`--shapes`) and read by OpenCASCADE (`verify_step.py`): 56
+conversions, every one a valid solid with the same faces, the same number of each kind of
+surface and volume and area as before (the shaft aside, see above). The worst departure
+from parallel or perpendicular among the normals of the planes and the axes of the curved
+faces (`verify_step.py --aligned`, from the cross product, since `sqrt(1 - dot^2)` cannot
+see below 1.5e-8) went, on the turned parts, from `1e-7` to `4e-13` (a bracket: 17
+distinct directions, 6 after), `8e-6` to `2e-13` for a block 4,500 mm from the origin
+(10 directions, 6 after), and is `1e-12` at most: the twelve decimals of the file. The
+unit tests turn a plate with a hole, a stepped pin and a box with rounded edges by an
+arbitrary rotation, round the numbers to `f32` and check the faces to `1e-14` (the box:
+20 surfaces, one radius), a radius with no short decimal (25.4/6), a model along the axes
+(nothing is touched), a real slope, a fine sphere (quick), and write a turned plate as
+STEP, which the strict reader of the tests accepts only once it is aligned (without it,
+the circle where the hole meets the plate is not in the plane of the plate to 1e-9). Taking
+out the perpendicular, line or radius step makes tests fail.
+
+**Limits.** Angles other than a right angle and a straight one are not snapped (a 45
+degree chamfer plane takes the direction of the others of its kind, but is not set at
+exactly 45 degrees to its neighbours), nor are equal distances between parallel faces or
+other relations between heights. A surface that the alignment would take further than the
+limit from its corners keeps its fit (an arc with few facets, a noisy mesh). The surfaces
+that a failed construction gives back to flat faces keep their own planes. Not yet opened
+in Autodesk Fusion.
+
+### M5.1 - free-form walls and B-spline edges (done)
+
+Implemented in `spline.rs` (the curves), `extrusion.rs` (finding the walls), `curved.rs`
+(`Curved::Extrusion`), `brep.rs` (the edges and faces), `step/writer.rs` and
+`step/testkit.rs`. A part that is an outline extruded has walls of facets that follow a
+curve; the cylinders of M3.1 are the walls whose curve is a circle, and this is the rest.
+
+1. **Curves** (`spline.rs`). `BSpline::interpolate` passes a clamped cubic B-spline through a
+   chain of points: parameters by chord length, the knots the averages of three parameters
+   (the interpolation of Piegl and Tiller with end derivatives), end tangents from the
+   parabola through the first and last three points (equal at both ends of a chain that
+   closes, so the seam has no kink), and a banded system solved without pivoting (a chain of
+   20,000 points takes a fraction of a second). Evaluation (de Boor), the derivative (a
+   spline of degree 2), the nearest point (samples, then a golden-section search), the
+   translated curve and the knots with their multiplicities as STEP lists them. Points a
+   step of 0.1 radian apart on a circle are followed to 2e-5 of a radius of 4, where the
+   chords are off by 1.2e-3.
+2. **Finding the walls** (`extrusion::candidates`), after the cylinders (which mark their
+   regions taken) and before the bands. A group grows over the links between planar regions
+   whose edge is parallel to the axis (as for a cylinder) and whose normals differ by at most 20
+   degrees; the chain is then looked at as a set of *chords*. A facet seen along the axis is a
+   chord (its corners lie on a line, and the ends are the corners of the outline), because an
+   exporter may put nodes along a vertical edge at any height, so that several facets stand on
+   one chord and a facet touches a neighbour along a part of its edge. The chords make one
+   chain, a path (two corners with one chord) or a ring (none). The tests, cheapest first so
+   that the columns of a fine sphere (chains of facets with parallel edges, between two
+   meridians) cost one look each: the group ends at exactly two heights with only planes
+   parallel to the axis beside it (`cylinder::boundary` with `Edges::Wall`: the rings need not
+   be circles), every facet stands on its chord and they all face the same way, and the chain is smooth
+   (`is_smooth`: each corner within the noise, or 0.3 of its bend, of where a cubic through the two
+   neighbours on either side puts it, distances measured along the chain). The curve is only
+   fitted to what passes. A wall is `Curved::Extrusion`: the B-spline in the plane of its lower
+   end, the axis, and whether the normal of the face goes against that of the surface (the
+   tangent of the curve crossed with the axis). `Curved` is no longer `Copy`: the curve is
+   shared (`Arc`).
+3. **Edges and faces** (`brep.rs`). `Boundary::Profile` (a wall against a plane perpendicular to
+   its axis) turns the chain of the ring into `Curve::Spline`: a curve through its corners taken
+   onto the plane, so that the height is exact. A ring that goes all round starts where the
+   profile starts and goes the way it goes, so that the rings at the two ends start one above the
+   other and the seam is a line along the axis, as for a cylinder. A wall meets a plane
+   parallel to its axis, or another surface with a parallel axis, along a line (`Boundary::Line`);
+   anything else gives the wall up. How far the curves are from the surfaces on their two sides
+   is measured and counted in the uncertainty of the file, like the circles.
+4. **STEP** (`step/writer.rs`): `B_SPLINE_CURVE_WITH_KNOTS` for the edges (a `CARTESIAN_POINT` for
+   each control point) and `SURFACE_OF_LINEAR_EXTRUSION` for the walls, whose swept curve is the
+   profile and whose axis is a `VECTOR`. The counts are `extruded_faces` (the command line says
+   *free-form*; the window's *Curved faces* includes them).
+5. **The independent reader** (`step/testkit.rs`) reads B-splines (Cox and de Boor, nothing like
+   the writer's code) and walls: each edge starts and ends on its curve, every point of a curve
+   and every corner of a face is on its surface, and the volume of a wall comes from Green's theorem
+   along its curve: with `p = c(t) + s axis`, `p . normal dA = c . (c' x axis) dt ds` does not
+   depend on `s`, so the integral over a face is `-` the integral of `g(t) s dt` round its loops,
+   and the same sum with `g = 1` is the area of the face in `(t, s)`, whose sign says whether the face
+   agrees with its surface.
+
+**Checked.** An oval plate with an oval hole (`scripts/make_parts.py oval`): the written file has
+4 faces (2 planes with a hole, 2 free-form walls), 6 edges and 4 vertices, the reader finds the
+volume of the two ellipses to 2e-4 (the test), and OpenCASCADE reads it as a valid solid whose volume is
+the true one to 2e-6, where the mesh's is 2e-4 low. Converted from the STL of OpenCASCADE the
+ellipse is partly taken by the cylinders (where the curvature is nearly constant over three
+facets), so the plate has 6 cylinders and 6 free-form walls that meet along lines, all within
+the tolerance (14 faces, 36 edges). All 14 parts, plain and turned, with and without alignment, are what
+they were; a polygon (hexagon) is no wall, a spike in an outline keeps its two facets flat and
+the rest is a wall, and a circle stays a cylinder.
+
+**Limits.** A wall that the exporter meshed with staggered nodes (OpenCASCADE does it for a wall
+that is a B-spline surface: nodes along the vertical edges at different heights, facets that lean
+by up to a degree) has facets that are no chain of chords and neighbours that are not parallel to the
+axis: it stays flat. Chains with an inflection (convex and concave edges) are cut where the bend
+changes, and the pieces meet along lines. The curves that two surfaces make where they meet (a
+hole drilled across a shaft, a plane cutting a cylinder at an angle) and organic surfaces are
+the rest of M5.
+
+### M5
+
+What is left of M5: the B-spline edges that two surfaces make where they meet (a hole drilled
+across a shaft, a plane that cuts a cylinder at an angle), and NURBS patches for what remains
+free-form. See the limits above.
 
 Out of scope: reconstructing the original feature tree. STEP carries geometry,
 not history, even when it comes from the original CAD.
@@ -909,16 +1113,21 @@ machine.
 
 ## Testing
 
-About 265 tests run with `cargo test --workspace`:
+About 295 tests run with `cargo test --workspace`:
 
 - Core: unit tests next to the code, with a small toolkit (`testutil.rs`) that
   builds cubes, spheres, models made of cells (`voxels`: big flat faces made of many
   coplanar triangles, with holes), prisms of a polygon or of a rounded square, plates
   with a round hole (the facets of a tessellated cylinder) and solids of revolution
-  (`revolution` and `arc`: chamfers, fillets, domes), and writes binary and ASCII
+  (`revolution` and `arc`: chamfers, fillets, domes), turns any of them into a generic
+  position with the noise of `f32` (`turned`), and writes binary and ASCII
   STL; the STEP writer is checked by an independent reader (`step/testkit.rs`) that
   follows loops with holes, reads circles and the four curved surfaces, integrates
-  their volumes and judges the file by its own declared uncertainty.
+  their volumes and judges the file by its own declared uncertainty. The alignment is
+  tested on turned parts (exact directions to 1e-14, one radius, a real slope left
+  alone, a model along the axes untouched, a sphere of thousands of planes in a
+  few seconds), and the deviation on whole numbers, on 25.4, on a vertex a step of
+  the last digit off its plane and on a cylinder.
 - View: unit tests of the camera (drag directions, clamping, matrices, up axes,
   degenerate bounds).
 - CLI: unit tests of the parser and end-to-end tests running the real executable.
@@ -952,7 +1161,7 @@ About 265 tests run with `cargo test --workspace`:
   the result and compares volume, area, bounding box and the number of faces and of
   each curved kind; fourteen parts, among them a tilted bracket, a shaft, a chamfered
   boss, a rounded one, a dome, plates with a rounded or a chamfered top edge, a
-  rounded box and a plate with every feature), and
+  rounded box and a plate with every feature; each can also be built as `part+turned`,
+  turned about a skew axis and moved, and `verify_step.py --aligned` then requires the
+  faces that are meant to be parallel or perpendicular to be so to 1e-11), and
   `scripts/check_fonts.py` (every text can be drawn), described under Languages.
-- Planned: deviation reports between the STL and the STEP, once M3 and M4 give
-  something finer to compare.

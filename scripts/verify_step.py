@@ -8,7 +8,7 @@ STL, the file is sound. This is a development tool, not part of the program.
 Setup (once):   python3 -m venv venv && venv/bin/pip install cadquery-ocp
 Usage:          venv/bin/python scripts/verify_step.py model.stl model.step [--unit mm|cm|m|in]
                                                          [--solids N] [--faces N] [--cylinders N]
-                                                         [--cones N] [--tori N] [--spheres N]
+                                                         [--cones N] [--tori N] [--spheres N] [--extrusions N]
 
 Checks: the STEP is read without errors; it holds the expected number of solids
 (and of faces, when --faces is given) and only planes, cylinders, cones, tori and
@@ -40,6 +40,7 @@ from OCP.GeomAbs import (
     GeomAbs_Cylinder,
     GeomAbs_Plane,
     GeomAbs_Sphere,
+    GeomAbs_SurfaceOfExtrusion,
     GeomAbs_Torus,
 )
 from OCP.GProp import GProp_GProps
@@ -115,6 +116,7 @@ def main():
     parser.add_argument("--cones", type=int, help="expected number of conical faces")
     parser.add_argument("--tori", type=int, help="expected number of toroidal faces")
     parser.add_argument("--spheres", type=int, help="expected number of spherical faces")
+    parser.add_argument("--extrusions", type=int, help="expected number of free-form walls (surfaces of extrusion)")
     parser.add_argument(
         "--aligned",
         action="store_true",
@@ -160,6 +162,7 @@ def main():
             ("cones", GeomAbs_Cone),
             ("tori", GeomAbs_Torus),
             ("spheres", GeomAbs_Sphere),
+            ("extrusions", GeomAbs_SurfaceOfExtrusion),
         )
     }
     curved = [face for faces_of_kind in by_kind.values() for face in faces_of_kind]
@@ -181,6 +184,11 @@ def main():
             return surface.Cone().RefRadius() + 1.0
         if kind == GeomAbs_Torus:
             return surface.Torus().MajorRadius() + surface.Torus().MinorRadius()
+        if kind == GeomAbs_SurfaceOfExtrusion:
+            box = Bnd_Box()
+            BRepBndLib.Add_s(face, box)
+            low, high = box.CornerMin(), box.CornerMax()
+            return math.dist((low.X(), low.Y(), low.Z()), (high.X(), high.Y(), high.Z())) / 2
         return surface.Sphere().Radius()
 
     for face in by_kind["cylinders"]:
@@ -198,6 +206,9 @@ def main():
         print(f"    torus R={t.MajorRadius():.6g} r={t.MinorRadius():.6g}")
     for face in by_kind["spheres"]:
         print(f"    sphere r={BRepAdaptor_Surface(face).Sphere().Radius():.6g}")
+    for face in by_kind["extrusions"]:
+        d = BRepAdaptor_Surface(face).Direction()
+        print(f"    free-form wall along ({d.X():.3g}, {d.Y():.3g}, {d.Z():.3g})")
 
     # How exactly the faces that are meant to be parallel or perpendicular are so: for
     # every pair of normals of planes and axes of curved faces, the smaller of the sine of
@@ -215,6 +226,8 @@ def main():
             d = surface.Cone().Axis().Direction()
         elif kind == GeomAbs_Torus:
             d = surface.Torus().Axis().Direction()
+        elif kind == GeomAbs_SurfaceOfExtrusion:
+            d = surface.Direction()
         else:
             continue
         directions.append((d.X(), d.Y(), d.Z()))

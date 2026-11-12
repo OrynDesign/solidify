@@ -322,7 +322,7 @@ impl Work<'_> {
             }
             false
         } else {
-            let surface = regions.curved[r - self.planes];
+            let surface = regions.curved[r - self.planes].clone();
             let sign = if dot(d, surface.axis()) < 0.0 {
                 -1.0
             } else {
@@ -352,7 +352,7 @@ impl Work<'_> {
         moved_onto: &mut usize,
     ) {
         let r = item.region;
-        let surface = regions.curved[r - self.planes];
+        let surface = regions.curved[r - self.planes].clone();
         let (index, canonical) = direction;
         let (u, v) = frame_of(canonical);
         let origin = surface.origin();
@@ -384,8 +384,8 @@ impl Work<'_> {
             });
             let candidate = surface.placed(surface.axis(), rounded);
             if self.deviation_of_surface(r, &candidate) <= item.limit {
+                regions.curved[r - self.planes] = candidate.clone();
                 surface = candidate;
-                regions.curved[r - self.planes] = candidate;
             }
         }
         let origin = surface.origin();
@@ -400,17 +400,17 @@ fn radius_of(surface: &Curved) -> Option<f64> {
         Curved::Cylinder(c) => Some(c.radius),
         Curved::Torus(t) => Some(t.minor),
         Curved::Sphere(s) => Some(s.radius),
-        Curved::Cone(_) => None,
+        Curved::Cone(_) | Curved::Extrusion(_) => None,
     }
 }
 
 fn with_radius(surface: &Curved, radius: f64) -> Curved {
-    let mut surface = *surface;
+    let mut surface = surface.clone();
     match &mut surface {
         Curved::Cylinder(c) => c.radius = radius,
         Curved::Torus(t) => t.minor = radius,
         Curved::Sphere(s) => s.radius = radius,
-        Curved::Cone(_) => {}
+        Curved::Cone(_) | Curved::Extrusion(_) => {}
     }
     surface
 }
@@ -446,10 +446,10 @@ pub(crate) fn align(mesh: &Mesh, regions: &mut Regions) -> Aligned {
             let lever = corners().map(|p| norm(sub(p, centre))).fold(0.0, f64::max);
             (plane.normal, deviation, lever)
         } else {
-            let surface = regions.curved[r - work.planes];
+            let surface = regions.curved[r - work.planes].clone();
             by_size.push(r);
-            if surface.kind() == Kind::Sphere {
-                continue; // any line through its centre is an axis: nothing to align
+            if matches!(surface.kind(), Kind::Sphere | Kind::Extrusion) {
+                continue; // a sphere has no axis, and a free-form wall is left as it was fitted
             }
             let axis = surface.axis();
             let deviation = work.deviation_of_surface(r, &surface);
@@ -576,7 +576,7 @@ pub(crate) fn align(mesh: &Mesh, regions: &mut Regions) -> Aligned {
     // reach of it.
     let mut classes: Vec<(f64, Vec<usize>)> = Vec::new();
     for r in by_size {
-        let surface = regions.curved[r - work.planes];
+        let surface = regions.curved[r - work.planes].clone();
         let Some(radius) = radius_of(&surface) else {
             continue;
         };
@@ -605,7 +605,7 @@ pub(crate) fn align(mesh: &Mesh, regions: &mut Regions) -> Aligned {
         let value = design(sum / weight, ROUND * tolerance);
         for &r in members {
             let index = r - work.planes;
-            let surface = regions.curved[index];
+            let surface = regions.curved[index].clone();
             if radius_of(&surface) == Some(value) {
                 continue;
             }
@@ -779,7 +779,7 @@ mod tests {
         assert!(done.axes >= 1, "{done:?}");
         assert!(worst_agreement(&directions(&regions)) < 1e-14);
         // One line: the origin of the second is on the axis of the first.
-        let (a, b) = (regions.curved[0], regions.curved[1]);
+        let (a, b) = (&regions.curved[0], &regions.curved[1]);
         let apart = sub(b.origin(), a.origin());
         let along = dot(apart, a.axis());
         let off = norm(std::array::from_fn::<f64, 3, _>(|i| {

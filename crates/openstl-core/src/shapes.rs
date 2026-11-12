@@ -13,6 +13,7 @@
 use crate::Mesh;
 use crate::bands;
 use crate::cylinder::{self, Found};
+use crate::extrusion;
 use crate::planar::Regions;
 use crate::topology::Topology;
 
@@ -36,7 +37,15 @@ pub(crate) fn find(mesh: &Mesh, topology: &Topology, regions: &mut Regions) {
                 taken[m as usize] = true;
             }
         }
+        // The walls of free-form outlines (not circles: the cylinders are taken), then the bands.
+        let walls = extrusion::candidates(&cx, &taken[..planar]);
+        for group in &walls {
+            for &m in &group.members {
+                taken[m as usize] = true;
+            }
+        }
         let bands = bands::candidates(&cx, &found, &mut taken);
+        found.extend(walls);
         found.extend(bands);
         resolve(&cx, mesh.triangles.len(), &mut found);
         found
@@ -52,7 +61,7 @@ pub(crate) fn find(mesh: &Mesh, topology: &Topology, regions: &mut Regions) {
         for &m in &group.members {
             new_id[m as usize] = id;
         }
-        regions.curved.push(group.surface);
+        regions.curved.push(group.surface.clone());
     }
     for region in &mut regions.region_of {
         if (*region as usize) < planar && new_id[*region as usize] != u32::MAX {

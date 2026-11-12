@@ -122,6 +122,8 @@ pub struct ExportReport {
     pub toroidal_faces: usize,
     /// Faces in the file that lie on a sphere.
     pub spherical_faces: usize,
+    /// Faces in the file that are free-form walls: a curve swept along a line.
+    pub extruded_faces: usize,
     /// Separate solids in the file.
     pub solids: usize,
     /// Size of the file in bytes.
@@ -138,9 +140,13 @@ pub struct ExportReport {
 }
 
 impl ExportReport {
-    /// Faces on a cylinder, a cone, a torus or a sphere.
+    /// Faces on a cylinder, a cone, a torus or a sphere, and free-form walls.
     pub fn curved_faces(&self) -> usize {
-        self.cylindrical_faces + self.conical_faces + self.toroidal_faces + self.spherical_faces
+        self.cylindrical_faces
+            + self.conical_faces
+            + self.toroidal_faces
+            + self.spherical_faces
+            + self.extruded_faces
     }
 }
 
@@ -223,6 +229,7 @@ fn export_step(
         conical_faces: stats.conical_faces,
         toroidal_faces: stats.toroidal_faces,
         spherical_faces: stats.spherical_faces,
+        extruded_faces: stats.extruded_faces,
         solids: stats.solids,
         bytes: stats.bytes,
         max_deviation: stats.max_distance,

@@ -6,16 +6,19 @@
 
 <p align="center"><b>Turn STL meshes into CAD files you can open and edit.</b></p>
 
-> **Status: early development (milestone M3 done).** openSTL reads and checks STL
+> **Status: early development (milestone M4 done).** openSTL reads and checks STL
 > files, shows them in a 3D preview and writes them as **STEP solids in which
 > flat areas are real faces, with their holes, and holes, bores, bosses, chamfers,
-> fillets, rounded corners and domes are true cylinders, cones, tori and spheres**.
-> Free-form surfaces and surfaces that meet along curves that are no circle or line
-> (a hole drilled across a shaft) are still made of flat triangles; they are what the
-> next milestones do: see
+> fillets, rounded corners and domes are true cylinders, cones, tori and spheres**,
+> **parallel, perpendicular, coaxial and equal in radius where the design had them**,
+> and it says how far the result is from the STL.
+> The walls of an outline that is a smooth curve but no circle (an oval, a spline) are
+> **free-form walls**: a B-spline swept along a line. Organic surfaces and surfaces that
+> meet along curves that are no circle or line (a hole drilled across a shaft) are still
+> made of flat triangles; they are what the next steps do: see
 > [How close to a native CAD file?](#how-close-to-a-native-cad-file) and the
-> [roadmap](#roadmap). The command line and the window recognise these surfaces by
-> default; you can ask for less. The window speaks [17 languages](#languages).
+> [roadmap](#roadmap). The command line and the window recognise and align these
+> surfaces by default; you can ask for less. The window speaks [17 languages](#languages).
 
 ## Goal
 
@@ -92,7 +95,8 @@ Settings   Theme >         Dark mode         the current choice has a check mark
                            Light mode
                            PC mode           follow the computer's setting (also while running)
            Language >      English, Italiano, ... 日本語
-           Surfaces >      Recognise shapes  the default: flat faces and cylinders (see below)
+           Surfaces >      Recognise and align shapes  the default: shapes, then aligned (see below)
+                           Recognise shapes  flat faces, cylinders, cones, tori, spheres, as fitted
                            Merge flat faces  cylinders stay rings of small flat faces
                            One face per triangle
            ----------
@@ -117,8 +121,8 @@ A few details:
   light or dark setting of the computer, also when that changes while the program
   runs.
 - **Reset settings...** asks first. If you agree, the settings file is deleted and
-  the window goes back at once to dark, English, flat faces merged and an empty
-  recent list.
+  the window goes back at once to dark, English, shapes recognised and aligned and
+  an empty recent list.
 
 The look, the language, the way faces are made and the recent models are **remembered
 between runs** in a small text file in your own configuration folder (nothing is
@@ -137,16 +141,17 @@ publish it:
 ```text
 theme = dark
 language = en
-surfaces = merge
+surfaces = aligned
 recent = C:\Users\you\models\bracket.stl
 recent = C:\Users\you\models\gear-housing.stl
 ```
 
 `theme` is `dark`, `light` or `system` (PC mode), `language` is the code of the
-language (`it`, `fr`, `de`...) and `surfaces` is `merge` or `triangles`. **To reset
-everything use Settings > Reset settings..., or delete the file.** A line that makes
-no sense is ignored; if the file cannot be read or written, openSTL says nothing and
-uses the defaults.
+language (`it`, `fr`, `de`...) and `surfaces` is `aligned`, `shapes-only`, `flat` or
+`triangles`. (`shapes` and `merge`, which earlier versions saved as their default,
+are read as `aligned`.) **To reset everything use Settings > Reset settings..., or
+delete the file.** A line that makes no sense is ignored; if the file cannot be read
+or written, openSTL says nothing and uses the defaults.
 
 #### The look
 
@@ -181,6 +186,7 @@ openstl model.stl                        shorthand for `convert`
 
 openstl convert model.stl --unit in      units of the STL: mm (default), cm, m or in
 openstl convert model.stl --overwrite    replace an existing output file
+openstl convert model.stl --shapes       recognise the shapes but do not align them (parallel, perpendicular...)
 openstl convert model.stl --planar       merge flat areas but keep cylinders as rings of small flat faces
 openstl convert model.stl --triangles    one face per triangle, without merging flat areas
 ```
@@ -192,6 +198,7 @@ faces):
 $ openstl convert l_bracket.stl
 Read l_bracket.stl: 20 triangles, closed solid
 Wrote l_bracket.step: 1 solid(s), 8 faces (8 planar), 18 edges, 12 vertices, 7.6 KB
+Deviation: 0 mm at most, 0 mm on average (distance from the vertices of the STL to the result).
 Units: millimetres (an STL has no unit; use --unit to change it).
 ```
 
@@ -202,6 +209,7 @@ becomes 7 flat faces and 10 cylinders:
 $ openstl convert bracket.stl
 Read bracket.stl: 3568 triangles, closed solid
 Wrote bracket.step: 1 solid(s), 17 faces (7 planar, 10 cylindrical), 42 edges, 28 vertices, 18.4 KB
+Deviation: 3.7e-6 mm at most, 8.1e-7 mm on average (distance from the vertices of the STL to the result).
 Units: millimetres (an STL has no unit; use --unit to change it).
 ```
 
@@ -212,8 +220,19 @@ becomes 12 faces, three of them cones:
 $ openstl convert chamfered.stl
 Read chamfered.stl: 2426 triangles, closed solid
 Wrote chamfered.step: 1 solid(s), 12 faces (7 planar, 2 cylindrical, 3 conical), 24 edges, 15 vertices, 11.1 KB
+Deviation: 1.9e-6 mm at most, 3.8e-7 mm on average (distance from the vertices of the STL to the result).
 Units: millimetres (an STL has no unit; use --unit to change it).
 ```
+
+The **Deviation** line is how far the result is from the STL: for every vertex of the
+STL, the distance to the corner it became or to the faces it is a corner of, the largest
+and the mean (the window shows it on the result card, in the unit you chose). It is
+the rounding of the numbers when the model is made of CAD faces (the 3.7e-6 above is
+what an `f32` coordinate of 20 can be off by), and larger when the STL is rough:
+a mesh from a scan has no exact planes or cylinders, and this is how far the ones
+openSTL fitted are from it. Only the vertices are measured. The flat triangles of a
+tessellated cylinder cut inside its true surface between their corners, and that gap
+belongs to the mesh: the file has the cylinder itself.
 
 Example report:
 
@@ -287,8 +306,8 @@ corner is the exact intersection of the planes that meet there.
   such as the first facets of a fillet, stays as triangles, so the result never
   differs from the STL by more than the noise of its numbers.
 - **What is not recognised stays as triangles**, in the same solid. Today that is
-  every curved surface except the cylinders below; a cone, a sphere or a torus is
-  made of small flat faces until a later stage recognises it.
+  free-form surfaces and surfaces that meet along a curve that is no circle or line;
+  the cylinders, cones, tori and spheres below are found.
 - **If a region cannot be a clean face** (its outline is not one loop with holes)
   it goes back to triangles and the file is still a valid solid.
 - Use `--triangles` (or **Settings > Surfaces > One face per triangle** in the
@@ -353,17 +372,89 @@ allow it.
   a band that goes all round is two circles and a seam (a line on a cone, an arc on a
   torus or a sphere).
 
+### How faces are aligned
+
+Every plane and every curved surface is fitted on its own, so what a CAD system made
+parallel, perpendicular or coaxial comes out a few parts in ten million off, whichever
+way the part lies (the numbers of an STL are `f32`). The CAD would see two faces that
+are *almost* parallel, and the circle where a hole meets a plate would not be quite in
+the plane of the plate (a strict reader of the file says so). After the shapes are found
+openSTL gives the design back:
+
+- planes that are parallel get one normal; a cylinder, cone or torus whose axis is
+  parallel to a normal, or to another axis, takes the same direction;
+- what is perpendicular to the heaviest faces is made exactly perpendicular: a hole
+  square to its plate, a wall square to the base;
+- the axes of surfaces that lie on one line become one line (the steps of a shaft, a
+  counterbore), and the point of an axis along a coordinate axis gets the round decimal
+  of the design;
+- cylinders, fillets and spheres whose radii are the same number get the same radius
+  (the mean, at a round decimal if one is near).
+
+**A change is made only if the data cannot tell the difference.** After it every corner
+of the face must still lie within the tolerance of the mesh of its surface (the distance
+that decided it was flat or round in the first place), so nothing moves further than the
+noise of the numbers, and a real slope stays a slope (2 mm in a thousand is not
+straightened). The directions are settled heaviest first, by area, since a large face has
+the best normal: the first against the axes of the coordinate system, then against what
+the heavier faces decided.
+
+Checked on the 14 CAD-like parts, plain and turned about a skew axis and moved: the worst
+departure from parallel or perpendicular among the faces of a turned part went from
+`1e-7` (`8e-6` for a part four metres from the origin, where `f32` is coarse) to `1e-12`,
+which is as much as the twelve decimals of the file can say; the solids stay valid in
+OpenCASCADE with the same faces, volume and area.
+
+Not done: angles other than a right angle and a straight one (a 45 degree chamfer plane
+is parallel to the others of its kind, but not set at exactly 45 degrees to its
+neighbours), equal distances between parallel faces and other relations between heights.
+`--shapes` (**Settings > Surfaces > Recognise shapes**) recognises the shapes and leaves
+them as they were fitted.
+
+### How free-form walls are found
+
+A plate cut to an oval, a slot, the flank of a clip: a part that is an outline extruded has
+walls of long thin facets like those of a cylinder, but the outline is any smooth curve.
+Among the flat faces the cylinders left, openSTL looks for chains of facets that share
+edges parallel to one axis and turn by at most 20 degrees from one to the next. Seen along
+the axis, every facet is a chord, and the corners where the chords meet are points of the
+outline, which lie on the true curve like those of any tessellation. A **cubic B-spline**
+is passed through them, and the wall is that curve swept along the axis (a STEP
+`SURFACE_OF_LINEAR_EXTRUSION`); the edges where it ends against a plane are the same curve
+in the plane (`B_SPLINE_CURVE_WITH_KNOTS`).
+
+- **Smooth, or it is a polygon.** A chain is taken only if each corner is where a cubic
+  through its neighbours puts it (within the noise, or a third of the bend it makes): a
+  polygon with real corners stays made of flat faces, as does everything that turns by
+  more than 20 degrees between two facets.
+- **Ends at two heights**, like a cylinder, against planes perpendicular to the axis or
+  against what is recognised as a surface; a wall meets a plane parallel to its axis, or
+  another wall or cylinder with a parallel axis, along a straight line.
+- **Closer than the mesh.** The corners lie on the true curve and the chords between them
+  do not: an oval plate with an oval hole converted from its STL has the volume of the
+  two ellipses to a few parts in a million, where the mesh is 2e-4 off.
+- **An ellipse is partly cylinders.** Where the curvature is nearly constant over three
+  facets or more the cylinder search takes them first, so an oval is a chain of arcs and
+  free-form pieces that meet along lines. They are all within the tolerance of the mesh.
+- **Not found:** a wall that the exporter meshed with staggered nodes (OpenCASCADE does
+  it for a wall that is a B-spline surface): its facets lean by up to a degree and are not
+  a chain, so it stays flat. The curves that surfaces make where they meet (a hole drilled
+  across a shaft) and free-form surfaces that are no extrusion are not done.
+
 ## What is supported
 
 | Area | Status |
 |---|---|
 | Read STL, binary and ASCII (format detected automatically) | Working |
 | Mesh check: watertightness, holes, flipped triangles, non-manifold edges, degenerate triangles, shells, area, volume | Working |
-| Command line (`info`, `convert` with `--unit`, `--overwrite`, `--planar` and `--triangles`) | Working |
+| Command line (`info`, `convert` with `--unit`, `--overwrite`, `--shapes`, `--planar` and `--triangles`) | Working |
 | **STEP export**: a closed mesh becomes a solid, units mm/cm/m/in (AP214) | **Working.** Checked with OpenCASCADE and a strict STEP parser; opened in Autodesk Fusion by the maintainer with models of their own: imported correctly |
 | **Planar faces (M2)**: coplanar triangles merged into faces with holes, straight shared edges, exact corners | **Working.** Checked with OpenCASCADE on CAD-like parts (valid, same volume and area, the flat faces of the original found again); opened in Fusion by the maintainer with models of their own: imported correctly |
-| **Cylinders (M3.1)**: holes, bores, bosses and fillets as cylindrical faces bounded by circles, arcs and tangent lines, with round radii and axes; other curved areas stay as triangles | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on CAD-like parts (valid, same volume and area, the radii and axes of the original found again, also on a part turned about a skew axis); not yet opened in Fusion. The command line and the window do it by default |
-| **Cones, tori and spheres (M3.2, M3.3)**: chamfers, countersinks, rounded rims, fillets round circular edges, rounded corners, boxes with every edge rounded and domes as conical, toroidal and spherical faces bounded by circles, arcs and tangent lines | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on seven parts (a chamfered boss and a countersunk bore: 12 faces instead of 1,535; a boss with a rounded base and rim: 12 instead of 12,355; a dome; a plate with a rounded or chamfered top edge: 18 each; a box with every edge rounded: 26 faces instead of 9,062; a plate with every feature at once: 29) and by an independent reader of the files that integrates the volume; not yet opened in Fusion |
+| **Cylinders (M3.1)**: holes, bores, bosses and fillets as cylindrical faces bounded by circles, arcs and tangent lines, with round radii and axes; other curved areas stay as triangles | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on CAD-like parts (valid, same volume and area, the radii and axes of the original found again, also on a part turned about a skew axis); opened in Fusion by the maintainer with the sample parts: imported correctly. The command line and the window do it by default |
+| **Cones, tori and spheres (M3.2, M3.3)**: chamfers, countersinks, rounded rims, fillets round circular edges, rounded corners, boxes with every edge rounded and domes as conical, toroidal and spherical faces bounded by circles, arcs and tangent lines | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on seven parts (a chamfered boss and a countersunk bore: 12 faces instead of 1,535; a boss with a rounded base and rim: 12 instead of 12,355; a dome; a plate with a rounded or chamfered top edge: 18 each; a box with every edge rounded: 26 faces instead of 9,062; a plate with every feature at once: 29) and by an independent reader of the files that integrates the volume; opened in Fusion by the maintainer with the sample parts: imported correctly |
+| **Alignment (M4)**: parallel planes, axes parallel or perpendicular to the faces and to each other, axes on one line and equal radii made exact, never further than the noise of the numbers | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on 14 parts, plain and turned about a skew axis and moved: the same faces and surfaces, valid solids, the worst departure from parallel or perpendicular from `1e-7` to `1e-12`; not yet opened in Fusion |
+| **Free-form walls (M5.1)**: the walls of an outline that is a smooth curve but no circle, as a B-spline swept along a line, with B-spline edges | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on an oval plate with an oval hole (a valid solid whose volume is the true one of the ellipses to 2e-6) and by an independent reader that follows the curves and integrates the walls; all the earlier parts unchanged; not yet opened in Fusion |
+| **Deviation report (M4)**: the largest and the mean distance between the vertices of the STL and the result | **Working**: a line of the command line and of the result card of the window |
 | Drag-and-drop window with the drop card, 3D preview (rotate, zoom, pan, fit, up axis), floating inspector, File and Settings menus (recent models, show in folder, surfaces), dark, light and PC look, saved settings | Working; tried on Windows 11 with earlier builds of this design. The menus, PC mode, the saved settings file, recent models, Show in folder, the choice of surfaces in the window and the Charcoal blue logo and colours have so far only been drawn without a display (tests and pictures) |
 | Convert button with its save dialog, unit selector and overwrite confirmation in the window | Working; tried on Windows 11 |
 | Window in 17 languages, switched at once from Settings > Language (English by default) | Working; tried on Windows 11. The translations are machine-made and have not been reviewed by native speakers |
@@ -383,10 +474,12 @@ Windows 11 PC with the release build:
 A mesh that cannot be merged stays as large as before (about 500 bytes per
 triangle); a part with large flat faces gets orders of magnitude smaller.
 Looking for curved surfaces is an extra pass: on a sphere of 1.96 million triangles,
-which has none, it took 27 s by default against 12 s with `--planar`.
+which has none, it took 26 s with `--shapes` against 14 s with `--planar`, and the
+alignment of its 910 thousand unrelated flat faces adds 2 s (28 s by default); the
+slab takes 3 s in every mode.
 
 Known limits of the input: STL files carry **no units**, so sizes are reported
-without one; curved surfaces are stored as flat triangles, so they are only
+without one; free-form surfaces are stored as flat triangles, so they are only
 approximated.
 
 ## Roadmap
@@ -397,11 +490,12 @@ approximated.
 | **M0.5** | 3D preview of the loaded model (rotate, zoom, pan) | Done |
 | **M1** | STEP export of the mesh as a solid of planar faces (each triangle becomes a face) | Done; imported correctly in Fusion |
 | **M2** | Merge coplanar triangles into real planar faces with holes | Done; imported correctly in Fusion |
-| **M3.1** | Recognise cylinders (holes, bores, bosses, fillets) | Done, in the command line and the window; to be tried in Fusion |
-| **M3.2** | Recognise cones, tori and spheres round circles (chamfers, fillets round circular edges, domes) | Done, in the command line and the window; to be tried in Fusion |
-| **M3.3** | Recognise rings that are only partly there (rounded corners, boxes with rounded edges) | Done, in the command line and the window; to be tried in Fusion. **This closes M3** |
-| **M4** | Regularise geometry (parallel, perpendicular, coaxial, equal radii) and report the deviation from the original mesh | Planned |
-| **M5** | Free-form regions as NURBS patches | Idea |
+| **M3.1** | Recognise cylinders (holes, bores, bosses, fillets) | Done, in the command line and the window; imported correctly in Fusion |
+| **M3.2** | Recognise cones, tori and spheres round circles (chamfers, fillets round circular edges, domes) | Done, in the command line and the window; imported correctly in Fusion |
+| **M3.3** | Recognise rings that are only partly there (rounded corners, boxes with rounded edges) | Done, in the command line and the window; imported correctly in Fusion. **This closes M3** |
+| **M4** | Regularise geometry (parallel, perpendicular, coaxial, equal radii) and report the deviation from the original mesh | Done, in the command line and the window; to be tried in Fusion |
+| **M5.1** | Free-form walls: an outline that is a smooth curve but no circle, as a B-spline swept along a line, with B-spline edges | Done, in the command line and the window; to be tried in Fusion |
+| **M5** | The rest: surfaces that meet along curves that are no circle or line, organic regions as NURBS patches | Idea |
 
 Later: Linux and macOS builds, more input formats (OBJ, 3MF, PLY) and more
 output formats.
@@ -417,8 +511,9 @@ original one, with the dimensions preserved. What each stage delivers:
 | **M2** | Flat areas become single faces, with their holes: a bracket's plates are plates. Curved areas are still facets | Exact on flat faces, to the precision of the numbers |
 | **M3.1** | Holes, bores, bosses and fillets become true cylinders that can be selected, measured and edited | Exact radii and axes (see below) |
 | **M3.2** | Chamfers, countersinks, fillets round circular edges and domes become true cones, tori and spheres | Exact radii, angles and axes |
-| **M3.3** (today) | Rounded corners and boxes with rounded edges too: every cylinder, cone, torus and sphere of a CAD part. What meets along a curve that is no circle or line (a hole drilled across a shaft) is still facets | Exact radii, angles and axes |
-| **M4** | Parallel, perpendicular and equal-radius features snapped as in the original design, plus a report of the largest deviation from the STL | As designed |
+| **M3.3** | Rounded corners and boxes with rounded edges too: every cylinder, cone, torus and sphere of a CAD part. What meets along a curve that is no circle or line (a hole drilled across a shaft) is still facets | Exact radii, angles and axes |
+| **M4** (today) | Parallel, perpendicular, coaxial and equal-radius features snapped as in the original design, plus a report of the largest and the mean deviation from the STL | As designed: the numbers of the STL cannot tell the difference, and the report says how big it is |
+| **M5.1** (today) | The walls of an outline that is a smooth curve become single faces on a B-spline swept along a line | The curve through the corners of the mesh: closer to the true outline than the mesh itself |
 | **M5** | Free-form surfaces as NURBS patches | Approximate, within a stated tolerance |
 
 Why exact dimensions are realistic: a mesh exported from a CAD system has its

@@ -200,6 +200,7 @@ fn run_convert(convert: Convert) -> Result<(), String> {
         (report.conical_faces, "conical"),
         (report.toroidal_faces, "toroidal"),
         (report.spherical_faces, "spherical"),
+        (report.extruded_faces, "free-form"),
     ];
     let named: Vec<String> = kinds
         .iter()

@@ -24,6 +24,7 @@ use super::format::{real, string, timestamp, write_derived, write_real};
 use crate::brep::{Brep, Curve, Face, Surface};
 use crate::curved::Curved;
 use crate::solid::Solid;
+use crate::spline::BSpline;
 use crate::unit::LengthUnit;
 use crate::validate::{cross, dot, norm, sub};
 
@@ -94,6 +95,8 @@ pub struct StepStats {
     pub toroidal_faces: usize,
     /// Faces on a sphere.
     pub spherical_faces: usize,
+    /// Faces on a free-form wall.
+    pub extruded_faces: usize,
     /// Separate solids.
     pub solids: usize,
     /// Size of the file in bytes.
@@ -133,17 +136,65 @@ fn face_entities(brep: &Brep, face: &Face) -> u64 {
         .sum();
     match face.surface {
         Surface::Plane => 4 + u64::from(face.merged) + loops,
-        Surface::Curved(_) => 6 + loops,
+        Surface::Curved(i) => match &brep.curved[i as usize] {
+            // The face, the surface, its curve with a point for each control point, a vector
+            // and a direction.
+            Curved::Extrusion(e) => 5 + e.profile.points.len() as u64 + loops,
+            _ => 6 + loops,
+        },
     }
 }
 
 /// Entities of an edge: the edge and its curve. A line has a vector and a
 /// direction; a circle has a placement, a centre and two directions.
-fn edge_entities(curve: &Curve) -> u64 {
+fn edge_entities(brep: &Brep, curve: &Curve) -> u64 {
     match curve {
         Curve::Line => 4,
         Curve::Circle { .. } => 6,
+        // The edge, the curve and a point for each of its control points.
+        Curve::Spline(i) => 2 + brep.splines[*i as usize].points.len() as u64,
     }
+}
+
+/// Writes `curve` as a `B_SPLINE_CURVE_WITH_KNOTS` with the number `id`, followed by its
+/// control points (one `CARTESIAN_POINT` each, from the number `id + 1`).
+fn write_bspline<W: Write>(w: &mut W, id: u64, curve: &BSpline) -> io::Result<()> {
+    let n = curve.points.len() as u64;
+    write!(
+        w,
+        "#{id}=B_SPLINE_CURVE_WITH_KNOTS('',{},(",
+        crate::spline::DEGREE
+    )?;
+    write_references(w, (0..n).map(|k| id + 1 + k))?;
+    let (multiplicities, knots) = curve.knot_list();
+    write!(
+        w,
+        "),.UNSPECIFIED.,{},.F.,\n  (",
+        if curve.is_closed() { ".T." } else { ".F." }
+    )?;
+    for (k, m) in multiplicities.iter().enumerate() {
+        if k > 0 {
+            w.write_all(b",")?;
+        }
+        write!(w, "{m}")?;
+    }
+    w.write_all(b"),\n  (")?;
+    for (k, knot) in knots.iter().enumerate() {
+        if k > 0 {
+            w.write_all(b",")?;
+            if k % 8 == 0 {
+                w.write_all(b"\n   ")?;
+            }
+        }
+        write_derived(w, *knot)?;
+    }
+    w.write_all(b"),.UNSPECIFIED.);\n")?;
+    for (k, point) in curve.points.iter().enumerate() {
+        write!(w, "#{}=CARTESIAN_POINT('',(", id + 1 + k as u64)?;
+        write_triple(w, *point, write_derived)?;
+        w.write_all(b"));\n")?;
+    }
+    Ok(())
 }
 
 struct Counting<W> {
@@ -180,7 +231,7 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
     let mut edges_total = 0u64;
     for curve in &brep.curves {
         edge_start.push(edges_total);
-        edges_total += edge_entities(curve);
+        edges_total += edge_entities(brep, curve);
     }
 
     // Where the entities of every face start, relative to the first face.
@@ -289,6 +340,7 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
                 write_triple(&mut w, ref_dir, write_derived)?;
                 w.write_all(b"));\n")?;
             }
+            Curve::Spline(i) => write_bspline(&mut w, id + 1, &brep.splines[i as usize])?,
         }
     }
 
@@ -336,6 +388,21 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
         }
         if let Surface::Curved(index) = face.surface {
             let surface = &brep.curved[index as usize];
+            if let Curved::Extrusion(e) = surface {
+                // The curve that is swept, and the direction it is swept in.
+                let after = plane + 2 + e.profile.points.len() as u64;
+                writeln!(
+                    w,
+                    "#{plane}=SURFACE_OF_LINEAR_EXTRUSION('',#{},#{after});",
+                    plane + 1
+                )?;
+                write_bspline(&mut w, plane + 1, &e.profile)?;
+                writeln!(w, "#{after}=VECTOR('',#{},1.);", after + 1)?;
+                write!(w, "#{}=DIRECTION('',(", after + 1)?;
+                write_triple(&mut w, e.axis, write_derived)?;
+                w.write_all(b"));\n")?;
+                continue;
+            }
             // The point the surface is placed at, and the numbers that go with it.
             let (location, sizes): ([f64; 3], Vec<f64>) = match surface {
                 Curved::Cylinder(c) => {
@@ -355,6 +422,7 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
                     write!(w, "#{plane}=SPHERICAL_SURFACE('',#{},", plane + 1)?;
                     (s.centre, vec![s.radius])
                 }
+                Curved::Extrusion(_) => unreachable!("written above"),
             };
             for (k, size) in sizes.iter().enumerate() {
                 if k > 0 {
@@ -444,6 +512,7 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
         conical_faces: brep.conical_faces,
         toroidal_faces: brep.toroidal_faces,
         spherical_faces: brep.spherical_faces,
+        extruded_faces: brep.extruded_faces,
         solids: brep.shells,
         bytes: w.bytes,
         max_distance: brep.max_distance,
@@ -627,8 +696,9 @@ mod tests {
     use crate::solid::prepare;
     use crate::step::testkit::{StepFile, verify};
     use crate::testutil::{
-        arc, cube, holed_prism, model_of, polygon, prism, revolution, rounded_box, rounded_square,
-        slab_with_top_edge, square_with_round_hole, turned, unit_cube, uv_sphere, voxels,
+        arc, cube, ellipse, holed_prism, model_of, polygon, prism, revolution, rounded_box,
+        rounded_square, slab_with_top_edge, square_with_round_hole, turned, unit_cube, uv_sphere,
+        voxels,
     };
 
     fn write(triangles: &[crate::testutil::Tri], options: &StepOptions) -> (String, StepStats) {
@@ -999,6 +1069,33 @@ mod tests {
         let (_, unaligned) = write(&part, &plain);
         assert_eq!(unaligned.cylindrical_faces, 1);
         assert!(unaligned.max_distance < 5e-5, "{}", unaligned.max_distance);
+    }
+
+    #[test]
+    fn an_oval_plate_with_an_oval_hole_has_four_faces_and_free_form_walls() {
+        let outer = ellipse(64, 12.0, 8.0, [0.0, 0.0], 0.0);
+        let inner = ellipse(64, 5.0, 2.0, [0.0, 0.0], 0.0);
+        let (text, stats) = write(&holed_prism(&outer, &inner, 0.0, 6.0), &fixed_time());
+        assert_eq!(
+            (stats.faces, stats.planar_faces, stats.extruded_faces),
+            (4, 2, 2)
+        );
+        assert_eq!((stats.edges, stats.vertices), (6, 4));
+        assert!(text.contains("SURFACE_OF_LINEAR_EXTRUSION('',#"), "{text}");
+        assert!(text.contains("B_SPLINE_CURVE_WITH_KNOTS('',3,"), "{text}");
+        // The independent reader follows the curves and the walls and finds the volume of two
+        // ellipses cut through a plate 6 high: pi (12 * 8 - 5 * 2) * 6.
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(
+            (found.faces, found.extrusions, found.splines, found.holes),
+            (4, 2, 4, 2)
+        );
+        let exact = std::f64::consts::PI * (12.0 * 8.0 - 5.0 * 2.0) * 6.0;
+        assert!(
+            (found.volume - exact).abs() < 2e-4 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
     }
 
     #[test]

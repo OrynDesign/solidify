@@ -3,6 +3,93 @@
 Entries are grouped by milestone, newest first. See the
 [roadmap](../README.md#roadmap) for what is planned.
 
+## M5.1 - free-form walls and B-spline edges
+
+**Added**
+
+- **Free-form walls** (`extrusion.rs`): the walls of an outline that is a smooth curve but no circle
+  (an oval, a spline). Chains of facets that share edges parallel to one axis, turn by at most 20
+  degrees and make one chain of chords seen along the axis (a path or a ring), end at exactly two
+  heights and are smooth, become one face on a `SURFACE_OF_LINEAR_EXTRUSION` whose curve is a cubic
+  B-spline through the corners, bounded by `B_SPLINE_CURVE_WITH_KNOTS` edges in the planes they
+  end against. The cheap tests come first, so a fine sphere (columns of facets with parallel edges)
+  costs one look at each; the curve is fitted only to what passes.
+- **B-spline curves** (`spline.rs`): `BSpline::interpolate` (banded system, chord-length parameters,
+  end tangents from the parabola through three points, equal where a chain closes), evaluation,
+  derivative, nearest point, translation and the knots as STEP lists them.
+- `Curved::Extrusion` (distance and gradient from the nearest point of the curve; `Curved` is no
+  longer `Copy`), `Curve::Spline`, `Boundary::Profile`, `Edges::Wall` (the rings of a group need not
+  be circles), `ExportReport::extruded_faces` (the command line says *free-form*, the window counts
+  them as curved faces).
+- `step/testkit.rs` reads B-splines and extrusion walls independently and integrates their volume
+  along the curve (Green's theorem); `testutil::ellipse`; `scripts/make_parts.py` has `oval`;
+  `scripts/verify_step.py --extrusions`.
+
+**Checked** (OpenCASCADE): an oval plate with an oval hole is a valid solid whose volume is that of the
+ellipses to 2e-6 (the mesh's is 2e-4 low); all 14 parts, plain and turned, aligned or not, unchanged.
+295 tests.
+
+**Not yet**
+
+- A wall meshed with staggered nodes (OpenCASCADE does it for a B-spline wall) stays flat.
+- The curves where two surfaces meet (a hole drilled across a shaft) and organic surfaces.
+- The files with free-form walls have not been opened in Autodesk Fusion.
+
+## M4 - the deviation and the alignment of faces
+
+**Added**
+
+- **The deviation.** For every vertex of the STL, the distance to the corner it became or
+  to the faces it is a corner of: the largest and the mean go into `ExportReport`
+  (`max_deviation`, `mean_deviation`), the command line (a `Deviation:` line after
+  *Wrote*, in the unit of `--unit`) and the result card of the window (*Deviation: up to
+  X, mean Y*). Only vertices are measured, not the sagitta of a tessellated curve.
+  `format_distance` gives the numbers three significant digits.
+- **Alignment** (`regular.rs`, `FaceMode::Aligned`, the new default). Planes that are
+  parallel get one normal; the axis of a cylinder, cone or torus parallel to a normal or to
+  another axis takes it; what is perpendicular to the heaviest faces is made exactly so;
+  axes on one line become one line (its point at the round decimal of the design along a
+  coordinate axis); cylinders, fillets and spheres with the same radius get the mean of
+  the class. Nothing moves further than the tolerance of the mesh from its surface (the
+  corners of the face are checked after every change), so a real slope stays. Directions
+  are settled heaviest first by area, against the axes of the coordinate system and then
+  against the heavier faces, found through hashes so that the work does not grow with
+  their number (a sphere of 910 thousand unrelated planes: 2 s more).
+- The command line has `--shapes` (recognise, do not align); the window has the choice
+  *Recognise and align shapes* (the default) in Settings > Surfaces, and *Recognise
+  shapes* keeps the previous behaviour as `surfaces = shapes-only`. `shapes`, which the
+  previous version saved as its default, reads as `aligned`.
+- `Curved::with_axis` and `placed`; `testutil::turned` (parts in a generic position with
+  the noise of `f32`); `scripts/make_parts.py` builds `part+turned`;
+  `scripts/verify_step.py` prints how exactly the faces agree and `--aligned` requires it.
+- Two texts in 17 languages (machine-made, not reviewed by native speakers); the Chinese
+  and Japanese subsets were rebuilt for the new characters.
+
+**Changed**
+
+- `planar::grow`: a triangle of less than 5% of its region's area stays only if its corners
+  are within half the tolerance of the plane. Found by turning the parts: the tolerance
+  grows with the distance from the origin, and a sliver of a fillet running off a face
+  tangentially (4.3e-5 from the plane) came inside it (4.66e-5), joined the facet, and the
+  strip of the cylinder broke in two: the turned `domed` part was 8,964 faces instead of 29.
+  The shaft part has two more triangle faces.
+- A sphere of 1.96 million triangles takes 26 s with `--shapes`, 28 s aligned (14 s with
+  `--planar`); the slab 3 s in every mode.
+- The files with cylinders, cones, tori and spheres were opened in Autodesk Fusion by the
+  maintainer with the sample parts: imported correctly.
+
+**Checked** (OpenCASCADE, 56 conversions: 14 parts, plain and turned, aligned or not): valid
+solids with the same faces, kinds of surface, volume and area; the worst departure from
+parallel or perpendicular on the turned parts from 1e-7 (8e-6 far from the origin) to 1e-12.
+Unit tests turn a plate with a hole, a stepped pin and a box with rounded edges; a turned
+plate written as STEP is accepted by the strict reader only once it is aligned. 281 tests.
+
+**Not yet**
+
+- The aligned files have not been opened in Autodesk Fusion.
+- Angles other than a right angle and a straight one (a 45 degree chamfer plane), equal
+  distances between parallel faces and other relations between heights are not snapped.
+
 ## M3.3 - parts of rings (M3 is closed)
 
 **Added**

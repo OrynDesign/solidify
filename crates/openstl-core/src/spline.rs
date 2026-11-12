@@ -1,0 +1,489 @@
+//! B-spline curves: what a free-form edge is, and the profile of a free-form wall.
+//!
+//! A mesh gives a curve as a chain of points that lie on it. [`interpolate`] passes a
+//! cubic B-spline through them: clamped (it starts and ends at the first and last
+//! point), parametrised by chord length, with the knots the points suggest (their
+//! averages) and the end tangents the first and last three points suggest, so that the
+//! curve is twice differentiable inside and a chain that comes back to its start closes
+//! with the same tangent at both ends. The system is banded, so a chain of thousands of
+//! points costs thousands of operations, not their cube.
+//!
+//! The points of a tessellated curve lie on the true one and the chords are what is
+//! wrong, so the spline is as good a copy of the true curve as the points can make it:
+//! for points on a circle a step of 0.1 radian away from each other it is off the circle by
+//! about a millionth of the radius between them.
+
+use crate::validate::{dot, norm, sub};
+
+/// Degree of every curve.
+pub(crate) const DEGREE: usize = 3;
+/// Smallest number of points a curve is made through.
+pub(crate) const MIN_POINTS: usize = 4;
+
+/// A clamped cubic B-spline curve with knots in `[0, 1]`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BSpline {
+    /// All the knots, with their multiplicities: `points.len() + DEGREE + 1` of them.
+    pub knots: Vec<f64>,
+    pub points: Vec<[f64; 3]>,
+}
+
+impl BSpline {
+    /// The curve through `through` in order. It is closed when the first point and the
+    /// last are the same. `None` when there are fewer than [`MIN_POINTS`] of them, two
+    /// consecutive ones are the same, or the system cannot be solved.
+    pub(crate) fn interpolate(through: &[[f64; 3]]) -> Option<BSpline> {
+        let count = through.len();
+        if count < MIN_POINTS {
+            return None;
+        }
+        let n = count - 1;
+        let closed = through[0] == through[n];
+
+        // Parameters: the length of the chain up to each point, as a fraction of the whole.
+        let mut u = vec![0.0; count];
+        let mut total = 0.0;
+        for k in 1..count {
+            total += norm(sub(through[k], through[k - 1]));
+            u[k] = total;
+        }
+        if total.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || !total.is_finite() {
+            return None;
+        }
+        for k in 1..count {
+            if u[k] - u[k - 1] <= 1e-12 * total {
+                return None;
+            }
+            u[k] /= total;
+        }
+        u[n] = 1.0;
+
+        // The tangents (derivatives with respect to the parameter) at the two ends.
+        let (d0, dn) = if closed {
+            let span = u[1] + 1.0 - u[n - 1];
+            let d: [f64; 3] = std::array::from_fn(|i| (through[1][i] - through[n - 1][i]) / span);
+            (d, d)
+        } else {
+            (
+                end_tangent(through, &u, [0, 1, 2]),
+                end_tangent(through, &u, [n, n - 1, n - 2]),
+            )
+        };
+
+        // The knots: the first and last four, and the averages of three parameters.
+        let mut knots = vec![0.0; DEGREE + 1];
+        for j in 0..=n - 2 {
+            knots.push((u[j] + u[j + 1] + u[j + 2]) / 3.0);
+        }
+        knots.extend([1.0; DEGREE + 1]);
+        let controls = n + 3;
+        debug_assert_eq!(knots.len(), controls + DEGREE + 1);
+
+        // The equations: the curve starts and ends at the points, has the tangents there,
+        // and passes through the points between.
+        let mut system = Banded::new(controls);
+        let mut rhs: Vec<[f64; 3]> = vec![[0.0; 3]; controls];
+        system.set(0, 0, 1.0);
+        rhs[0] = through[0];
+        let first = knots[DEGREE + 1] / DEGREE as f64;
+        system.set(1, 0, -1.0);
+        system.set(1, 1, 1.0);
+        rhs[1] = d0.map(|x| x * first);
+        for k in 1..n {
+            let span = find_span(&knots, controls, u[k]);
+            let basis = basis_functions(&knots, span, u[k], DEGREE);
+            for (i, b) in basis.iter().enumerate() {
+                system.set(k + 1, span - DEGREE + i, *b);
+            }
+            rhs[k + 1] = through[k];
+        }
+        let last = (1.0 - knots[controls - 1]) / DEGREE as f64;
+        system.set(n + 1, n + 1, -1.0);
+        system.set(n + 1, n + 2, 1.0);
+        rhs[n + 1] = dn.map(|x| x * last);
+        system.set(n + 2, n + 2, 1.0);
+        rhs[n + 2] = through[n];
+
+        let points = system.solve(rhs)?;
+        points
+            .iter()
+            .all(|p| p.iter().all(|x| x.is_finite()))
+            .then_some(BSpline { knots, points })
+    }
+
+    /// Is the curve closed (its two ends are the same point)?
+    pub(crate) fn is_closed(&self) -> bool {
+        self.points.first() == self.points.last()
+    }
+
+    /// The point at parameter `t` in `[0, 1]`.
+    pub(crate) fn point(&self, t: f64) -> [f64; 3] {
+        let t = t.clamp(0.0, 1.0);
+        let span = find_span(&self.knots, self.points.len(), t);
+        let basis = basis_functions(&self.knots, span, t, DEGREE);
+        let mut p = [0.0; 3];
+        for (i, b) in basis.iter().enumerate() {
+            let c = self.points[span - DEGREE + i];
+            for k in 0..3 {
+                p[k] += b * c[k];
+            }
+        }
+        p
+    }
+
+    /// The derivative with respect to the parameter at `t` in `[0, 1]`.
+    pub(crate) fn tangent(&self, t: f64) -> [f64; 3] {
+        let t = t.clamp(0.0, 1.0);
+        let count = self.points.len();
+        let span = find_span(&self.knots, count, t);
+        // The derivative of a B-spline is one of a degree less, over these points and knots.
+        let basis = basis_functions(
+            &self.knots[1..self.knots.len() - 1],
+            span - 1,
+            t,
+            DEGREE - 1,
+        );
+        let mut d = [0.0; 3];
+        for (i, b) in basis.iter().enumerate() {
+            let j = span - DEGREE + i;
+            let width = self.knots[j + DEGREE + 1] - self.knots[j + 1];
+            if width > 0.0 {
+                for (k, dk) in d.iter_mut().enumerate() {
+                    *dk += b * DEGREE as f64 * (self.points[j + 1][k] - self.points[j][k]) / width;
+                }
+            }
+        }
+        d
+    }
+
+    /// The parameter and the point of the curve nearest to `p`.
+    pub(crate) fn closest(&self, p: [f64; 3]) -> (f64, [f64; 3]) {
+        let samples = (4 * self.points.len()).max(32);
+        let distance = |t: f64| {
+            let c = self.point(t);
+            let d = sub(c, p);
+            dot(d, d)
+        };
+        let mut best = (0usize, f64::MAX);
+        for i in 0..=samples {
+            let d = distance(i as f64 / samples as f64);
+            if d < best.1 {
+                best = (i, d);
+            }
+        }
+        // Golden-section search between the neighbours of the best sample.
+        let step = 1.0 / samples as f64;
+        let mut low = ((best.0 as f64 - 1.0) * step).max(0.0);
+        let mut high = ((best.0 as f64 + 1.0) * step).min(1.0);
+        let ratio = 0.618_033_988_749_894_9;
+        let (mut a, mut b) = (high - ratio * (high - low), low + ratio * (high - low));
+        let (mut fa, mut fb) = (distance(a), distance(b));
+        for _ in 0..48 {
+            if fa < fb {
+                high = b;
+                (b, fb) = (a, fa);
+                a = high - ratio * (high - low);
+                fa = distance(a);
+            } else {
+                low = a;
+                (a, fa) = (b, fb);
+                b = low + ratio * (high - low);
+                fb = distance(b);
+            }
+        }
+        let t = (low + high) / 2.0;
+        (t, self.point(t))
+    }
+
+    /// The same curve moved by `by`.
+    pub(crate) fn translated(&self, by: [f64; 3]) -> BSpline {
+        BSpline {
+            knots: self.knots.clone(),
+            points: self
+                .points
+                .iter()
+                .map(|p| std::array::from_fn(|i| p[i] + by[i]))
+                .collect(),
+        }
+    }
+
+    /// The distinct knots and how many times each is repeated, as STEP lists them.
+    pub(crate) fn knot_list(&self) -> (Vec<usize>, Vec<f64>) {
+        let mut multiplicities: Vec<usize> = Vec::new();
+        let mut distinct: Vec<f64> = Vec::new();
+        for &k in &self.knots {
+            if distinct.last() == Some(&k) {
+                *multiplicities.last_mut().expect("a knot was pushed") += 1;
+            } else {
+                distinct.push(k);
+                multiplicities.push(1);
+            }
+        }
+        (multiplicities, distinct)
+    }
+}
+
+/// The derivative at the first of three points of the parabola through them, with
+/// respect to the parameter; `at` are their indices, the end first.
+fn end_tangent(points: &[[f64; 3]], u: &[f64], at: [usize; 3]) -> [f64; 3] {
+    let [i, j, k] = at;
+    let (x0, x1, x2) = (u[i], u[j], u[k]);
+    let a = (2.0 * x0 - x1 - x2) / ((x0 - x1) * (x0 - x2));
+    let b = (x0 - x2) / ((x1 - x0) * (x1 - x2));
+    let c = (x0 - x1) / ((x2 - x0) * (x2 - x1));
+    std::array::from_fn(|m| a * points[i][m] + b * points[j][m] + c * points[k][m])
+}
+
+/// The index of the knot span that holds `t`: `knots[span] <= t < knots[span + 1]`, the last
+/// non-empty one for `t` at the end.
+fn find_span(knots: &[f64], controls: usize, t: f64) -> usize {
+    if t >= knots[controls] {
+        return controls - 1;
+    }
+    let (mut low, mut high) = (DEGREE, controls);
+    while high - low > 1 {
+        let middle = (low + high) / 2;
+        if t < knots[middle] {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    low
+}
+
+/// The `degree + 1` basis functions of that degree that are not zero in `span`, at `t`.
+fn basis_functions(knots: &[f64], span: usize, t: f64, degree: usize) -> Vec<f64> {
+    let mut basis = vec![0.0; degree + 1];
+    let mut left = vec![0.0; degree + 1];
+    let mut right = vec![0.0; degree + 1];
+    basis[0] = 1.0;
+    for j in 1..=degree {
+        left[j] = t - knots[span + 1 - j];
+        right[j] = knots[span + j] - t;
+        let mut saved = 0.0;
+        for r in 0..j {
+            let denominator = right[r + 1] + left[j - r];
+            let temp = if denominator == 0.0 {
+                0.0
+            } else {
+                basis[r] / denominator
+            };
+            basis[r] = saved + right[r + 1] * temp;
+            saved = left[j - r] * temp;
+        }
+        basis[j] = saved;
+    }
+    basis
+}
+
+/// A square matrix with few diagonals, solved by elimination without pivoting (the
+/// matrices of an interpolation are well behaved).
+struct Banded {
+    size: usize,
+    /// Row `i` holds the columns `i - LOWER ..= i + UPPER`.
+    rows: Vec<[f64; LOWER + UPPER + 1]>,
+}
+
+const LOWER: usize = 3;
+const UPPER: usize = 3;
+
+impl Banded {
+    fn new(size: usize) -> Self {
+        Banded {
+            size,
+            rows: vec![[0.0; LOWER + UPPER + 1]; size],
+        }
+    }
+
+    fn set(&mut self, row: usize, column: usize, value: f64) {
+        assert!(
+            column + LOWER >= row && column <= row + UPPER,
+            "({row}, {column}) is outside the band"
+        );
+        self.rows[row][column + LOWER - row] = value;
+    }
+
+    fn get(&self, row: usize, column: usize) -> f64 {
+        self.rows[row][column + LOWER - row]
+    }
+
+    fn solve(mut self, mut rhs: Vec<[f64; 3]>) -> Option<Vec<[f64; 3]>> {
+        let n = self.size;
+        for k in 0..n {
+            let pivot = self.get(k, k);
+            if pivot.abs() < 1e-14 {
+                return None;
+            }
+            for i in k + 1..(k + LOWER + 1).min(n) {
+                let factor = self.get(i, k) / pivot;
+                if factor == 0.0 {
+                    continue;
+                }
+                for j in k..(k + UPPER + 1).min(n) {
+                    let value = self.get(i, j) - factor * self.get(k, j);
+                    self.rows[i][j + LOWER - i] = value;
+                }
+                let pivot_row = rhs[k];
+                for (target, value) in rhs[i].iter_mut().zip(pivot_row) {
+                    *target -= factor * value;
+                }
+            }
+        }
+        for k in (0..n).rev() {
+            let mut sum = rhs[k];
+            let end = (k + UPPER + 1).min(n);
+            for (offset, solved) in rhs[k + 1..end].iter().enumerate() {
+                let coefficient = self.get(k, k + 1 + offset);
+                for (target, value) in sum.iter_mut().zip(solved) {
+                    *target -= coefficient * value;
+                }
+            }
+            let diagonal = self.get(k, k);
+            rhs[k] = sum.map(|x| x / diagonal);
+        }
+        Some(rhs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn circle(n: usize, radius: f64, from: f64, to: f64) -> Vec<[f64; 3]> {
+        (0..=n)
+            .map(|k| {
+                let a = from + (to - from) * k as f64 / n as f64;
+                [radius * a.cos(), radius * a.sin(), 1.5]
+            })
+            .collect()
+    }
+
+    fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+        norm(sub(a, b))
+    }
+
+    #[test]
+    fn the_curve_passes_through_every_point_and_is_clamped() {
+        let points = circle(40, 3.0, 0.2, 2.9);
+        let curve = BSpline::interpolate(&points).expect("a curve");
+        assert_eq!(curve.points.len(), 43);
+        assert_eq!(curve.knots.len(), 43 + DEGREE + 1);
+        assert!(curve.knots.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!(&curve.knots[..4], &[0.0; 4]);
+        assert_eq!(&curve.knots[curve.knots.len() - 4..], &[1.0; 4]);
+        assert!(distance(curve.point(0.0), points[0]) < 1e-12);
+        assert!(distance(curve.point(1.0), points[40]) < 1e-12);
+        // Each point is where the curve is nearest to it, to the precision of the search.
+        for p in &points {
+            let (_, c) = curve.closest(*p);
+            assert!(distance(c, *p) < 1e-9, "{}", distance(c, *p));
+        }
+    }
+
+    #[test]
+    fn between_points_of_a_circle_the_curve_stays_on_it() {
+        // 64 points a step of 0.1 radian apart: the curve between them is off the circle by far
+        // less than the chord, which is off it by 1.2e-3 of the radius.
+        let points = circle(63, 4.0, 0.0, 6.3);
+        let curve = BSpline::interpolate(&points).expect("a curve");
+        let mut worst = 0.0f64;
+        for k in 0..2000 {
+            let p = curve.point(k as f64 / 1999.0);
+            worst = worst.max((norm([p[0], p[1], 0.0]) - 4.0).abs());
+        }
+        assert!(worst < 2e-5, "{worst}");
+    }
+
+    #[test]
+    fn an_ellipse_is_followed_closely_and_closes_smoothly() {
+        // Points of an ellipse with axes 5 and 2, 48 of them, a closed chain.
+        let mut points: Vec<[f64; 3]> = (0..48)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / 48.0;
+                [5.0 * a.cos(), 2.0 * a.sin(), 0.0]
+            })
+            .collect();
+        points.push(points[0]);
+        let curve = BSpline::interpolate(&points).expect("a curve");
+        assert!(curve.is_closed());
+        // The same tangent where it closes.
+        let (start, end) = (curve.tangent(0.0), curve.tangent(1.0));
+        assert!(
+            distance(start, end) < 1e-9 * norm(start),
+            "{start:?} {end:?}"
+        );
+        // On the ellipse, to within a thousandth of the chord's own distance from it.
+        let mut worst = 0.0f64;
+        for k in 0..3000 {
+            let p = curve.point(k as f64 / 2999.0);
+            worst = worst.max(((p[0] / 5.0).powi(2) + (p[1] / 2.0).powi(2)).sqrt() - 1.0);
+            worst = worst.max(1.0 - ((p[0] / 5.0).powi(2) + (p[1] / 2.0).powi(2)).sqrt());
+        }
+        assert!(worst < 1e-3, "{worst}");
+    }
+
+    #[test]
+    fn the_tangent_is_the_derivative_of_the_curve() {
+        let curve = BSpline::interpolate(&circle(30, 2.0, 0.0, 3.0)).expect("a curve");
+        for &t in &[0.0, 0.13, 0.5, 0.77, 1.0] {
+            let h = 1e-6_f64;
+            let (a, b) = (curve.point((t - h).max(0.0)), curve.point((t + h).min(1.0)));
+            let width = (t + h).min(1.0) - (t - h).max(0.0);
+            let numeric: [f64; 3] = std::array::from_fn(|i| (b[i] - a[i]) / width);
+            let exact = curve.tangent(t);
+            assert!(
+                distance(numeric, exact) < 1e-5 * norm(exact),
+                "{t}: {numeric:?} {exact:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_closest_point_to_a_point_off_the_curve_is_found() {
+        let curve = BSpline::interpolate(&circle(60, 5.0, 0.0, 3.1)).expect("a curve");
+        // Seen from outside along the radius at angle 1.0.
+        let (t, c) = curve.closest([8.0 * 1.0f64.cos(), 8.0 * 1.0f64.sin(), 1.5]);
+        assert!((t - 1.0 / 3.1).abs() < 1e-3, "{t}");
+        assert!(distance(c, [5.0 * 1.0f64.cos(), 5.0 * 1.0f64.sin(), 1.5]) < 1e-4);
+    }
+
+    #[test]
+    fn a_curve_in_space_translates_and_lists_its_knots() {
+        let points: Vec<[f64; 3]> = (0..=20)
+            .map(|k| {
+                let a = k as f64 * 0.2;
+                [a.cos(), a.sin(), 0.3 * a]
+            })
+            .collect();
+        let curve = BSpline::interpolate(&points).expect("a curve");
+        let moved = curve.translated([1.0, -2.0, 3.0]);
+        assert!(
+            distance(moved.point(0.4), {
+                let p = curve.point(0.4);
+                [p[0] + 1.0, p[1] - 2.0, p[2] + 3.0]
+            }) < 1e-12
+        );
+        let (multiplicities, distinct) = curve.knot_list();
+        assert_eq!(multiplicities.iter().sum::<usize>(), curve.knots.len());
+        assert_eq!((multiplicities[0], *multiplicities.last().unwrap()), (4, 4));
+        assert_eq!(distinct.len(), multiplicities.len());
+    }
+
+    #[test]
+    fn too_few_points_or_a_repeated_one_make_no_curve() {
+        assert!(BSpline::interpolate(&circle(2, 1.0, 0.0, 1.0)).is_none());
+        let mut points = circle(10, 1.0, 0.0, 2.0);
+        points[5] = points[4];
+        assert!(BSpline::interpolate(&points).is_none());
+    }
+
+    #[test]
+    fn thousands_of_points_are_quick() {
+        let points = circle(20_000, 50.0, 0.0, 5.0);
+        let started = std::time::Instant::now();
+        let curve = BSpline::interpolate(&points).expect("a curve");
+        assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
+        assert!(distance(curve.point(0.5), points[10_000]) < 1e-3);
+    }
+}

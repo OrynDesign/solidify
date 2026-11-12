@@ -398,6 +398,20 @@ pub fn rounded_box((width, depth, height): (f64, f64, f64), radius: f64, steps: 
     triangles
 }
 
+/// `n` points of an ellipse with half-axes `a` (along x) and `b` about `centre`, counter-clockwise
+/// from the angle `phase`: equal steps of the parameter, so the facets are short where it bends.
+pub fn ellipse(n: usize, a: f64, b: f64, centre: [f64; 2], phase: f64) -> Vec<[f32; 2]> {
+    (0..n)
+        .map(|k| {
+            let t = phase + std::f64::consts::TAU * k as f64 / n as f64;
+            [
+                (centre[0] + a * t.cos()) as f32,
+                (centre[1] + b * t.sin()) as f32,
+            ]
+        })
+        .collect()
+}
+
 /// A convex profile (counter-clockwise) extruded from `z0` to `z1`: the caps are
 /// fans round their centre, every side is a quad of two triangles.
 pub fn prism(profile: &[[f32; 2]], z0: f32, z1: f32) -> Vec<Tri> {

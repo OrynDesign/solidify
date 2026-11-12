@@ -29,9 +29,10 @@
 //! the result is always a valid solid.
 
 use crate::Mesh;
-use crate::curved::{Curved, Kind};
+use crate::curved::{Curved, Extrusion, Kind};
 use crate::cylinder::design;
 use crate::planar::{FREE, Plane, Regions};
+use crate::spline::BSpline;
 use crate::step::format::snap;
 use crate::topology::Topology;
 use crate::validate::{cross, dot, norm, sub};
@@ -75,6 +76,9 @@ pub(crate) enum Curve {
         ref_dir: [f64; 3],
         radius: f64,
     },
+    /// A free-form curve: its number in [`Brep::splines`], run from the first vertex to the
+    /// second (the whole curve when they are one vertex).
+    Spline(u32),
 }
 
 /// The surface of a face.
@@ -134,6 +138,10 @@ pub(crate) struct Brep {
     pub toroidal_faces: usize,
     /// Faces on a sphere.
     pub spherical_faces: usize,
+    /// Faces on a free-form wall (an extrusion of a B-spline curve).
+    pub extruded_faces: usize,
+    /// The free-form curves of the edges.
+    pub splines: Vec<BSpline>,
     /// The largest distance of a vertex from the surface of a face it bounds. It
     /// is zero when every face is a single triangle; otherwise it is about the
     /// noise of the coordinates, since a vertex shared by four or more faces
@@ -217,8 +225,11 @@ enum Boundary {
     /// another curved surface.
     Circle(u32),
     /// A straight line: the neighbour is a plane tangent to the surface along it (a
-    /// cylinder, a cone).
+    /// cylinder, a cone), or a surface that touches it along a line parallel to its axis.
     Line,
+    /// A free-form curve in a plane perpendicular to the axis of an extrusion: where a wall
+    /// of a free-form outline ends against a plane.
+    Profile,
     /// Neither: the surface cannot be built exactly.
     Unsupported,
 }
@@ -233,6 +244,15 @@ fn classify(regions: &Regions, surface: u32, other: u32, middle: [f64; 3]) -> Bo
     let (cos, sin) = (PLANE_ANGLE.cos(), PLANE_ANGLE.sin());
     if regions.is_curved(other) {
         let neighbour = regions.curved(other);
+        // A free-form wall meets another surface along a straight line parallel to both
+        // axes (a tangent wall, an arc that goes on from it); anything else it cannot build.
+        if own.kind() == Kind::Extrusion || neighbour.kind() == Kind::Extrusion {
+            return if dot(axis, neighbour.axis()).abs() >= cos {
+                Boundary::Line
+            } else {
+                Boundary::Unsupported
+            };
+        }
         // The circle is a ring about the axis of the surface that has a meaningful
         // one: a cylinder before anything, a sphere (any line through its centre will
         // do) last.
@@ -240,6 +260,7 @@ fn classify(regions: &Regions, surface: u32, other: u32, middle: [f64; 3]) -> Bo
             Kind::Cylinder => 0,
             Kind::Cone | Kind::Torus => 1,
             Kind::Sphere => 2,
+            Kind::Extrusion => 3,
         };
         let coaxial = dot(axis, neighbour.axis()).abs() >= cos;
         return if coaxial {
@@ -258,6 +279,15 @@ fn classify(regions: &Regions, surface: u32, other: u32, middle: [f64; 3]) -> Bo
     }
     let normal = regions.planes[other as usize].normal;
     let along = dot(normal, axis).abs();
+    if own.kind() == Kind::Extrusion {
+        return if along >= cos {
+            Boundary::Profile
+        } else if along <= sin {
+            Boundary::Line // a plane tangent to the wall along a line parallel to the axis
+        } else {
+            Boundary::Unsupported
+        };
+    }
     if along >= cos {
         Boundary::Circle(surface)
     } else if (along <= sin && own.kind() == Kind::Cylinder)
@@ -291,6 +321,8 @@ struct Segments {
     forward: Vec<bool>,
     /// Positions of the vertices past the end of the mesh.
     extras: Vec<[f64; 3]>,
+    /// The free-form curves.
+    splines: Vec<BSpline>,
     /// How far the circles are from the surfaces on either side of them.
     deviation: f64,
 }
@@ -413,6 +445,89 @@ fn circle_segment(
     true
 }
 
+/// Turns the chain that `chain` holds, which separates a free-form wall from a plane
+/// perpendicular to its axis, into a free-form curve through the corners of the chain.
+///
+/// The corners lie on both surfaces: they are taken onto the plane, which gives the height
+/// exactly. A chain that goes all round starts where the profile of the wall starts and
+/// goes the way it goes, so that the rings at the two ends of the wall start one above the
+/// other and the seam between them is a line along the axis.
+fn profile_segment(
+    cx: &Context,
+    wall: &Extrusion,
+    plane: &Plane,
+    tolerance: f64,
+    chain: &mut Chain,
+    is_node: &mut [bool],
+    segments: &mut Segments,
+) -> bool {
+    let onto = |p: [f64; 3]| -> [f64; 3] {
+        let d = plane.distance(p);
+        std::array::from_fn(|i| p[i] - d * plane.normal[i])
+    };
+    let positions: Vec<[f64; 3]> = chain
+        .vertices
+        .iter()
+        .map(|&v| onto(cx.positions[v as usize]))
+        .collect();
+    let closed = chain.vertices.first() == chain.vertices.last() && chain.vertices.len() > 2;
+    if closed {
+        let distinct = chain.vertices.len() - 1;
+        // Where the profile starts, lifted to the plane.
+        let start = wall.profile.point(0.0);
+        let lift = (plane.offset - dot(plane.normal, start)) / dot(plane.normal, wall.axis);
+        let start: [f64; 3] = std::array::from_fn(|i| start[i] + lift * wall.axis[i]);
+        let Some(first) = (0..distinct).min_by(|&a, &b| {
+            norm(sub(positions[a], start)).total_cmp(&norm(sub(positions[b], start)))
+        }) else {
+            return false;
+        };
+        if norm(sub(positions[first], start)) > 8.0 * tolerance {
+            return false;
+        }
+        chain.vertices.pop();
+        chain.vertices.rotate_left(first);
+        chain.edges.rotate_left(first);
+        let v0 = chain.vertices[0];
+        chain.vertices.push(v0);
+        // The way the profile goes: its parameter grows from the second vertex to the last.
+        let t = |k: usize| wall.parameter(onto(cx.positions[chain.vertices[k] as usize]));
+        if t(1) > t(distinct - 1) {
+            chain.vertices[1..distinct].reverse();
+            chain.edges.reverse();
+        }
+        is_node[v0 as usize] = true;
+    }
+    let through: Vec<[f64; 3]> = chain
+        .vertices
+        .iter()
+        .map(|&v| onto(cx.positions[v as usize]))
+        .collect();
+    let Some(curve) = BSpline::interpolate(&through) else {
+        return false;
+    };
+    // How far the curve is from the surfaces on its two sides.
+    let surface = Curved::Extrusion(wall.clone());
+    for k in 0..=64 {
+        let at = curve.point(k as f64 / 64.0);
+        let off = surface.distance(at).abs().max(plane.distance(at).abs());
+        segments.deviation = segments.deviation.max(off);
+    }
+    let ends = if closed {
+        [chain.vertices[0]; 2]
+    } else {
+        [chain.vertices[0], chain.vertices[chain.vertices.len() - 1]]
+    };
+    let id = segments.push(ends, Curve::Spline(segments.splines.len() as u32));
+    segments.splines.push(curve);
+    for (index, &edge) in chain.edges.iter().enumerate() {
+        segments.of[edge as usize] = id;
+        segments.forward[edge as usize] =
+            cx.topology.edges[edge as usize][0] == chain.vertices[index];
+    }
+    true
+}
+
 /// The seam of a surface that goes all round, between the points where two of its
 /// circles start: a straight line on a cylinder or a cone, an arc of the circle of
 /// the profile on a torus or a sphere. `inside` are points of the surface between
@@ -425,7 +540,7 @@ fn seam_curve(
     inside: impl Iterator<Item = [f64; 3]>,
 ) -> Curve {
     let (centre, major, minor) = match surface {
-        Curved::Cylinder(_) | Curved::Cone(_) => return Curve::Line,
+        Curved::Cylinder(_) | Curved::Cone(_) | Curved::Extrusion(_) => return Curve::Line,
         Curved::Torus(t) => (t.centre, t.major, t.minor),
         Curved::Sphere(s) => (s.centre, 0.0, s.radius),
     };
@@ -521,6 +636,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         of: vec![NONE; edge_count],
         forward: vec![true; edge_count],
         extras: Vec::new(),
+        splines: Vec::new(),
         deviation: 0.0,
     };
     let mut chain = Chain::default();
@@ -563,6 +679,30 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                         if regions.is_curved(other) {
                             bad[other as usize] = true;
                         }
+                        any_bad = true;
+                        let id = segments.push([low, high], Curve::Line);
+                        for &edge in &chain.edges {
+                            segments.of[edge as usize] = id;
+                        }
+                    }
+                    continue;
+                }
+                Boundary::Profile => {
+                    chain.collect(e as u32, topology, &held, &is_node);
+                    let Curved::Extrusion(wall) = regions.curved(c) else {
+                        unreachable!("only a free-form wall has a profile");
+                    };
+                    let plane = &regions.planes[other as usize];
+                    if !profile_segment(
+                        cx,
+                        wall,
+                        plane,
+                        tolerance,
+                        &mut chain,
+                        &mut is_node,
+                        &mut segments,
+                    ) {
+                        bad[c as usize] = true;
                         any_bad = true;
                         let id = segments.push([low, high], Curve::Line);
                         for &edge in &chain.edges {
@@ -723,7 +863,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             curved.clear();
             for &r in &touching {
                 if regions.is_curved(r) {
-                    curved.push(*regions.curved(r));
+                    curved.push(regions.curved(r).clone());
                 } else {
                     planes.push(regions.planes[r as usize]);
                 }
@@ -750,7 +890,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     let mut collapsed = vec![false; segments.ends.len()];
     let mut any_collapsed = false;
     for (s, &[a, b]) in segments.ends.iter().enumerate() {
-        if a == b && matches!(segments.curve[s], Curve::Circle { .. }) {
+        if a == b && matches!(segments.curve[s], Curve::Circle { .. } | Curve::Spline(_)) {
             continue; // a full circle starts and ends at one vertex
         }
         let length = norm(sub(
@@ -806,8 +946,12 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         let [a, b] = segments.ends[segment as usize];
         brep_id[if forward { a } else { b } as usize] as usize
     };
+    // A circle or a closed free-form curve: what a surface that goes all round has at its ends.
     let is_circle = |&(segment, _): &(u32, bool)| {
-        matches!(segments.curve[segment as usize], Curve::Circle { .. })
+        matches!(
+            segments.curve[segment as usize],
+            Curve::Circle { .. } | Curve::Spline(_)
+        )
     };
     let mut nodes: Vec<usize> = Vec::new();
     // Per region: the loops, the outer one first.
@@ -839,7 +983,10 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                     ring.len() == 1
                         && is_circle(&ring[0])
                         && from == to
-                        && from as usize >= vertices
+                        // a circle starts where every circle of its surface starts, a
+                        // free-form curve at a vertex of the mesh
+                        && (from as usize >= vertices
+                            || matches!(segments.curve[ring[0].0 as usize], Curve::Spline(_)))
                 }),
                 _ => false,
             };
@@ -911,6 +1058,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     let mut planar_faces = 0;
     let mut cylindrical_faces = 0;
     let (mut conical_faces, mut toroidal_faces, mut spherical_faces) = (0, 0, 0);
+    let mut extruded_faces = 0;
     let push_loop = |oriented: &mut Vec<Oriented>, loops: &mut Vec<Loop>, ring: &[(u32, bool)]| {
         loops.push(Loop {
             first: oriented.len() as u32,
@@ -1000,6 +1148,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                     Kind::Cone => conical_faces += 1,
                     Kind::Torus => toroidal_faces += 1,
                     Kind::Sphere => spherical_faces += 1,
+                    Kind::Extrusion => extruded_faces += 1,
                 }
             } else {
                 for &i in ids {
@@ -1043,6 +1192,8 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         conical_faces,
         toroidal_faces,
         spherical_faces,
+        extruded_faces,
+        splines: segments.splines,
         deviation: deviation.max(segments.deviation),
         max_distance,
         mean_distance,

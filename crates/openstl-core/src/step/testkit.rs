@@ -5,7 +5,8 @@
 //! reference, and rebuilds the geometry from the file: faces, loops, shared
 //! edges, planes, cylinders, cones, tori, spheres, circles and the volume of the
 //! solid (a plane by the area of its loops, a surface of revolution by integrating
-//! along its profile, so none of it depends on how the writer computed anything).
+//! along its profile, a wall swept by a free-form curve by integrating along that
+//! curve, so none of it depends on how the writer computed anything).
 
 use std::collections::{HashMap, HashSet};
 
@@ -91,6 +92,39 @@ impl StepFile {
             .unwrap_or_else(|_| panic!("#{id} is not a triple"))
     }
 
+    /// A `B_SPLINE_CURVE_WITH_KNOTS`: its degree, control points and knots.
+    fn spline(&self, id: u64) -> SplineCurve {
+        assert_eq!(
+            self.entities[&id].name, "B_SPLINE_CURVE_WITH_KNOTS",
+            "#{id}"
+        );
+        let parts = fields(self.args(id));
+        assert_eq!(parts.len(), 9, "#{id}: the fields of a B-spline curve");
+        let degree: usize = parts[1].parse().expect("a degree");
+        let controls: Vec<[f64; 3]> = refs(parts[2]).iter().map(|&c| self.triple(c)).collect();
+        let multiplicities = numbers(parts[6]);
+        let distinct = numbers(parts[7]);
+        assert_eq!(multiplicities.len(), distinct.len(), "#{id}: knots");
+        let mut knots = Vec::new();
+        for (m, k) in multiplicities.iter().zip(&distinct) {
+            knots.extend(std::iter::repeat_n(*k, *m as usize));
+        }
+        assert_eq!(
+            knots.len(),
+            controls.len() + degree + 1,
+            "#{id}: knots and control points do not fit"
+        );
+        assert!(
+            knots.windows(2).all(|w| w[0] <= w[1]),
+            "#{id}: knots go back"
+        );
+        SplineCurve {
+            degree,
+            controls,
+            knots,
+        }
+    }
+
     fn vertex_position(&self, vertex: u64) -> [f64; 3] {
         let point = self.refs_of(vertex)[0];
         self.triple(point)
@@ -155,7 +189,109 @@ fn last_number(args: &str) -> f64 {
 /// The curve under an `EDGE_CURVE`.
 enum Curve {
     Line,
-    Circle { frame: Placement, radius: f64 },
+    Circle {
+        frame: Placement,
+        radius: f64,
+    },
+    /// A B-spline, as points along it.
+    Spline {
+        samples: Vec<[f64; 3]>,
+    },
+}
+
+/// A `B_SPLINE_CURVE_WITH_KNOTS` as the file gives it.
+struct SplineCurve {
+    degree: usize,
+    controls: Vec<[f64; 3]>,
+    /// All the knots, each as many times as its multiplicity says.
+    knots: Vec<f64>,
+}
+
+impl SplineCurve {
+    /// The point at parameter `u`, by the recursion of Cox and de Boor (nothing like the code
+    /// that wrote the curve).
+    fn at(&self, u: f64) -> [f64; 3] {
+        let (first, last) = (self.knots[0], *self.knots.last().expect("knots"));
+        let u = if u >= last {
+            last - 1e-12 * (last - first)
+        } else {
+            u.max(first)
+        };
+        let mut p = [0.0; 3];
+        for (i, c) in self.controls.iter().enumerate() {
+            let b = basis(i, self.degree, u, &self.knots);
+            if b != 0.0 {
+                for k in 0..3 {
+                    p[k] += b * c[k];
+                }
+            }
+        }
+        p
+    }
+
+    /// `n + 1` points evenly spread over the parameter, from the start to the end.
+    fn sample(&self, n: usize) -> Vec<[f64; 3]> {
+        let (first, last) = (self.knots[0], *self.knots.last().expect("knots"));
+        (0..=n)
+            .map(|k| {
+                if k == n {
+                    self.at(last)
+                } else {
+                    self.at(first + (last - first) * k as f64 / n as f64)
+                }
+            })
+            .collect()
+    }
+}
+
+fn basis(i: usize, p: usize, u: f64, knots: &[f64]) -> f64 {
+    if p == 0 {
+        return f64::from(u8::from(knots[i] <= u && u < knots[i + 1]));
+    }
+    let mut value = 0.0;
+    let left = knots[i + p] - knots[i];
+    if left > 0.0 {
+        value += (u - knots[i]) / left * basis(i, p - 1, u, knots);
+    }
+    let right = knots[i + p + 1] - knots[i + 1];
+    if right > 0.0 {
+        value += (knots[i + p + 1] - u) / right * basis(i + 1, p - 1, u, knots);
+    }
+    value
+}
+
+/// The fields of the arguments of an entity, split at the commas outside brackets.
+fn fields(args: &str) -> Vec<&str> {
+    let inner = args.trim();
+    let inner = &inner[1..inner.len() - 1];
+    let (mut depth, mut start, mut out) = (0usize, 0usize, Vec::new());
+    for (i, c) in inner.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(inner[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(inner[start..].trim());
+    out
+}
+
+/// The numbers of a bracketed list: `(0.,0.5,1.)`.
+fn numbers(list: &str) -> Vec<f64> {
+    list.trim()
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .split(',')
+        .map(|n| {
+            n.trim()
+                .parse()
+                .unwrap_or_else(|_| panic!("bad number `{n}` in {list}"))
+        })
+        .collect()
 }
 
 /// The `#n` references in `args`, skipping text inside quotes.
@@ -201,8 +337,12 @@ pub(crate) struct Verified {
     pub tori: usize,
     /// Faces on a sphere.
     pub spheres: usize,
+    /// Faces that are free-form walls (a curve swept along a line).
+    pub extrusions: usize,
     /// Edges that are circles or arcs.
     pub circles: usize,
+    /// Edges that are B-splines.
+    pub splines: usize,
     /// Volume enclosed by all the solids, rebuilt from the faces in the file.
     pub volume: f64,
 }
@@ -420,8 +560,38 @@ struct Ring {
 /// The surface of a face, as the file declares it (positions relative to the
 /// first vertex).
 enum Surface {
-    Plane { point: [f64; 3], normal: [f64; 3] },
+    Plane {
+        point: [f64; 3],
+        normal: [f64; 3],
+    },
     Revolved(Revolved),
+    /// A curve (as points along it) swept along `axis`.
+    Extruded {
+        axis: [f64; 3],
+        profile: Vec<[f64; 3]>,
+        closed: bool,
+    },
+}
+
+/// How many points of its curve the surface of an extrusion is made of.
+const PROFILE_SAMPLES: usize = 2000;
+
+/// The distance of `p`, taken to the plane of the curve along `axis`, from the polyline of the
+/// curve, and where on it (the parameter of the nearest point, a fraction of the whole).
+fn nearest_on_profile(profile: &[[f64; 3]], axis: [f64; 3], p: [f64; 3]) -> (f64, f64) {
+    let lift = dot(sub(p, profile[0]), axis);
+    let q: [f64; 3] = std::array::from_fn(|i| p[i] - lift * axis[i]);
+    let (mut best, mut at) = (f64::MAX, 0.0);
+    for (j, w) in profile.windows(2).enumerate() {
+        let d = sub(w[1], w[0]);
+        let t = (dot(sub(q, w[0]), d) / dot(d, d)).clamp(0.0, 1.0);
+        let off = length(sub(q, std::array::from_fn(|i| w[0][i] + t * d[i])));
+        if off < best {
+            best = off;
+            at = (j as f64 + t) / (profile.len() - 1) as f64;
+        }
+    }
+    (best, at)
 }
 
 /// Checks the file as a CAD system would and rebuilds its geometry: every
@@ -528,6 +698,25 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
                 }
                 curves.insert(edge, Curve::Circle { frame, radius });
             }
+            "B_SPLINE_CURVE_WITH_KNOTS" => {
+                assert!(
+                    file.args(edge).ends_with(".T.)"),
+                    "edge #{edge}: a B-spline is run along its own direction"
+                );
+                let spline = file.spline(r[2]);
+                let samples = spline.sample(ARC_SAMPLES);
+                let scale = 1.0 + length(start) + length(end);
+                for (name, vertex, point) in [
+                    ("start", start, samples[0]),
+                    ("end", end, samples[ARC_SAMPLES]),
+                ] {
+                    assert!(
+                        length(sub(vertex, point)) <= slack(scale),
+                        "edge #{edge}: the {name} vertex is not on the curve"
+                    );
+                }
+                curves.insert(edge, Curve::Spline { samples });
+            }
             other => panic!("edge #{edge}: curve {other}"),
         }
     }
@@ -545,7 +734,7 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
     let faces = file.ids_named("ADVANCED_FACE");
     let mut volume = 0.0;
     let mut holes = 0;
-    let (mut cylinders, mut cones, mut tori, mut spheres) = (0, 0, 0, 0);
+    let (mut cylinders, mut cones, mut tori, mut spheres, mut extrusions) = (0, 0, 0, 0, 0);
     for &face in &faces {
         let r = file.refs_of(face);
         assert!(r.len() >= 2, "face #{face}: bounds and a surface");
@@ -591,6 +780,27 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
             "SPHERICAL_SURFACE" => {
                 spheres += 1;
                 revolved(Shape::Sphere)
+            }
+            "SURFACE_OF_LINEAR_EXTRUSION" => {
+                extrusions += 1;
+                let curve = file.spline(surface_args[0]);
+                let direction = file.triple(file.refs_of(surface_args[1])[0]);
+                let axis = direction.map(|d| d * last_number(file.args(surface_args[1])));
+                assert!(
+                    (length(axis) - 1.0).abs() < 1e-9,
+                    "face #{face}: the extrusion axis is not a unit vector"
+                );
+                let profile: Vec<[f64; 3]> = curve
+                    .sample(PROFILE_SAMPLES)
+                    .iter()
+                    .map(|p| sub(*p, origin))
+                    .collect();
+                let closed = length(sub(profile[0], profile[PROFILE_SAMPLES])) < 1e-9;
+                Surface::Extruded {
+                    axis,
+                    profile,
+                    closed,
+                }
             }
             other => panic!("face #{face}: surface {other}"),
         };
@@ -659,6 +869,16 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
                                 assert!(
                                     rev.distance(rho, z).abs() <= slack(1.0 + length(at)),
                                     "face #{face}: a straight edge leaves its surface"
+                                );
+                            }
+                        }
+                        if let Surface::Extruded { axis, profile, .. } = &surface {
+                            // A straight edge of a wall lies on it: its ends are on the curve.
+                            for at in [p, q] {
+                                let (off, _) = nearest_on_profile(profile, *axis, at);
+                                assert!(
+                                    off <= slack(1.0 + length(at)),
+                                    "face #{face}: a straight edge leaves its wall by {off:e}"
                                 );
                             }
                         }
@@ -752,7 +972,41 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
                                     }
                                 }
                             }
+                            Surface::Extruded { .. } => {
+                                panic!("face #{face}: a circle on a free-form wall")
+                            }
                         }
+                    }
+                    Curve::Spline { samples } => {
+                        has_circle = true;
+                        let mut points: Vec<[f64; 3]> =
+                            samples.iter().map(|s| sub(*s, origin)).collect();
+                        if !forward {
+                            points.reverse();
+                        }
+                        for w in points.windows(2) {
+                            area = add(area, cross(w[0], w[1]));
+                        }
+                        // Every point of the curve lies on the surface of the face.
+                        for at in &points {
+                            let off = match &surface {
+                                Surface::Plane { point, normal } => {
+                                    dot(sub(*at, *point), *normal).abs()
+                                }
+                                Surface::Extruded { axis, profile, .. } => {
+                                    nearest_on_profile(profile, *axis, *at).0
+                                }
+                                Surface::Revolved(_) => {
+                                    panic!("face #{face}: a B-spline on a surface of revolution")
+                                }
+                            };
+                            assert!(
+                                off <= slack(1.0 + length(*at)),
+                                "face #{face}: a curve {off:e} off its surface"
+                            );
+                        }
+                        points.pop(); // the end is where the next edge starts
+                        trace.extend(points);
                     }
                 }
             }
@@ -804,6 +1058,15 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
                         );
                     }
                 }
+                Surface::Extruded { axis, profile, .. } => {
+                    for corner in &corners {
+                        let off = nearest_on_profile(profile, *axis, *corner).0;
+                        assert!(
+                            off <= slack(scale),
+                            "face #{face}: a corner is {off:e} off its wall (declared {uncertainty:e})"
+                        );
+                    }
+                }
             }
             if i > 0 {
                 holes += 1;
@@ -828,6 +1091,11 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
                     .sum()
             }
             Surface::Revolved(rev) => revolved_volume(face, rev, same_sense, &rings, seam_span),
+            Surface::Extruded {
+                axis,
+                profile,
+                closed,
+            } => extruded_volume(face, *axis, profile, *closed, same_sense, &traced),
         };
     }
 
@@ -867,12 +1135,93 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
         cones,
         tori,
         spheres,
+        extrusions,
         circles: curves
             .values()
             .filter(|c| matches!(c, Curve::Circle { .. }))
             .count(),
+        splines: curves
+            .values()
+            .filter(|c| matches!(c, Curve::Spline { .. }))
+            .count(),
         volume,
     }
+}
+
+/// The volume a face on a wall swept by a curve contributes: a third of `p . normal` summed over
+/// the face, found from the loops that bound it.
+///
+/// A point of the wall is `p(t, s) = c(t) + s axis`, where `c` is the curve, and the normal times
+/// the area element is `c'(t) x axis dt ds`, so `p . normal dA = g(t) dt ds` with
+/// `g = c . (c' x axis)`, which does not depend on `s`. Green's theorem turns the integral of
+/// `g` over the face into `-` the integral of `g(t) s dt` round its loops in the direction
+/// they are listed (which turns the way the normal of the face points). The same sum with `g = 1`
+/// is the signed area of the face in `(t, s)`: it is positive when the loops turn about the
+/// normal of the surface, which is when the face has the same sense as the surface.
+fn extruded_volume(
+    face: u64,
+    axis: [f64; 3],
+    profile: &[[f64; 3]],
+    closed: bool,
+    same_sense: bool,
+    traced: &[Vec<[f64; 3]>],
+) -> f64 {
+    let n = profile.len() - 1;
+    // The integral of g from the start of the curve to each of its points.
+    let mut gamma = vec![0.0; n + 1];
+    for j in 0..n {
+        let middle: [f64; 3] = std::array::from_fn(|i| (profile[j][i] + profile[j + 1][i]) / 2.0);
+        let step = sub(profile[j + 1], profile[j]);
+        gamma[j + 1] = gamma[j] + dot(middle, cross(step, axis));
+    }
+    let total = gamma[n];
+    let integral = |t: f64| -> f64 {
+        let (turns, t) = if closed {
+            (t.floor(), t - t.floor())
+        } else {
+            (0.0, t.clamp(0.0, 1.0))
+        };
+        let x = t * n as f64;
+        let j = (x.floor() as usize).min(n - 1);
+        turns * total + gamma[j] + (x - j as f64) * (gamma[j + 1] - gamma[j])
+    };
+    let (mut volume, mut area) = (0.0, 0.0);
+    for trace in traced {
+        let m = trace.len();
+        if m < 2 {
+            continue;
+        }
+        let place: Vec<(f64, f64)> = trace
+            .iter()
+            .map(|p| (nearest_on_profile(profile, axis, *p).1, dot(*p, axis)))
+            .collect();
+        // The parameter, unwrapped where the curve is closed, and the closing step.
+        let mut t = vec![place[0].0];
+        for k in 1..=m {
+            let (before, after) = (place[k - 1].0, place[k % m].0);
+            let mut step = after - before;
+            if closed {
+                if step > 0.5 {
+                    step -= 1.0;
+                } else if step < -0.5 {
+                    step += 1.0;
+                }
+            }
+            t.push(t[k - 1] + step);
+        }
+        for k in 0..m {
+            let s = (place[k].1 + place[(k + 1) % m].1) / 2.0;
+            area -= s * (t[k + 1] - t[k]);
+            volume -= s * (integral(t[k + 1]) - integral(t[k]));
+        }
+    }
+    assert_eq!(
+        area > 0.0,
+        same_sense,
+        "face #{face}: its loops turn {} the normal of its surface but it says it agrees ({same_sense})",
+        if area > 0.0 { "about" } else { "against" }
+    );
+    volume / 3.0
 }
 
 /// The volume a face on a surface of revolution contributes: a third of

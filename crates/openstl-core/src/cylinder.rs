@@ -40,7 +40,7 @@ const MIN_FACETS_RING: usize = 8;
 /// Facets in an arc (a fillet).
 const MIN_FACETS_ARC: usize = 3;
 /// How far from parallel to the axis the edge between two facets may be (radians).
-const AXIS_ANGLE: f64 = 5e-3;
+pub(crate) const AXIS_ANGLE: f64 = 5e-3;
 /// How far from perpendicular or parallel to the axis an end plane may be (radians).
 pub(crate) const PLANE_ANGLE: f64 = 5e-3;
 /// While a group grows its corners may be this many tolerances off the cylinder.
@@ -844,6 +844,9 @@ fn normalised(v: [f64; 3]) -> Option<[f64; 3]> {
 pub(crate) enum Edges {
     /// Tangent lines against a plane parallel to the axis (a cylinder).
     Cylinder,
+    /// As `Cylinder`, but the chords of a ring need not lie on a circle about the axis: the
+    /// wall of a free-form outline, which ends at two heights in curves of any shape.
+    Wall,
     /// Chords that lie in a plane through the axis, along the profile: where a part
     /// of a ring (a quarter of a torus at a rounded corner) ends.
     Band,
@@ -918,7 +921,7 @@ pub(crate) fn boundary(
             }
             let middle = std::array::from_fn(|i| (pa[i] + pb[i]) / 2.0);
             match edges {
-                Edges::Cylinder => {
+                Edges::Cylinder | Edges::Wall => {
                     if c > parallel {
                         return None; // neither a ring nor a tangent line
                     }
@@ -945,7 +948,7 @@ pub(crate) fn boundary(
     for (h, rho, across, plane) in chords {
         match rings.last_mut() {
             Some(ring) if (h - ring.height).abs() <= gap => {
-                if (rho - ring.rho).abs() > gap {
+                if edges != Edges::Wall && (rho - ring.rho).abs() > gap {
                     return None; // not one circle
                 }
                 ring.height = (ring.height * count as f64 + h) / (count + 1) as f64;
