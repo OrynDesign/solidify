@@ -16,7 +16,10 @@ Then:           openstl convert out-folder/bracket.stl -o out-folder/bracket.ste
 Parts: bracket (plate with rounded corners, holes, a boss and a bore), stepped
 (blocks, only flat faces), perforated (a plate with 64 holes: two faces with 64
 inner loops each), gear (a star polygon with a bore), offset (a rounded block far
-from the origin, where f32 coordinates are coarse).
+from the origin, where f32 coordinates are coarse), tilted (the bracket turned about
+a skew axis: no face is parallel to a coordinate plane), shaft (three cylinders on
+one axis, a bore and a sideways hole that cuts the thin one: that cylinder meets
+another cylinder, which openSTL does not recognise yet, so it stays flat faces).
 """
 import math
 import sys
@@ -24,12 +27,16 @@ from pathlib import Path
 
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+from OCP.BRepBuilderAPI import (
+    BRepBuilderAPI_MakeFace,
+    BRepBuilderAPI_MakePolygon,
+    BRepBuilderAPI_Transform,
+)
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism
 from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Plane
-from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
 from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCP.StlAPI import StlAPI_Writer
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
@@ -133,12 +140,29 @@ def offset():
     return fillet_vertical(box(1234.5, -987.25, 4321.0, 40, 25, 10), 3.0)
 
 
+def tilted():
+    turn = gp_Trsf()
+    turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1, 2, 3)), 0.7)
+    return BRepBuilderAPI_Transform(bracket(), turn, True).Shape()
+
+
+def shaft():
+    part = cylinder(0, 0, 0, 10.0, 20.0)
+    part = fuse(part, cylinder(0, 0, 20, 6.0, 30.0))
+    part = fuse(part, cylinder(0, 0, 50, 8.0, 10.0))
+    part = cut(part, cylinder(0, 0, -1, 3.0, 15.0))
+    sideways = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-20, 0, 35), gp_Dir(1, 0, 0)), 2.5, 40).Shape()
+    return cut(part, sideways)
+
+
 PARTS = {
     "bracket": bracket,
     "stepped": stepped,
     "perforated": perforated,
     "gear": gear,
     "offset": offset,
+    "tilted": tilted,
+    "shaft": shaft,
 }
 
 

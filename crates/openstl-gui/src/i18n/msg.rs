@@ -28,6 +28,8 @@ pub enum Msg {
     ThemeSystem,
     /// "Surfaces"
     MenuSurfaces,
+    /// "Recognise shapes" (flat faces and cylinders become real faces)
+    SurfacesShapes,
     /// "Merge flat faces"
     SurfacesMerge,
     /// "One face per triangle"
@@ -36,7 +38,7 @@ pub enum Msg {
     MenuReset,
     /// "Reset settings"
     ResetTitle,
-    /// "Go back to the defaults (dark look, English, flat faces merged) and forget the recent files?"
+    /// "Go back to the defaults (dark look, English) and forget the recent files?"
     ResetQuestion,
     /// "Open Recent"
     MenuRecent,
@@ -54,6 +56,8 @@ pub enum Msg {
     MenuExit,
     /// "Flat faces: {0}"
     FlatFaces,
+    /// "Cylindrical faces: {0}"
+    CylinderFaces,
     /// "Help"
     Help,
     /// "Drop a {0} file here"
@@ -225,6 +229,7 @@ impl Msg {
         Msg::ThemeDark,
         Msg::ThemeSystem,
         Msg::MenuSurfaces,
+        Msg::SurfacesShapes,
         Msg::SurfacesMerge,
         Msg::SurfacesTriangles,
         Msg::MenuReset,
@@ -238,6 +243,7 @@ impl Msg {
         Msg::MenuClose,
         Msg::MenuExit,
         Msg::FlatFaces,
+        Msg::CylinderFaces,
         Msg::Help,
         Msg::DropFileHere,
         Msg::OrClickToBrowse,

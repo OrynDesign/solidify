@@ -9,6 +9,7 @@
 use std::fmt;
 
 use crate::brep::{self, Brep};
+use crate::cylinder;
 use crate::planar::{self, Regions};
 use crate::topology::Topology;
 use crate::validate::{DEGENERATE_RATIO, cross, dot, norm, sub};
@@ -42,13 +43,21 @@ impl Solid {
     }
 
     /// The faces of the solid. With `merge_planes`, neighbouring triangles in
-    /// one plane are one face; otherwise every triangle is a face of its own.
-    pub(crate) fn brep(&self, merge_planes: bool) -> std::result::Result<Brep, String> {
-        let regions = if merge_planes {
+    /// one plane are one face (and with `cylinders` the facets of a cylinder
+    /// are one face too); otherwise every triangle is a face of its own.
+    pub(crate) fn brep(
+        &self,
+        merge_planes: bool,
+        cylinders: bool,
+    ) -> std::result::Result<Brep, String> {
+        let mut regions = if merge_planes {
             planar::grow(&self.mesh, &self.topology)
         } else {
             Regions::none(self.mesh.triangles.len())
         };
+        if merge_planes && cylinders {
+            cylinder::find(&self.mesh, &self.topology, &mut regions);
+        }
         brep::build(&self.mesh, &self.topology, regions)
     }
 }

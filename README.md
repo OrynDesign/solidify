@@ -6,13 +6,14 @@
 
 <p align="center"><b>Turn STL meshes into CAD files you can open and edit.</b></p>
 
-> **Status: early development (milestone M2).** openSTL reads and checks STL
+> **Status: early development (milestone M3.1).** openSTL reads and checks STL
 > files, shows them in a 3D preview and writes them as **STEP solids in which
-> flat areas are real faces, with their holes**. Curved areas are still made of
-> flat triangles; recognising cylinders and the other curved surfaces is what the
-> next milestones do: see
+> flat areas are real faces, with their holes, and holes, bores, bosses and
+> rounded edges are true cylinders**. Cones, spheres, tori and free-form surfaces
+> are still made of flat triangles; they are what the next milestones do: see
 > [How close to a native CAD file?](#how-close-to-a-native-cad-file) and the
-> [roadmap](#roadmap). The window speaks [17 languages](#languages).
+> [roadmap](#roadmap). The command line and the window recognise cylinders by
+> default; you can ask for less. The window speaks [17 languages](#languages).
 
 ## Goal
 
@@ -89,7 +90,8 @@ Settings   Theme >         Dark mode         the current choice has a check mark
                            Light mode
                            PC mode           follow the computer's setting (also while running)
            Language >      English, Italiano, ... 日本語
-           Surfaces >      Merge flat faces  the default, see "How triangles become faces"
+           Surfaces >      Recognise shapes  the default: flat faces and cylinders (see below)
+                           Merge flat faces  cylinders stay rings of small flat faces
                            One face per triangle
            ----------
            Reset settings...                 after a question: back to the defaults
@@ -177,6 +179,7 @@ openstl model.stl                        shorthand for `convert`
 
 openstl convert model.stl --unit in      units of the STL: mm (default), cm, m or in
 openstl convert model.stl --overwrite    replace an existing output file
+openstl convert model.stl --planar       merge flat areas but keep cylinders as rings of small flat faces
 openstl convert model.stl --triangles    one face per triangle, without merging flat areas
 ```
 
@@ -187,6 +190,16 @@ faces):
 $ openstl convert l_bracket.stl
 Read l_bracket.stl: 20 triangles, closed solid
 Wrote l_bracket.step: 1 solid(s), 8 faces (8 planar), 18 edges, 12 vertices, 7.6 KB
+Units: millimetres (an STL has no unit; use --unit to change it).
+```
+
+and a plate with rounded corners, a boss, four holes and a bore (3,568 triangles)
+becomes 7 flat faces and 10 cylinders:
+
+```text
+$ openstl convert bracket.stl
+Read bracket.stl: 3568 triangles, closed solid
+Wrote bracket.step: 1 solid(s), 17 faces (7 planar, 10 cylindrical), 42 edges, 28 vertices, 18.4 KB
 Units: millimetres (an STL has no unit; use --unit to change it).
 ```
 
@@ -262,8 +275,8 @@ corner is the exact intersection of the planes that meet there.
   such as the first facets of a fillet, stays as triangles, so the result never
   differs from the STL by more than the noise of its numbers.
 - **What is not recognised stays as triangles**, in the same solid. Today that is
-  every curved surface; each flat strip of a tessellated cylinder is a small
-  planar face of its own until M3 recognises the cylinder.
+  every curved surface except the cylinders below; a cone, a sphere or a torus is
+  made of small flat faces until a later stage recognises it.
 - **If a region cannot be a clean face** (its outline is not one loop with holes)
   it goes back to triangles and the file is still a valid solid.
 - Use `--triangles` (or **Settings > Surfaces > One face per triangle** in the
@@ -271,15 +284,43 @@ corner is the exact intersection of the planes that meet there.
   result card of the window also says how many faces are made of several triangles
   (*Flat faces*).
 
+### How cylinders are found
+
+A CAD exporter writes a hole, a bore, a boss or a rounded edge as a ring or a strip
+of long thin flat facets. Among the flat faces just made, openSTL looks for facets
+that share straight, parallel edges and turn a little from one to the next, fits
+a circle through their corners and keeps the group only if it behaves as a cylinder
+does: the corners lie on the circle, the facets turn by what two chords of that
+circle turn by, they are about as wide as each other, their normals all point away
+from the axis (a boss) or all towards it (a hole), and the group ends against flat
+faces perpendicular to the axis (the rim is a circle) or parallel to it (a tangent
+line, as at a fillet). The result is one **cylindrical face** bounded by true
+circles and arcs.
+
+- **Round numbers.** The radius, the centre and the axis are the vertices' own, so
+  a hole designed with radius 3.2 is written 3.2, not `3.1999996`, when the digits
+  allow it.
+- **Not mistaken for a prism.** A closed ring needs at least 8 facets and an arc at
+  least 3: a hexagonal bar stays a hexagon, as it may well be one.
+- **Not recognised yet** (they stay as small flat faces, in the same valid solid): a
+  cylinder that meets another cylinder or a tilted plane (a hole drilled across a
+  shaft), a cylinder cut by free triangles, and cones, spheres and tori.
+- `--planar` (or **Settings > Surfaces > Merge flat faces** in the window) turns
+  the search off, as `--triangles` turns merging off. Recognising shapes is the
+  default in both: a converter should find a cylinder by itself.
+- The search is one more pass over the model. On a fine sphere of 2 million
+  triangles, which has no cylinder, it takes about as long as the merging does.
+
 ## What is supported
 
 | Area | Status |
 |---|---|
 | Read STL, binary and ASCII (format detected automatically) | Working |
 | Mesh check: watertightness, holes, flipped triangles, non-manifold edges, degenerate triangles, shells, area, volume | Working |
-| Command line (`info`, `convert` with `--unit` and `--overwrite`) | Working |
-| **STEP export**: a closed mesh becomes a solid, units mm/cm/m/in (AP214) | **Working.** Checked with OpenCASCADE and a strict STEP parser; not yet opened in Fusion |
-| **Planar faces (M2)**: coplanar triangles merged into faces with holes, straight shared edges, exact corners; curved areas stay as triangles | **Working.** Checked with OpenCASCADE on CAD-like parts (valid, same volume and area, the flat faces of the original found again); not yet opened in Fusion |
+| Command line (`info`, `convert` with `--unit`, `--overwrite`, `--planar` and `--triangles`) | Working |
+| **STEP export**: a closed mesh becomes a solid, units mm/cm/m/in (AP214) | **Working.** Checked with OpenCASCADE and a strict STEP parser; opened in Autodesk Fusion by the maintainer with models of their own: imported correctly |
+| **Planar faces (M2)**: coplanar triangles merged into faces with holes, straight shared edges, exact corners | **Working.** Checked with OpenCASCADE on CAD-like parts (valid, same volume and area, the flat faces of the original found again); opened in Fusion by the maintainer with models of their own: imported correctly |
+| **Cylinders (M3.1)**: holes, bores, bosses and fillets as cylindrical faces bounded by circles, arcs and tangent lines, with round radii and axes; other curved areas stay as triangles | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on CAD-like parts (valid, same volume and area, the radii and axes of the original found again, also on a part turned about a skew axis); not yet opened in Fusion. The command line and the window do it by default |
 | Drag-and-drop window with the drop card, 3D preview (rotate, zoom, pan, fit, up axis), floating inspector, File and Settings menus (recent models, show in folder, surfaces), dark, light and PC look, saved settings | Working; tried on Windows 11 with earlier builds of this design. The menus, PC mode, the saved settings file, recent models, Show in folder, the choice of surfaces in the window and the Charcoal blue logo and colours have so far only been drawn without a display (tests and pictures) |
 | Convert button with its save dialog, unit selector and overwrite confirmation in the window | Working; tried on Windows 11 |
 | Window in 17 languages, switched at once from Settings > Language (English by default) | Working; tried on Windows 11. The translations are machine-made and have not been reviewed by native speakers |
@@ -298,6 +339,8 @@ Windows 11 PC with the release build:
 
 A mesh that cannot be merged stays as large as before (about 500 bytes per
 triangle); a part with large flat faces gets orders of magnitude smaller.
+Looking for cylinders is an extra pass: on a sphere of 1.96 million triangles it
+took 25 s on top of the 24 s of the merging (`--planar`).
 
 Known limits of the input: STL files carry **no units**, so sizes are reported
 without one; curved surfaces are stored as flat triangles, so they are only
@@ -309,9 +352,10 @@ approximated.
 |---|---|---|
 | **M0** | Project skeleton, STL reader, mesh validation, command line, minimal GUI | Done |
 | **M0.5** | 3D preview of the loaded model (rotate, zoom, pan) | Done |
-| **M1** | STEP export of the mesh as a solid of planar faces (each triangle becomes a face) | Done; to be tried in Fusion |
-| **M2** | Merge coplanar triangles into real planar faces with holes | Done; to be tried in Fusion |
-| **M3** | Recognise cylinders, cones, spheres and tori (holes, fillets) | Next |
+| **M1** | STEP export of the mesh as a solid of planar faces (each triangle becomes a face) | Done; imported correctly in Fusion |
+| **M2** | Merge coplanar triangles into real planar faces with holes | Done; imported correctly in Fusion |
+| **M3.1** | Recognise cylinders (holes, bores, bosses, fillets) | Done, in the command line and the window; to be tried in Fusion |
+| **M3.2** | Recognise cones, spheres and tori, and cylinders that meet other surfaces | Next |
 | **M4** | Regularise geometry (parallel, perpendicular, coaxial, equal radii) and report the deviation from the original mesh | Planned |
 | **M5** | Free-form regions as NURBS patches | Idea |
 
@@ -326,8 +370,9 @@ original one, with the dimensions preserved. What each stage delivers:
 | Stage | What the CAD sees | Dimensions |
 |---|---|---|
 | **M1** | A real solid, but every triangle is a separate flat face: thousands of faces on a curved part | Exact on flat faces. Curved surfaces stay as facets |
-| **M2** (today) | Flat areas become single faces, with their holes: a bracket's plates are plates. Curved areas are still facets | Exact on flat faces, to the precision of the numbers |
-| **M3** | Holes, bosses and fillets become true cylinders, cones, spheres and tori that can be selected, measured and edited | Exact radii (see below) |
+| **M2** | Flat areas become single faces, with their holes: a bracket's plates are plates. Curved areas are still facets | Exact on flat faces, to the precision of the numbers |
+| **M3.1** (today) | Holes, bores, bosses and fillets become true cylinders that can be selected, measured and edited. Cones, spheres and tori are still facets | Exact radii and axes (see below) |
+| **M3.2** | Cones, spheres and tori too, and cylinders that meet other surfaces | Exact radii |
 | **M4** | Parallel, perpendicular and equal-radius features snapped as in the original design, plus a report of the largest deviation from the STL | As designed |
 | **M5** | Free-form surfaces as NURBS patches | Approximate, within a stated tolerance |
 

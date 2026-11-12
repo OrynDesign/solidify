@@ -33,6 +33,8 @@ struct Convert {
     overwrite: bool,
     /// One face per triangle instead of merging the triangles of a plane.
     triangles: bool,
+    /// Merge the triangles of a plane but do not recognise cylinders.
+    planar: bool,
 }
 
 /// Why the program stopped.
@@ -86,6 +88,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
     let mut unit = None;
     let mut overwrite = false;
     let mut triangles = false;
+    let mut planar = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -106,6 +109,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
             }
             Some("--overwrite") => overwrite = true,
             Some("--triangles") => triangles = true,
+            Some("--planar") => planar = true,
             Some(flag) if flag.starts_with('-') => {
                 return Err(format!("unknown option `{flag}`"));
             }
@@ -123,6 +127,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
         unit: unit.unwrap_or_default(),
         overwrite,
         triangles,
+        planar,
     }))
 }
 
@@ -172,17 +177,19 @@ fn run_convert(convert: Convert) -> Result<(), String> {
     };
     let faces = if convert.triangles {
         FaceMode::Triangles
-    } else {
+    } else if convert.planar {
         FaceMode::Planar
+    } else {
+        FaceMode::Analytic
     };
     let report = export_with(&model, format, &output, &options, faces).map_err(explain)?;
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }
-    let faces = if report.planar_faces > 0 {
-        format!("{} faces ({} planar)", report.faces, report.planar_faces)
-    } else {
-        format!("{} faces", report.faces)
+    let faces = match (report.planar_faces, report.cylindrical_faces) {
+        (0, 0) => format!("{} faces", report.faces),
+        (p, 0) => format!("{} faces ({p} planar)", report.faces),
+        (p, c) => format!("{} faces ({p} planar, {c} cylindrical)", report.faces),
     };
     println!(
         "Wrote {}: {} solid(s), {faces}, {} edges, {} vertices, {}",
@@ -274,12 +281,14 @@ fn help() -> String {
          \x20                         An STL has no unit; the numbers are not scaled, the\n\
          \x20                         unit only tells the CAD tool how to read them\n\
          \x20       --overwrite       replace the output file if it already exists\n\
-         \x20       --triangles       write one face per triangle instead of merging the\n\
-         \x20                         triangles that lie in one plane into a single face\n\
+         \x20       --planar          merge the triangles that lie in one plane into a single\n\
+         \x20                         face, but do not recognise cylinders (holes, bosses,\n\
+         \x20                         fillets stay rings of small flat faces)\n\
+         \x20       --triangles       write one face per triangle, merging nothing\n\
          \n\
          SUPPORTED FORMATS:\n\
          \x20   input : {inputs}\n\
-         \x20   output: {outputs} (a solid: flat regions become faces, the rest stays triangles)\n\
+         \x20   output: {outputs} (a solid: flat regions and cylinders become faces, the rest stays triangles)\n\
          \n\
          The model must be a closed surface without holes; `openstl info` tells whether it is.\n",
         version = env!("CARGO_PKG_VERSION"),
@@ -304,6 +313,7 @@ mod tests {
             unit: LengthUnit::Millimetre,
             overwrite: false,
             triangles: false,
+            planar: false,
         }
     }
 
@@ -357,6 +367,17 @@ mod tests {
         assert_eq!(
             parse(args(&["a.stl", "-o", "b.step", "-u", "IN", "--overwrite"])),
             expected
+        );
+    }
+
+    #[test]
+    fn planar_asks_for_no_cylinders() {
+        assert_eq!(
+            parse(args(&["a.stl", "--planar"])),
+            Ok(Command::Convert(Convert {
+                planar: true,
+                ..convert("a.stl")
+            }))
         );
     }
 

@@ -2,10 +2,12 @@
 //!
 //! The faces of a solid (see [`crate::brep`]) are written the way CAD systems
 //! write a part (AP214: product, shape representation, `MANIFOLD_SOLID_BREP` over
-//! `ADVANCED_FACE`s on `PLANE`s bounded by loops of `EDGE_CURVE`s on `LINE`s), so
-//! other tools read the result as an ordinary solid they can measure and edit.
-//! Coplanar triangles are merged into one face, with holes where the face has
-//! them, and every triangle that is not part of such a face is a face of its own.
+//! `ADVANCED_FACE`s on `PLANE`s and `CYLINDRICAL_SURFACE`s bounded by loops of
+//! `EDGE_CURVE`s on `LINE`s and `CIRCLE`s), so other tools read the result as an
+//! ordinary solid they can measure and edit. Coplanar triangles are merged into
+//! one face, with holes where the face has them, the facets of a cylinder are one
+//! cylindrical face, and every triangle that is not part of such a face is a face
+//! of its own.
 //!
 //! Coordinates are written as the shortest decimal that identifies each `f32`
 //! (see [`snap`](super::format::snap)) where a vertex is one of the mesh, and as
@@ -19,7 +21,7 @@
 use std::io::{self, Write};
 
 use super::format::{real, string, timestamp, write_derived, write_real};
-use crate::brep::{Brep, Face};
+use crate::brep::{Brep, Curve, Face, Surface};
 use crate::solid::Solid;
 use crate::unit::LengthUnit;
 use crate::validate::{cross, dot, norm, sub};
@@ -50,6 +52,9 @@ pub struct StepOptions {
     /// Merge neighbouring triangles that lie in one plane into a single face.
     /// When false every triangle is a face of its own.
     pub merge_planes: bool,
+    /// Recognise the facets of a cylinder and write them as one cylindrical
+    /// face (it needs `merge_planes`).
+    pub cylinders: bool,
 }
 
 impl Default for StepOptions {
@@ -60,6 +65,7 @@ impl Default for StepOptions {
             file_name: "part.step".into(),
             created: None,
             merge_planes: true,
+            cylinders: true,
         }
     }
 }
@@ -73,8 +79,10 @@ pub struct StepStats {
     pub edges: usize,
     /// Faces.
     pub faces: usize,
-    /// Faces made of several triangles.
+    /// Flat faces made of several triangles.
     pub planar_faces: usize,
+    /// Faces on a cylinder.
+    pub cylindrical_faces: usize,
     /// Separate solids.
     pub solids: usize,
     /// Size of the file in bytes.
@@ -94,18 +102,31 @@ struct Ids {
 }
 
 /// Entities of a face: the face itself, a bound and a loop for each of its loops
-/// with one oriented edge for each edge, and the plane with its placement and
-/// normal. A face of several triangles has a direction of its own for the
-/// reference of the placement (the direction of an edge only lies in the plane
-/// up to the noise of the coordinates); a triangle borrows the direction of its
-/// first edge, which lies in its plane exactly.
+/// with one oriented edge for each edge, and its surface. A plane has a
+/// placement and a normal; a face of several triangles has a direction of its own
+/// for the reference of the placement (the direction of an edge only lies in the
+/// plane up to the noise of the coordinates), while a triangle borrows the
+/// direction of its first edge, which lies in its plane exactly. A cylinder has
+/// the surface, a placement, a point of the axis and two directions.
 fn face_entities(brep: &Brep, face: &Face) -> u64 {
-    4 + u64::from(face.merged)
-        + brep
-            .loops_of(face)
-            .iter()
-            .map(|l| 2 + u64::from(l.len))
-            .sum::<u64>()
+    let loops: u64 = brep
+        .loops_of(face)
+        .iter()
+        .map(|l| 2 + u64::from(l.len))
+        .sum();
+    match face.surface {
+        Surface::Plane => 4 + u64::from(face.merged) + loops,
+        Surface::Cylinder(_) => 6 + loops,
+    }
+}
+
+/// Entities of an edge: the edge and its curve. A line has a vector and a
+/// direction; a circle has a placement, a centre and two directions.
+fn edge_entities(curve: &Curve) -> u64 {
+    match curve {
+        Curve::Line => 4,
+        Curve::Circle { .. } => 6,
+    }
 }
 
 struct Counting<W> {
@@ -127,13 +148,23 @@ impl<W: Write> Write for Counting<W> {
 
 /// Writes `solid` as a STEP file.
 pub fn write_step<W: Write>(solid: &Solid, options: &StepOptions, out: W) -> io::Result<StepStats> {
-    let brep = solid.brep(options.merge_planes).map_err(invalid)?;
+    let brep = solid
+        .brep(options.merge_planes, options.cylinders)
+        .map_err(invalid)?;
     write_brep(&brep, options, out)
 }
 
 fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Result<StepStats> {
-    let (vertices, edges) = (brep.points.len() as u64, brep.edges.len() as u64);
+    let vertices = brep.points.len() as u64;
     let solids = brep.shells as u64;
+
+    // Where the entities of every edge start, relative to the first edge.
+    let mut edge_start = Vec::with_capacity(brep.edges.len());
+    let mut edges_total = 0u64;
+    for curve in &brep.curves {
+        edge_start.push(edges_total);
+        edges_total += edge_entities(curve);
+    }
 
     // Where the entities of every face start, relative to the first face.
     let mut face_start = Vec::with_capacity(brep.faces.len() + 1);
@@ -152,7 +183,7 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
     let point = fixed + 1;
     let vertex = point + vertices;
     let edge = vertex + vertices;
-    let face = edge + 4 * edges;
+    let face = edge + edges_total;
     let ids = Ids {
         point,
         vertex,
@@ -184,14 +215,9 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
         )?;
     }
 
-    // Edges: a straight line from the first to the second vertex, shared by two faces.
+    // Edges: a line or a circle from the first to the second vertex, shared by two faces.
     for (e, &[from, to]) in brep.edges.iter().enumerate() {
-        let id = ids.edge + 4 * e as u64;
-        let delta = sub(brep.points[to as usize], brep.points[from as usize]);
-        let length = norm(delta);
-        if length <= 0.0 || !length.is_finite() {
-            return Err(invalid(format!("edge {e} has no length")));
-        }
+        let id = ids.edge + edge_start[e];
         writeln!(
             w,
             "#{id}=EDGE_CURVE('',#{},#{},#{},.T.);",
@@ -199,17 +225,54 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
             ids.vertex + u64::from(to),
             id + 1
         )?;
-        writeln!(
-            w,
-            "#{}=LINE('',#{},#{});",
-            id + 1,
-            ids.point + u64::from(from),
-            id + 2
-        )?;
-        writeln!(w, "#{}=VECTOR('',#{},1.);", id + 2, id + 3)?;
-        write!(w, "#{}=DIRECTION('',(", id + 3)?;
-        write_triple(&mut w, delta.map(|x| x / length), write_derived)?;
-        w.write_all(b"));\n")?;
+        match brep.curves[e] {
+            Curve::Line => {
+                let delta = sub(brep.points[to as usize], brep.points[from as usize]);
+                let length = norm(delta);
+                if length <= 0.0 || !length.is_finite() {
+                    return Err(invalid(format!("edge {e} has no length")));
+                }
+                writeln!(
+                    w,
+                    "#{}=LINE('',#{},#{});",
+                    id + 1,
+                    ids.point + u64::from(from),
+                    id + 2
+                )?;
+                writeln!(w, "#{}=VECTOR('',#{},1.);", id + 2, id + 3)?;
+                write!(w, "#{}=DIRECTION('',(", id + 3)?;
+                write_triple(&mut w, delta.map(|x| x / length), write_derived)?;
+                w.write_all(b"));\n")?;
+            }
+            Curve::Circle {
+                centre,
+                axis,
+                ref_dir,
+                radius,
+            } => {
+                writeln!(w, "#{}=CIRCLE('',#{},", id + 1, id + 2)?;
+                write!(w, "  ")?;
+                write_derived(&mut w, radius)?;
+                w.write_all(b");\n")?;
+                writeln!(
+                    w,
+                    "#{}=AXIS2_PLACEMENT_3D('',#{},#{},#{});",
+                    id + 2,
+                    id + 3,
+                    id + 4,
+                    id + 5
+                )?;
+                write!(w, "#{}=CARTESIAN_POINT('',(", id + 3)?;
+                write_triple(&mut w, centre, write_derived)?;
+                w.write_all(b"));\n")?;
+                write!(w, "#{}=DIRECTION('',(", id + 4)?;
+                write_triple(&mut w, axis, write_derived)?;
+                w.write_all(b"));\n")?;
+                write!(w, "#{}=DIRECTION('',(", id + 5)?;
+                write_triple(&mut w, ref_dir, write_derived)?;
+                w.write_all(b"));\n")?;
+            }
+        }
     }
 
     // Faces: a plane each, its normal pointing out of the solid, bounded by an
@@ -228,7 +291,11 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
 
         write!(w, "#{id}=ADVANCED_FACE('',(")?;
         write_references(&mut w, bounds.iter().copied())?;
-        writeln!(w, "),#{plane},.T.);")?;
+        writeln!(
+            w,
+            "),#{plane},{});",
+            if face.same_sense { ".T." } else { ".F." }
+        )?;
         for (i, l) in loops.iter().enumerate() {
             let bound = bounds[i];
             let kind = if i == 0 {
@@ -245,10 +312,34 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
                     w,
                     "#{}=ORIENTED_EDGE('',*,*,#{},{});",
                     bound + 2 + k as u64,
-                    ids.edge + 4 * u64::from(o.edge),
+                    ids.edge + edge_start[o.edge as usize],
                     if o.forward { ".T." } else { ".F." }
                 )?;
             }
+        }
+        if let Surface::Cylinder(index) = face.surface {
+            let cylinder = &brep.cylinders[index as usize];
+            write!(w, "#{plane}=CYLINDRICAL_SURFACE('',#{},", plane + 1)?;
+            write_derived(&mut w, cylinder.radius)?;
+            w.write_all(b");\n")?;
+            writeln!(
+                w,
+                "#{}=AXIS2_PLACEMENT_3D('',#{},#{},#{});",
+                plane + 1,
+                plane + 2,
+                plane + 3,
+                plane + 4
+            )?;
+            write!(w, "#{}=CARTESIAN_POINT('',(", plane + 2)?;
+            write_triple(&mut w, cylinder.origin, write_derived)?;
+            w.write_all(b"));\n")?;
+            write!(w, "#{}=DIRECTION('',(", plane + 3)?;
+            write_triple(&mut w, cylinder.axis, write_derived)?;
+            w.write_all(b"));\n")?;
+            write!(w, "#{}=DIRECTION('',(", plane + 4)?;
+            write_triple(&mut w, cylinder.ref_dir, write_derived)?;
+            w.write_all(b"));\n")?;
+            continue;
         }
         writeln!(w, "#{plane}=PLANE('',#{});", plane + 1)?;
         // The plane's reference direction is the direction of the first edge,
@@ -257,7 +348,7 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
         let reference = if face.merged {
             plane + 3
         } else {
-            ids.edge + 4 * u64::from(first.edge) + 3
+            ids.edge + edge_start[first.edge as usize] + 3
         };
         writeln!(
             w,
@@ -308,6 +399,7 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
         edges: brep.edges.len(),
         faces: brep.faces.len(),
         planar_faces: brep.planar_faces,
+        cylindrical_faces: brep.cylindrical_faces,
         solids: brep.shells,
         bytes: w.bytes,
     })
@@ -488,7 +580,10 @@ mod tests {
     use crate::analyze;
     use crate::solid::prepare;
     use crate::step::testkit::{StepFile, verify};
-    use crate::testutil::{cube, model_of, unit_cube, uv_sphere, voxels};
+    use crate::testutil::{
+        cube, holed_prism, model_of, polygon, prism, rounded_square, square_with_round_hole,
+        unit_cube, uv_sphere, voxels,
+    };
 
     fn write(triangles: &[crate::testutil::Tri], options: &StepOptions) -> (String, StepStats) {
         let solid = prepare(&model_of(triangles)).expect("a valid solid");
@@ -770,5 +865,99 @@ mod tests {
             let (text, _) = write(&voxels(&cells, 25.4), &options);
             verify(&StepFile::parse(&text));
         }
+    }
+
+    fn planar_only() -> StepOptions {
+        StepOptions {
+            cylinders: false,
+            ..fixed_time()
+        }
+    }
+
+    #[test]
+    fn a_round_pin_is_a_true_cylinder() {
+        let triangles = prism(&polygon(48, 5.0, [10.0, 20.0], 0.3), 0.0, 12.0);
+        let (text, stats) = write(&triangles, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(
+            (found.faces, found.cylinders, found.circles, found.solids),
+            (3, 1, 2, 1)
+        );
+        assert_eq!(
+            (stats.faces, stats.planar_faces, stats.cylindrical_faces),
+            (3, 2, 1)
+        );
+        // The file holds the cylinder itself, not the 48-sided prism inscribed in it.
+        let exact = std::f64::consts::PI * 25.0 * 12.0;
+        assert!(
+            (found.volume - exact).abs() < 1e-9 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+        // The radius and the centre come out as the round numbers of the design.
+        assert!(text.contains("CYLINDRICAL_SURFACE('',#"), "{text}");
+        assert!(text.contains(",\n  5.);"), "{text}");
+        assert!(text.contains("CARTESIAN_POINT('',(10.,20.,0.))"), "{text}");
+    }
+
+    #[test]
+    fn a_round_hole_takes_its_volume_out_of_the_plate() {
+        let (outer, inner) = square_with_round_hole(20.0, 16, 6.0);
+        let (text, stats) = write(&holed_prism(&outer, &inner, 0.0, 8.0), &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.faces, found.cylinders, found.holes), (7, 1, 2));
+        assert_eq!(stats.cylindrical_faces, 1);
+        let exact = 40.0 * 40.0 * 8.0 - std::f64::consts::PI * 36.0 * 8.0;
+        assert!(
+            (found.volume - exact).abs() < 1e-9 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+        // The wall of the hole looks into it.
+        assert!(text.contains(".F.);"), "{text}");
+    }
+
+    #[test]
+    fn a_rounded_corner_is_one_arc_of_a_cylinder() {
+        let (text, stats) = write(
+            &prism(&rounded_square(20.0, 5.0, 6), 0.0, 10.0),
+            &fixed_time(),
+        );
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.faces, found.cylinders, found.circles), (7, 1, 2));
+        assert_eq!(stats.planar_faces, 6);
+        let exact = (400.0 - 25.0 * (1.0 - std::f64::consts::FRAC_PI_4)) * 10.0;
+        assert!(
+            (found.volume - exact).abs() < 1e-9 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn a_pin_far_from_the_origin_is_still_consistent() {
+        let triangles = prism(&polygon(64, 3.2, [1234.5, -987.25], 0.0), 4321.0, 4331.0);
+        let (text, _) = write(&triangles, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(found.cylinders, 1);
+        let exact = std::f64::consts::PI * 3.2 * 3.2 * 10.0;
+        assert!(
+            (found.volume - exact).abs() < 1e-6 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn without_cylinders_a_pin_is_a_prism_of_flat_faces() {
+        let triangles = prism(&polygon(48, 5.0, [0.0, 0.0], 0.0), 0.0, 12.0);
+        let (text, stats) = write(&triangles, &planar_only());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.cylinders, found.circles), (0, 0));
+        assert_eq!((stats.faces, stats.cylindrical_faces), (2 + 48, 0));
+        assert!(!text.contains("CYLINDRICAL_SURFACE"));
+        // The prism is smaller than the cylinder it is inscribed in.
+        let cylinder = std::f64::consts::PI * 25.0 * 12.0;
+        assert!(found.volume < cylinder && found.volume > 0.99 * cylinder);
     }
 }

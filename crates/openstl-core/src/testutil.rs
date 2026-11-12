@@ -148,6 +148,112 @@ pub fn voxels(cells: &[[i32; 3]], size: f32) -> Vec<Tri> {
     triangles
 }
 
+/// `n` points of a regular polygon (a circle tessellated as a CAD exporter does),
+/// counter-clockwise, computed in `f64` and stored as `f32`.
+pub fn polygon(n: usize, radius: f64, centre: [f64; 2], phase: f64) -> Vec<[f32; 2]> {
+    (0..n)
+        .map(|k| {
+            let angle = phase + std::f64::consts::TAU * k as f64 / n as f64;
+            [
+                (centre[0] + radius * angle.cos()) as f32,
+                (centre[1] + radius * angle.sin()) as f32,
+            ]
+        })
+        .collect()
+}
+
+/// A square of side `side` with its upper right corner rounded by a quarter
+/// circle of `radius` cut in `steps` parts, counter-clockwise.
+pub fn rounded_square(side: f64, radius: f64, steps: usize) -> Vec<[f32; 2]> {
+    let c = side - radius;
+    let mut profile = vec![[0.0, 0.0], [side as f32, 0.0]];
+    for k in 0..=steps {
+        let angle = std::f64::consts::FRAC_PI_2 * k as f64 / steps as f64;
+        profile.push([
+            (c + radius * angle.cos()) as f32,
+            (c + radius * angle.sin()) as f32,
+        ]);
+    }
+    profile.push([0.0, side as f32]);
+    profile
+}
+
+/// A convex profile (counter-clockwise) extruded from `z0` to `z1`: the caps are
+/// fans round their centre, every side is a quad of two triangles.
+pub fn prism(profile: &[[f32; 2]], z0: f32, z1: f32) -> Vec<Tri> {
+    let n = profile.len();
+    let centre = [
+        profile.iter().map(|p| p[0]).sum::<f32>() / n as f32,
+        profile.iter().map(|p| p[1]).sum::<f32>() / n as f32,
+    ];
+    let at = |p: [f32; 2], z: f32| [p[0], p[1], z];
+    let mut triangles = Vec::new();
+    for i in 0..n {
+        let (a, b) = (profile[i], profile[(i + 1) % n]);
+        triangles.push([at(centre, z1), at(a, z1), at(b, z1)]);
+        triangles.push([at(centre, z0), at(b, z0), at(a, z0)]);
+        triangles.push([at(a, z0), at(b, z0), at(b, z1)]);
+        triangles.push([at(a, z0), at(b, z1), at(a, z1)]);
+    }
+    triangles
+}
+
+/// A plate from `z0` to `z1` with a hole: `outer` and `inner` have the same
+/// number of points and run counter-clockwise, point `i` of one facing point `i`
+/// of the other, so the faces are rings of flat quads.
+pub fn holed_prism(outer: &[[f32; 2]], inner: &[[f32; 2]], z0: f32, z1: f32) -> Vec<Tri> {
+    assert_eq!(outer.len(), inner.len());
+    let n = outer.len();
+    let at = |p: [f32; 2], z: f32| [p[0], p[1], z];
+    let mut triangles = Vec::new();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (o0, o1, i0, i1) = (outer[i], outer[j], inner[i], inner[j]);
+        // top and bottom: the quad o0 o1 i1 i0
+        triangles.push([at(o0, z1), at(o1, z1), at(i1, z1)]);
+        triangles.push([at(o0, z1), at(i1, z1), at(i0, z1)]);
+        triangles.push([at(o0, z0), at(i1, z0), at(o1, z0)]);
+        triangles.push([at(o0, z0), at(i0, z0), at(i1, z0)]);
+        // outer wall, facing out
+        triangles.push([at(o0, z0), at(o1, z0), at(o1, z1)]);
+        triangles.push([at(o0, z0), at(o1, z1), at(o0, z1)]);
+        // wall of the hole, facing the axis
+        triangles.push([at(i0, z0), at(i0, z1), at(i1, z1)]);
+        triangles.push([at(i0, z0), at(i1, z1), at(i1, z0)]);
+    }
+    triangles
+}
+
+/// The outline of a square of half-side `half` round the origin, counter-clockwise
+/// from its lower right corner, each side cut in `per_side` equal parts, and a
+/// circle of `radius` with a point facing each of them.
+pub fn square_with_round_hole(
+    half: f64,
+    per_side: usize,
+    radius: f64,
+) -> (Vec<[f32; 2]>, Vec<[f32; 2]>) {
+    let corners = [[half, -half], [half, half], [-half, half], [-half, -half]];
+    let mut outer = Vec::new();
+    for side in 0..4 {
+        let (a, b) = (corners[side], corners[(side + 1) % 4]);
+        for k in 0..per_side {
+            let t = k as f64 / per_side as f64;
+            outer.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        }
+    }
+    let inner = outer
+        .iter()
+        .map(|p| {
+            let angle = p[1].atan2(p[0]);
+            [(radius * angle.cos()) as f32, (radius * angle.sin()) as f32]
+        })
+        .collect();
+    (
+        outer.iter().map(|p| [p[0] as f32, p[1] as f32]).collect(),
+        inner,
+    )
+}
+
 /// A loaded model (mesh plus report) built from triangles, as if read from a file.
 pub fn model_of(triangles: &[Tri]) -> LoadedModel {
     let mut builder = MeshBuilder::new();

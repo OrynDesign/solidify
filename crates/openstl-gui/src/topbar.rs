@@ -18,7 +18,8 @@
 //!                           Light mode
 //!                           PC mode         (follow the computer)
 //!           Language >      English, Italiano...
-//!           Surfaces >      Merge flat faces
+//!           Surfaces >      Recognise shapes       flat faces, cylinders (the default)
+//!                           Merge flat faces       cylinders stay small flat faces
 //!                           One face per triangle
 //!           ----------
 //!           Reset settings...
@@ -165,7 +166,8 @@ impl App {
                     Entry::submenu(
                         lang.t(Msg::MenuSurfaces),
                         vec![
-                            surface(lang.t(Msg::SurfacesMerge), Surfaces::Merge),
+                            surface(lang.t(Msg::SurfacesShapes), Surfaces::Shapes),
+                            surface(lang.t(Msg::SurfacesMerge), Surfaces::Flat),
                             surface(lang.t(Msg::SurfacesTriangles), Surfaces::Triangles),
                         ],
                     ),

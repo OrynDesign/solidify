@@ -83,9 +83,13 @@ pub struct ExportOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FaceMode {
     /// Neighbouring triangles that lie in one plane become one face, with holes
-    /// where the face has them; triangles that are not part of such a face stay
-    /// faces of their own.
+    /// where the face has them, and the facets of a cylinder (a hole, a boss, a
+    /// fillet) become one cylindrical face with its true radius; triangles that
+    /// are not part of such a face stay faces of their own.
     #[default]
+    Analytic,
+    /// Neighbouring triangles that lie in one plane become one face, with holes
+    /// where the face has them; a cylinder stays a ring of small flat faces.
     Planar,
     /// Every triangle is a face of its own.
     Triangles,
@@ -102,8 +106,10 @@ pub struct ExportReport {
     pub edges: usize,
     /// Faces in the file.
     pub faces: usize,
-    /// Faces in the file that are made of several triangles.
+    /// Faces in the file that are flat and made of several triangles.
     pub planar_faces: usize,
+    /// Faces in the file that lie on a cylinder.
+    pub cylindrical_faces: usize,
     /// Separate solids in the file.
     pub solids: usize,
     /// Size of the file in bytes.
@@ -176,7 +182,8 @@ fn export_step(
             .file_name()
             .map_or_else(|| "part.step".into(), |n| n.to_string_lossy().into_owned()),
         created: None,
-        merge_planes: faces == FaceMode::Planar,
+        merge_planes: faces != FaceMode::Triangles,
+        cylinders: faces == FaceMode::Analytic,
     };
     let stats = write_atomically(output, |writer| write_step(&solid, &step_options, writer))?;
     Ok(ExportReport {
@@ -185,6 +192,7 @@ fn export_step(
         edges: stats.edges,
         faces: stats.faces,
         planar_faces: stats.planar_faces,
+        cylindrical_faces: stats.cylindrical_faces,
         solids: stats.solids,
         bytes: stats.bytes,
         warnings,
@@ -241,7 +249,7 @@ mod tests {
     use super::*;
     use crate::export_blockers;
     use crate::step::testkit::{StepFile, verify};
-    use crate::testutil::{TempFile, binary_stl, cube, unit_cube};
+    use crate::testutil::{TempFile, binary_stl, cube, polygon, prism, unit_cube};
 
     #[test]
     fn load_reads_and_validates_a_binary_stl() {
@@ -313,6 +321,49 @@ mod tests {
         let text = fs::read_to_string(&output).unwrap();
         let found = verify(&StepFile::parse(&text));
         assert_eq!((found.faces, found.holes), (12, 0));
+    }
+
+    #[test]
+    fn the_face_modes_tell_a_cylinder_from_its_facets() {
+        let (file, model) = cube_model(
+            "pin.stl",
+            &prism(&polygon(48, 5.0, [0.0, 0.0], 0.0), 0.0, 12.0),
+        );
+        let output = file.path().with_extension("step");
+        let run = |mode| {
+            let options = ExportOptions {
+                overwrite: true,
+                ..ExportOptions::default()
+            };
+            export_with(&model, OutputFormat::Step, &output, &options, mode).unwrap()
+        };
+        let analytic = run(FaceMode::Analytic);
+        assert_eq!(
+            (
+                analytic.faces,
+                analytic.planar_faces,
+                analytic.cylindrical_faces
+            ),
+            (3, 2, 1)
+        );
+        assert_eq!(run(FaceMode::default()).cylindrical_faces, 1);
+        let found = verify(&StepFile::parse(&fs::read_to_string(&output).unwrap()));
+        assert_eq!((found.cylinders, found.circles), (1, 2));
+
+        let planar = run(FaceMode::Planar);
+        assert_eq!(
+            (planar.faces, planar.planar_faces, planar.cylindrical_faces),
+            (50, 50, 0)
+        );
+        let triangles = run(FaceMode::Triangles);
+        assert_eq!(
+            (
+                triangles.faces,
+                triangles.planar_faces,
+                triangles.cylindrical_faces
+            ),
+            (4 * 48, 0, 0)
+        );
     }
 
     #[test]

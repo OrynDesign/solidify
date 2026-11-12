@@ -17,13 +17,13 @@
 //! ```text
 //! theme = dark
 //! language = en
-//! surfaces = merge
+//! surfaces = shapes
 //! recent = C:\models\bracket.stl
 //! recent = C:\models\gear.stl
 //! ```
 //!
 //! Reading and writing never fail loudly: a missing, unreadable or half-written
-//! file just means the defaults (dark look, English, flat faces merged, no recent
+//! file just means the defaults (dark look, English, shapes recognised, no recent
 //! files) for what cannot be read, and a file that cannot be written is not
 //! written. Deleting the file resets everything. This module has no window code, so
 //! its tests run on every platform.
@@ -72,25 +72,37 @@ impl ThemeChoice {
 /// How the triangles of a model become the faces of the CAD file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Surfaces {
-    /// Neighbouring triangles in one plane become one face (the recommended way).
+    /// Flat areas become one face each, and what is a cylinder (a hole, a boss, a
+    /// rounded edge) becomes a cylindrical face: the converter's own way, and the
+    /// default.
     #[default]
-    Merge,
+    Shapes,
+    /// Neighbouring triangles in one plane become one face; cylinders stay rings
+    /// of small flat faces.
+    Flat,
     /// Every triangle is a face of its own.
     Triangles,
 }
 
 impl Surfaces {
+    /// The choices, in the order of the menu.
+    pub const ALL: [Surfaces; 3] = [Surfaces::Shapes, Surfaces::Flat, Surfaces::Triangles];
+
     fn key(self) -> &'static str {
         match self {
-            Surfaces::Merge => "merge",
+            Surfaces::Shapes => "shapes",
+            Surfaces::Flat => "flat",
             Surfaces::Triangles => "triangles",
         }
     }
 
     fn from_key(key: &str) -> Option<Self> {
-        [Surfaces::Merge, Surfaces::Triangles]
-            .into_iter()
-            .find(|choice| choice.key() == key)
+        // `merge` is what an earlier version called its only way of merging, then
+        // the default: whoever has it saved did not ask for less than the default.
+        if key == "merge" {
+            return Some(Surfaces::Shapes);
+        }
+        Self::ALL.into_iter().find(|choice| choice.key() == key)
     }
 }
 
@@ -153,7 +165,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let mut text = format!(
             "# openSTL settings. Delete this file to go back to the defaults \
-             (dark look, English, flat faces merged, no recent files).\n\
+             (dark look, English, shapes recognised, no recent files).\n\
              theme = {}\n\
              language = {}\n\
              surfaces = {}\n",
@@ -270,11 +282,11 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_are_dark_english_merged_and_no_recent_files() {
+    fn the_defaults_are_dark_english_shapes_and_no_recent_files() {
         let settings = Settings::default();
         assert_eq!(settings.theme, ThemeChoice::Dark);
         assert_eq!(settings.language, Lang::English);
-        assert_eq!(settings.surfaces, Surfaces::Merge);
+        assert_eq!(settings.surfaces, Surfaces::Shapes);
         assert!(settings.recent.is_empty());
         assert_eq!(Settings::parse(""), settings);
     }
@@ -282,7 +294,7 @@ mod tests {
     #[test]
     fn every_choice_and_language_survives_a_round_trip() {
         for theme in [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::System] {
-            for surfaces in [Surfaces::Merge, Surfaces::Triangles] {
+            for surfaces in Surfaces::ALL {
                 for &language in Lang::ALL {
                     let settings = Settings {
                         theme,
@@ -304,13 +316,22 @@ mod tests {
         let parsed = Settings::parse(text);
         assert_eq!(parsed.theme, ThemeChoice::Light);
         assert_eq!(parsed.language, Lang::Italian);
-        assert_eq!(parsed.surfaces, Surfaces::Merge);
+        assert_eq!(parsed.surfaces, Surfaces::Shapes);
 
         // A wrong value leaves the other setting alone and the default for itself.
         let parsed = Settings::parse("theme = nonsense\nlanguage = de\nsurfaces = TRIANGLES\n");
         assert_eq!(parsed.theme, ThemeChoice::Dark);
         assert_eq!(parsed.language, Lang::German);
         assert_eq!(parsed.surfaces, Surfaces::Triangles);
+        // `merge`, saved by the first versions as their default, is the default now.
+        assert_eq!(
+            Settings::parse("surfaces = merge\n").surfaces,
+            Surfaces::Shapes
+        );
+        assert_eq!(
+            Settings::parse("surfaces = flat\n").surfaces,
+            Surfaces::Flat
+        );
         // Binary rubbish does not panic.
         assert_eq!(
             Settings::parse("\u{0}\u{1}=\u{2}\n=\n=="),

@@ -7,12 +7,17 @@ STL, the file is sound. This is a development tool, not part of the program.
 
 Setup (once):   python3 -m venv venv && venv/bin/pip install cadquery-ocp
 Usage:          venv/bin/python scripts/verify_step.py model.stl model.step [--unit mm|cm|m|in]
-                                                         [--solids N] [--faces N]
+                                                         [--solids N] [--faces N] [--cylinders N]
 
 Checks: the STEP is read without errors; it holds the expected number of solids
-(and of faces, when --faces is given) and only planar faces; the shape is valid for
-OpenCASCADE; its bounding box, volume and area match the STL (the box to the
-precision of an f32, 1.5e-7 of its value; volume and area to 1e-5 relative). A
+(and of faces, when --faces is given) and only planes and cylinders (the number of
+cylinders is checked when --cylinders is given, and their radii and axes are
+listed); the shape is valid for OpenCASCADE; its bounding box, volume and area match
+the STL (the box to the precision of an f32, 1.5e-7 of its value; volume and area to
+1e-5 relative). With cylinders the match is looser, because a true cylinder is rounder
+than the facets of its mesh, whose corners lie on it: volume and area to 1e-3, the box
+by the sagitta of a facet of 0.1 radian (the usual angular deflection of an exporter),
+0.00125 of the largest radius. A
 vertex of the mesh is written as the shortest decimal of its f32 coordinates, so
 round design values such as 25.4 come out exact; a corner of several merged planar
 faces is the exact intersection of their planes. It also reports how many faces
@@ -28,7 +33,7 @@ from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepGProp import BRepGProp
-from OCP.GeomAbs import GeomAbs_Plane
+from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Plane
 from OCP.GProp import GProp_GProps
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPControl import STEPControl_Reader
@@ -98,6 +103,7 @@ def main():
     parser.add_argument("--unit", default="mm", choices=MM_PER_UNIT)
     parser.add_argument("--solids", type=int, default=1, help="expected number of solids")
     parser.add_argument("--faces", type=int, help="expected number of faces")
+    parser.add_argument("--cylinders", type=int, help="expected number of cylindrical faces")
     args = parser.parse_args()
 
     reader = STEPControl_Reader()
@@ -128,10 +134,19 @@ def main():
     print(f"  faces with a hole: {holed}; with a hole or more than four edges: {big}")
     check("valid shape", BRepCheck_Analyzer(shape).IsValid(), "BRepCheck_Analyzer")
 
-    non_planar = sum(
-        BRepAdaptor_Surface(TopoDS.Face(face)).GetType() != GeomAbs_Plane for face in face_list
-    )
-    check("planar faces", non_planar == 0, f"{non_planar} not planar")
+    kinds = [BRepAdaptor_Surface(TopoDS.Face(face)).GetType() for face in face_list]
+    cylinders = [TopoDS.Face(f) for f, k in zip(face_list, kinds) if k == GeomAbs_Cylinder]
+    other = sum(k not in (GeomAbs_Plane, GeomAbs_Cylinder) for k in kinds)
+    check("surfaces", other == 0, f"{kinds.count(GeomAbs_Plane)} planes, {len(cylinders)} cylinders, {other} other")
+    if args.cylinders is not None:
+        check("cylinders", len(cylinders) == args.cylinders, f"{len(cylinders)} (expected {args.cylinders})")
+    for face in cylinders:
+        c = BRepAdaptor_Surface(face).Cylinder()
+        a, o = c.Axis().Direction(), c.Location()
+        print(
+            f"    cylinder r={c.Radius():.6g} axis=({a.X():.3g}, {a.Y():.3g}, {a.Z():.3g}) "
+            f"through ({o.X():.6g}, {o.Y():.6g}, {o.Z():.6g})"
+        )
 
     box = Bnd_Box()
     BRepBndLib.AddOptimal_s(shape, box, False, False)
@@ -141,6 +156,8 @@ def main():
     # An f32 coordinate is only exact to ~1.5e-7 of its value, and the file holds the
     # round decimal (25.4) where the STL holds the nearest f32 (25.3999996).
     tolerance = 1e-9 + 1.5e-7 * max(abs(w) for w in want)
+    if cylinders:
+        tolerance += 0.00125 * max(BRepAdaptor_Surface(f).Cylinder().Radius() for f in cylinders)
     worst = max(abs(g - w) for g, w in zip(got, want))
     check(
         "bounding box",
@@ -153,12 +170,13 @@ def main():
     # A model turned inside out has a negative signed volume; openSTL turns it around.
     wanted = abs(volume) * scale**3
     rel = abs(props.Mass() - wanted) / wanted
-    check("volume", rel < 1e-5, f"{props.Mass():.6f} mm3 vs {wanted:.6f} (relative {rel:.1e})")
+    limit = 1e-3 if cylinders else 1e-5
+    check("volume", rel < limit, f"{props.Mass():.6f} mm3 vs {wanted:.6f} (relative {rel:.1e})")
     props = GProp_GProps()
     BRepGProp.SurfaceProperties_s(shape, props)
     wanted = area * scale**2
     rel = abs(props.Mass() - wanted) / wanted
-    check("area", rel < 1e-5, f"{props.Mass():.6f} mm2 vs {wanted:.6f} (relative {rel:.1e})")
+    check("area", rel < limit, f"{props.Mass():.6f} mm2 vs {wanted:.6f} (relative {rel:.1e})")
 
     print("PASS" if not failures else f"FAILED: {', '.join(failures)}")
     sys.exit(1 if failures else 0)

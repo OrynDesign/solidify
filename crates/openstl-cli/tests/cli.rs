@@ -62,6 +62,40 @@ fn write_cube(name: &str) -> PathBuf {
     path
 }
 
+/// Writes a binary STL of a round pin: radius 5, height 12, `sides` flat facets, the
+/// caps fanned from their centres.
+fn write_pin(name: &str, sides: usize) -> PathBuf {
+    let ring = |z: f32| -> Vec<[f32; 3]> {
+        (0..sides)
+            .map(|k| {
+                let angle = std::f64::consts::TAU * k as f64 / sides as f64;
+                [(5.0 * angle.cos()) as f32, (5.0 * angle.sin()) as f32, z]
+            })
+            .collect()
+    };
+    let (bottom, top) = (ring(0.0), ring(12.0));
+    let mut triangles = Vec::new();
+    for k in 0..sides {
+        let j = (k + 1) % sides;
+        triangles.push([[0., 0., 12.], top[k], top[j]]);
+        triangles.push([[0., 0., 0.], bottom[j], bottom[k]]);
+        triangles.push([bottom[k], bottom[j], top[j]]);
+        triangles.push([bottom[k], top[j], top[k]]);
+    }
+    let mut bytes = vec![0u8; 80];
+    bytes.extend_from_slice(&(triangles.len() as u32).to_le_bytes());
+    for triangle in &triangles {
+        bytes.extend_from_slice(&[0u8; 12]);
+        for coordinate in triangle.iter().flatten() {
+            bytes.extend_from_slice(&coordinate.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[0u8; 2]);
+    }
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
 fn openstl(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_openstl"))
         .args(args)
@@ -281,6 +315,34 @@ fn flat_triangles_become_one_face_unless_triangles_is_asked_for() {
         "{}",
         text(&faceted.stdout)
     );
+}
+
+#[test]
+fn a_round_pin_becomes_one_cylindrical_face_unless_planar_is_asked_for() {
+    let file = write_pin("pin.stl", 48);
+    let output = file.with_extension("step");
+    fresh(&output);
+    let analytic = openstl(&["convert", file.to_str().unwrap()]);
+    assert!(analytic.status.success(), "{}", text(&analytic.stderr));
+    assert!(
+        text(&analytic.stdout)
+            .contains("1 solid(s), 3 faces (2 planar, 1 cylindrical), 3 edges, 2 vertices"),
+        "{}",
+        text(&analytic.stdout)
+    );
+    let step = std::fs::read_to_string(&output).unwrap();
+    assert!(step.contains("CYLINDRICAL_SURFACE('',#"), "{step}");
+    assert!(step.contains("CIRCLE('',#"), "{step}");
+
+    let planar = openstl(&["convert", file.to_str().unwrap(), "--overwrite", "--planar"]);
+    assert!(planar.status.success(), "{}", text(&planar.stderr));
+    assert!(
+        text(&planar.stdout).contains("50 faces (50 planar)"),
+        "{}",
+        text(&planar.stdout)
+    );
+    let step = std::fs::read_to_string(&output).unwrap();
+    assert!(!step.contains("CYLINDRICAL_SURFACE"), "{step}");
 }
 
 #[test]

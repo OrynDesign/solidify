@@ -8,7 +8,7 @@ Cargo.toml              workspace (release profile: speed, LTO, stripped binary)
 rust-toolchain.toml     pinned Rust version (1.92.0) with clippy and rustfmt
 .gitattributes          LF in the repository, CRLF for Windows scripts, binaries untouched
 scripts/                setup-windows.ps1 (+ .cmd wrapper); verify_step.py (OpenCASCADE check)
-                        and make_parts.py (CAD-like test parts); make_latin_fonts.py,
+                        and make_parts.py (CAD-like test parts, seven); make_latin_fonts.py,
                         make_cjk_fonts.py and check_fonts.py (the fonts of the window);
                         make_icons.py (the icon from the logo)
 crates/
@@ -23,10 +23,12 @@ crates/
     topology.rs           shared edges, the triangles of each edge, and shells of a closed mesh
     solid.rs              what can become a solid: checks, fixes, refusals (Blocker)
     planar.rs             planar regions: coplanar triangles found by region growing (M2)
-    brep.rs               faces from regions: edges, loops with holes, exact corners (M2)
+    cylinder.rs           rings and strips of planar facets that are one cylinder (M3.1)
+    brep.rs               faces from regions: edges, loops with holes, exact corners (M2),
+                          circles and cylindrical faces (M3.1)
     step/format.rs        STEP numbers, text, dates; snapping f32 to its decimal
     step/writer.rs        the STEP writer for any such solid (streamed)
-    step/testkit.rs       independent STEP reader used by the tests
+    step/testkit.rs       independent STEP reader used by the tests (planes, cylinders, circles)
     convert.rs            load() and export(): the entry points of CLI and GUI
   openstl-view/         library, no dependencies: viewing logic, no GUI toolkit
     camera.rs             orbit camera, view/projection matrices
@@ -67,7 +69,8 @@ the GUI is built with `-p openstl-gui`.
 file --stl::parse--> MeshBuilder (welds vertices while reading)
      --> Mesh (indexed triangles) --validate::analyze--> MeshReport
      --> LoadedModel --solid::prepare--> Solid
-     --planar::grow--> Regions --brep::build--> Brep --step::write_step--> STEP file
+     --planar::grow--> Regions --cylinder::find--> Regions
+     --brep::build--> Brep --step::write_step--> STEP file
 ```
 
 `load` and `export` are separate on purpose: the GUI shows the report before the
@@ -102,8 +105,8 @@ entity table is kept in memory:
 | Fixed block | product, shape representation, units, uncertainty (`#1`-`#20`, `#23` with inches) | file |
 | Points | `CARTESIAN_POINT` | vertex |
 | Vertices | `VERTEX_POINT` | vertex |
-| Edges | `EDGE_CURVE`, `LINE`, `VECTOR` (magnitude 1), `DIRECTION` | straight edge shared by two faces |
-| Faces | `ADVANCED_FACE`; for each loop a `FACE_OUTER_BOUND` (first) or `FACE_BOUND` (a hole), an `EDGE_LOOP` and an `ORIENTED_EDGE` for every edge; `PLANE`, `AXIS2_PLACEMENT_3D`, `DIRECTION` (and one more `DIRECTION` for the reference of a merged face) | face |
+| Edges | `EDGE_CURVE`, `LINE`, `VECTOR` (magnitude 1), `DIRECTION`; or `CIRCLE`, `AXIS2_PLACEMENT_3D`, `CARTESIAN_POINT` and two `DIRECTION`s | edge shared by two faces (straight, or an arc or circle) |
+| Faces | `ADVANCED_FACE`; for each loop a `FACE_OUTER_BOUND` (first) or `FACE_BOUND` (a hole), an `EDGE_LOOP` and an `ORIENTED_EDGE` for every edge; `PLANE`, `AXIS2_PLACEMENT_3D`, `DIRECTION` (and one more `DIRECTION` for the reference of a merged face); or `CYLINDRICAL_SURFACE` with its placement, point and two directions | face |
 | Shells | `CLOSED_SHELL`, `MANIFOLD_SOLID_BREP` | separate piece |
 
 Two faces share every `EDGE_CURVE` and run along it in opposite directions, so the
@@ -113,6 +116,16 @@ hole against it. A triangle's reference direction is the direction of its first
 edge; a merged face has a direction of its own, exactly in the plane. Long
 entities and the shell's list of faces are broken over several lines for readers
 with fixed-size line buffers.
+
+A cylindrical face is written the way CAD systems write one. Its surface is a
+`CYLINDRICAL_SURFACE` whose normal points away from the axis; `ADVANCED_FACE`
+says whether the face agrees with it (`.T.`) or not (`.F.`, the wall of a hole,
+which faces the axis), and the loops turn counter-clockwise seen from the side the
+face looks to. A circle runs counter-clockwise about its axis; an edge that is a
+whole circle starts and ends at one vertex. A cylinder that goes all round is one
+loop: the circle at one end, the seam up the cylinder, the circle at the other end
+the other way, the seam down again, so the seam is one `EDGE_CURVE` used twice by
+the same face in opposite directions.
 
 **Exact numbers.**
 
@@ -162,19 +175,28 @@ Measured on one thread: 200,000 triangles written one face each in 0.85 s using
 
 1. `step/testkit.rs` reads the file back in the tests, without using the writer:
    every reference resolves, every edge is used by exactly two faces in opposite
-   directions, every loop is closed and lies in its plane with the normal following
-   the loop, every face belongs to one shell, and the volume rebuilt from the file
-   equals the mesh's.
+   directions, every loop is closed and lies on its surface (a plane with the
+   normal following the loop, a cylinder with its corners at the radius, circles
+   on the axis, straight edges along it), every face belongs to one shell, and the
+   volume rebuilt from the file equals the mesh's. For a cylinder that volume is
+   computed from the cylinder itself, by integrating over angle and height, and
+   the sense of the face is checked against the way its loops run.
 2. `scripts/verify_step.py` reads the file with **OpenCASCADE** (the kernel behind
    FreeCAD and many CAD tools) and compares it with the STL: valid solid, only
-   planar faces, same bounding box, volume and area, in every unit, and the
-   number of faces when it is told. All the sample models passed (box, inch cube,
-   L-bracket, hexagonal prism, 48-segment cylinder, sphere, two separate boxes), a
-   199,080-face sphere, and the CAD-like parts of `scripts/make_parts.py` (see M2).
+   planes and cylinders (their number when it is told, and each one's radius, axis
+   and position listed), same bounding box, volume and area, in every unit, and the
+   number of faces when it is told. With cylinders the match is looser: a true
+   cylinder is rounder than the facets whose corners lie on it, by the sagitta of a
+   facet (1.25e-3 of the radius for 0.1 radian). All the sample models passed (box,
+   inch cube, L-bracket, hexagonal prism, 48-segment cylinder, sphere, two separate
+   boxes), a 199,080-face sphere, and the CAD-like parts of `scripts/make_parts.py`
+   (see M2 and M3.1).
 3. A strict Part 21 parser (`steputils`) accepts the files: OpenCASCADE is lenient,
    so this checks the syntax independently.
 
-Not yet verified: opening the files in Autodesk Fusion.
+The maintainer opened the files of M1 and M2 in Autodesk Fusion with models of
+their own: they import correctly. The files with cylinders (M3.1) have not been
+opened in Fusion yet.
 
 ## Technology choices
 
@@ -238,7 +260,7 @@ so there is no icon font and no image to load.
             Exit
   Settings  Theme >     Dark / Light / PC mode
             Language >  17 names in their own language
-            Surfaces >  Merge flat faces / One face per triangle
+            Surfaces >  Recognise shapes / Merge flat faces / One face per triangle
             ----------
             Reset settings...            native yes/no question, then the defaults
   Help                                   no entries yet: only a title, because egui
@@ -277,12 +299,18 @@ so there is no icon font and no image to load.
   settings of whoever runs them. The file holds paths of the user's own files, which
   the README says.
 - **Surfaces.** *Settings > Surfaces* picks the `FaceMode` that Convert passes to
-  `export_with`: `Planar` (merge coplanar triangles into faces with holes, the
-  default, M2) or `Triangles` (one face per triangle, as in M1). Changing it does
-  not clear the last result card (the units do, because they change the file's
-  meaning). When faces were merged the card adds a *Flat faces: N* note, N being
-  `ExportReport::planar_faces` (faces made of several triangles), and only if N is
-  above zero.
+  `export_with`: `Analytic` (*Recognise shapes*, the default: flat faces with their
+  holes, M2, and cylinders, M3.1), `Planar` (*Merge flat faces*: coplanar triangles
+  become faces with holes, cylinders stay rings of small flat faces) or `Triangles`
+  (one face per triangle, as in M1). A converter should recognise a cylinder by
+  itself, so the first is the default and the others are for whoever wants less.
+  Changing it does not clear the last result card (the units do, because they
+  change the file's meaning). The card adds a *Flat faces: N* note, N being
+  `ExportReport::planar_faces` (faces made of several triangles), and a
+  *Cylindrical faces: N* note with `cylindrical_faces`, each only if above zero. The
+  settings file says `surfaces = shapes`, `flat` or `triangles`; the value `merge`,
+  which the files of the first versions hold because it was then the default, reads
+  as `shapes`.
 - **Welcome** (`hero.rs`). Until there is a model the stage is one drop card with
   the logo, "Drop a STL file here", "or click to browse" and the STL -> STEP
   selectors. It lifts under the mouse, grows and takes the accent colour while a
@@ -496,16 +524,22 @@ models with about 2 million triangles, peak memory read from the process:
 | Slab, 700 x 700 cells: one flat face on top and one underneath | 2.3 s, 275 MB, 6 faces, 5.7 KB | 12.1 s, 458 MB, 1,965,600 faces, 1.3 GB |
 | UV sphere, 1000 x 1000: only pairs of triangles are flat | 11.8 s, 534 MB, 949,594 faces, 1.0 GB | 14.7 s, 466 MB, 1,998,000 faces, 1.5 GB |
 
-Sizes of the Windows executables (release): `openstl.exe` 0.51 MB,
-`openstl-gui.exe` about 6.7 MB.
+With the search for cylinders (M3.1), same PC, a UV sphere of 700 x 1400 (1,957,200
+triangles, no cylinder in it): 24 s with `--planar`, 49 s by default, 910,149 faces,
+985 MB; the memory was not measured. The search used to cost a strip of facets for
+each link of each region, which on a sphere of 160,000 triangles was 33 s; a strip
+that was grown and rejected is now marked, and the same sphere takes 3 s.
+
+Sizes of the Windows executables (release): `openstl.exe` 0.62 MB,
+`openstl-gui.exe` about 7.3 MB.
 
 ## Conversion strategy (towards a native-like STEP)
 
 | Level | Result | Milestone |
 |---|---|---|
 | Faceted | each triangle is a planar face of a closed solid; opens in any CAD but has thousands of faces | M1 (done) |
-| Planar faces | coplanar triangles merged into real faces with holes | M2 |
-| Analytic surfaces | cylinders, cones, spheres, tori recognised; edges from surface intersections | M3 |
+| Planar faces | coplanar triangles merged into real faces with holes | M2 (done) |
+| Analytic surfaces | cylinders, cones, spheres, tori recognised; edges from surface intersections | M3.1 cylinders (done), M3.2 the rest |
 | Regularised | parallel/perpendicular/coaxial/equal-radius snapping, deviation report | M4 |
 | Free-form | NURBS patches for organic regions | M5 |
 
@@ -592,26 +626,109 @@ scan-like sphere (nothing merges, as it should), a sphere of 40,000 triangles
 (a face with an inner loop, genus 1), two cubes touching at a corner, and a region
 that has to go back to triangles.
 
-**Limits.** Only planes: a cylinder is a ring of small planar faces until M3. A
-face is recognised only if it is flat within the tolerance, so a very coarse or a
-noisy source (an ASCII STL written with few digits, a scan) merges little; the
-fallback is always the triangles, never a wrong face. A hole whose outline touches
-the outline of the face at a vertex is not a clean loop and stays as triangles. Not
-yet opened in Autodesk Fusion.
+**Limits.** Only planes: a cylinder is a ring of small planar faces until M3.1
+(and with `--planar`). A face is recognised only if it is flat within the
+tolerance, so a very coarse or a noisy source (an ASCII STL written with few
+digits, a scan) merges little; the fallback is always the triangles, never a wrong
+face. A hole whose outline touches the outline of the face at a vertex is not a
+clean loop and stays as triangles. Opened in Autodesk Fusion by the maintainer
+with models of their own: imported correctly.
 
-### M3 - analytic surfaces (design)
+### M3.1 - cylinders (done)
 
-- Curved regions grow over *smooth* adjacency (small dihedral angles) and are
-  tested against primitives, with RANSAC for robustness and least squares for the
-  result: cylinder (normals perpendicular to one axis), cone, sphere, torus.
-- Radii and positions come from the vertices, which lie on the true surface.
-- A plane meets a cylinder in a circle (perpendicular) or an ellipse; edges become
-  `CIRCLE` or `ELLIPSE` curves, as arcs or full circles. A full cylindrical face
-  needs its seam edge, which appears twice in its loop.
-- Holes are cylinders with two circular edges; fillets are cylinders or tori
-  tangent to two faces; chamfers are planes or cones.
-- The hard part is the topology where near-tangent surfaces meet (fillets): the
-  intersection curves must close consistently around every face.
+Implemented in `cylinder.rs` (finding them), `brep.rs` (faces and circles) and
+`step/writer.rs`. The bracket of `scripts/make_parts.py` shows the problem: each
+fillet is a strip of 32 long thin flat facets, each hole a ring of 126. How it
+works, with what turned out differently from the first design:
+
+1. **Where to look.** Not in the triangles: in the planar regions of M2. A facet of
+   a tessellated cylinder is a long thin quad, which M2 already made one region;
+   regions have a plane, an area and straight boundary edges, so a "link" between
+   two regions is cheap to test: they share a chain of edges that is one straight
+   segment (the line of the cylinder), and the angle between the two normals is
+   small (at most 30 degrees).
+2. **Growing a group.** From a seed region and one of its links, the first two
+   facets give an axis (the direction of the shared edge) and, projected along it,
+   a circle through their corners (algebraic fit, then Gauss-Newton on the true
+   distances). A neighbour joins over a link parallel to the axis if its corners
+   lie within three tolerances of the cylinder fitted so far and the two facets
+   turn by what two chords of that circle turn by (the angle between two sides of
+   a polygon inscribed in a circle is half the sum of the angles they subtend, so
+   a wide wall beside two narrow facets, which would fit a huge circle, is
+   rejected). The fit is repeated as the group doubles, and at the end corners
+   farther than one and a half tolerances are dropped, keeping what is still
+   connected to the seed.
+3. **Seeds, narrowest first.** The seeds are taken in order of the width of their
+   facet. A wall 72 mm wide next to two fillet facets of 0.3 mm fits a circle of
+   radius 1,470 through the corners, and when it was a seed it ate the fillet: the
+   first version recognised four bogus cylinders and lost the four real ones.
+   Narrow facets first means the fillets are taken before the walls are tried, and
+   the widths in a group must lie within a factor of three of their median.
+4. **When a group is a cylinder.** A closed ring has every facet touching exactly
+   two others of the group and needs eight facets (fewer is as likely a prism); an
+   arc needs three. The normals must all point away from the axis or all towards it
+   (and agree with the sign of the edges), and the group must end against planes
+   perpendicular to the axis, or parallel to it (a tangent plane), at exactly two
+   heights: anything else around it, a free triangle, another cylinder or a tilted
+   plane (an ellipse), rejects the group.
+5. **Not grown twice.** A strip that was grown and rejected marks the links of its
+   facets that run along its axis, and no seed tries them again. A sphere is
+   near-cylindrical everywhere within the tolerance of a fine mesh, and without
+   this a sphere of 160,000 triangles took 33 s (a quadratic search), against 3 s.
+6. **Round numbers.** The axis along a coordinate axis is written exactly; the
+   radius and, for an axis along a coordinate axis, the centre are rounded to the
+   shortest decimal within an eighth of the tolerance. An arc leaves its centre and
+   radius correlated (the centre can slide along the bisector while the radius
+   follows), so its margin is half the tolerance: the fillets of the bracket came
+   out as 3.99999 with the first.
+7. **Faces and edges** (`brep.rs`). The boundary between a cylinder and a plane
+   perpendicular to its axis is a **circle**, cut at the intersection of the
+   plane and the axis (its centre), run counter-clockwise about the axis; when it
+   closes on itself it is a whole circle from one vertex to itself, with a vertex
+   added at angle 0 if no corner of the mesh lies there. The boundary with a plane
+   parallel to the axis (a tangent plane) is a **line**. A cylinder that goes all
+   round is one loop with its seam used twice; a partial one is four edges (arc,
+   line, arc, line). The surface normal points away from the axis, so a hole has
+   `same_sense` false.
+8. **Corners.** A corner where a cylinder meets planes is moved onto all of them,
+   as in M2, with the distance to the cylinder as one more equation.
+9. **Safety net.** A cylinder whose loops cannot be built, or whose corners cannot
+   be placed, is given back to its original planar regions and the construction is
+   repeated, as for a plane: the output is always a valid solid.
+
+**Checked** (OpenCASCADE, `scripts/make_parts.py` and `verify_step.py`, valid in
+every case, volume and area within 9e-5): the bracket (7 planes and 10 cylinders:
+four fillets r=4 with centres exactly at (4,4), (4,46), (76,4), (76,46), four holes
+r=3.2, a bore r=5, a boss r=9), the plate with 64 holes (6 + 64), the gear (50 + 1:
+the teeth stay flat, the bore is a cylinder), the offset block far from the origin
+(6 + 4), a bracket turned about a skew axis (the same 17 faces with radii 4, 3.2, 9
+and 5, no face parallel to a coordinate plane), and a shaft with a sideways hole,
+where the thin cylinder meets another cylinder and stays flat faces (valid solid,
+the other cylinders found). The unit tests cover a pin, a hole, a rounded corner, a
+tilted axis, noise, a sphere (no cylinder), a pin with a lifted rim corner (not a
+cylinder), the file of each (read back by the independent reader, volume from the
+cylinder itself) and the command line.
+
+**Limits.** Cylinders only. A cylinder that meets another cylinder, a cone or a
+tilted plane (a hole drilled across a shaft), or that is cut by free triangles,
+stays as flat faces: its boundary would be a saddle curve, which M3.2 or later has
+to describe. An arc of fewer than three facets stays flat. A very coarse
+tessellation (a ring of fewer than 8 facets) is taken for a prism. Models from
+scans have no exact cylinder to find. Not yet opened in Autodesk Fusion.
+
+### M3.2 - cones, spheres, tori (design)
+
+- The same scheme with other primitives: regions grown over smooth adjacency are
+  tested against a cone (normals meeting an axis at one angle), a sphere and a
+  torus, with RANSAC for robustness where a group can have outliers and least
+  squares for the result. Radii and positions come from the vertices, which lie on
+  the true surface.
+- A plane meets a cone or a tilted cylinder in an ellipse, a parabola or a
+  hyperbola; the edges become `CIRCLE` or `ELLIPSE` curves, or B-spline curves where
+  two curved surfaces meet.
+- Fillets are cylinders or tori tangent to two faces; chamfers are planes or cones.
+- The hard part is the topology where near-tangent surfaces meet: the intersection
+  curves must close consistently around every face.
 
 ### M4 and M5
 
@@ -660,13 +777,15 @@ machine.
 
 ## Testing
 
-About 210 tests run with `cargo test --workspace`:
+About 230 tests run with `cargo test --workspace`:
 
 - Core: unit tests next to the code, with a small toolkit (`testutil.rs`) that
   builds cubes, spheres, models made of cells (`voxels`: big flat faces made of many
-  coplanar triangles, with holes) and writes binary and ASCII STL; the STEP writer
-  is checked by an independent reader (`step/testkit.rs`) that follows loops with
-  holes and judges the file by its own declared uncertainty.
+  coplanar triangles, with holes), prisms of a polygon or of a rounded square, and
+  plates with a round hole (the facets of a tessellated cylinder), and writes binary
+  and ASCII STL; the STEP writer is checked by an independent reader
+  (`step/testkit.rs`) that follows loops with holes, reads circles and cylinders and
+  judges the file by its own declared uncertainty.
 - View: unit tests of the camera (drag directions, clamping, matrices, up axes,
   degenerate bounds).
 - CLI: unit tests of the parser and end-to-end tests running the real executable.
@@ -682,7 +801,8 @@ About 210 tests run with `cargo test --workspace`:
   surfaces can be chosen and are saved and restored, that a recent file opens from
   the menu, is remembered and can be cleared, that the Surfaces choice really
   changes the faces in the STEP file (a cube: 6 faces merged, 12 with one per
-  triangle) and the result card says so, which menu entries are enabled in each
+  triangle; a round pin: 3 faces with its cylinder, 50 flat, 192 triangles) and the
+  result card says so, which menu entries are enabled in each
   state (nothing loaded, loaded, cannot be exported, loading, converting), what
   *Show in folder* targets, that *Close model* obeys its rules and that the reset
   puts every default in effect, and the projection maths of the 3D view. The
@@ -696,7 +816,8 @@ About 210 tests run with `cargo test --workspace`:
   not part of a normal test run.
 - Outside `cargo test`: `scripts/make_parts.py` and `scripts/verify_step.py`
   (OpenCASCADE builds a part, tessellates it, openstl converts it, OpenCASCADE reads
-  the result and compares volume, area, bounding box and the number of faces), and
+  the result and compares volume, area, bounding box and the number of faces and of
+  cylinders; seven parts, among them a tilted bracket and a shaft), and
   `scripts/check_fonts.py` (every text can be drawn), described under Languages.
 - Planned: deviation reports between the STL and the STEP, once M3 and M4 give
   something finer to compare.

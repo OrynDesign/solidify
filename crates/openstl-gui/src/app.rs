@@ -403,7 +403,8 @@ impl App {
             overwrite,
         };
         let faces = match self.surfaces {
-            Surfaces::Merge => FaceMode::Planar,
+            Surfaces::Shapes => FaceMode::Analytic,
+            Surfaces::Flat => FaceMode::Planar,
             Surfaces::Triangles => FaceMode::Triangles,
         };
         self.convert = ConvertState::Running(spawn(ctx, move || {
@@ -1440,7 +1441,7 @@ mod tests {
         let mut nowhere = App::default();
         nowhere.set_theme(&ctx, ThemeChoice::Light);
         nowhere.set_language(&ctx, Lang::German);
-        nowhere.set_surfaces(Surfaces::Merge);
+        nowhere.set_surfaces(Surfaces::Flat);
         assert_eq!(Settings::load_from(&path).language, Lang::Italian);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1466,7 +1467,7 @@ mod tests {
         assert_eq!(app.theme, ThemeChoice::Dark);
         assert_eq!(ctx.theme(), Theme::Dark);
         assert_eq!(app.lang, Lang::English);
-        assert_eq!(app.surfaces, Surfaces::Merge);
+        assert_eq!(app.surfaces, Surfaces::Shapes);
         assert!(app.recent.is_empty());
         // The window goes on working in the language it fell back to.
         frame(&ctx, &mut app, Vec2::new(860.0, 560.0), 0.0);
@@ -1512,6 +1513,41 @@ mod tests {
     fn write_cube(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(name);
         std::fs::write(&path, cube_stl()).unwrap();
+        path
+    }
+
+    /// A binary STL of a round pin (radius 5, height 12, 48 flat facets, the caps
+    /// fanned from their centres), which a CAD exporter would write for a cylinder.
+    fn write_pin(dir: &Path, name: &str) -> PathBuf {
+        let sides = 48;
+        let ring = |z: f32| -> Vec<[f32; 3]> {
+            (0..sides)
+                .map(|k| {
+                    let angle = std::f64::consts::TAU * k as f64 / sides as f64;
+                    [(5.0 * angle.cos()) as f32, (5.0 * angle.sin()) as f32, z]
+                })
+                .collect()
+        };
+        let (bottom, top) = (ring(0.0), ring(12.0));
+        let mut triangles = Vec::new();
+        for k in 0..sides {
+            let j = (k + 1) % sides;
+            triangles.push([[0., 0., 12.], top[k], top[j]]);
+            triangles.push([[0., 0., 0.], bottom[j], bottom[k]]);
+            triangles.push([bottom[k], bottom[j], top[j]]);
+            triangles.push([bottom[k], top[j], top[k]]);
+        }
+        let mut bytes = vec![0u8; 80];
+        bytes.extend_from_slice(&(triangles.len() as u32).to_le_bytes());
+        for triangle in &triangles {
+            bytes.extend_from_slice(&[0u8; 12]);
+            for coordinate in triangle.iter().flatten() {
+                bytes.extend_from_slice(&coordinate.to_le_bytes());
+            }
+            bytes.extend_from_slice(&[0u8; 2]);
+        }
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
         path
     }
 
@@ -1699,14 +1735,16 @@ mod tests {
         );
         assert!(row(&languages, "English").checked);
 
-        // Surfaces: merging is the default.
+        // Surfaces: recognising shapes is the default.
         let surfaces = app.menu_rows(0.0, &["Settings", "Surfaces"]);
-        assert_eq!(surfaces.len(), 2);
-        assert!(row(&surfaces, "Merge flat faces").checked);
+        assert_eq!(surfaces.len(), 3);
+        assert!(row(&surfaces, "Recognise shapes").checked);
+        assert!(!row(&surfaces, "Merge flat faces").checked);
         assert!(!row(&surfaces, "One face per triangle").checked);
         app.surfaces = Surfaces::Triangles;
         let surfaces = app.menu_rows(0.0, &["Settings", "Surfaces"]);
         assert!(row(&surfaces, "One face per triangle").checked);
+        assert!(!row(&surfaces, "Recognise shapes").checked);
         assert!(!row(&surfaces, "Merge flat faces").checked);
     }
 
@@ -1821,7 +1859,11 @@ mod tests {
         let model_path = write_cube(&dir, "cube.stl");
         let size = Vec2::new(1100.0, 720.0);
         let ctx = context(Theme::Light, Cjk::Chinese);
-        for (surfaces, faces, flat) in [(Surfaces::Merge, 6, 6), (Surfaces::Triangles, 12, 0)] {
+        for (surfaces, faces, flat) in [
+            (Surfaces::Shapes, 6, 6),
+            (Surfaces::Flat, 6, 6),
+            (Surfaces::Triangles, 12, 0),
+        ] {
             let model = openstl_core::load(&model_path).unwrap();
             let mut app = App {
                 surfaces,
@@ -1830,7 +1872,7 @@ mod tests {
             };
             assert!(app.blockers.is_empty(), "the cube can be exported");
             app.load = LoadState::Loaded(Arc::new(model));
-            let output = dir.join(format!("cube-{faces}.step"));
+            let output = dir.join(format!("cube-{surfaces:?}.step"));
             app.start_convert(&ctx, output.clone(), true);
             wait_for(&ctx, &mut app, size, 0.0, |app| {
                 matches!(app.convert, ConvertState::Done(_) | ConvertState::Failed(_))
@@ -1851,6 +1893,62 @@ mod tests {
             assert_eq!(
                 shown.iter().any(|t| t.2.contains("Flat faces")),
                 flat > 0,
+                "{surfaces:?}"
+            );
+            assert!(
+                text_problems(&out).is_empty(),
+                "{surfaces:?}: {:?}",
+                text_problems(&out)
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recognising_shapes_makes_a_round_pin_a_cylinder_and_the_card_says_so() {
+        let dir = scratch_dir("shapes");
+        let model_path = write_pin(&dir, "pin.stl");
+        let size = Vec2::new(1100.0, 720.0);
+        let ctx = context(Theme::Light, Cjk::Chinese);
+        // (choice, faces, flat faces, cylindrical faces)
+        for (surfaces, faces, flat, round) in [
+            (Surfaces::Shapes, 3, 2, 1),
+            (Surfaces::Flat, 50, 50, 0),
+            (Surfaces::Triangles, 192, 0, 0),
+        ] {
+            let model = openstl_core::load(&model_path).unwrap();
+            let mut app = App {
+                surfaces,
+                blockers: export_blockers(&model),
+                ..App::default()
+            };
+            assert!(app.blockers.is_empty(), "the pin can be exported");
+            app.load = LoadState::Loaded(Arc::new(model));
+            let output = dir.join(format!("pin-{surfaces:?}.step"));
+            app.start_convert(&ctx, output.clone(), true);
+            wait_for(&ctx, &mut app, size, 0.0, |app| {
+                matches!(app.convert, ConvertState::Done(_) | ConvertState::Failed(_))
+            });
+            let ConvertState::Done(report) = &app.convert else {
+                panic!("the conversion failed");
+            };
+            assert_eq!(
+                (report.faces, report.planar_faces, report.cylindrical_faces),
+                (faces, flat, round),
+                "{surfaces:?}"
+            );
+            let text = std::fs::read_to_string(&output).unwrap();
+            assert_eq!(
+                text.contains("CYLINDRICAL_SURFACE"),
+                round > 0,
+                "{surfaces:?}"
+            );
+            // The result card names the cylindrical faces, only if there are.
+            let out = frame(&ctx, &mut app, size, 10.0);
+            let shown = texts(&out);
+            assert_eq!(
+                shown.iter().any(|t| t.2.contains("Cylindrical faces: 1")),
+                round > 0,
                 "{surfaces:?}"
             );
             assert!(
@@ -2003,6 +2101,7 @@ mod tests {
                     "menu_settings",
                     Some(t(Msg::MenuSurfaces)),
                     vec![
+                        t(Msg::SurfacesShapes),
                         t(Msg::SurfacesMerge),
                         t(Msg::SurfacesTriangles),
                         t(Msg::MenuSurfaces),

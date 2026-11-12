@@ -9,6 +9,7 @@
 
 mod brep;
 pub mod convert;
+mod cylinder;
 pub mod error;
 pub mod format;
 pub mod mesh;

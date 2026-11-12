@@ -3,6 +3,73 @@
 Entries are grouped by milestone, newest first. See the
 [roadmap](../README.md#roadmap) for what is planned.
 
+## M3.1 - cylinders
+
+**Added**
+
+- **In the window**, cylinders are recognised by default. *Settings > Surfaces* has
+  three choices: *Recognise shapes* (the default, `FaceMode::Analytic`), *Merge flat
+  faces* (`FaceMode::Planar`) and *One face per triangle*; the result card says
+  *Cylindrical faces: N* next to *Flat faces: N*. The settings file keeps
+  `surfaces = shapes | flat | triangles`, and the old `merge` reads as `shapes`.
+  Two new messages in the 17 languages (machine-made, not reviewed by native
+  speakers), the Chinese and Japanese font subsets rebuilt (258 and 246
+  characters), the reset question shortened (it no longer lists the surfaces).
+- **Cylinders.** Holes, bores, bosses and the rounded edges and corners of a CAD
+  part, which an exporter writes as rings and strips of long thin flat facets, are
+  found among the planar regions and written as one **cylindrical face** each:
+  `CYLINDRICAL_SURFACE` bounded by `CIRCLE` arcs and whole circles and by straight
+  lines where the cylinder is tangent to a wall. The radius, the centre and the axis
+  are the vertices' own, written as round numbers when the digits allow it (a hole
+  of 3.2 is written 3.2). A cylinder that goes all round is one loop with its seam
+  used twice; the wall of a hole has `same_sense` false. The unit of the model is
+  respected as before.
+- `cylinder.rs`: facets that share straight, parallel edges and turn by a small
+  angle are grown into a group, narrowest facets first, and a circle is fitted
+  through the corners; the group is a cylinder only if its corners lie on the
+  circle, its turns are those of a circle, its widths are alike, its normals all
+  point out or all in, it has eight facets as a ring or three as an arc, and it
+  ends against planes perpendicular or parallel to its axis at exactly two heights.
+  A strip that was grown and rejected is not grown again from each of its facets.
+- `brep.rs` has surfaces (`Plane`, `Cylinder`) and curves (`Line`, `Circle`);
+  corners are placed on the cylinders as well as the planes; a cylinder that cannot
+  be built is given back to its flat facets and the construction repeated, so the
+  file is still a valid solid.
+- `step/writer.rs` writes `CYLINDRICAL_SURFACE` and `CIRCLE`; `FaceMode::Analytic`
+  (the default of `export`) recognises cylinders, `Planar` keeps them as rings of
+  flat faces (the output of M2), `Triangles` is unchanged; the report counts the
+  cylindrical faces.
+- **Command line:** cylinders by default, `--planar` to keep them as flat faces; the
+  result line says `17 faces (7 planar, 10 cylindrical)`.
+- Tests: the independent STEP reader (`step/testkit.rs`) reads circles and
+  cylinders back (exact area vectors of arcs, the volume of a cylindrical wall by
+  integrating over angle and height, the sense of a face against its loops); new
+  tests for a pin, a hole, a rounded corner, a pin far from the origin, a lifted rim
+  corner (not a cylinder), the face modes and the command line. A deliberately wrong
+  `same_sense` makes two of them fail.
+- `scripts/verify_step.py` accepts cylinders, checks `--cylinders N` and lists each
+  cylinder; `scripts/make_parts.py` has two more parts, `tilted` and `shaft`.
+
+**Checked** (OpenCASCADE): the bracket (7 planes and 10 cylinders, radii 4, 3.2, 5
+and 9 exact, volume 46755.99 against 46756.19, area 12641.49 against 12641.38), the
+plate with 64 holes (6 + 64), the gear (50 + 1), the offset block (6 + 4), the
+bracket turned about a skew axis (17 faces, the same radii), and a shaft where one
+cylinder meets another (valid, that one stays flat).
+
+**Changed**
+
+- Fine meshes: a first version of the search took 33 s on a sphere of 160,000
+  triangles; a strip that is rejected is marked and the same sphere takes 3 s. A
+  sphere of 1.96 million triangles takes 49 s by default and 24 s with `--planar`.
+- The documentation says that the maintainer opened the output of M1 and M2 in
+  Autodesk Fusion with models of their own: it imports correctly.
+
+**Not yet**
+
+- The files with cylinders have not been opened in Autodesk Fusion.
+- Cylinders that meet another cylinder, a cone or a tilted plane, cones, spheres and
+  tori stay as flat faces (M3.2).
+
 ## Window: Settings and File menus, recent models and surfaces
 
 **Added**

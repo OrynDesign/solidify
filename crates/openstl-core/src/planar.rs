@@ -16,6 +16,7 @@
 //! the `f32` rounding of a round decimal (`25.4`) is written back as that decimal.
 
 use crate::Mesh;
+use crate::cylinder::Cylinder;
 use crate::step::format::snap;
 use crate::topology::Topology;
 use crate::validate::{cross, dot, norm, sub};
@@ -52,14 +53,22 @@ impl Plane {
     }
 }
 
-/// The planar regions of a mesh.
+/// The regions of a mesh: planar ones, and the cylinders made of several of them.
+///
+/// Region numbers `0..planes.len()` are planar and the cylinders follow, so a
+/// region that is a cylinder has a number from `planes.len()` on.
 #[derive(Debug, Clone)]
 pub(crate) struct Regions {
     /// Region of every triangle, or [`FREE`].
     pub region_of: Vec<u32>,
-    /// Plane of every region (a region keeps its number when demoted).
+    /// Plane of every planar region (a region keeps its number when demoted).
     pub planes: Vec<Plane>,
-    /// How far from its plane a corner of a region may lie.
+    /// Cylinders, found among the planar regions.
+    pub cylinders: Vec<Cylinder>,
+    /// For a triangle in a cylinder, the planar region (or [`FREE`]) it belonged
+    /// to before; empty when there are no cylinders.
+    pub original: Vec<u32>,
+    /// How far from its surface a corner of a region may lie.
     pub tolerance: f64,
 }
 
@@ -69,8 +78,25 @@ impl Regions {
         Regions {
             region_of: vec![FREE; triangles],
             planes: Vec::new(),
+            cylinders: Vec::new(),
+            original: Vec::new(),
             tolerance: 0.0,
         }
+    }
+
+    /// Number of regions of every kind.
+    pub(crate) fn count(&self) -> usize {
+        self.planes.len() + self.cylinders.len()
+    }
+
+    /// Is this region a cylinder?
+    pub(crate) fn is_cylinder(&self, region: u32) -> bool {
+        region != FREE && region as usize >= self.planes.len()
+    }
+
+    /// The cylinder of region `region`.
+    pub(crate) fn cylinder(&self, region: u32) -> &Cylinder {
+        &self.cylinders[region as usize - self.planes.len()]
     }
 
     /// Number of triangles that belong to a region.
@@ -79,12 +105,19 @@ impl Regions {
         self.region_of.iter().filter(|&&r| r != FREE).count()
     }
 
-    /// Turns the marked regions back into free triangles.
+    /// Gives up the marked regions: a planar region turns back into free
+    /// triangles, a cylinder into the planar regions it was made of.
     pub(crate) fn demote(&mut self, bad: &[bool]) {
-        for region in &mut self.region_of {
-            if *region != FREE && bad[*region as usize] {
-                *region = FREE;
+        let planar = self.planes.len();
+        for (t, region) in self.region_of.iter_mut().enumerate() {
+            if *region == FREE || !bad[*region as usize] {
+                continue;
             }
+            *region = if *region as usize >= planar {
+                self.original[t]
+            } else {
+                FREE
+            };
         }
     }
 }
@@ -115,6 +148,8 @@ pub(crate) fn grow(mesh: &Mesh, topology: &Topology) -> Regions {
     let mut regions = Regions {
         region_of: vec![FREE; count],
         planes: Vec::new(),
+        cylinders: Vec::new(),
+        original: Vec::new(),
         tolerance,
     };
     if count == 0 || tolerance <= 0.0 {

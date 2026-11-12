@@ -3,7 +3,9 @@
 //!
 //! It understands exactly the entities the writer emits, resolves every
 //! reference, and rebuilds the geometry from the file: faces, loops, shared
-//! edges, planes and the volume of the solid.
+//! edges, planes, cylinders, circles and the volume of the solid (a plane by the
+//! area of its loops, a cylinder by integrating over its own angle and height, so
+//! none of it depends on how the writer computed anything).
 
 use std::collections::{HashMap, HashSet};
 
@@ -93,6 +95,67 @@ impl StepFile {
         let point = self.refs_of(vertex)[0];
         self.triple(point)
     }
+
+    /// Location, axis and reference direction of an `AXIS2_PLACEMENT_3D`.
+    fn placement(&self, id: u64) -> Placement {
+        assert_eq!(self.entities[&id].name, "AXIS2_PLACEMENT_3D");
+        let r = self.refs_of(id);
+        let placement = Placement {
+            location: self.triple(r[0]),
+            axis: self.triple(r[1]),
+            reference: self.triple(r[2]),
+        };
+        assert!(
+            (length(placement.axis) - 1.0).abs() < 1e-9,
+            "#{id}: axis not unit"
+        );
+        assert!(
+            (length(placement.reference) - 1.0).abs() < 1e-9,
+            "#{id}: reference not unit"
+        );
+        assert!(
+            dot(placement.reference, placement.axis).abs() < 1e-9,
+            "#{id}: reference not perpendicular to the axis"
+        );
+        placement
+    }
+}
+
+/// A coordinate system: where, which way is up, and where the angle starts.
+#[derive(Clone, Copy)]
+struct Placement {
+    location: [f64; 3],
+    axis: [f64; 3],
+    reference: [f64; 3],
+}
+
+impl Placement {
+    /// The angle of `p` round the axis, from the reference direction, its height
+    /// along the axis and its distance from it.
+    fn polar(&self, p: [f64; 3]) -> (f64, f64, f64) {
+        let d = sub(p, self.location);
+        let height = dot(d, self.axis);
+        let u = self.reference;
+        let v = cross(self.axis, u);
+        let radial = sub(d, self.axis.map(|a| a * height));
+        (dot(radial, v).atan2(dot(radial, u)), height, length(radial))
+    }
+}
+
+/// The number that ends the arguments of `CIRCLE('',#n,r)` or `CYLINDRICAL_SURFACE`.
+fn last_number(args: &str) -> f64 {
+    let text = args.rsplit_once(',').expect("a radius").1;
+    text.trim()
+        .trim_end_matches(')')
+        .trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("bad radius in {args}"))
+}
+
+/// The curve under an `EDGE_CURVE`.
+enum Curve {
+    Line,
+    Circle { frame: Placement, radius: f64 },
 }
 
 /// The `#n` references in `args`, skipping text inside quotes.
@@ -130,12 +193,20 @@ pub(crate) struct Verified {
     pub solids: usize,
     /// Loops that are holes of a face.
     pub holes: usize,
+    /// Faces on a cylinder.
+    pub cylinders: usize,
+    /// Edges that are circles or arcs.
+    pub circles: usize,
     /// Volume enclosed by all the solids, rebuilt from the faces in the file.
     pub volume: f64,
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -154,14 +225,22 @@ fn length(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 
+/// The surface of a face, as the file declares it (positions relative to the
+/// first vertex).
+enum Surface {
+    Plane { point: [f64; 3], normal: [f64; 3] },
+    Cylinder { frame: Placement, radius: f64 },
+}
+
 /// Checks the file as a CAD system would and rebuilds its geometry: every
 /// reference resolves, every edge is shared by two faces that run along it in
-/// opposite directions, every loop is closed and lies in its plane (the outer loop
-/// turning the way the normal points, each hole the other way, no vertex used
-/// twice), every face belongs to one shell, and the result encloses a volume.
-/// Panics with a message otherwise.
+/// opposite directions (a seam is one face running up it and down it), every loop
+/// is closed and lies on its surface (the outer loop of a plane turning the way
+/// the normal points, each hole the other way, no vertex used twice), every face
+/// belongs to one shell, and the result encloses a volume. Panics with a message
+/// otherwise.
 pub(crate) fn verify(file: &StepFile) -> Verified {
-    // The uncertainty the file declares: how far a vertex may lie from a plane.
+    // The uncertainty the file declares: how far a vertex may lie from a surface.
     let uncertainty = {
         let measure = file.ids_named("UNCERTAINTY_MEASURE_WITH_UNIT");
         assert_eq!(measure.len(), 1, "one uncertainty expected");
@@ -170,6 +249,7 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
         let text = &args[at..at + args[at..].find(')').expect("end of the measure")];
         text.parse::<f64>().expect("a number")
     };
+    let slack = |scale: f64| uncertainty.max(1e-9 * scale);
 
     // Every reference points to an entity that exists.
     for (id, entity) in &file.entities {
@@ -192,12 +272,13 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
             .push(args.ends_with(".T.)"));
     }
     let edge_curves = file.ids_named("EDGE_CURVE");
+    let mut curves: HashMap<u64, Curve> = HashMap::new();
     for &edge in &edge_curves {
         let ways = uses.get(&edge).map_or(&[][..], Vec::as_slice);
         assert_eq!(
             ways.len(),
             2,
-            "edge #{edge} must be used by exactly two faces"
+            "edge #{edge} must be used by exactly two faces (or twice by one)"
         );
         assert_ne!(
             ways[0], ways[1],
@@ -206,29 +287,52 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
 
         let r = file.refs_of(edge);
         let (start, end) = (file.vertex_position(r[0]), file.vertex_position(r[1]));
-        let line = file.refs_of(r[2]);
-        assert_eq!(file.entities[&r[2]].name, "LINE");
-        let origin = file.triple(line[0]);
-        assert_eq!(
-            origin, start,
-            "edge #{edge}: the line must start at the start vertex"
-        );
-        let direction = file.triple(file.refs_of(line[1])[0]);
-        assert!(
-            (length(direction) - 1.0).abs() < 1e-9,
-            "edge #{edge}: direction not unit"
-        );
-        let span = sub(end, start);
-        let along = dot(span, direction);
-        assert!(
-            along > 0.0,
-            "edge #{edge}: the line does not run to the end vertex"
-        );
-        let off_line = length(sub(span, direction.map(|d| d * along)));
-        assert!(
-            off_line <= 1e-9 * (1.0 + along),
-            "edge #{edge}: end vertex not on the line"
-        );
+        match file.entities[&r[2]].name.as_str() {
+            "LINE" => {
+                let line = file.refs_of(r[2]);
+                let origin = file.triple(line[0]);
+                assert_eq!(
+                    origin, start,
+                    "edge #{edge}: the line must start at the start vertex"
+                );
+                let direction = file.triple(file.refs_of(line[1])[0]);
+                assert!(
+                    (length(direction) - 1.0).abs() < 1e-9,
+                    "edge #{edge}: direction not unit"
+                );
+                let span = sub(end, start);
+                let along = dot(span, direction);
+                assert!(
+                    along > 0.0,
+                    "edge #{edge}: the line does not run to the end vertex"
+                );
+                let off_line = length(sub(span, direction.map(|d| d * along)));
+                assert!(
+                    off_line <= 1e-9 * (1.0 + along),
+                    "edge #{edge}: end vertex not on the line"
+                );
+                curves.insert(edge, Curve::Line);
+            }
+            "CIRCLE" => {
+                assert!(
+                    file.args(edge).ends_with(".T.)"),
+                    "edge #{edge}: a circle is run along its own direction"
+                );
+                let frame = file.placement(file.refs_of(r[2])[0]);
+                let radius = last_number(file.args(r[2]));
+                assert!(radius > 0.0, "edge #{edge}: radius {radius}");
+                for (name, p) in [("start", start), ("end", end)] {
+                    let (_, height, distance) = frame.polar(p);
+                    let scale = 1.0 + radius + length(frame.location);
+                    assert!(
+                        height.abs() <= slack(scale) && (distance - radius).abs() <= slack(scale),
+                        "edge #{edge}: the {name} vertex is not on the circle"
+                    );
+                }
+                curves.insert(edge, Curve::Circle { frame, radius });
+            }
+            other => panic!("edge #{edge}: curve {other}"),
+        }
     }
 
     // No two vertices at the same place: the mesh was welded.
@@ -244,33 +348,41 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
     let faces = file.ids_named("ADVANCED_FACE");
     let mut volume = 0.0;
     let mut holes = 0;
+    let mut cylinders = 0;
     for &face in &faces {
         let r = file.refs_of(face);
         assert!(r.len() >= 2, "face #{face}: bounds and a surface");
-        assert!(
-            file.args(face).ends_with(".T.)"),
-            "face #{face}: same sense expected"
-        );
-        let (surface, bounds) = r.split_last().expect("a face has a surface");
-        assert_eq!(file.entities[surface].name, "PLANE");
+        let (&surface_id, bounds) = r.split_last().expect("a face has a surface");
+        let surface_args = file.refs_of(surface_id);
+        let surface = match file.entities[&surface_id].name.as_str() {
+            "PLANE" => {
+                assert!(
+                    file.args(face).ends_with(".T.)"),
+                    "face #{face}: same sense expected"
+                );
+                let placement = file.placement(surface_args[0]);
+                Surface::Plane {
+                    point: sub(placement.location, origin),
+                    normal: placement.axis,
+                }
+            }
+            "CYLINDRICAL_SURFACE" => {
+                cylinders += 1;
+                let mut frame = file.placement(surface_args[0]);
+                frame.location = sub(frame.location, origin);
+                let radius = last_number(file.args(surface_id));
+                assert!(radius > 0.0, "face #{face}: radius {radius}");
+                Surface::Cylinder { frame, radius }
+            }
+            other => panic!("face #{face}: surface {other}"),
+        };
 
-        let placement = file.refs_of(*surface)[0];
-        let placement_refs = file.refs_of(placement);
-        let plane_point = sub(file.triple(placement_refs[0]), origin);
-        let axis = file.triple(placement_refs[1]);
-        assert!(
-            (length(axis) - 1.0).abs() < 1e-9,
-            "face #{face}: normal not unit"
-        );
-        let reference = file.triple(placement_refs[2]);
-        assert!(
-            dot(reference, axis).abs() < 1e-9,
-            "face #{face}: reference not in the plane"
-        );
-
-        // A vertex belongs to one place of one loop of a face.
+        // A vertex belongs to one place of one loop of a plane.
         let mut used = HashSet::new();
         let mut total = [0.0; 3];
+        let mut wall = 0.0;
+        // The area the loops enclose in (angle, height), signed by the way they run.
+        let mut unrolled = 0.0;
         for (i, &bound) in bounds.iter().enumerate() {
             let expected = if i == 0 {
                 "FACE_OUTER_BOUND"
@@ -285,25 +397,121 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
             let lp = file.refs_of(bound)[0];
             assert_eq!(file.entities[&lp].name, "EDGE_LOOP");
 
-            // The loop as a closed chain of vertices.
+            // The loop as a closed chain of vertices, and its area vector (twice
+            // the area, as a vector: exact for lines and for arcs).
             let mut corners = Vec::new();
             let mut chain: Vec<(u64, u64)> = Vec::new();
+            let mut area = [0.0; 3];
+            let mut has_circle = false;
             for oriented in file.refs_of(lp) {
                 let edge = file.refs_of(oriented)[0];
                 let ends = file.refs_of(edge);
-                let (from, to) = if file.args(oriented).ends_with(".T.)") {
+                let forward = file.args(oriented).ends_with(".T.)");
+                let (from, to) = if forward {
                     (ends[0], ends[1])
                 } else {
                     (ends[1], ends[0])
                 };
-                assert!(
-                    used.insert(from),
-                    "face #{face}: vertex #{from} is used twice by its loops"
+                if matches!(surface, Surface::Plane { .. }) {
+                    assert!(
+                        used.insert(from),
+                        "face #{face}: vertex #{from} is used twice by its loops"
+                    );
+                }
+                let (p, q) = (
+                    sub(file.vertex_position(from), origin),
+                    sub(file.vertex_position(to), origin),
                 );
-                corners.push(sub(file.vertex_position(from), origin));
+                corners.push(p);
                 chain.push((from, to));
+                match &curves[&edge] {
+                    Curve::Line => {
+                        area = add(area, cross(p, q));
+                        if let Surface::Cylinder { frame, radius } = &surface {
+                            let along = sub(q, p);
+                            let across = length(cross(along, frame.axis));
+                            assert!(
+                                across <= 1e-6 * length(along) + slack(*radius),
+                                "face #{face}: a straight edge of a cylinder must run along its axis"
+                            );
+                        }
+                    }
+                    Curve::Circle { frame, radius } => {
+                        has_circle = true;
+                        let circle = Placement {
+                            location: sub(frame.location, origin),
+                            ..*frame
+                        };
+                        let centre = circle.location;
+                        // How far round the circle the edge goes, counter-clockwise
+                        // from its start vertex to its end vertex.
+                        let swept = if ends[0] == ends[1] {
+                            std::f64::consts::TAU
+                        } else {
+                            let a = circle.polar(sub(file.vertex_position(ends[0]), origin)).0;
+                            let b = circle.polar(sub(file.vertex_position(ends[1]), origin)).0;
+                            let swept = (b - a).rem_euclid(std::f64::consts::TAU);
+                            assert!(swept > 1e-9, "edge #{edge}: an arc of no length");
+                            swept
+                        };
+                        let turned = if forward { swept } else { -swept };
+                        // The integral of p x dp along the arc.
+                        area = add(
+                            area,
+                            add(
+                                cross(centre, sub(q, p)),
+                                circle.axis.map(|a| a * radius * radius * turned),
+                            ),
+                        );
+                        match &surface {
+                            Surface::Plane { point, normal } => {
+                                assert!(
+                                    length(cross(circle.axis, *normal)) < 1e-9,
+                                    "face #{face}: a circle must lie in the plane of its face"
+                                );
+                                let off = dot(sub(centre, *point), *normal).abs();
+                                assert!(
+                                    off <= slack(1.0 + length(centre)),
+                                    "face #{face}: a circle {off:e} off its plane"
+                                );
+                            }
+                            Surface::Cylinder {
+                                frame: skin,
+                                radius: r,
+                            } => {
+                                assert!(
+                                    dot(circle.axis, skin.axis) > 1.0 - 1e-9,
+                                    "face #{face}: a circle must go round the axis of its cylinder"
+                                );
+                                let (_, _, off_axis) = skin.polar(centre);
+                                assert!(
+                                    (radius - r).abs() <= slack(*r) && off_axis <= slack(*r),
+                                    "face #{face}: a circle that is not on its cylinder"
+                                );
+                                // The wall adds up, along the edge, minus the height
+                                // times the integral of r (c.rho + r) / 3 over the angle
+                                // (rho: the radial direction): the loops of a face
+                                // run the way that makes this the volume under it.
+                                let (angle, height, _) = skin.polar(p);
+                                let u = skin.reference;
+                                let v = cross(skin.axis, u);
+                                let c = skin.location;
+                                let (a, b) = (angle, angle + turned);
+                                let integral = r / 3.0
+                                    * (dot(c, u) * (b.sin() - a.sin())
+                                        - dot(c, v) * (b.cos() - a.cos())
+                                        + r * turned);
+                                wall -= height * integral;
+                                unrolled -= height * turned;
+                            }
+                        }
+                    }
+                }
             }
-            assert!(corners.len() >= 3, "face #{face}: a loop needs 3 edges");
+            assert!(
+                corners.len() >= 3 || has_circle,
+                "face #{face}: a loop needs 3 edges"
+            );
             for k in 0..chain.len() {
                 assert_eq!(
                     chain[k].1,
@@ -312,40 +520,63 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
                 );
             }
 
-            // The outer loop turns the way the normal points (right-hand rule);
-            // a hole turns the other way. Every corner lies in the plane.
-            let mut area = [0.0; 3];
-            for k in 0..corners.len() {
-                let c = cross(corners[k], corners[(k + 1) % corners.len()]);
-                area = [area[0] + c[0], area[1] + c[1], area[2] + c[2]];
+            let scale = corners.iter().map(|c| length(*c)).fold(1.0, f64::max);
+            match &surface {
+                Surface::Plane { point, normal } => {
+                    // The outer loop turns the way the normal points (right-hand
+                    // rule); a hole turns the other way. Every corner lies in the
+                    // plane.
+                    let along = dot(*normal, area);
+                    if i == 0 {
+                        assert!(
+                            along > length(area) * (1.0 - 1e-9),
+                            "face #{face}: the plane's normal must follow the outer loop"
+                        );
+                    } else {
+                        assert!(
+                            along < -length(area) * (1.0 - 1e-9),
+                            "face #{face}: hole {i} must turn against the normal"
+                        );
+                    }
+                    for corner in &corners {
+                        let off_plane = dot(sub(*corner, *point), *normal).abs();
+                        assert!(
+                            off_plane <= slack(scale),
+                            "face #{face}: a corner is {off_plane:e} off its plane (declared {uncertainty:e})"
+                        );
+                    }
+                }
+                Surface::Cylinder { frame, radius } => {
+                    for corner in &corners {
+                        let (_, _, distance) = frame.polar(*corner);
+                        assert!(
+                            (distance - radius).abs() <= slack(scale),
+                            "face #{face}: a corner is {:e} off its cylinder (declared {uncertainty:e})",
+                            (distance - radius).abs()
+                        );
+                    }
+                }
             }
-            let along = dot(axis, area);
-            if i == 0 {
-                assert!(
-                    along > length(area) * (1.0 - 1e-9),
-                    "face #{face}: the plane's normal must follow the outer loop"
-                );
-            } else {
-                assert!(
-                    along < -length(area) * (1.0 - 1e-9),
-                    "face #{face}: hole {i} must turn against the normal"
-                );
+            if i > 0 {
                 holes += 1;
             }
-            let scale = corners.iter().map(|c| length(*c)).fold(1.0, f64::max);
-            for corner in &corners {
-                let off_plane = dot(sub(*corner, plane_point), axis).abs();
-                assert!(
-                    off_plane <= uncertainty.max(1e-9 * scale),
-                    "face #{face}: a corner is {off_plane:e} off its plane (declared {uncertainty:e})"
-                );
-            }
-            total = [total[0] + area[0], total[1] + area[1], total[2] + area[2]];
+            total = add(total, area);
         }
 
-        // Volume contribution: a third of the distance of the plane from the
-        // origin times the area of the face (outer loop minus holes).
-        volume += dot(axis, plane_point) * dot(axis, total) / 6.0;
+        if matches!(surface, Surface::Cylinder { .. }) {
+            // The loops run counter-clockwise seen from the side the face looks to:
+            // from outside for `.T.`, from inside (a hole) for `.F.`.
+            assert!(
+                (unrolled > 0.0) == file.args(face).ends_with(".T.)"),
+                "face #{face}: its sense does not match the way its loops run"
+            );
+        }
+        volume += match &surface {
+            // A third of the distance of the plane from the origin times the
+            // area of the face (outer loop minus holes).
+            Surface::Plane { point, normal } => dot(*normal, *point) * dot(*normal, total) / 6.0,
+            Surface::Cylinder { .. } => wall,
+        };
     }
 
     // Shells and solids.
@@ -380,6 +611,11 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
         vertices: vertices.len(),
         solids: solids.len(),
         holes,
+        cylinders,
+        circles: curves
+            .values()
+            .filter(|c| matches!(c, Curve::Circle { .. }))
+            .count(),
         volume,
     }
 }
