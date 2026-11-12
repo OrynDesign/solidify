@@ -1,0 +1,319 @@
+//! Every piece of text the window shows, by name.
+//!
+//! This enum is the single list of messages. Each language provides one
+//! exhaustive `match` over it, so a message that is missing in a language is a
+//! compile error. The documentation of a variant is its English text, where
+//! `{0}`, `{1}`... stand for the values filled in when the text is shown.
+
+/// A message of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Msg {
+    /// "mesh to CAD converter"
+    Subtitle,
+    /// "Language"
+    Language,
+    /// "File"
+    MenuFile,
+    /// "Import..."
+    MenuImport,
+    /// "Settings"
+    MenuSettings,
+    /// "Theme"
+    MenuTheme,
+    /// "Light mode"
+    ThemeLight,
+    /// "Dark mode"
+    ThemeDark,
+    /// "PC mode" (the look follows the computer's setting)
+    ThemeSystem,
+    /// "Surfaces"
+    MenuSurfaces,
+    /// "Merge flat faces"
+    SurfacesMerge,
+    /// "One face per triangle"
+    SurfacesTriangles,
+    /// "Reset settings..."
+    MenuReset,
+    /// "Reset settings"
+    ResetTitle,
+    /// "Go back to the defaults (dark look, English, flat faces merged) and forget the recent files?"
+    ResetQuestion,
+    /// "Open Recent"
+    MenuRecent,
+    /// "No recent files"
+    RecentEmpty,
+    /// "Clear menu"
+    ClearRecent,
+    /// "Export as {0}..."
+    MenuExport,
+    /// "Show in folder"
+    MenuShowInFolder,
+    /// "Close model"
+    MenuClose,
+    /// "Exit"
+    MenuExit,
+    /// "Flat faces: {0}"
+    FlatFaces,
+    /// "Help"
+    Help,
+    /// "Drop a {0} file here"
+    DropFileHere,
+    /// "or click to browse"
+    OrClickToBrowse,
+    /// "click to choose another file"
+    ClickToChooseAnother,
+    /// "Choose a model"
+    ChooseModelTitle,
+    /// "OUTPUT"
+    Output,
+    /// "An STL has no unit: say what its numbers mean. They are never scaled; the unit only tells the CAD tool how to read them."
+    UnitsHelp,
+    /// "Units"
+    Units,
+    /// "Millimetres is the default."
+    UnitsDefault,
+    /// "STEP is the standard format for exchanging CAD models: programs such as Fusion, SolidWorks or FreeCAD can open it."
+    HelpStep,
+    /// "millimetres"
+    UnitMillimetres,
+    /// "centimetres"
+    UnitCentimetres,
+    /// "metres"
+    UnitMetres,
+    /// "inches"
+    UnitInches,
+    /// "You choose where to save the file when you press Convert."
+    ChooseWhereToSave,
+    /// "`{0}` is a folder: drop a model file instead."
+    NoticeFolder,
+    /// "`{0}` is not a supported input file (supported: {1})"
+    NoticeUnsupported,
+    /// "Reading and checking the model..."
+    ReadingModel,
+    /// "Cannot access {0}: {1}"
+    ErrCannotAccess,
+    /// "This is not a valid STL file: {0}"
+    ErrInvalidStl,
+    /// "This model cannot be exported as a solid yet:"
+    ErrUnsuitable,
+    /// "{0} already exists"
+    ErrOutputExists,
+    /// "The output would overwrite the input file {0}"
+    ErrOutputIsInput,
+    /// "The background task stopped unexpectedly."
+    ErrWorkerStopped,
+    /// "Binary STL"
+    BinaryStl,
+    /// "ASCII STL"
+    AsciiStl,
+    /// "Triangles"
+    RowTriangles,
+    /// "Vertices"
+    RowVertices,
+    /// "Bounding box"
+    RowBoundingBox,
+    /// "Surface area"
+    RowSurfaceArea,
+    /// "Volume"
+    RowVolume,
+    /// "Shells"
+    RowShells,
+    /// "Watertight"
+    RowWatertight,
+    /// "Orientation"
+    RowOrientation,
+    /// "yes"
+    Yes,
+    /// "no"
+    No,
+    /// "consistent"
+    OrientationConsistent,
+    /// "inconsistent"
+    OrientationInconsistent,
+    /// "an STL has no units"
+    NoUnitsNote,
+    /// "Warning: {0}"
+    WarningLine,
+    /// "Note: {0}"
+    NoteLine,
+    /// "Valid closed solid."
+    ValidClosedSolid,
+    /// "Boundary edges: {0}. The surface has holes and is not watertight."
+    IssueBoundaryEdges,
+    /// "Non-manifold edges: {0}. Each is shared by more than two triangles."
+    IssueNonManifoldEdges,
+    /// "Edges with inconsistent orientation: {0}. Some triangles are flipped."
+    IssueInconsistentEdges,
+    /// "The normals point inward (the volume is negative)."
+    IssueInverted,
+    /// "Degenerate triangles (zero area): {0}."
+    IssueDegenerateTriangles,
+    /// "STEP export"
+    StepExport,
+    /// "Ready: it can be exported as a solid."
+    ExportReady,
+    /// "Not possible yet:"
+    ExportNotYet,
+    /// "Boundary edges: {0}. The surface has holes and does not enclose a volume (hole repair is not available yet)."
+    BlockBoundaryEdges,
+    /// "Non-manifold edges: {0}. Each is shared by more than two triangles."
+    BlockNonManifoldEdges,
+    /// "Edges where neighbouring triangles face opposite ways: {0} (flipped triangles)."
+    BlockInconsistentEdges,
+    /// "Degenerate triangles with (almost) no area: {0}."
+    BlockDegenerateTriangles,
+    /// "The model has no usable triangles."
+    BlockNoTriangles,
+    /// "Shells facing inwards: {0} of {1}. The others face outwards: cavities and flipped parts are not supported yet."
+    BlockInwardShells,
+    /// "Flat shells that enclose no volume: {0} of {1}."
+    BlockFlatShells,
+    /// "Internal check failed: {0}"
+    BlockTopology,
+    /// "Bytes ignored after the last triangle: {0}."
+    WarnTrailingBytes,
+    /// "Every normal pointed inwards: the model was turned inside out so the solid faces outwards."
+    WarnTurnedInsideOut,
+    /// "Triangles that had collapsed to a line were left out: {0}."
+    WarnDroppedTriangles,
+    /// "Convert"
+    Convert,
+    /// "This model cannot be exported yet: see the panel on the right."
+    ConvertDisabled,
+    /// "Converting..."
+    Converting,
+    /// "Saved {0}. Faces: {1}. Size: {2}."
+    SavedTo,
+    /// "Save the STEP file"
+    SaveDialogTitle,
+    /// "STEP files"
+    StepFilesFilter,
+    /// "Fit"
+    Fit,
+    /// "Frame the whole model (or double-click the view)"
+    FitHint,
+    /// "Z up"
+    UpZ,
+    /// "Y up"
+    UpY,
+    /// "Drag: rotate   Shift+drag / right-drag: pan   Wheel: zoom   Double-click: fit"
+    ControlsHint,
+    /// "3D preview unavailable: {0}"
+    PreviewUnavailable,
+    /// "it needs OpenGL 3.1 or newer."
+    ProblemNeedsOpenGl,
+    /// "the model is too large for the preview."
+    ProblemTooLarge,
+    /// "no OpenGL context."
+    ProblemNoContext,
+    /// "OpenGL error: {0}"
+    ProblemOpenGl,
+}
+
+// Only the tests walk through every message.
+#[cfg(test)]
+impl Msg {
+    /// Every message, in declaration order.
+    pub const ALL: &'static [Msg] = &[
+        Msg::Subtitle,
+        Msg::Language,
+        Msg::MenuFile,
+        Msg::MenuImport,
+        Msg::MenuSettings,
+        Msg::MenuTheme,
+        Msg::ThemeLight,
+        Msg::ThemeDark,
+        Msg::ThemeSystem,
+        Msg::MenuSurfaces,
+        Msg::SurfacesMerge,
+        Msg::SurfacesTriangles,
+        Msg::MenuReset,
+        Msg::ResetTitle,
+        Msg::ResetQuestion,
+        Msg::MenuRecent,
+        Msg::RecentEmpty,
+        Msg::ClearRecent,
+        Msg::MenuExport,
+        Msg::MenuShowInFolder,
+        Msg::MenuClose,
+        Msg::MenuExit,
+        Msg::FlatFaces,
+        Msg::Help,
+        Msg::DropFileHere,
+        Msg::OrClickToBrowse,
+        Msg::ClickToChooseAnother,
+        Msg::ChooseModelTitle,
+        Msg::Output,
+        Msg::UnitsHelp,
+        Msg::Units,
+        Msg::UnitsDefault,
+        Msg::HelpStep,
+        Msg::UnitMillimetres,
+        Msg::UnitCentimetres,
+        Msg::UnitMetres,
+        Msg::UnitInches,
+        Msg::ChooseWhereToSave,
+        Msg::NoticeFolder,
+        Msg::NoticeUnsupported,
+        Msg::ReadingModel,
+        Msg::ErrCannotAccess,
+        Msg::ErrInvalidStl,
+        Msg::ErrUnsuitable,
+        Msg::ErrOutputExists,
+        Msg::ErrOutputIsInput,
+        Msg::ErrWorkerStopped,
+        Msg::BinaryStl,
+        Msg::AsciiStl,
+        Msg::RowTriangles,
+        Msg::RowVertices,
+        Msg::RowBoundingBox,
+        Msg::RowSurfaceArea,
+        Msg::RowVolume,
+        Msg::RowShells,
+        Msg::RowWatertight,
+        Msg::RowOrientation,
+        Msg::Yes,
+        Msg::No,
+        Msg::OrientationConsistent,
+        Msg::OrientationInconsistent,
+        Msg::NoUnitsNote,
+        Msg::WarningLine,
+        Msg::NoteLine,
+        Msg::ValidClosedSolid,
+        Msg::IssueBoundaryEdges,
+        Msg::IssueNonManifoldEdges,
+        Msg::IssueInconsistentEdges,
+        Msg::IssueInverted,
+        Msg::IssueDegenerateTriangles,
+        Msg::StepExport,
+        Msg::ExportReady,
+        Msg::ExportNotYet,
+        Msg::BlockBoundaryEdges,
+        Msg::BlockNonManifoldEdges,
+        Msg::BlockInconsistentEdges,
+        Msg::BlockDegenerateTriangles,
+        Msg::BlockNoTriangles,
+        Msg::BlockInwardShells,
+        Msg::BlockFlatShells,
+        Msg::BlockTopology,
+        Msg::WarnTrailingBytes,
+        Msg::WarnTurnedInsideOut,
+        Msg::WarnDroppedTriangles,
+        Msg::Convert,
+        Msg::ConvertDisabled,
+        Msg::Converting,
+        Msg::SavedTo,
+        Msg::SaveDialogTitle,
+        Msg::StepFilesFilter,
+        Msg::Fit,
+        Msg::FitHint,
+        Msg::UpZ,
+        Msg::UpY,
+        Msg::ControlsHint,
+        Msg::PreviewUnavailable,
+        Msg::ProblemNeedsOpenGl,
+        Msg::ProblemTooLarge,
+        Msg::ProblemNoContext,
+        Msg::ProblemOpenGl,
+    ];
+}

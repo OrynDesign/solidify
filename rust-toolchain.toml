@@ -1,0 +1,7 @@
+# The Rust version the project is built and tested with. rustup reads this file
+# (the setup script installs the toolchain it names). Raise the version on
+# purpose, together with `rust-version` in Cargo.toml.
+[toolchain]
+channel = "1.92.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

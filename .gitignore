@@ -1,0 +1,63 @@
+# ---------------------------------------------------------------------------
+# Generic .gitignore: keep generated / local-only files out of the repository.
+# Only sources, manifests, docs and curated test fixtures should be versioned.
+# ---------------------------------------------------------------------------
+
+# --- Build output ----------------------------------------------------------
+/target/
+/build/
+/dist/
+**/*.rs.bk
+*.exe
+*.dll
+*.pdb
+*.obj
+*.o
+*.a
+*.lib
+*.so
+*.dylib
+
+# --- Conversion results and scratch data (generated, not needed to build) ---
+/out/
+/output/
+/tmp/
+*.stl
+*.step
+*.stp
+*.iges
+*.igs
+# ...except small, hand-picked fixtures used by the tests
+!tests/data/**
+!crates/*/tests/data/**
+
+# --- Logs, profiling and coverage ------------------------------------------
+*.log
+perf.data*
+flamegraph.svg
+callgrind.out.*
+*.profraw
+*.profdata
+/coverage/
+lcov.info
+
+# --- Editors / IDEs --------------------------------------------------------
+.vscode/
+.idea/
+*.code-workspace
+*.swp
+*.swo
+*~
+
+# --- Operating system files ------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Local environment and temporary files ---------------------------------
+.env
+.env.*
+*.tmp
+*.bak
+__pycache__/
+*.pyc

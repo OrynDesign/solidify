@@ -1,0 +1,461 @@
+//! Turning a validated mesh into the solid the STEP writer needs.
+//!
+//! A STEP solid must be a closed, consistently oriented surface whose normals
+//! point outwards. [`prepare`] checks that, fixes what can be fixed without
+//! changing the model (triangles that collapsed to a line, a mesh that is
+//! entirely inside out) and refuses the rest with the reasons. [`blockers`]
+//! lists those reasons for a user interface.
+
+use std::fmt;
+
+use crate::brep::{self, Brep};
+use crate::planar::{self, Regions};
+use crate::topology::Topology;
+use crate::validate::{DEGENERATE_RATIO, cross, dot, norm, sub};
+use crate::{Error, LoadedModel, Mesh, Result};
+
+/// A shell whose volume is below this fraction of the cube of the model's size
+/// is treated as flat: it encloses nothing.
+const FLAT_VOLUME: f64 = 1e-12;
+
+/// A mesh ready to be written as one or more STEP solids.
+#[derive(Debug)]
+pub struct Solid {
+    /// Triangles over welded vertices, counter-clockwise seen from outside.
+    pub mesh: Mesh,
+    /// True when every normal of the input pointed inwards and was turned around.
+    pub flipped: bool,
+    /// Triangles that repeated a corner (so had no area) and were left out.
+    pub dropped_triangles: usize,
+    pub(crate) topology: Topology,
+}
+
+impl Solid {
+    /// Number of separate solids (shells).
+    pub fn shells(&self) -> usize {
+        self.topology.shells
+    }
+
+    /// Number of edges shared between neighbouring triangles.
+    pub fn edges(&self) -> usize {
+        self.topology.edges.len()
+    }
+
+    /// The faces of the solid. With `merge_planes`, neighbouring triangles in
+    /// one plane are one face; otherwise every triangle is a face of its own.
+    pub(crate) fn brep(&self, merge_planes: bool) -> std::result::Result<Brep, String> {
+        let regions = if merge_planes {
+            planar::grow(&self.mesh, &self.topology)
+        } else {
+            Regions::none(self.mesh.triangles.len())
+        };
+        brep::build(&self.mesh, &self.topology, regions)
+    }
+}
+
+/// Why a model cannot be exported as a solid.
+///
+/// It is data rather than a sentence so that a user interface can word it in
+/// any language; [`Display`](fmt::Display) gives the English text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Blocker {
+    /// Edges used by a single triangle: the surface has holes.
+    BoundaryEdges(usize),
+    /// Edges shared by more than two triangles.
+    NonManifoldEdges(usize),
+    /// Edges where neighbouring triangles face opposite ways: flipped triangles.
+    InconsistentEdges(usize),
+    /// Triangles with (almost) no area, for which no plane can be defined.
+    DegenerateTriangles(usize),
+    /// Nothing is left to export.
+    NoTriangles,
+    /// Some shells face inwards while others face outwards: cavities or flipped parts.
+    InwardShells {
+        /// Shells that face inwards.
+        inward: usize,
+        /// All shells.
+        total: usize,
+    },
+    /// Shells that are flat and enclose no volume.
+    FlatShells {
+        /// Flat shells.
+        flat: usize,
+        /// All shells.
+        total: usize,
+    },
+    /// The connectivity of the mesh could not be built.
+    Topology(String),
+}
+
+impl fmt::Display for Blocker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Blocker::BoundaryEdges(n) => write!(
+                f,
+                "{n} boundary edges: the surface has holes and does not enclose a volume \
+                 (hole repair is not available yet)"
+            ),
+            Blocker::NonManifoldEdges(n) => {
+                write!(
+                    f,
+                    "{n} non-manifold edges shared by more than two triangles"
+                )
+            }
+            Blocker::InconsistentEdges(n) => write!(
+                f,
+                "{n} edges where neighbouring triangles face opposite ways (flipped triangles)"
+            ),
+            Blocker::DegenerateTriangles(n) => {
+                write!(f, "{n} degenerate triangles with (almost) no area")
+            }
+            Blocker::NoTriangles => f.write_str("the model has no usable triangles"),
+            Blocker::InwardShells { inward, total } => write!(
+                f,
+                "{inward} of {total} shells face inwards while the others face outwards: \
+                 cavities and flipped parts are not supported yet"
+            ),
+            Blocker::FlatShells { flat, total } => {
+                write!(f, "{flat} of {total} shells are flat and enclose no volume")
+            }
+            Blocker::Topology(reason) => f.write_str(reason),
+        }
+    }
+}
+
+/// Everything that stands in the way of exporting `model` as a solid. Empty
+/// when nothing does.
+pub fn blockers(model: &LoadedModel) -> Vec<Blocker> {
+    match prepare(model) {
+        Ok(_) => Vec::new(),
+        Err(Error::Unsuitable(reasons)) => reasons,
+        Err(other) => vec![Blocker::Topology(other.to_string())],
+    }
+}
+
+/// Checks `model` and returns it as a solid, or [`Error::Unsuitable`] with the
+/// reasons it cannot be one.
+pub fn prepare(model: &LoadedModel) -> Result<Solid> {
+    let report = &model.report;
+    let mut problems = Vec::new();
+    if report.boundary_edges > 0 {
+        problems.push(Blocker::BoundaryEdges(report.boundary_edges));
+    }
+    if report.non_manifold_edges > 0 {
+        problems.push(Blocker::NonManifoldEdges(report.non_manifold_edges));
+    }
+    if report.inconsistent_edges > 0 {
+        problems.push(Blocker::InconsistentEdges(report.inconsistent_edges));
+    }
+
+    let Cleaned {
+        mesh,
+        dropped,
+        slivers,
+    } = clean(&model.mesh);
+    if slivers > 0 {
+        problems.push(Blocker::DegenerateTriangles(slivers));
+    }
+    if mesh.triangles.is_empty() {
+        problems.push(Blocker::NoTriangles);
+    }
+    if !problems.is_empty() {
+        return Err(Error::Unsuitable(problems));
+    }
+
+    let topology = Topology::build(&mesh)
+        .map_err(|reason| Error::Unsuitable(vec![Blocker::Topology(reason)]))?;
+    let volumes = shell_volumes(&mesh, &topology);
+    let total = volumes.len();
+    let flat = volumes.iter().filter(|v| v.is_flat).count();
+    let inward = volumes
+        .iter()
+        .filter(|v| !v.is_flat && v.volume < 0.0)
+        .count();
+    let outward = total - flat - inward;
+
+    if flat > 0 {
+        return Err(Error::Unsuitable(vec![Blocker::FlatShells { flat, total }]));
+    }
+    if inward > 0 && outward > 0 {
+        return Err(Error::Unsuitable(vec![Blocker::InwardShells {
+            inward,
+            total,
+        }]));
+    }
+    if inward == 0 {
+        return Ok(Solid {
+            mesh,
+            flipped: false,
+            dropped_triangles: dropped,
+            topology,
+        });
+    }
+
+    // Everything faces inwards: the whole model is inside out. Turn it around.
+    let mut mesh = mesh;
+    mesh.triangles.iter_mut().for_each(|t| t.swap(1, 2));
+    let topology = Topology::build(&mesh)
+        .map_err(|reason| Error::Unsuitable(vec![Blocker::Topology(reason)]))?;
+    Ok(Solid {
+        mesh,
+        flipped: true,
+        dropped_triangles: dropped,
+        topology,
+    })
+}
+
+struct Cleaned {
+    mesh: Mesh,
+    dropped: usize,
+    slivers: usize,
+}
+
+/// Drops the triangles that repeat a corner, counts the ones with no usable
+/// area, and keeps only the vertices that are still used.
+fn clean(mesh: &Mesh) -> Cleaned {
+    let mut triangles = Vec::with_capacity(mesh.triangles.len());
+    let (mut dropped, mut slivers) = (0, 0);
+    for &[a, b, c] in &mesh.triangles {
+        if a == b || b == c || c == a {
+            dropped += 1;
+            continue;
+        }
+        let [pa, pb, pc] = [a, b, c].map(|i| mesh.vertices[i as usize].map(f64::from));
+        let (u, v, w) = (sub(pb, pa), sub(pc, pa), sub(pc, pb));
+        let longest2 = dot(u, u).max(dot(v, v)).max(dot(w, w));
+        if norm(cross(u, v)) <= DEGENERATE_RATIO * longest2 {
+            slivers += 1;
+        }
+        triangles.push([a, b, c]);
+    }
+
+    let mut new_index = vec![u32::MAX; mesh.vertices.len()];
+    let mut vertices = Vec::new();
+    for corner in triangles.iter_mut().flatten() {
+        let slot = &mut new_index[*corner as usize];
+        if *slot == u32::MAX {
+            *slot = vertices.len() as u32;
+            vertices.push(mesh.vertices[*corner as usize]);
+        }
+        *corner = *slot;
+    }
+    Cleaned {
+        mesh: Mesh {
+            vertices,
+            triangles,
+        },
+        dropped,
+        slivers,
+    }
+}
+
+struct ShellVolume {
+    volume: f64,
+    is_flat: bool,
+}
+
+/// Signed volume of every shell, positive when its normals point outwards.
+fn shell_volumes(mesh: &Mesh, topology: &Topology) -> Vec<ShellVolume> {
+    // Measure from the centre of the model: the formula sums terms the size of
+    // the cubed distance from the origin, which would cancel badly far away.
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for vertex in &mesh.vertices {
+        for axis in 0..3 {
+            let c = f64::from(vertex[axis]);
+            min[axis] = min[axis].min(c);
+            max[axis] = max[axis].max(c);
+        }
+    }
+    let origin: [f64; 3] = std::array::from_fn(|i| (min[i] + max[i]) * 0.5);
+    let size = norm(sub(max, min));
+
+    let mut sums = vec![0.0; topology.shells];
+    for (index, &[a, b, c]) in mesh.triangles.iter().enumerate() {
+        let corner = |i: u32| sub(mesh.vertices[i as usize].map(f64::from), origin);
+        sums[topology.shell_of[index] as usize] += dot(corner(a), cross(corner(b), corner(c)));
+    }
+    sums.into_iter()
+        .map(|six_volumes| {
+            let volume = six_volumes / 6.0;
+            ShellVolume {
+                volume,
+                is_flat: volume.abs() <= FLAT_VOLUME * size.powi(3),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analyze;
+    use crate::testutil::{Tri, cube, model_of, unit_cube};
+
+    fn reasons(model: &LoadedModel) -> String {
+        match prepare(model) {
+            Err(Error::Unsuitable(r)) => r
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" | "),
+            other => panic!("expected the model to be refused, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_valid_cube_is_accepted_as_it_is() {
+        let model = model_of(&unit_cube());
+        let solid = prepare(&model).unwrap();
+        assert_eq!((solid.shells(), solid.edges()), (1, 18));
+        assert!(!solid.flipped);
+        assert_eq!(solid.dropped_triangles, 0);
+        assert!(blockers(&model).is_empty());
+    }
+
+    #[test]
+    fn a_model_that_is_entirely_inside_out_is_turned_around() {
+        let solid = prepare(&model_of(&cube([0.0; 3], 2.0, true))).unwrap();
+        assert!(solid.flipped);
+        let report = analyze(&solid.mesh);
+        assert!(report.is_valid_solid());
+        assert!((report.signed_volume - 8.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn several_outward_pieces_are_several_shells() {
+        let mut triangles = cube([0.0; 3], 1.0, false);
+        triangles.extend(cube([5.0, 0.0, 0.0], 1.0, false));
+        let solid = prepare(&model_of(&triangles)).unwrap();
+        assert_eq!((solid.shells(), solid.flipped), (2, false));
+    }
+
+    #[test]
+    fn several_pieces_that_are_all_inside_out_are_all_turned() {
+        let mut triangles = cube([0.0; 3], 1.0, true);
+        triangles.extend(cube([5.0, 0.0, 0.0], 1.0, true));
+        let solid = prepare(&model_of(&triangles)).unwrap();
+        assert!(solid.flipped);
+        assert!(analyze(&solid.mesh).signed_volume > 1.9);
+    }
+
+    #[test]
+    fn a_cavity_is_refused_for_now() {
+        let mut triangles = cube([0.0; 3], 10.0, false);
+        triangles.extend(cube([3.0, 3.0, 3.0], 3.0, true)); // hollow inside
+        let message = reasons(&model_of(&triangles));
+        assert!(message.contains("cavities"), "{message}");
+    }
+
+    #[test]
+    fn a_surface_with_holes_is_refused_with_the_reason() {
+        let mut triangles = unit_cube();
+        triangles.truncate(10);
+        let message = reasons(&model_of(&triangles));
+        assert!(message.contains("holes"), "{message}");
+    }
+
+    #[test]
+    fn flipped_triangles_are_refused() {
+        let mut triangles = unit_cube();
+        triangles[0] = [triangles[0][0], triangles[0][2], triangles[0][1]];
+        assert!(reasons(&model_of(&triangles)).contains("flipped"));
+    }
+
+    #[test]
+    fn non_manifold_edges_are_refused() {
+        let triangles: [Tri; 3] = [
+            [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            [[0., 0., 0.], [1., 0., 0.], [0., -1., 0.]],
+            [[0., 0., 0.], [1., 0., 0.], [0., 0., 1.]],
+        ];
+        assert!(reasons(&model_of(&triangles)).contains("non-manifold"));
+    }
+
+    #[test]
+    fn triangles_with_no_area_are_refused() {
+        let mut triangles = unit_cube();
+        triangles.push([[20., 0., 0.], [21., 0., 0.], [22., 0., 0.]]);
+        assert!(reasons(&model_of(&triangles)).contains("degenerate"));
+    }
+
+    #[test]
+    fn triangles_that_collapsed_to_a_line_are_simply_left_out() {
+        let mut triangles = unit_cube();
+        triangles.push([[9., 9., 9.], [9., 9., 9.], [10., 9., 9.]]);
+        let model = model_of(&triangles);
+        assert_eq!(model.mesh.vertex_count(), 10); // two vertices only the collapsed triangle uses
+        let solid = prepare(&model).unwrap();
+        assert_eq!(solid.dropped_triangles, 1);
+        assert_eq!(
+            solid.mesh.vertex_count(),
+            8,
+            "unused vertices must not be exported"
+        );
+        assert_eq!(solid.mesh.triangle_count(), 12);
+    }
+
+    #[test]
+    fn an_empty_model_is_refused() {
+        let model = model_of(&[]);
+        assert!(reasons(&model).contains("no usable triangles"));
+    }
+
+    #[test]
+    fn the_reasons_are_listed_in_the_error_message() {
+        let mut triangles = unit_cube();
+        triangles.truncate(10);
+        let error = prepare(&model_of(&triangles)).unwrap_err();
+        let text = error.to_string();
+        assert!(
+            text.starts_with("this model cannot be exported as a solid yet:\n  - "),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_reasons_are_data_a_user_interface_can_word_itself() {
+        let mut open = unit_cube();
+        open.truncate(10);
+        assert_eq!(blockers(&model_of(&open)), [Blocker::BoundaryEdges(4)]);
+
+        let mut cavity = cube([0.0; 3], 10.0, false);
+        cavity.extend(cube([3.0; 3], 3.0, true));
+        assert_eq!(
+            blockers(&model_of(&cavity)),
+            [Blocker::InwardShells {
+                inward: 1,
+                total: 2
+            }]
+        );
+        assert_eq!(blockers(&model_of(&[])), [Blocker::NoTriangles]);
+        assert!(blockers(&model_of(&unit_cube())).is_empty());
+    }
+
+    #[test]
+    fn each_reason_reads_as_the_english_sentence_the_command_line_prints() {
+        assert!(
+            Blocker::BoundaryEdges(4)
+                .to_string()
+                .starts_with("4 boundary edges")
+        );
+        assert!(
+            Blocker::InwardShells {
+                inward: 1,
+                total: 2
+            }
+            .to_string()
+            .starts_with("1 of 2 shells face inwards")
+        );
+        assert!(
+            Blocker::FlatShells { flat: 1, total: 3 }
+                .to_string()
+                .starts_with("1 of 3 shells are flat")
+        );
+        assert_eq!(
+            Blocker::NoTriangles.to_string(),
+            "the model has no usable triangles"
+        );
+        assert_eq!(Blocker::Topology("x".into()).to_string(), "x");
+    }
+}

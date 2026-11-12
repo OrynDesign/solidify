@@ -1,0 +1,463 @@
+//! High-level entry points shared by the command line and the GUI.
+//!
+//! The flow is always the same: [`load`] a file (read, weld, validate), then
+//! [`export`] the loaded model to a CAD format. Loading is separate so a UI can
+//! show the validation report before the user decides to convert.
+
+use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+
+use crate::solid::prepare;
+use crate::step::{StepOptions, write_step};
+use crate::stl::{self, StlKind};
+use crate::unit::LengthUnit;
+use crate::validate::{MeshReport, analyze};
+use crate::{Error, InputFormat, Mesh, OutputFormat, Result, Warning};
+
+/// A model that has been read and validated.
+#[derive(Debug)]
+pub struct LoadedModel {
+    /// File the model was read from.
+    pub path: PathBuf,
+    /// Format of that file.
+    pub format: InputFormat,
+    /// STL flavour, when the input is an STL file.
+    pub stl_kind: Option<StlKind>,
+    /// Triangles with welded vertices.
+    pub mesh: Mesh,
+    /// Validation findings.
+    pub report: MeshReport,
+    /// Non-fatal oddities found while reading.
+    pub warnings: Vec<Warning>,
+}
+
+/// Reads and validates `path`, choosing the format from its extension.
+pub fn load(path: &Path) -> Result<LoadedModel> {
+    let format = InputFormat::from_path(path).ok_or_else(|| {
+        let ext = path.extension().map_or_else(
+            || "no extension".into(),
+            |e| format!("`.{}`", e.to_string_lossy()),
+        );
+        Error::UnsupportedFormat(format!(
+            "{ext}; supported input formats: {}",
+            InputFormat::ALL
+                .iter()
+                .map(|f| f.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    })?;
+    load_as(path, format)
+}
+
+/// Reads and validates `path` as the given `format`, ignoring its extension.
+pub fn load_as(path: &Path, format: InputFormat) -> Result<LoadedModel> {
+    match format {
+        InputFormat::Stl => {
+            let parsed = stl::read_file(path)?;
+            let report = analyze(&parsed.mesh);
+            Ok(LoadedModel {
+                path: path.to_path_buf(),
+                format,
+                stl_kind: Some(parsed.kind),
+                mesh: parsed.mesh,
+                report,
+                warnings: parsed.warnings,
+            })
+        }
+    }
+}
+
+/// What the user can choose when exporting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExportOptions {
+    /// Unit the coordinates of the model are expressed in.
+    pub unit: LengthUnit,
+    /// Replace the output file if it already exists.
+    pub overwrite: bool,
+}
+
+/// How the triangles of the model become faces of the CAD file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FaceMode {
+    /// Neighbouring triangles that lie in one plane become one face, with holes
+    /// where the face has them; triangles that are not part of such a face stay
+    /// faces of their own.
+    #[default]
+    Planar,
+    /// Every triangle is a face of its own.
+    Triangles,
+}
+
+/// What an export did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportReport {
+    /// File that was written.
+    pub output: PathBuf,
+    /// Vertices in the file.
+    pub vertices: usize,
+    /// Edges in the file.
+    pub edges: usize,
+    /// Faces in the file.
+    pub faces: usize,
+    /// Faces in the file that are made of several triangles.
+    pub planar_faces: usize,
+    /// Separate solids in the file.
+    pub solids: usize,
+    /// Size of the file in bytes.
+    pub bytes: u64,
+    /// Things the user should know about, such as a model that was turned around.
+    pub warnings: Vec<Warning>,
+}
+
+/// Writes `model` to `output` in the given CAD `format`.
+///
+/// The model must be a closed, consistently oriented surface: see
+/// [`export_blockers`](crate::export_blockers) for what stands in the way. The
+/// file is written to a temporary name and renamed when complete, so a failure
+/// never leaves a half-written file behind, and an existing file is only
+/// replaced when `options.overwrite` is set.
+pub fn export(
+    model: &LoadedModel,
+    format: OutputFormat,
+    output: &Path,
+    options: &ExportOptions,
+) -> Result<ExportReport> {
+    export_with(model, format, output, options, FaceMode::default())
+}
+
+/// [`export`] with a choice of how triangles become faces.
+pub fn export_with(
+    model: &LoadedModel,
+    format: OutputFormat,
+    output: &Path,
+    options: &ExportOptions,
+    faces: FaceMode,
+) -> Result<ExportReport> {
+    match format {
+        OutputFormat::Step => export_step(model, output, options, faces),
+    }
+}
+
+fn export_step(
+    model: &LoadedModel,
+    output: &Path,
+    options: &ExportOptions,
+    faces: FaceMode,
+) -> Result<ExportReport> {
+    if is_same_file(&model.path, output) {
+        return Err(Error::OutputIsInput(output.to_path_buf()));
+    }
+    if !options.overwrite && output.exists() {
+        return Err(Error::OutputExists(output.to_path_buf()));
+    }
+    let solid = prepare(model)?;
+
+    let mut warnings = Vec::new();
+    if solid.flipped {
+        warnings.push(Warning::TurnedInsideOut);
+    }
+    if solid.dropped_triangles > 0 {
+        warnings.push(Warning::DroppedTriangles(solid.dropped_triangles));
+    }
+
+    let name = model
+        .path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "part".into());
+    let step_options = StepOptions {
+        unit: options.unit,
+        name,
+        file_name: output
+            .file_name()
+            .map_or_else(|| "part.step".into(), |n| n.to_string_lossy().into_owned()),
+        created: None,
+        merge_planes: faces == FaceMode::Planar,
+    };
+    let stats = write_atomically(output, |writer| write_step(&solid, &step_options, writer))?;
+    Ok(ExportReport {
+        output: output.to_path_buf(),
+        vertices: stats.vertices,
+        edges: stats.edges,
+        faces: stats.faces,
+        planar_faces: stats.planar_faces,
+        solids: stats.solids,
+        bytes: stats.bytes,
+        warnings,
+    })
+}
+
+/// True when both paths exist and lead to the same file.
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Runs `write` on a temporary file next to `path`, then moves it into place.
+/// If anything fails the temporary file is removed and `path` is untouched.
+fn write_atomically<T>(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<fs::File>) -> io::Result<T>,
+) -> Result<T> {
+    let directory = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path.file_name().ok_or_else(|| {
+        Error::io(
+            path,
+            io::Error::new(io::ErrorKind::InvalidInput, "no file name"),
+        )
+    })?;
+    let mut temporary_name = OsString::from(".");
+    temporary_name.push(file_name);
+    temporary_name.push(".openstl-tmp");
+    let temporary = directory.join(temporary_name);
+
+    let _ = fs::remove_file(&temporary); // left over from an interrupted run
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|e| Error::io(path, e))?;
+    let mut writer = BufWriter::with_capacity(1 << 20, file);
+    let result = write(&mut writer).and_then(|value| writer.flush().map(|()| value));
+    drop(writer); // close the file before renaming it (required on Windows)
+    let outcome = result.and_then(|value| fs::rename(&temporary, path).map(|()| value));
+    if outcome.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    outcome.map_err(|e| Error::io(path, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export_blockers;
+    use crate::step::testkit::{StepFile, verify};
+    use crate::testutil::{TempFile, binary_stl, cube, unit_cube};
+
+    #[test]
+    fn load_reads_and_validates_a_binary_stl() {
+        let file = TempFile::new("cube.stl", &binary_stl("cube", &unit_cube()));
+        let model = load(file.path()).unwrap();
+        assert_eq!(model.format, InputFormat::Stl);
+        assert_eq!(model.stl_kind, Some(StlKind::Binary));
+        assert_eq!(model.mesh.triangle_count(), 12);
+        assert!(model.report.is_valid_solid());
+        assert!(model.warnings.is_empty());
+    }
+
+    #[test]
+    fn load_accepts_an_uppercase_extension() {
+        let file = TempFile::new("CUBE.STL", &binary_stl("", &unit_cube()));
+        assert!(load(file.path()).is_ok());
+    }
+
+    #[test]
+    fn load_rejects_unknown_extensions_and_lists_the_supported_ones() {
+        let file = TempFile::new("cube.obj", &binary_stl("", &unit_cube()));
+        let msg = load(file.path()).unwrap_err().to_string();
+        assert!(msg.contains("`.obj`") && msg.contains("STL"), "{msg}");
+    }
+
+    #[test]
+    fn load_as_ignores_the_extension() {
+        let file = TempFile::new("cube.dat", &binary_stl("", &unit_cube()));
+        assert!(load_as(file.path(), InputFormat::Stl).is_ok());
+    }
+
+    #[test]
+    fn load_reports_a_missing_file() {
+        let err = load(Path::new("missing.stl")).unwrap_err();
+        assert!(matches!(err, Error::Io { .. }), "{err}");
+    }
+
+    fn cube_model(name: &str, triangles: &[crate::testutil::Tri]) -> (TempFile, LoadedModel) {
+        let file = TempFile::new(name, &binary_stl("", triangles));
+        let model = load(file.path()).unwrap();
+        (file, model)
+    }
+
+    fn directory_listing(path: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_triangles_mode_writes_one_face_per_triangle() {
+        let (file, model) = cube_model("faceted.stl", &unit_cube());
+        let output = file.path().with_extension("step");
+        let report = export_with(
+            &model,
+            OutputFormat::Step,
+            &output,
+            &ExportOptions::default(),
+            FaceMode::Triangles,
+        )
+        .unwrap();
+        assert_eq!(
+            (report.faces, report.edges, report.planar_faces),
+            (12, 18, 0)
+        );
+        let text = fs::read_to_string(&output).unwrap();
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.faces, found.holes), (12, 0));
+    }
+
+    #[test]
+    fn export_writes_a_valid_step_solid_next_to_the_input() {
+        let (file, model) = cube_model("bracket.stl", &unit_cube());
+        let output = file.path().with_extension("step");
+        let report = export(
+            &model,
+            OutputFormat::Step,
+            &output,
+            &ExportOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            (report.faces, report.edges, report.vertices, report.solids),
+            (6, 12, 8, 1)
+        );
+        assert_eq!(report.planar_faces, 6);
+        assert!(report.warnings.is_empty());
+        let text = fs::read_to_string(&output).unwrap();
+        assert_eq!(report.bytes, text.len() as u64);
+        assert!(
+            text.contains("PRODUCT('bracket','bracket'"),
+            "named after the input file"
+        );
+        let found = verify(&StepFile::parse(&text));
+        assert!((found.volume - 1.0).abs() < 1e-12);
+        // Nothing but the two files: no temporary file is left behind.
+        assert_eq!(directory_listing(&output), ["bracket.step", "bracket.stl"]);
+    }
+
+    #[test]
+    fn the_unit_chosen_is_written_into_the_file() {
+        let (file, model) = cube_model("inches.stl", &unit_cube());
+        let output = file.path().with_extension("step");
+        let options = ExportOptions {
+            unit: LengthUnit::Inch,
+            ..ExportOptions::default()
+        };
+        export(&model, OutputFormat::Step, &output, &options).unwrap();
+        assert!(
+            fs::read_to_string(&output)
+                .unwrap()
+                .contains("CONVERSION_BASED_UNIT('INCH'")
+        );
+    }
+
+    #[test]
+    fn an_existing_file_is_only_replaced_on_request() {
+        let (file, model) = cube_model("again.stl", &unit_cube());
+        let output = file.path().with_extension("step");
+        let keep = ExportOptions::default();
+        export(&model, OutputFormat::Step, &output, &keep).unwrap();
+        let first = fs::read(&output).unwrap();
+
+        let error = export(&model, OutputFormat::Step, &output, &keep).unwrap_err();
+        assert!(matches!(error, Error::OutputExists(_)), "{error}");
+        assert_eq!(
+            fs::read(&output).unwrap(),
+            first,
+            "the existing file must be untouched"
+        );
+
+        let replace = ExportOptions {
+            overwrite: true,
+            ..keep
+        };
+        export(&model, OutputFormat::Step, &output, &replace).unwrap();
+        assert_eq!(directory_listing(&output), ["again.step", "again.stl"]);
+    }
+
+    #[test]
+    fn the_input_file_is_never_overwritten() {
+        let (file, model) = cube_model("precious.stl", &unit_cube());
+        let before = fs::read(file.path()).unwrap();
+        let options = ExportOptions {
+            overwrite: true,
+            ..ExportOptions::default()
+        };
+        let error = export(&model, OutputFormat::Step, file.path(), &options).unwrap_err();
+        assert!(matches!(error, Error::OutputIsInput(_)), "{error}");
+        assert_eq!(fs::read(file.path()).unwrap(), before);
+    }
+
+    #[test]
+    fn a_model_that_is_not_a_solid_writes_nothing() {
+        let mut open = unit_cube();
+        open.truncate(10);
+        let (file, model) = cube_model("open.stl", &open);
+        let output = file.path().with_extension("step");
+        let error = export(
+            &model,
+            OutputFormat::Step,
+            &output,
+            &ExportOptions::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, Error::Unsuitable(_)), "{error}");
+        assert!(!output.exists());
+        assert_eq!(
+            directory_listing(&output),
+            ["open.stl"],
+            "no temporary file either"
+        );
+        assert!(!export_blockers(&model).is_empty());
+    }
+
+    #[test]
+    fn a_model_turned_inside_out_is_fixed_with_a_warning() {
+        let (file, model) = cube_model("inside_out.stl", &cube([0.0; 3], 2.0, true));
+        let output = file.path().with_extension("step");
+        let report = export(
+            &model,
+            OutputFormat::Step,
+            &output,
+            &ExportOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(report.warnings, [Warning::TurnedInsideOut]);
+        assert!(report.warnings[0].to_string().contains("inside out"));
+        let found = verify(&StepFile::parse(&fs::read_to_string(&output).unwrap()));
+        assert!((found.volume - 8.0).abs() < 1e-12);
+        assert!(
+            export_blockers(&model).is_empty(),
+            "fixable, so not a blocker"
+        );
+    }
+
+    #[test]
+    fn an_unwritable_destination_reports_an_error_and_leaves_nothing() {
+        let (file, model) = cube_model("nowhere.stl", &unit_cube());
+        let output = file
+            .path()
+            .parent()
+            .unwrap()
+            .join("missing-folder")
+            .join("out.step");
+        let error = export(
+            &model,
+            OutputFormat::Step,
+            &output,
+            &ExportOptions::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, Error::Io { .. }), "{error}");
+        assert_eq!(directory_listing(file.path()), ["nowhere.stl"]);
+    }
+}

@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Builds CAD-like test parts with OpenCASCADE and writes them as binary STL.
+
+The parts are tessellated the way a CAD system exports them (nodes shared along
+edges, long thin triangles on flat faces with holes), so they are a fair stand-in
+for real exported meshes. For each part it prints how many planar faces the
+original B-rep has, raw and after merging coplanar neighbours: the second number
+is what a clean native STEP of the part holds, and what `openstl` should find.
+This is a development tool, not part of the program.
+
+Setup (once):   python -m venv venv && venv/bin/pip install cadquery-ocp
+Usage:          venv/bin/python scripts/make_parts.py out-folder [part ...]
+Then:           openstl convert out-folder/bracket.stl -o out-folder/bracket.step
+                venv/bin/python scripts/verify_step.py out-folder/bracket.stl out-folder/bracket.step
+
+Parts: bracket (plate with rounded corners, holes, a boss and a bore), stepped
+(blocks, only flat faces), perforated (a plate with 64 holes: two faces with 64
+inner loops each), gear (a star polygon with a bore), offset (a rounded block far
+from the origin, where f32 coordinates are coarse).
+"""
+import math
+import sys
+from pathlib import Path
+
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+from OCP.BRepMesh import BRepMesh_IncrementalMesh
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism
+from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Plane
+from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
+from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+from OCP.StlAPI import StlAPI_Writer
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS
+
+
+def box(x, y, z, dx, dy, dz):
+    return BRepPrimAPI_MakeBox(gp_Pnt(x, y, z), dx, dy, dz).Shape()
+
+
+def cylinder(x, y, z, radius, height):
+    axis = gp_Ax2(gp_Pnt(x, y, z), gp_Dir(0, 0, 1))
+    return BRepPrimAPI_MakeCylinder(axis, radius, height).Shape()
+
+
+def fuse(a, b):
+    return BRepAlgoAPI_Fuse(a, b).Shape()
+
+
+def cut(a, b):
+    return BRepAlgoAPI_Cut(a, b).Shape()
+
+
+def unique(shape, kind):
+    explorer = TopExp_Explorer(shape, kind)
+    seen = {}
+    while explorer.More():
+        seen.setdefault(hash(explorer.Current()), explorer.Current())
+        explorer.Next()
+    return list(seen.values())
+
+
+def surface_kinds(shape):
+    """How many faces are planes, cylinders and anything else."""
+    kinds = {"plane": 0, "cylinder": 0, "other": 0}
+    for face in unique(shape, TopAbs_FACE):
+        kind = BRepAdaptor_Surface(TopoDS.Face(face)).GetType()
+        key = {GeomAbs_Plane: "plane", GeomAbs_Cylinder: "cylinder"}.get(kind, "other")
+        kinds[key] += 1
+    return kinds
+
+
+def unified(shape):
+    """The same part with coplanar neighbouring faces merged."""
+    maker = ShapeUpgrade_UnifySameDomain(shape, True, True, True)
+    maker.Build()
+    return maker.Shape()
+
+
+def fillet_vertical(shape, radius):
+    """Rounds the edges parallel to Z."""
+    maker = BRepFilletAPI_MakeFillet(shape)
+    for edge in unique(shape, TopAbs_EDGE):
+        curve = BRepAdaptor_Curve(TopoDS.Edge(edge))
+        if curve.GetType() == GeomAbs_Line and abs(abs(curve.Line().Direction().Z()) - 1.0) < 1e-9:
+            maker.Add(radius, TopoDS.Edge(edge))
+    return maker.Shape()
+
+
+def bracket():
+    part = fillet_vertical(box(0, 0, 0, 80, 50, 12), 4.0)
+    part = fuse(part, cylinder(40, 25, 12, 9.0, 8.0))
+    for x, y in ((9, 9), (71, 9), (9, 41), (71, 41)):
+        part = cut(part, cylinder(x, y, -1, 3.2, 14))
+    return cut(part, cylinder(40, 25, -1, 5.0, 22))
+
+
+def stepped():
+    part = box(0, 0, 0, 60, 40, 10)
+    part = fuse(part, box(0, 0, 10, 30, 40, 20))
+    part = fuse(part, box(30, 10, 10, 30, 20, 10))
+    part = cut(part, box(10, 10, 5, 10, 20, 40))
+    return cut(part, box(40, 15, -1, 10, 10, 30))
+
+
+def perforated(n=8):
+    pitch = 15.0
+    size = pitch * (n + 1)
+    part = box(0, 0, 0, size, size, 6)
+    for i in range(n):
+        for j in range(n):
+            part = cut(part, cylinder(pitch * (i + 1), pitch * (j + 1), -1, 4.0, 8))
+    return part
+
+
+def gear(teeth=24):
+    outer, inner = 30.0, 24.0
+    poly = BRepBuilderAPI_MakePolygon()
+    for k in range(2 * teeth):
+        radius = outer if k % 2 == 0 else inner
+        angle = math.pi * k / teeth
+        poly.Add(gp_Pnt(radius * math.cos(angle), radius * math.sin(angle), 0.0))
+    poly.Close()
+    face = BRepBuilderAPI_MakeFace(poly.Wire()).Face()
+    part = BRepPrimAPI_MakePrism(face, gp_Vec(0, 0, 8)).Shape()
+    return cut(part, cylinder(0, 0, -1, 7.0, 10))
+
+
+def offset():
+    return fillet_vertical(box(1234.5, -987.25, 4321.0, 40, 25, 10), 3.0)
+
+
+PARTS = {
+    "bracket": bracket,
+    "stepped": stepped,
+    "perforated": perforated,
+    "gear": gear,
+    "offset": offset,
+}
+
+
+def write_stl(shape, path, linear=0.01, angular=0.1):
+    BRepMesh_IncrementalMesh(shape, linear, False, angular, True)
+    writer = StlAPI_Writer()
+    writer.ASCIIMode = False
+    writer.Write(shape, str(path))
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    out = Path(sys.argv[1])
+    out.mkdir(parents=True, exist_ok=True)
+    for name in sys.argv[2:] or PARTS:
+        shape = PARTS[name]()
+        write_stl(shape, out / f"{name}.stl")
+        raw, clean = surface_kinds(shape), surface_kinds(unified(shape))
+        print(
+            f"{name}: {raw['plane']} planar faces ({clean['plane']} after merging coplanar "
+            f"neighbours), {clean['cylinder']} cylindrical, {clean['other']} other"
+        )
+
+
+if __name__ == "__main__":
+    main()

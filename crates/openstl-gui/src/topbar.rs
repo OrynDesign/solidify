@@ -1,0 +1,295 @@
+//! The bar at the top of the window. At the left: the logo and name, then the
+//! menus; at the right: the tagline.
+//!
+//! The menus are described as data and drawn by `menu.rs` (drop-downs in the
+//! manner of macOS: an arrow for an entry with options of its own, a check mark
+//! for the current option, a disabled entry greyed, smaller type at each level):
+//!
+//! ```text
+//! File      Import...                       a plain action
+//!           Open Recent >   bracket.stl     the last 8 files, then "Clear menu"
+//!           ----------
+//!           Export as STEP...               the same as the Convert button
+//!           Show in folder                  the saved STEP, else the loaded model
+//!           ----------
+//!           Close model
+//!           Exit
+//! Settings  Theme >         Dark mode       the current choice has a check mark
+//!                           Light mode
+//!                           PC mode         (follow the computer)
+//!           Language >      English, Italiano...
+//!           Surfaces >      Merge flat faces
+//!                           One face per triangle
+//!           ----------
+//!           Reset settings...
+//! Help                                      no entries yet: only a title
+//! ```
+//!
+//! The look, the language, the surfaces and the recent files are remembered between
+//! runs (see `settings.rs`). To add a menu, an entry or an option, add it to
+//! `App::menus` and say what it does in the `match` of [`App::top_bar`].
+
+use eframe::egui::{self, RichText, Sense, Vec2};
+
+use crate::app::{App, ConvertState, LoadState, file_name, shorten};
+use crate::i18n::{Lang, Msg};
+use crate::icons;
+use crate::menu::{self, Entry, Menu};
+use crate::reveal;
+use crate::settings::{Surfaces, ThemeChoice};
+use crate::theme::{TEXT_TITLE, TOPBAR_HEIGHT, semibold};
+use crate::widgets::palette;
+
+/// Side of the logo in the bar.
+const LOGO_SIZE: f32 = 30.0;
+/// Space between the name and the menus.
+const MENU_GAP: f32 = 14.0;
+/// The longest file name shown in Open Recent, in characters (a longer one is
+/// shortened in the middle; its tooltip has the whole path).
+const RECENT_NAME_CHARS: usize = 36;
+
+/// What the menus can ask the window to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuAction {
+    /// File > Import...
+    Import,
+    /// File > Open Recent > the file at this place of the list.
+    OpenRecent(usize),
+    /// File > Open Recent > Clear menu.
+    ClearRecent,
+    /// File > Export as STEP...
+    Export,
+    /// File > Show in folder.
+    ShowInFolder,
+    /// File > Close model.
+    CloseModel,
+    /// File > Exit.
+    Exit,
+    /// Settings > Theme > one of the looks.
+    Theme(ThemeChoice),
+    /// Settings > Language > one of the languages.
+    Language(Lang),
+    /// Settings > Surfaces > one of the ways to make faces.
+    Surfaces(Surfaces),
+    /// Settings > Reset settings...
+    Reset,
+}
+
+impl App {
+    /// The menus of the bar, in the language and the state of the moment.
+    fn menus(&mut self, now: f64) -> Vec<Menu<MenuAction>> {
+        let lang = self.lang;
+
+        // Open Recent: the file names, with the whole path as a tooltip. A file that
+        // is gone stays in the list, greyed and disabled, so that the list does not
+        // change under the hand.
+        let mut recent: Vec<Entry<MenuAction>> = Vec::new();
+        let paths = self.recent.clone();
+        for (i, path) in paths.iter().enumerate() {
+            let exists = self.existence.exists(now, path);
+            recent.push(
+                Entry::action(
+                    shorten(&file_name(path), RECENT_NAME_CHARS),
+                    MenuAction::OpenRecent(i),
+                )
+                .enabled(exists)
+                .hint(path.display().to_string()),
+            );
+        }
+        if recent.is_empty() {
+            recent.push(
+                Entry::action(lang.t(Msg::RecentEmpty), MenuAction::ClearRecent).enabled(false),
+            );
+        } else {
+            recent.push(Entry::Separator);
+            recent.push(Entry::action(
+                lang.t(Msg::ClearRecent),
+                MenuAction::ClearRecent,
+            ));
+        }
+
+        let converting = matches!(self.convert, ConvertState::Running(_));
+        let loaded = matches!(self.load, LoadState::Loaded(_));
+        let can_export = loaded && self.blockers.is_empty() && !converting;
+        let can_reveal = self.reveal_target(now).is_some();
+        let can_close = !converting && !matches!(self.load, LoadState::Idle);
+        let export_label = lang.tf(Msg::MenuExport, &[&self.output_format.name()]);
+
+        let look =
+            |label, choice| Entry::choice(label, self.theme == choice, MenuAction::Theme(choice));
+        let surface = |label, choice| {
+            Entry::choice(label, self.surfaces == choice, MenuAction::Surfaces(choice))
+        };
+        vec![
+            Menu {
+                title: lang.t(Msg::MenuFile),
+                entries: vec![
+                    Entry::action(lang.t(Msg::MenuImport), MenuAction::Import),
+                    Entry::submenu(lang.t(Msg::MenuRecent), recent),
+                    Entry::Separator,
+                    Entry::action(export_label, MenuAction::Export).enabled(can_export),
+                    Entry::action(lang.t(Msg::MenuShowInFolder), MenuAction::ShowInFolder)
+                        .enabled(can_reveal),
+                    Entry::Separator,
+                    Entry::action(lang.t(Msg::MenuClose), MenuAction::CloseModel)
+                        .enabled(can_close),
+                    // A conversion in progress is writing a file: leaving now could
+                    // leave a temporary one behind.
+                    Entry::action(lang.t(Msg::MenuExit), MenuAction::Exit).enabled(!converting),
+                ],
+            },
+            Menu {
+                title: lang.t(Msg::MenuSettings),
+                entries: vec![
+                    Entry::submenu(
+                        lang.t(Msg::MenuTheme),
+                        vec![
+                            look(lang.t(Msg::ThemeDark), ThemeChoice::Dark),
+                            look(lang.t(Msg::ThemeLight), ThemeChoice::Light),
+                            look(lang.t(Msg::ThemeSystem), ThemeChoice::System),
+                        ],
+                    ),
+                    Entry::submenu(
+                        lang.t(Msg::Language),
+                        Lang::ALL
+                            .iter()
+                            .map(|&other| {
+                                Entry::choice(
+                                    other.native_name(),
+                                    other == self.lang,
+                                    MenuAction::Language(other),
+                                )
+                            })
+                            .collect(),
+                    ),
+                    Entry::submenu(
+                        lang.t(Msg::MenuSurfaces),
+                        vec![
+                            surface(lang.t(Msg::SurfacesMerge), Surfaces::Merge),
+                            surface(lang.t(Msg::SurfacesTriangles), Surfaces::Triangles),
+                        ],
+                    ),
+                    Entry::Separator,
+                    Entry::action(lang.t(Msg::MenuReset), MenuAction::Reset),
+                ],
+            },
+            // No entries yet: the title is shown and opens nothing.
+            Menu {
+                title: lang.t(Msg::Help),
+                entries: Vec::new(),
+            },
+        ]
+    }
+
+    pub(crate) fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let (lang, p) = (self.lang, palette(ui));
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        let menus = self.menus(now);
+        let (bar, ()) = egui::Sides::new().height(TOPBAR_HEIGHT).show(
+            ui,
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let (slot, _) = ui.allocate_exact_size(Vec2::splat(LOGO_SIZE), Sense::hover());
+                icons::logo(ui.painter(), slot, false);
+                ui.label(
+                    RichText::new("openSTL")
+                        .font(semibold(TEXT_TITLE))
+                        .color(p.text),
+                );
+                ui.add_space(MENU_GAP - ui.spacing().item_spacing.x);
+                menu::bar(ui, &menus)
+            },
+            |ui| {
+                ui.label(RichText::new(lang.t(Msg::Subtitle)).color(p.text_faint));
+            },
+        );
+        match bar.picked {
+            Some(MenuAction::Import) => self.pick_file(&ctx),
+            Some(MenuAction::OpenRecent(i)) => {
+                if let Some(path) = self.recent.get(i).cloned() {
+                    self.accept(&ctx, path);
+                }
+            }
+            Some(MenuAction::ClearRecent) => self.clear_recent(),
+            Some(MenuAction::Export) => self.request_convert(&ctx),
+            Some(MenuAction::ShowInFolder) => {
+                if let Some(path) = self.reveal_target(now) {
+                    reveal::reveal(&path);
+                }
+            }
+            Some(MenuAction::CloseModel) => self.close_model(),
+            Some(MenuAction::Exit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Some(MenuAction::Theme(choice)) => self.set_theme(&ctx, choice),
+            Some(MenuAction::Language(lang)) => self.set_language(&ctx, lang),
+            Some(MenuAction::Surfaces(surfaces)) => self.set_surfaces(surfaces),
+            Some(MenuAction::Reset) => self.reset_settings(&ctx),
+            None => {}
+        }
+        for (name, rect) in ["menu_file", "menu_settings", "menu_help"]
+            .into_iter()
+            .zip(bar.titles)
+        {
+            self.probe(name, rect);
+        }
+    }
+}
+
+/// One line of a menu, as the tests see it (a separator has the label "-").
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Row {
+    pub label: String,
+    pub enabled: bool,
+    pub checked: bool,
+    pub hint: Option<String>,
+}
+
+#[cfg(test)]
+impl Row {
+    fn of<A>(entry: &Entry<A>) -> Row {
+        let (label, enabled, checked, hint) = match entry {
+            Entry::Action {
+                label,
+                enabled,
+                hint,
+                ..
+            } => (label.to_string(), *enabled, false, hint.clone()),
+            Entry::Choice { label, checked, .. } => (label.to_string(), true, *checked, None),
+            Entry::Submenu { label, .. } => (label.to_string(), true, false, None),
+            Entry::Separator => ("-".to_string(), false, false, None),
+        };
+        Row {
+            label,
+            enabled,
+            checked,
+            hint,
+        }
+    }
+}
+
+#[cfg(test)]
+impl App {
+    /// The lines of the menu reached by `path`: the title of a menu, then the
+    /// labels of the entries that open submenus (`["File", "Open Recent"]`).
+    pub(crate) fn menu_rows(&mut self, now: f64, path: &[&str]) -> Vec<Row> {
+        let (title, rest) = path.split_first().expect("a menu title");
+        let menu = self
+            .menus(now)
+            .into_iter()
+            .find(|menu| menu.title == *title)
+            .unwrap_or_else(|| panic!("no menu {title:?}"));
+        let mut list = menu.entries;
+        for label in rest {
+            let entry = list
+                .into_iter()
+                .find(|entry| entry.label() == Some(*label))
+                .unwrap_or_else(|| panic!("no entry {label:?}"));
+            let Entry::Submenu { entries, .. } = entry else {
+                panic!("{label:?} opens no submenu");
+            };
+            list = entries;
+        }
+        list.iter().map(Row::of).collect()
+    }
+}

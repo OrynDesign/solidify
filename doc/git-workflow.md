@@ -1,0 +1,87 @@
+# Git workflow
+
+## Branches
+
+| Branch | Purpose |
+|---|---|
+| `sw-dev` | Software development: everything under `crates/` and the build files |
+| `doc-dv` | Documentation: `README.md` and the `doc/` folder |
+| `main` | Stable line: what the maintainer has approved. It is what GitHub shows first |
+| worker branches | Temporary branches for a job done in parallel (for example `gui-dev` for the window and `logo-dev` for the logo): one branch per worker, kept apart from `sw-dev` until the maintainer decides to merge it |
+
+`sw-dev` is the **reference branch**: everything flows into it, never out of it.
+
+- **A worker branch goes into `sw-dev`**: `git switch sw-dev && git merge --no-ff <branch>`.
+  Nothing from `sw-dev` is ever merged into a worker branch. A worker that needs
+  what `sw-dev` gained since it branched **rebases its own branch onto `sw-dev`**
+  (its commits are local) and keeps its history short and linear: a few commits,
+  one `doc:` commit, no merge commits.
+- **`sw-dev` goes into `main`** when the maintainer says so, with
+  `git merge --no-ff sw-dev` on `main`, so that every release leaves a visible
+  merge commit. Once `main` is pushed, every other branch is rebased onto it
+  (`git rebase main`), which moves the branches that are already merged up to the
+  tip of `main`.
+
+### Adding a feature
+
+1. Develop and commit the feature on `sw-dev`.
+2. Rebase the documentation branch on it: `git switch doc-dv && git rebase sw-dev`
+   (this moves `doc-dv` up to the new tip of `sw-dev`).
+3. On `doc-dv`, update the documentation to explain the change (README support
+   table and roadmap, `doc/changelog.md`, other pages if needed) and commit it:
+   **one commit, two at most**.
+4. Merge `doc-dv` into `sw-dev` **always with `--no-ff`**:
+   `git switch sw-dev && git merge --no-ff doc-dv`. Every feature thus ends with
+   a visible merge commit on `sw-dev`. The merge commit follows the usual rules
+   (tag `doc:`, infinitive) and its body summarises what the documentation
+   explains.
+
+Nothing is pushed automatically: pushes are approved or run by the maintainer.
+When everything is a continuation of what is on GitHub the push is a plain
+fast-forward. A force push happens only when the maintainer asks for it
+explicitly, for the branches named in the request, and with `--force-with-lease`
+naming the remote tip that is expected to be replaced.
+
+### Working from more than one machine
+
+Once the branches are on GitHub they are shared between machines:
+
+- Start every session with `git fetch` and `git pull` on the branch you work on.
+- Do not amend, rebase or force-push commits that are already on GitHub unless
+  the maintainer asks for it (the history was compacted once this way). Rebase
+  `doc-dv` only while its commits are still local; after a merge it is simply
+  moved up to the tip of `sw-dev`.
+- Set the name and email of this project in the repository only
+  (`git config user.name ...`, `git config user.email ...`), never globally, so
+  another identity is not used by mistake.
+
+## Commit messages
+
+- **Tag first**, then the subject: `tag: subject`.
+- **English**, always in the **infinitive** (`fix`, `update`, `add`; never
+  `fixed`, `updated`).
+- **Clear and short subject.** Longer explanations go in the **body**.
+- **Files in backticks**: ``fix off-by-one in `stl.rs` ``.
+- **One topic per commit, and compact.** A feature is a few commits, not one per
+  edit or per file. Changes about different features are split, even if they
+  were made together.
+- **Fold follow-ups in.** A fix or a correction to a commit that is not on
+  GitHub yet goes into that commit (amend or squash), not into a new one.
+- **Documentation: one commit per feature, two at most**, plus the merge commit.
+- **Assistant context files** (instructions that only serve the coding
+  assistant) stay local: they are not committed unless the maintainer asks.
+
+### Tags
+
+| Tag | Used for |
+|---|---|
+| `core:` | the `openstl-core` library |
+| `view:` | the `openstl-view` crate (camera and viewing logic) |
+| `cli:` | the `openstl` command-line tool |
+| `gui:` | the `openstl-gui` window |
+| `build:` | workspace, manifests, toolchain, setup scripts, release profile |
+| `test:` | changes that only touch tests |
+| `doc:` | README, `doc/`, logo |
+| `chore:` | repository upkeep such as `.gitignore` and `.gitattributes` |
+
+Tests that belong to a feature are committed together with that feature.

@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Checks a STEP file written by openSTL with OpenCASCADE, against its STL.
+
+OpenCASCADE (the kernel behind FreeCAD and many CAD tools) is an independent
+reader: if it accepts the file as a valid solid with the same size as the
+STL, the file is sound. This is a development tool, not part of the program.
+
+Setup (once):   python3 -m venv venv && venv/bin/pip install cadquery-ocp
+Usage:          venv/bin/python scripts/verify_step.py model.stl model.step [--unit mm|cm|m|in]
+                                                         [--solids N] [--faces N]
+
+Checks: the STEP is read without errors; it holds the expected number of solids
+(and of faces, when --faces is given) and only planar faces; the shape is valid for
+OpenCASCADE; its bounding box, volume and area match the STL (the box to the
+precision of an f32, 1.5e-7 of its value; volume and area to 1e-5 relative). A
+vertex of the mesh is written as the shortest decimal of its f32 coordinates, so
+round design values such as 25.4 come out exact; a corner of several merged planar
+faces is the exact intersection of their planes. It also reports how many faces
+have holes or more than three edges, which is what merging triangles produced.
+Exit status 0 when everything passes.
+"""
+import argparse
+import struct
+import sys
+
+from OCP.Bnd import Bnd_Box
+from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepCheck import BRepCheck_Analyzer
+from OCP.BRepGProp import BRepGProp
+from OCP.GeomAbs import GeomAbs_Plane
+from OCP.GProp import GProp_GProps
+from OCP.IFSelect import IFSelect_RetDone
+from OCP.STEPControl import STEPControl_Reader
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID, TopAbs_VERTEX, TopAbs_WIRE
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS
+
+MM_PER_UNIT = {"mm": 1.0, "cm": 10.0, "m": 1000.0, "in": 25.4}
+
+
+def read_binary_stl(path):
+    """Returns the triangles of a binary STL as tuples of three (x, y, z) points."""
+    with open(path, "rb") as f:
+        data = f.read()
+    count = struct.unpack_from("<I", data, 80)[0]
+    if 84 + 50 * count != len(data):
+        sys.exit(f"{path}: not a binary STL of the expected size")
+    triangles = []
+    for fields in struct.iter_unpack("<12fH", data[84:]):  # normal, 3 corners, attribute
+        v = fields[3:12]
+        triangles.append(((v[0], v[1], v[2]), (v[3], v[4], v[5]), (v[6], v[7], v[8])))
+    return triangles
+
+
+def stl_facts(triangles):
+    """Bounding box, signed volume and area of the mesh, in the STL's own units."""
+    lo = [min(p[i] for t in triangles for p in t) for i in range(3)]
+    hi = [max(p[i] for t in triangles for p in t) for i in range(3)]
+    centre = [(a + b) / 2 for a, b in zip(lo, hi)]
+    volume = area = 0.0
+    for a, b, c in triangles:
+        a, b, c = ([p[i] - centre[i] for i in range(3)] for p in (a, b, c))
+        cross = (b[1] * c[2] - b[2] * c[1], b[2] * c[0] - b[0] * c[2], b[0] * c[1] - b[1] * c[0])
+        volume += (a[0] * cross[0] + a[1] * cross[1] + a[2] * cross[2]) / 6
+        u = [b[i] - a[i] for i in range(3)]
+        v = [c[i] - a[i] for i in range(3)]
+        w = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+        area += 0.5 * (w[0] ** 2 + w[1] ** 2 + w[2] ** 2) ** 0.5
+    return lo, hi, volume, area
+
+
+def unique(shape, kind):
+    """The distinct sub-shapes of a kind (an edge shared by two faces counts once)."""
+    explorer = TopExp_Explorer(shape, kind)
+    seen = {}
+    while explorer.More():
+        item = explorer.Current()
+        seen.setdefault(hash(item), item)
+        explorer.Next()
+    return list(seen.values())
+
+
+def count(shape, kind):
+    """How many sub-shapes of a kind a shape has (a shared edge counts once per face)."""
+    explorer = TopExp_Explorer(shape, kind)
+    n = 0
+    while explorer.More():
+        n += 1
+        explorer.Next()
+    return n
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("stl")
+    parser.add_argument("step")
+    parser.add_argument("--unit", default="mm", choices=MM_PER_UNIT)
+    parser.add_argument("--solids", type=int, default=1, help="expected number of solids")
+    parser.add_argument("--faces", type=int, help="expected number of faces")
+    args = parser.parse_args()
+
+    reader = STEPControl_Reader()
+    if reader.ReadFile(args.step) != IFSelect_RetDone:
+        sys.exit(f"FAIL: OpenCASCADE cannot read {args.step}")
+    reader.TransferRoots()
+    shape = reader.OneShape()
+
+    lo, hi, volume, area = stl_facts(read_binary_stl(args.stl))
+    scale = MM_PER_UNIT[args.unit]  # OpenCASCADE reports millimetres
+    failures = []
+
+    def check(label, ok, detail):
+        print(f"  [{'ok' if ok else 'FAIL'}] {label}: {detail}")
+        if not ok:
+            failures.append(label)
+
+    face_list = unique(shape, TopAbs_FACE)
+    solids, faces = len(unique(shape, TopAbs_SOLID)), len(face_list)
+    edges, vertices = len(unique(shape, TopAbs_EDGE)), len(unique(shape, TopAbs_VERTEX))
+    print(f"{args.step}: {solids} solid(s), {faces} faces, {edges} edges, {vertices} vertices")
+    check("solids", solids == args.solids, f"{solids} (expected {args.solids})")
+    if args.faces is not None:
+        check("faces", faces == args.faces, f"{faces} (expected {args.faces})")
+    shapes = [TopoDS.Face(face) for face in face_list]
+    holed = sum(count(face, TopAbs_WIRE) > 1 for face in shapes)
+    big = sum(count(face, TopAbs_WIRE) > 1 or len(unique(face, TopAbs_EDGE)) > 4 for face in shapes)
+    print(f"  faces with a hole: {holed}; with a hole or more than four edges: {big}")
+    check("valid shape", BRepCheck_Analyzer(shape).IsValid(), "BRepCheck_Analyzer")
+
+    non_planar = sum(
+        BRepAdaptor_Surface(TopoDS.Face(face)).GetType() != GeomAbs_Plane for face in face_list
+    )
+    check("planar faces", non_planar == 0, f"{non_planar} not planar")
+
+    box = Bnd_Box()
+    BRepBndLib.AddOptimal_s(shape, box, False, False)
+    low, high = box.CornerMin(), box.CornerMax()
+    got = [low.X(), low.Y(), low.Z(), high.X(), high.Y(), high.Z()]
+    want = [v * scale for v in (*lo, *hi)]
+    # An f32 coordinate is only exact to ~1.5e-7 of its value, and the file holds the
+    # round decimal (25.4) where the STL holds the nearest f32 (25.3999996).
+    tolerance = 1e-9 + 1.5e-7 * max(abs(w) for w in want)
+    worst = max(abs(g - w) for g, w in zip(got, want))
+    check(
+        "bounding box",
+        worst <= tolerance,
+        f"worst difference {worst:.2e} mm (allowed {tolerance:.1e}); box {[round(g, 6) for g in got]}",
+    )
+
+    props = GProp_GProps()
+    BRepGProp.VolumeProperties_s(shape, props)
+    # A model turned inside out has a negative signed volume; openSTL turns it around.
+    wanted = abs(volume) * scale**3
+    rel = abs(props.Mass() - wanted) / wanted
+    check("volume", rel < 1e-5, f"{props.Mass():.6f} mm3 vs {wanted:.6f} (relative {rel:.1e})")
+    props = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(shape, props)
+    wanted = area * scale**2
+    rel = abs(props.Mass() - wanted) / wanted
+    check("area", rel < 1e-5, f"{props.Mass():.6f} mm2 vs {wanted:.6f} (relative {rel:.1e})")
+
+    print("PASS" if not failures else f"FAILED: {', '.join(failures)}")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()
