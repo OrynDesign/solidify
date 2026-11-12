@@ -27,7 +27,7 @@ translations! {
     MenuClose => "Stäng modell",
     MenuExit => "Avsluta",
     FlatFaces => "Plana ytor: {0}",
-    CylinderFaces => "Cylindriska ytor: {0}",
+    CurvedFaces => "Böjda ytor: {0}",
     Help => "Hjälp",
     DropFileHere => "Släpp en {0}-fil här",
     OrClickToBrowse => "eller klicka för att bläddra",

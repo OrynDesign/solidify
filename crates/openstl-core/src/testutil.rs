@@ -178,6 +178,60 @@ pub fn rounded_square(side: f64, radius: f64, steps: usize) -> Vec<[f32; 2]> {
     profile
 }
 
+/// A closed solid of revolution about the z axis. `profile` lists points
+/// (distance from the axis, height) counter-clockwise, the solid on the left of the
+/// way they are listed; a segment along the axis is not written, so the profile may
+/// end on the axis and close itself there. `sides` flat facets go round the axis:
+/// a quad (two triangles) for a segment between two points off the axis, one
+/// triangle where it ends on the axis.
+pub fn revolution(profile: &[(f64, f64)], sides: usize) -> Vec<Tri> {
+    let point = |p: (f64, f64), i: usize| -> [f32; 3] {
+        let angle = std::f64::consts::TAU * i as f64 / sides as f64;
+        [
+            (p.0 * angle.cos()) as f32,
+            (p.0 * angle.sin()) as f32,
+            p.1 as f32,
+        ]
+    };
+    let mut triangles = Vec::new();
+    for k in 0..profile.len() {
+        let (p, q) = (profile[k], profile[(k + 1) % profile.len()]);
+        let (p_on_axis, q_on_axis) = (p.0 == 0.0, q.0 == 0.0);
+        if p_on_axis && q_on_axis {
+            continue;
+        }
+        for i in 0..sides {
+            let j = (i + 1) % sides;
+            let (a, b, c, d) = (point(p, i), point(p, j), point(q, j), point(q, i));
+            if p_on_axis {
+                triangles.push([a, c, d]);
+            } else if q_on_axis {
+                triangles.push([a, b, c]);
+            } else {
+                triangles.push([a, b, c]);
+                triangles.push([a, c, d]);
+            }
+        }
+    }
+    triangles
+}
+
+/// `steps + 1` points of an arc of a circle in the profile plane, from one angle to
+/// another (radians).
+pub fn arc(centre: (f64, f64), radius: f64, from: f64, to: f64, steps: usize) -> Vec<(f64, f64)> {
+    (0..=steps)
+        .map(|k| {
+            let angle = from + (to - from) * k as f64 / steps as f64;
+            // A point meant to be on the axis (or at the origin) is exactly there.
+            let clean = |x: f64| if x.abs() < 1e-12 { 0.0 } else { x };
+            (
+                clean(centre.0 + radius * angle.cos()),
+                clean(centre.1 + radius * angle.sin()),
+            )
+        })
+        .collect()
+}
+
 /// A convex profile (counter-clockwise) extruded from `z0` to `z1`: the caps are
 /// fans round their centre, every side is a quad of two triangles.
 pub fn prism(profile: &[[f32; 2]], z0: f32, z1: f32) -> Vec<Tri> {

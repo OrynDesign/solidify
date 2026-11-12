@@ -27,7 +27,7 @@ translations! {
     MenuClose => "モデルを閉じる",
     MenuExit => "終了",
     FlatFaces => "平らな面：{0}",
-    CylinderFaces => "円柱面：{0}",
+    CurvedFaces => "曲面：{0}",
     Help => "ヘルプ",
     DropFileHere => "{0} ファイルをここにドロップ",
     OrClickToBrowse => "またはクリックして選択",

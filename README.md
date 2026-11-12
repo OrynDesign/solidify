@@ -6,13 +6,14 @@
 
 <p align="center"><b>Turn STL meshes into CAD files you can open and edit.</b></p>
 
-> **Status: early development (milestone M3.1).** openSTL reads and checks STL
+> **Status: early development (milestone M3.2).** openSTL reads and checks STL
 > files, shows them in a 3D preview and writes them as **STEP solids in which
-> flat areas are real faces, with their holes, and holes, bores, bosses and
-> rounded edges are true cylinders**. Cones, spheres, tori and free-form surfaces
-> are still made of flat triangles; they are what the next milestones do: see
+> flat areas are real faces, with their holes, and holes, bores, bosses, chamfers,
+> fillets round circular edges and domes are true cylinders, cones, tori and
+> spheres**. Rounded corners, free-form surfaces and surfaces that meet along other
+> curves are still made of flat triangles; they are what the next milestones do: see
 > [How close to a native CAD file?](#how-close-to-a-native-cad-file) and the
-> [roadmap](#roadmap). The command line and the window recognise cylinders by
+> [roadmap](#roadmap). The command line and the window recognise these surfaces by
 > default; you can ask for less. The window speaks [17 languages](#languages).
 
 ## Goal
@@ -203,6 +204,16 @@ Wrote bracket.step: 1 solid(s), 17 faces (7 planar, 10 cylindrical), 42 edges, 2
 Units: millimetres (an STL has no unit; use --unit to change it).
 ```
 
+and a plate with a countersunk bore and a boss with a chamfered rim (2,426 triangles)
+becomes 12 faces, three of them cones:
+
+```text
+$ openstl convert chamfered.stl
+Read chamfered.stl: 2426 triangles, closed solid
+Wrote chamfered.step: 1 solid(s), 12 faces (7 planar, 2 cylindrical, 3 conical), 24 edges, 15 vertices, 11.1 KB
+Units: millimetres (an STL has no unit; use --unit to change it).
+```
+
 Example report:
 
 ```text
@@ -304,12 +315,36 @@ circles and arcs.
   least 3: a hexagonal bar stays a hexagon, as it may well be one.
 - **Not recognised yet** (they stay as small flat faces, in the same valid solid): a
   cylinder that meets another cylinder or a tilted plane (a hole drilled across a
-  shaft), a cylinder cut by free triangles, and cones, spheres and tori.
+  shaft), and a cylinder that ends against facets that are no cone, torus or
+  sphere either (below).
 - `--planar` (or **Settings > Surfaces > Merge flat faces** in the window) turns
   the search off, as `--triangles` turns merging off. Recognising shapes is the
   default in both: a converter should find a cylinder by itself.
-- The search is one more pass over the model. On a fine sphere of 2 million
-  triangles, which has no cylinder, it takes about as long as the merging does.
+- The search is one more pass over the model (see the speed below).
+
+### How cones, tori and spheres are found
+
+Chamfers, countersinks, the rounded rim of a boss or the fillet at its foot, and
+domes are rings of facets between two circles. openSTL **marches** over them from a
+circle it already knows, the circular edge of a flat face or the end of a cylinder.
+That circle gives the axis, and every corner of the facets across it is described by
+two numbers: its height along the axis and its distance from it. Together they trace
+a curve, and the march goes on while the corners stay on one: a **straight line** is
+a **cone**, a **circle off the axis** a **torus**, a **circle centred on the axis** a
+**sphere**. The corners lie on the true surface, so the angle of the cone and the
+radii of the torus and the sphere come out exact, as round numbers where the digits
+allow it.
+
+- **A ring is the edge of two faces.** A cylinder that ends against a chamfer is a face
+  only if the chamfer is one too, and the other way round: the candidates stay when
+  what lies across each of their circles is a flat face perpendicular to the axis or
+  another candidate that stays, and go back to flat faces otherwise.
+- **Whole rings.** A band has to go all round its circles. A rounded corner of a plate,
+  or a box with all its edges rounded, is only part of a ring and stays flat faces
+  for now, as does a ring whose axis is not that of the circle the march starts from.
+- A cone to its apex, a sphere cap and a dome are one face with a single circle;
+  a band that goes all round is two circles and a seam (a line on a cone, an arc on a
+  torus or a sphere).
 
 ## What is supported
 
@@ -321,6 +356,7 @@ circles and arcs.
 | **STEP export**: a closed mesh becomes a solid, units mm/cm/m/in (AP214) | **Working.** Checked with OpenCASCADE and a strict STEP parser; opened in Autodesk Fusion by the maintainer with models of their own: imported correctly |
 | **Planar faces (M2)**: coplanar triangles merged into faces with holes, straight shared edges, exact corners | **Working.** Checked with OpenCASCADE on CAD-like parts (valid, same volume and area, the flat faces of the original found again); opened in Fusion by the maintainer with models of their own: imported correctly |
 | **Cylinders (M3.1)**: holes, bores, bosses and fillets as cylindrical faces bounded by circles, arcs and tangent lines, with round radii and axes; other curved areas stay as triangles | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on CAD-like parts (valid, same volume and area, the radii and axes of the original found again, also on a part turned about a skew axis); not yet opened in Fusion. The command line and the window do it by default |
+| **Cones, tori and spheres (M3.2)**: chamfers, countersinks, rounded rims, fillets round circular edges and domes as conical, toroidal and spherical faces bounded by circles; rings of facets that go all round | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on three parts (a chamfered boss and a countersunk bore: 12 faces instead of 1,535; a boss with a rounded base and rim: 12 faces instead of 12,355; a dome) and by an independent reader of the files that integrates the volume; not yet opened in Fusion. Parts of rings (rounded corners) are not found yet |
 | Drag-and-drop window with the drop card, 3D preview (rotate, zoom, pan, fit, up axis), floating inspector, File and Settings menus (recent models, show in folder, surfaces), dark, light and PC look, saved settings | Working; tried on Windows 11 with earlier builds of this design. The menus, PC mode, the saved settings file, recent models, Show in folder, the choice of surfaces in the window and the Charcoal blue logo and colours have so far only been drawn without a display (tests and pictures) |
 | Convert button with its save dialog, unit selector and overwrite confirmation in the window | Working; tried on Windows 11 |
 | Window in 17 languages, switched at once from Settings > Language (English by default) | Working; tried on Windows 11. The translations are machine-made and have not been reviewed by native speakers |
@@ -339,8 +375,8 @@ Windows 11 PC with the release build:
 
 A mesh that cannot be merged stays as large as before (about 500 bytes per
 triangle); a part with large flat faces gets orders of magnitude smaller.
-Looking for cylinders is an extra pass: on a sphere of 1.96 million triangles it
-took 25 s on top of the 24 s of the merging (`--planar`).
+Looking for curved surfaces is an extra pass: on a sphere of 1.96 million triangles,
+which has none, it took 21 s by default against 13 s with `--planar`.
 
 Known limits of the input: STL files carry **no units**, so sizes are reported
 without one; curved surfaces are stored as flat triangles, so they are only
@@ -355,7 +391,8 @@ approximated.
 | **M1** | STEP export of the mesh as a solid of planar faces (each triangle becomes a face) | Done; imported correctly in Fusion |
 | **M2** | Merge coplanar triangles into real planar faces with holes | Done; imported correctly in Fusion |
 | **M3.1** | Recognise cylinders (holes, bores, bosses, fillets) | Done, in the command line and the window; to be tried in Fusion |
-| **M3.2** | Recognise cones, spheres and tori, and cylinders that meet other surfaces | Next |
+| **M3.2** | Recognise cones, tori and spheres round circles (chamfers, fillets round circular edges, domes) | Done, in the command line and the window; to be tried in Fusion |
+| **M3.3** | Recognise rings that are only partly there (rounded corners, boxes with rounded edges) and surfaces that meet along other curves | Next |
 | **M4** | Regularise geometry (parallel, perpendicular, coaxial, equal radii) and report the deviation from the original mesh | Planned |
 | **M5** | Free-form regions as NURBS patches | Idea |
 
@@ -371,8 +408,9 @@ original one, with the dimensions preserved. What each stage delivers:
 |---|---|---|
 | **M1** | A real solid, but every triangle is a separate flat face: thousands of faces on a curved part | Exact on flat faces. Curved surfaces stay as facets |
 | **M2** | Flat areas become single faces, with their holes: a bracket's plates are plates. Curved areas are still facets | Exact on flat faces, to the precision of the numbers |
-| **M3.1** (today) | Holes, bores, bosses and fillets become true cylinders that can be selected, measured and edited. Cones, spheres and tori are still facets | Exact radii and axes (see below) |
-| **M3.2** | Cones, spheres and tori too, and cylinders that meet other surfaces | Exact radii |
+| **M3.1** | Holes, bores, bosses and fillets become true cylinders that can be selected, measured and edited | Exact radii and axes (see below) |
+| **M3.2** (today) | Chamfers, countersinks, fillets round circular edges and domes become true cones, tori and spheres. Rounded corners are still facets | Exact radii, angles and axes |
+| **M3.3** | Rounded corners and boxes with rounded edges, and surfaces that meet along other curves | Exact radii |
 | **M4** | Parallel, perpendicular and equal-radius features snapped as in the original design, plus a report of the largest deviation from the STL | As designed |
 | **M5** | Free-form surfaces as NURBS patches | Approximate, within a stated tolerance |
 

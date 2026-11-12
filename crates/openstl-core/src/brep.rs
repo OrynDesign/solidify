@@ -29,7 +29,8 @@
 //! the result is always a valid solid.
 
 use crate::Mesh;
-use crate::cylinder::Cylinder;
+use crate::curved::{Curved, Kind};
+use crate::cylinder::design;
 use crate::planar::{FREE, Plane, Regions};
 use crate::step::format::snap;
 use crate::topology::Topology;
@@ -80,8 +81,8 @@ pub(crate) enum Curve {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Surface {
     Plane,
-    /// A cylinder: its number in [`Brep::cylinders`].
-    Cylinder(u32),
+    /// A curved surface: its number in [`Brep::curved`].
+    Curved(u32),
 }
 
 /// A face: its loops are a range of [`Brep::loops`], the outer loop first, then
@@ -116,8 +117,8 @@ pub(crate) struct Brep {
     pub edges: Vec<[u32; 2]>,
     /// The curve of every edge.
     pub curves: Vec<Curve>,
-    /// The cylinders the faces lie on.
-    pub cylinders: Vec<Cylinder>,
+    /// The curved surfaces the faces lie on.
+    pub curved: Vec<Curved>,
     pub faces: Vec<Face>,
     pub loops: Vec<Loop>,
     pub oriented: Vec<Oriented>,
@@ -127,6 +128,12 @@ pub(crate) struct Brep {
     pub planar_faces: usize,
     /// Faces on a cylinder.
     pub cylindrical_faces: usize,
+    /// Faces on a cone.
+    pub conical_faces: usize,
+    /// Faces on a torus.
+    pub toroidal_faces: usize,
+    /// Faces on a sphere.
+    pub spherical_faces: usize,
     /// The largest distance of a vertex from the surface of a face it bounds. It
     /// is zero when every face is a single triangle; otherwise it is about the
     /// noise of the coordinates, since a vertex shared by four or more faces
@@ -160,7 +167,7 @@ struct Context<'a> {
 }
 
 enum Attempt {
-    Done(Brep),
+    Done(Box<Brep>),
     /// Regions to give up before trying again.
     Demote(Vec<bool>),
 }
@@ -178,13 +185,13 @@ pub(crate) fn build(
     };
     for _ in 0..MAX_ROUNDS {
         match attempt(&cx, &regions)? {
-            Attempt::Done(brep) => return Ok(brep),
+            Attempt::Done(brep) => return Ok(*brep),
             Attempt::Demote(bad) => regions.demote(&bad),
         }
     }
     regions = Regions::none(mesh.triangles.len());
     match attempt(&cx, &regions)? {
-        Attempt::Done(brep) => Ok(brep),
+        Attempt::Done(brep) => Ok(*brep),
         Attempt::Demote(_) => Err("the faces of the model could not be built".into()),
     }
 }
@@ -198,32 +205,45 @@ struct RawLoop {
     area: [f64; 3],
 }
 
-/// What a boundary between a cylinder and its neighbour is.
+/// What a boundary between a curved surface and its neighbour is.
 enum Boundary {
-    /// A circle: the neighbour is a plane perpendicular to the axis.
+    /// A circle: the neighbour is a plane perpendicular to the axis, or another
+    /// curved surface round the same axis.
     Circle,
-    /// A line along the axis: the neighbour is a plane parallel to it.
+    /// A line along the axis: the neighbour is a plane parallel to it (a cylinder).
     Line,
-    /// Neither: the cylinder cannot be built exactly.
+    /// Neither: the surface cannot be built exactly.
     Unsupported,
 }
 
-fn classify(regions: &Regions, cylinder: u32, other: u32) -> Boundary {
-    if other == FREE || regions.is_cylinder(other) {
+fn classify(regions: &Regions, surface: u32, other: u32) -> Boundary {
+    if other == FREE {
         return Boundary::Unsupported;
     }
-    let along = dot(
-        regions.planes[other as usize].normal,
-        regions.cylinder(cylinder).axis,
-    )
-    .abs();
+    let surface = regions.curved(surface);
+    let axis = surface.axis();
+    if regions.is_curved(other) {
+        let along = dot(axis, regions.curved(other).axis()).abs();
+        return if along >= PLANE_ANGLE.cos() {
+            Boundary::Circle
+        } else {
+            Boundary::Unsupported
+        };
+    }
+    let along = dot(regions.planes[other as usize].normal, axis).abs();
     if along >= PLANE_ANGLE.cos() {
         Boundary::Circle
-    } else if along <= PLANE_ANGLE.sin() {
+    } else if along <= PLANE_ANGLE.sin() && matches!(surface, Curved::Cylinder(_)) {
         Boundary::Line
     } else {
         Boundary::Unsupported
     }
+}
+
+/// What lies across a ring.
+enum Across<'a> {
+    Plane(&'a Plane),
+    Curved(&'a Curved),
 }
 
 /// The segments being built: their ends (mesh vertices, or vertices past the end
@@ -238,6 +258,8 @@ struct Segments {
     forward: Vec<bool>,
     /// Positions of the vertices past the end of the mesh.
     extras: Vec<[f64; 3]>,
+    /// How far the circles are from the surfaces on either side of them.
+    deviation: f64,
 }
 
 impl Segments {
@@ -248,25 +270,67 @@ impl Segments {
     }
 }
 
-/// Turns the chain that `chain` holds, which separates a cylinder from a plane
-/// perpendicular to its axis, into a circle or an arc of a circle.
+/// Turns the chain that `chain` holds, which separates a curved surface from a plane
+/// perpendicular to its axis or from another surface round the same axis, into a
+/// circle or an arc of a circle.
+///
+/// The ring is where the two surfaces meet. Its height and radius are what the corners
+/// of the chain say (they lie on both surfaces), made exact where a neighbour says
+/// so: the height by a plane, the radius by a cylinder, and otherwise rounded to the
+/// shortest decimal within the noise of the numbers.
 fn circle_segment(
     cx: &Context,
-    cylinder: &Cylinder,
-    plane: &Plane,
+    surface: &Curved,
+    across: Across,
+    tolerance: f64,
     chain: &mut Chain,
     is_node: &[bool],
     segments: &mut Segments,
 ) {
-    // The circle is where the plane cuts the cylinder.
-    let level =
-        (plane.offset - dot(plane.normal, cylinder.origin)) / dot(plane.normal, cylinder.axis);
-    let centre: [f64; 3] = std::array::from_fn(|i| cylinder.origin[i] + cylinder.axis[i] * level);
+    let (axis, origin) = (surface.axis(), surface.origin());
+    let eps = tolerance / 8.0;
+    let count = chain.vertices.len() as f64;
+    let (mut height, mut radius) = (0.0, 0.0);
+    for &v in &chain.vertices {
+        let (h, rho) = surface.profile(cx.positions[v as usize]);
+        height += h / count;
+        radius += rho / count;
+    }
+    match across {
+        Across::Plane(plane) if dot(plane.normal, axis).abs() > 0.5 => {
+            height = (plane.offset - dot(plane.normal, origin)) / dot(plane.normal, axis);
+        }
+        _ => {
+            // A round number along an axis that runs along a coordinate axis.
+            if axis.iter().filter(|x| x.abs() < 1e-9).count() == 2 {
+                let base = dot(origin, axis);
+                height = design(base + height, eps) - base;
+            }
+        }
+    }
+    radius = match (surface, &across) {
+        (Curved::Cylinder(c), _) => c.radius,
+        (_, Across::Curved(Curved::Cylinder(c))) => c.radius,
+        _ => design(radius, eps),
+    };
+    let centre: [f64; 3] = std::array::from_fn(|i| origin[i] + axis[i] * height);
+
+    // How far the circle is from the surfaces on its two sides.
+    for k in 0..16 {
+        let at = surface.ring_point(std::f64::consts::TAU * k as f64 / 16.0, height, radius);
+        let mut off = surface.distance(at).abs();
+        off = off.max(match &across {
+            Across::Plane(plane) => plane.distance(at).abs(),
+            Across::Curved(other) => other.distance(at).abs(),
+        });
+        segments.deviation = segments.deviation.max(off);
+    }
+
     // Run it counter-clockwise about the axis.
     let mut total = 0.0;
-    let mut previous = cylinder.angle(cx.positions[chain.vertices[0] as usize]);
+    let mut previous = surface.angle(cx.positions[chain.vertices[0] as usize]);
     for &v in &chain.vertices[1..] {
-        let angle = cylinder.angle(cx.positions[v as usize]);
+        let angle = surface.angle(cx.positions[v as usize]);
         let mut step = angle - previous;
         if step > std::f64::consts::PI {
             step -= std::f64::consts::TAU;
@@ -282,17 +346,19 @@ fn circle_segment(
     }
     let curve = Curve::Circle {
         centre,
-        axis: cylinder.axis,
-        ref_dir: cylinder.ref_dir,
-        radius: cylinder.radius,
+        axis,
+        ref_dir: surface.ref_dir(),
+        radius,
     };
     let closed = chain.vertices.first() == chain.vertices.last() && chain.vertices.len() > 2;
     let ends = if closed && is_node[chain.vertices[0] as usize] {
         [chain.vertices[0]; 2] // a corner of the mesh sits on the circle: it starts there
     } else if closed {
-        // A full circle starts where every circle of the cylinder starts.
+        // A full circle starts where every circle of the surface starts.
         let id = (cx.mesh.vertices.len() + segments.extras.len()) as u32;
-        segments.extras.push(cylinder.point(0.0, level));
+        segments
+            .extras
+            .push(surface.ring_point(0.0, height, radius));
         [id, id]
     } else {
         [chain.vertices[0], chain.vertices[chain.vertices.len() - 1]]
@@ -302,6 +368,67 @@ fn circle_segment(
         segments.of[edge as usize] = id;
         segments.forward[edge as usize] =
             cx.topology.edges[edge as usize][0] == chain.vertices[index];
+    }
+}
+
+/// The seam of a surface that goes all round, between the points where two of its
+/// circles start: a straight line on a cylinder or a cone, an arc of the circle of
+/// the profile on a torus or a sphere. `inside` are points of the surface between
+/// the two circles; the one farthest from both circles, along the profile, says
+/// which of the two arcs it is.
+fn seam_curve(
+    surface: &Curved,
+    p1: [f64; 3],
+    p2: [f64; 3],
+    inside: impl Iterator<Item = [f64; 3]>,
+) -> Curve {
+    let (centre, major, minor) = match surface {
+        Curved::Cylinder(_) | Curved::Cone(_) => return Curve::Line,
+        Curved::Torus(t) => (t.centre, t.major, t.minor),
+        Curved::Sphere(s) => (s.centre, 0.0, s.radius),
+    };
+    let (axis, ref_dir) = (surface.axis(), surface.ref_dir());
+    // The circle of the profile at angle 0, in the plane of `ref_dir` and `axis`.
+    let c: [f64; 3] = std::array::from_fn(|i| centre[i] + major * ref_dir[i]);
+    let angle = |p: [f64; 3]| {
+        let d = sub(p, c);
+        dot(d, axis).atan2(dot(d, ref_dir))
+    };
+    let on_profile = |p: [f64; 3]| -> f64 {
+        let (h, rho) = surface.profile(p);
+        angle(std::array::from_fn(|i| {
+            centre[i] + h * axis[i] + rho * ref_dir[i]
+        }))
+    };
+    let (a1, a2) = (angle(p1), angle(p2));
+    let apart = |x: f64, y: f64| {
+        ((x - y + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI)
+            .abs()
+    };
+    // The point farthest from both circles is in the middle of the face.
+    let ah = inside
+        .map(on_profile)
+        .max_by(|&x, &y| {
+            apart(x, a1)
+                .min(apart(x, a2))
+                .total_cmp(&apart(y, a1).min(apart(y, a2)))
+        })
+        .unwrap_or(a1);
+    let sweep = (a2 - a1).rem_euclid(std::f64::consts::TAU);
+    let toward = (ah - a1).rem_euclid(std::f64::consts::TAU);
+    let normal = cross(ref_dir, axis);
+    let normal = if toward <= sweep {
+        normal
+    } else {
+        normal.map(|x| -x)
+    };
+    let d = sub(p1, c);
+    let length = norm(d);
+    Curve::Circle {
+        centre: c,
+        axis: normal,
+        ref_dir: d.map(|x| x / length),
+        radius: minor,
     }
 }
 
@@ -352,6 +479,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         of: vec![NONE; edge_count],
         forward: vec![true; edge_count],
         extras: Vec::new(),
+        deviation: 0.0,
     };
     let mut chain = Chain::default();
     for (e, &on_boundary) in boundary.iter().enumerate() {
@@ -361,15 +489,21 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         let [low, high] = topology.edges[e];
         let [ta, tb] = topology.edge_triangles[e];
         let (ra, rb) = (region[ta as usize], region[tb as usize]);
-        if let Some(c) = [ra, rb].into_iter().find(|&r| regions.is_cylinder(r)) {
+        if let Some(c) = [ra, rb].into_iter().find(|&r| regions.is_curved(r)) {
             let other = if ra == c { rb } else { ra };
             match classify(regions, c, other) {
                 Boundary::Circle => {
                     chain.collect(e as u32, topology, &held, &is_node);
+                    let across = if regions.is_curved(other) {
+                        Across::Curved(regions.curved(other))
+                    } else {
+                        Across::Plane(&regions.planes[other as usize])
+                    };
                     circle_segment(
                         cx,
-                        regions.cylinder(c),
-                        &regions.planes[other as usize],
+                        regions.curved(c),
+                        across,
+                        tolerance,
                         &mut chain,
                         &is_node,
                         &mut segments,
@@ -506,7 +640,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     let mut moved: Vec<bool> = Vec::new();
     let mut touching: Vec<u32> = Vec::new();
     let mut planes: Vec<Plane> = Vec::new();
-    let mut cylinders: Vec<Cylinder> = Vec::new();
+    let mut curved: Vec<Curved> = Vec::new();
     for v in 0..vertices {
         if !is_node[v] {
             continue;
@@ -522,20 +656,20 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             moved.push(false);
         } else {
             planes.clear();
-            cylinders.clear();
+            curved.clear();
             for &r in &touching {
-                if regions.is_cylinder(r) {
-                    cylinders.push(*regions.cylinder(r));
+                if regions.is_curved(r) {
+                    curved.push(*regions.curved(r));
                 } else {
                     planes.push(regions.planes[r as usize]);
                 }
             }
-            let at = place_on(cx.positions[v], &planes, &cylinders, tolerance);
+            let at = place_on(cx.positions[v], &planes, &curved, tolerance);
             for plane in &planes {
                 deviation = deviation.max(plane.distance(at).abs());
             }
-            for cylinder in &cylinders {
-                deviation = deviation.max(cylinder.distance(at).abs());
+            for surface in &curved {
+                deviation = deviation.max(surface.distance(at).abs());
             }
             points.push(at);
             moved.push(true);
@@ -619,9 +753,10 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             continue; // given up, or a planar region that a cylinder took over
         }
         let ids = &by_region[loop_start[r]..loop_start[r + 1]];
-        if regions.is_cylinder(r as u32) {
-            // An arc is one loop; a full cylinder is two circles, each starting at
-            // the vertex where every circle of the cylinder starts.
+        if regions.is_curved(r as u32) {
+            // An arc is one loop, a cap one whole circle; a surface that goes all
+            // round is two circles, each starting at the vertex where every circle
+            // of the surface starts.
             let ring = |i: usize| &buffer[raw[i].first..raw[i].first + raw[i].len];
             let valid = match ids {
                 [only] => {
@@ -629,7 +764,10 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                     nodes.clear();
                     nodes.extend(ring.iter().map(from_of));
                     nodes.sort_unstable();
-                    ring.len() >= 3 && nodes.windows(2).all(|w| w[0] != w[1])
+                    let [from, to] = segments.ends[ring[0].0 as usize];
+                    (ring.len() >= 3 && nodes.windows(2).all(|w| w[0] != w[1]))
+                        // a cap: one whole circle, the surface closes at a point
+                        || (ring.len() == 1 && is_circle(&ring[0]) && from == to)
                 }
                 [a, b] => [*a, *b].iter().all(|&i| {
                     let ring = ring(i);
@@ -708,6 +846,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     let mut oriented: Vec<Oriented> = Vec::new();
     let mut planar_faces = 0;
     let mut cylindrical_faces = 0;
+    let (mut conical_faces, mut toroidal_faces, mut spherical_faces) = (0, 0, 0);
     let push_loop = |oriented: &mut Vec<Oriented>, loops: &mut Vec<Loop>, ring: &[(u32, bool)]| {
         loops.push(Loop {
             first: oriented.len() as u32,
@@ -719,6 +858,13 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         }));
     };
     let planar_count = regions.planes.len();
+    // The triangles of every curved surface, to look at their corners.
+    let mut curved_tris: Vec<Vec<u32>> = vec![Vec::new(); regions.curved.len()];
+    for (t, &r) in region.iter().enumerate() {
+        if regions.is_curved(r) {
+            curved_tris[r as usize - planar_count].push(t as u32);
+        }
+    }
     for (t, &r) in region.iter().enumerate() {
         if r == FREE {
             let [a, b, c] = mesh.triangles[t];
@@ -752,20 +898,26 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             let (segment, forward) = buffer[raw[ids[0]].first];
             let [a, b] = segments.ends[segment as usize];
             let origin = brep_id[(if forward { a } else { b }) as usize];
-            if regions.is_cylinder(r) {
-                let cylinder = regions.cylinder(r);
+            if regions.is_curved(r) {
+                let surface = regions.curved(r);
                 let ring = |i: usize| &buffer[raw[i].first..raw[i].first + raw[i].len];
                 if let [only] = ids {
                     push_loop(&mut oriented, &mut loops, ring(*only));
                 } else {
-                    // A full cylinder: the two circles joined by the seam, which is
-                    // run once each way.
+                    // A surface that goes all round: the two circles joined by the
+                    // seam, which is run once each way.
                     let (first, second) = (ring(ids[0])[0], ring(ids[1])[0]);
                     let ends = [
                         segments.ends[first.0 as usize][0],
                         segments.ends[second.0 as usize][0],
                     ];
-                    let seam = segments.push(ends, Curve::Line);
+                    let at = |id: u32| points[brep_id[id as usize] as usize];
+                    let inside = curved_tris[r as usize - planar_count]
+                        .iter()
+                        .flat_map(|&t| mesh.triangles[t as usize])
+                        .map(|v| cx.positions[v as usize]);
+                    let curve = seam_curve(surface, at(ends[0]), at(ends[1]), inside);
+                    let seam = segments.push(ends, curve);
                     let joined = [first, (seam, true), second, (seam, false)];
                     push_loop(&mut oriented, &mut loops, &joined);
                 }
@@ -776,10 +928,15 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                     first_loop,
                     loop_count: 1,
                     merged: true,
-                    surface: Surface::Cylinder((r as usize - planar_count) as u32),
-                    same_sense: !cylinder.concave,
+                    surface: Surface::Curved((r as usize - planar_count) as u32),
+                    same_sense: !surface.concave(),
                 });
-                cylindrical_faces += 1;
+                match surface.kind() {
+                    Kind::Cylinder => cylindrical_faces += 1,
+                    Kind::Cone => conical_faces += 1,
+                    Kind::Torus => toroidal_faces += 1,
+                    Kind::Sphere => spherical_faces += 1,
+                }
             } else {
                 for &i in ids {
                     let l = &raw[i];
@@ -800,7 +957,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         }
     }
 
-    Ok(Attempt::Done(Brep {
+    Ok(Attempt::Done(Box::new(Brep {
         points,
         moved,
         edges: segments
@@ -809,15 +966,18 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             .map(|&[a, b]| [brep_id[a as usize], brep_id[b as usize]])
             .collect(),
         curves: segments.curve,
-        cylinders: regions.cylinders.clone(),
+        curved: regions.curved.clone(),
         faces,
         loops,
         oriented,
         shells: topology.shells,
         planar_faces,
         cylindrical_faces,
-        deviation,
-    }))
+        conical_faces,
+        toroidal_faces,
+        spherical_faces,
+        deviation: deviation.max(segments.deviation),
+    })))
 }
 
 /// The next boundary half-edge of the same region after `(triangle, side)`,
@@ -990,16 +1150,12 @@ fn place(original: [f64; 3], planes: &[Plane], tolerance: f64) -> [f64; 3] {
     original
 }
 
-/// [`place`] for a corner that also touches cylinders: the point nearest to
-/// `original` that lies on every plane and on every cylinder, found by
-/// Gauss-Newton steps (a plane is linear, a cylinder nearly so close to the point).
-fn place_on(
-    original: [f64; 3],
-    planes: &[Plane],
-    cylinders: &[Cylinder],
-    tolerance: f64,
-) -> [f64; 3] {
-    if cylinders.is_empty() {
+/// [`place`] for a corner that also touches curved surfaces: the point nearest to
+/// `original` that lies on every plane and on every surface, found by
+/// Gauss-Newton steps (a plane is linear, a curved surface nearly so close to the
+/// point).
+fn place_on(original: [f64; 3], planes: &[Plane], curved: &[Curved], tolerance: f64) -> [f64; 3] {
+    if curved.is_empty() {
         return place(original, planes, tolerance);
     }
     let limit = MAX_MOVE * tolerance;
@@ -1019,9 +1175,9 @@ fn place_on(
             for plane in planes {
                 add(plane.normal, -plane.distance(p));
             }
-            for cylinder in cylinders {
-                if let Some(radial) = cylinder.radial(p) {
-                    add(radial, -cylinder.distance(p));
+            for surface in curved {
+                if let Some(normal) = surface.gradient(p) {
+                    add(normal, -surface.distance(p));
                 }
             }
             for (i, row) in a.iter_mut().enumerate() {
@@ -1075,8 +1231,8 @@ mod tests {
     use crate::MeshBuilder;
     use crate::planar::grow;
     use crate::testutil::{
-        cube, holed_prism, polygon, prism, rounded_square, square_with_round_hole, uv_sphere,
-        voxels,
+        arc, cube, holed_prism, polygon, prism, revolution, rounded_square, square_with_round_hole,
+        uv_sphere, voxels,
     };
 
     fn brep_of(triangles: &[[[f32; 3]; 3]], merge: bool) -> Brep {
@@ -1103,7 +1259,7 @@ mod tests {
         let mesh = builder.finish();
         let topology = Topology::build(&mesh).unwrap();
         let mut regions = grow(&mesh, &topology);
-        crate::cylinder::find(&mesh, &topology, &mut regions);
+        crate::shapes::find(&mesh, &topology, &mut regions);
         build(&mesh, &topology, regions).unwrap()
     }
 
@@ -1155,7 +1311,7 @@ mod tests {
         let wall = brep
             .faces
             .iter()
-            .find(|f| matches!(f.surface, Surface::Cylinder(_)))
+            .find(|f| matches!(f.surface, Surface::Curved(_)))
             .expect("a cylindrical face");
         assert!(wall.same_sense);
         let loops = brep.loops_of(wall);
@@ -1185,14 +1341,17 @@ mod tests {
         let wall = brep
             .faces
             .iter()
-            .find(|f| matches!(f.surface, Surface::Cylinder(_)))
+            .find(|f| matches!(f.surface, Surface::Curved(_)))
             .expect("a cylindrical face");
         assert!(!wall.same_sense, "its normal points into the hole");
-        let Surface::Cylinder(index) = wall.surface else {
+        let Surface::Curved(index) = wall.surface else {
             unreachable!()
         };
-        assert!(brep.cylinders[index as usize].concave);
-        assert_eq!(brep.cylinders[index as usize].radius, 6.0);
+        let Curved::Cylinder(cylinder) = brep.curved[index as usize] else {
+            panic!("a cylinder");
+        };
+        assert!(cylinder.concave);
+        assert_eq!(cylinder.radius, 6.0);
     }
 
     #[test]
@@ -1208,7 +1367,7 @@ mod tests {
         let wall = brep
             .faces
             .iter()
-            .find(|f| matches!(f.surface, Surface::Cylinder(_)))
+            .find(|f| matches!(f.surface, Surface::Curved(_)))
             .expect("a cylindrical face");
         assert!(wall.same_sense);
         // an arc at the bottom, a line up, an arc back, a line down
@@ -1253,6 +1412,109 @@ mod tests {
         assert_eq!(brep.cylindrical_faces, 0);
         assert_closed(&brep);
         assert_eq!(genus(&brep), 0);
+    }
+
+    #[test]
+    fn a_chamfered_pin_has_a_cone_joined_to_the_cylinder_by_a_circle() {
+        let brep = brep_with_cylinders(&revolution(
+            &[
+                (0.0, 0.0),
+                (5.0, 0.0),
+                (5.0, 11.0),
+                (4.0, 12.0),
+                (0.0, 12.0),
+            ],
+            48,
+        ));
+        assert_eq!(
+            (
+                brep.faces.len(),
+                brep.planar_faces,
+                brep.cylindrical_faces,
+                brep.conical_faces
+            ),
+            (4, 2, 1, 1)
+        );
+        // Three circles (the bottom, the join of the chamfer, the top) and two seams.
+        let circles = brep
+            .curves
+            .iter()
+            .filter(|c| matches!(c, Curve::Circle { .. }))
+            .count();
+        assert_eq!((brep.edges.len(), circles, brep.points.len()), (5, 3, 3));
+        assert_eq!(genus(&brep), 0);
+        assert_closed(&brep);
+        // Both seams are straight lines, and the circles start where the seams do.
+        let lines = brep
+            .curves
+            .iter()
+            .filter(|c| matches!(c, Curve::Line))
+            .count();
+        assert_eq!(lines, 2);
+    }
+
+    #[test]
+    fn the_seam_of_a_torus_is_an_arc_of_its_profile() {
+        let mut profile = vec![(0.0, 0.0), (5.0, 0.0)];
+        profile.extend(arc((3.5, 10.5), 1.5, 0.0, std::f64::consts::FRAC_PI_2, 24));
+        profile.push((0.0, 12.0));
+        let brep = brep_with_cylinders(&revolution(&profile, 48));
+        assert_eq!((brep.faces.len(), brep.toroidal_faces), (4, 1));
+        assert_eq!(genus(&brep), 0);
+        assert_closed(&brep);
+        // The seam is an arc with the radius of the tube, in a plane through the axis.
+        let seam = brep
+            .curves
+            .iter()
+            .find_map(|c| match c {
+                Curve::Circle { radius, axis, .. } if (radius - 1.5).abs() < 1e-9 => Some(*axis),
+                _ => None,
+            })
+            .expect("an arc of radius 1.5");
+        assert!(seam[2].abs() < 1e-9, "its axis is horizontal: {seam:?}");
+    }
+
+    #[test]
+    fn a_dome_is_one_loop_with_a_single_circle() {
+        let mut profile = vec![(0.0, 0.0), (6.0, 0.0)];
+        profile.extend(arc((0.0, 14.0), 6.0, 0.0, std::f64::consts::FRAC_PI_2, 24));
+        let brep = brep_with_cylinders(&revolution(&profile, 48));
+        assert_eq!((brep.faces.len(), brep.spherical_faces), (3, 1));
+        assert_eq!(genus(&brep), 0);
+        assert_closed(&brep);
+        let dome = brep
+            .faces
+            .iter()
+            .find(|f| matches!(f.surface, Surface::Curved(i) if brep.curved[i as usize].kind() == Kind::Sphere))
+            .expect("a spherical face");
+        let ring = brep.edges_of(&brep.loops_of(dome)[0]);
+        assert_eq!(ring.len(), 1, "one circle, no seam: it closes at the pole");
+        assert!(dome.same_sense);
+    }
+
+    #[test]
+    fn a_countersink_is_one_concave_cone_between_two_circles() {
+        let brep = brep_with_cylinders(&revolution(
+            &[(3.0, 0.0), (10.0, 0.0), (10.0, 5.0), (4.5, 5.0), (3.0, 3.5)],
+            48,
+        ));
+        assert_eq!(
+            (
+                brep.faces.len(),
+                brep.planar_faces,
+                brep.cylindrical_faces,
+                brep.conical_faces
+            ),
+            (5, 2, 2, 1)
+        );
+        assert_eq!(genus(&brep), 1);
+        assert_closed(&brep);
+        let cone = brep
+            .faces
+            .iter()
+            .find(|f| matches!(f.surface, Surface::Curved(i) if brep.curved[i as usize].kind() == Kind::Cone))
+            .expect("a conical face");
+        assert!(!cone.same_sense, "its normal points into the hole");
     }
 
     #[test]

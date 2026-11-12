@@ -27,7 +27,7 @@ translations! {
     MenuClose => "Modell schließen",
     MenuExit => "Beenden",
     FlatFaces => "Ebene Flächen: {0}",
-    CylinderFaces => "Zylinderflächen: {0}",
+    CurvedFaces => "Gekrümmte Flächen: {0}",
     Help => "Hilfe",
     DropFileHere => "{0}-Datei hier ablegen",
     OrClickToBrowse => "oder zum Durchsuchen klicken",

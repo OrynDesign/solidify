@@ -110,12 +110,25 @@ pub struct ExportReport {
     pub planar_faces: usize,
     /// Faces in the file that lie on a cylinder.
     pub cylindrical_faces: usize,
+    /// Faces in the file that lie on a cone.
+    pub conical_faces: usize,
+    /// Faces in the file that lie on a torus.
+    pub toroidal_faces: usize,
+    /// Faces in the file that lie on a sphere.
+    pub spherical_faces: usize,
     /// Separate solids in the file.
     pub solids: usize,
     /// Size of the file in bytes.
     pub bytes: u64,
     /// Things the user should know about, such as a model that was turned around.
     pub warnings: Vec<Warning>,
+}
+
+impl ExportReport {
+    /// Faces on a cylinder, a cone, a torus or a sphere.
+    pub fn curved_faces(&self) -> usize {
+        self.cylindrical_faces + self.conical_faces + self.toroidal_faces + self.spherical_faces
+    }
 }
 
 /// Writes `model` to `output` in the given CAD `format`.
@@ -193,6 +206,9 @@ fn export_step(
         faces: stats.faces,
         planar_faces: stats.planar_faces,
         cylindrical_faces: stats.cylindrical_faces,
+        conical_faces: stats.conical_faces,
+        toroidal_faces: stats.toroidal_faces,
+        spherical_faces: stats.spherical_faces,
         solids: stats.solids,
         bytes: stats.bytes,
         warnings,

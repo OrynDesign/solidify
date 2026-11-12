@@ -56,8 +56,8 @@ pub enum Msg {
     MenuExit,
     /// "Flat faces: {0}"
     FlatFaces,
-    /// "Cylindrical faces: {0}"
-    CylinderFaces,
+    /// "Curved faces: {0}" (cylinders, cones, tori and spheres)
+    CurvedFaces,
     /// "Help"
     Help,
     /// "Drop a {0} file here"
@@ -243,7 +243,7 @@ impl Msg {
         Msg::MenuClose,
         Msg::MenuExit,
         Msg::FlatFaces,
-        Msg::CylinderFaces,
+        Msg::CurvedFaces,
         Msg::Help,
         Msg::DropFileHere,
         Msg::OrClickToBrowse,

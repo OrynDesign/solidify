@@ -27,7 +27,7 @@ translations! {
     MenuClose => "Închide modelul",
     MenuExit => "Ieșire",
     FlatFaces => "Fețe plane: {0}",
-    CylinderFaces => "Fețe cilindrice: {0}",
+    CurvedFaces => "Fețe curbe: {0}",
     Help => "Ajutor",
     DropFileHere => "Trageți aici un fișier {0}",
     OrClickToBrowse => "sau faceți clic pentru a căuta",

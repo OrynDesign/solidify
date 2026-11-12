@@ -27,7 +27,7 @@ translations! {
     MenuClose => "Zamknij model",
     MenuExit => "Zakończ",
     FlatFaces => "Płaskie ściany: {0}",
-    CylinderFaces => "Ściany walcowe: {0}",
+    CurvedFaces => "Ściany zakrzywione: {0}",
     Help => "Pomoc",
     DropFileHere => "Upuść tutaj plik {0}",
     OrClickToBrowse => "lub kliknij, aby przeglądać",

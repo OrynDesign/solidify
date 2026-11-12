@@ -3,6 +3,65 @@
 Entries are grouped by milestone, newest first. See the
 [roadmap](../README.md#roadmap) for what is planned.
 
+## M3.2 - cones, tori and spheres
+
+**Added**
+
+- **Cones, tori and spheres.** Chamfers, countersinks, the rounded rim of a boss, the
+  fillet at its foot and domes are written as `CONICAL_SURFACE`, `TOROIDAL_SURFACE` and
+  `SPHERICAL_SURFACE` faces bounded by circles, with round radii and angles. A plate
+  with a countersunk bore and a boss with a chamfered rim is 12 faces instead of 1,535;
+  a boss with a rounded base and rim 12 instead of 12,355. The command line and the
+  window do it by default, `--planar` and *Merge flat faces* do not.
+- `bands.rs`: the bands are found by **marching** from a circle that is already known,
+  the closed circular edge of a flat face or the end ring of a cylinder. The circle gives
+  the axis; every corner becomes (distance from the axis, height), and the units are added
+  while those points stay on one curve: a line is a cone, a circle off the axis a torus,
+  a circle centred on it a sphere. It works on regions and loose triangles alike (the
+  facets of a cone or a sphere are in no region). A cone is built from its two end
+  rings, rounded to the design.
+- `shapes.rs`: the cylinders and the bands are candidates, kept when what lies across each
+  of their circles is a flat face perpendicular to the axis or a candidate that is kept.
+  A cylinder can now end against a chamfer or a fillet, which used to make it a
+  rejected candidate.
+- `curved.rs`: the four surfaces as one type (signed distance, gradient, angle about the
+  axis). `brep.rs` measures the circle between two surfaces round one axis, makes it
+  exact where a neighbour says so, builds the seam (a line on a cone, an arc of the
+  profile on a torus or a sphere), a face with a single circle (a dome) and counts
+  the faces by kind; every circle starts at the same direction whichever surface made it.
+- The CLI result line names every kind: `12 faces (7 planar, 2 cylindrical, 3 conical)`.
+  The window's card says *Curved faces: N* (all kinds), in the 17 languages (machine-made,
+  not reviewed by native speakers; the Chinese and Japanese subsets were rebuilt for the
+  character of "curved surface").
+- Tests: the independent STEP reader reads the four surfaces, checks that corners,
+  circles, seams and straight edges lie on them, and integrates the volume of any
+  surface of revolution along its profile; `testutil::revolution` builds solids of
+  revolution; new tests for a chamfer, a countersink, a rounded rim, a rounded base,
+  a dome, a ring that is no surface, a fine sphere, the files, and the command line. A
+  seam that takes the wrong arc fails two of them.
+- `scripts/verify_step.py` accepts the four curved kinds and takes `--cones`, `--tori`
+  and `--spheres`; `scripts/make_parts.py` has three more parts, `chamfered`, `filleted`
+  and `domed`.
+
+**Checked** (OpenCASCADE): `chamfered` (7 planes, 2 cylinders, 3 cones; volume 1.2e-5,
+area 1.4e-6 from the STL), `filleted` (7, 2 cylinders, 3 tori; volume 2.9e-5), `domed` (a
+sphere of radius 6 and a cylinder) and every earlier part, unchanged.
+
+**Changed**
+
+- A sphere of 1.96 million triangles takes 21 s by default (13 s with `--planar`). A
+  cylinder whose neighbour across a ring is almost parallel to its axis is refused:
+  those are the strips beside the poles of a fine sphere, which are cylinders to within
+  the tolerance and would each start a march over the whole sphere (it took more than six
+  minutes).
+
+**Not yet**
+
+- The files with curved surfaces have not been opened in Autodesk Fusion.
+- Parts of rings stay flat faces: a rounded corner of a plate, a chamfer on part of a
+  circle, a box with all its edges rounded; so do cones and tori that are not next to a
+  circular edge or a cylinder that is recognised (M3.3).
+
 ## M3.1 - cylinders
 
 **Added**

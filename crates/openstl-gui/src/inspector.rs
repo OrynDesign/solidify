@@ -273,14 +273,14 @@ impl App {
                         &human_size(report.bytes),
                     ],
                 );
-                // Merged flat faces and cylinders are worth a line of their own (none
-                // when every triangle is a face).
+                // Merged flat faces and curved faces are worth a line of their own
+                // (none when every triangle is a face).
                 let mut notes: Vec<String> = Vec::new();
                 if report.planar_faces > 0 {
                     notes.push(lang.tf(Msg::FlatFaces, &[&report.planar_faces]));
                 }
-                if report.cylindrical_faces > 0 {
-                    notes.push(lang.tf(Msg::CylinderFaces, &[&report.cylindrical_faces]));
+                if report.curved_faces() > 0 {
+                    notes.push(lang.tf(Msg::CurvedFaces, &[&report.curved_faces()]));
                 }
                 notes.extend(
                     report

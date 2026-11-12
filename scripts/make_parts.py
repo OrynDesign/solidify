@@ -19,7 +19,11 @@ inner loops each), gear (a star polygon with a bore), offset (a rounded block fa
 from the origin, where f32 coordinates are coarse), tilted (the bracket turned about
 a skew axis: no face is parallel to a coordinate plane), shaft (three cylinders on
 one axis, a bore and a sideways hole that cuts the thin one: that cylinder meets
-another cylinder, which openSTL does not recognise yet, so it stays flat faces).
+another cylinder, which openSTL does not recognise yet, so it stays flat faces),
+chamfered (a plate with a countersunk bore and a boss with a chamfered rim: cones),
+filleted (a boss with a rounded base and rim, and a rounded bore: tori), domed (a
+pin with a hemispherical end, and a box with every edge rounded: a sphere and
+cylinders, and spheres at the corners).
 """
 import math
 import sys
@@ -32,10 +36,15 @@ from OCP.BRepBuilderAPI import (
     BRepBuilderAPI_MakePolygon,
     BRepBuilderAPI_Transform,
 )
-from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism
-from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Plane
+from OCP.BRepPrimAPI import (
+    BRepPrimAPI_MakeBox,
+    BRepPrimAPI_MakeCylinder,
+    BRepPrimAPI_MakePrism,
+    BRepPrimAPI_MakeSphere,
+)
+from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Plane
 from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
 from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCP.StlAPI import StlAPI_Writer
@@ -97,6 +106,33 @@ def fillet_vertical(shape, radius):
     return maker.Shape()
 
 
+def circle_edges(shape, z, radius):
+    """The circular edges of `shape` at height `z` with this radius."""
+    found = []
+    for edge in unique(shape, TopAbs_EDGE):
+        curve = BRepAdaptor_Curve(TopoDS.Edge(edge))
+        if curve.GetType() != GeomAbs_Circle:
+            continue
+        circle = curve.Circle()
+        if abs(circle.Radius() - radius) < 1e-6 and abs(circle.Location().Z() - z) < 1e-6:
+            found.append(TopoDS.Edge(edge))
+    return found
+
+
+def chamfer(shape, edges, distance):
+    maker = BRepFilletAPI_MakeChamfer(shape)
+    for edge in edges:
+        maker.Add(distance, edge)
+    return maker.Shape()
+
+
+def round_edges(shape, edges, radius):
+    maker = BRepFilletAPI_MakeFillet(shape)
+    for edge in edges:
+        maker.Add(radius, edge)
+    return maker.Shape()
+
+
 def bracket():
     part = fillet_vertical(box(0, 0, 0, 80, 50, 12), 4.0)
     part = fuse(part, cylinder(40, 25, 12, 9.0, 8.0))
@@ -155,6 +191,32 @@ def shaft():
     return cut(part, sideways)
 
 
+def chamfered():
+    part = fuse(box(0, 0, 0, 60, 40, 10), cylinder(45, 20, 10, 10.0, 8.0))
+    part = cut(part, cylinder(15, 20, -1, 6.0, 12))
+    part = chamfer(part, circle_edges(part, 10, 6.0) + circle_edges(part, 0, 6.0), 1.5)
+    return chamfer(part, circle_edges(part, 18, 10.0), 1.0)
+
+
+def filleted():
+    part = fuse(box(0, 0, 0, 60, 40, 10), cylinder(45, 20, 10, 10.0, 10.0))
+    part = cut(part, cylinder(15, 20, -1, 6.0, 12))
+    part = round_edges(part, circle_edges(part, 10, 10.0), 3.0)  # the base of the boss
+    part = round_edges(part, circle_edges(part, 20, 10.0), 2.0)  # its rim
+    return round_edges(part, circle_edges(part, 10, 6.0), 1.5)  # the rim of the bore
+
+
+def domed():
+    part = cylinder(0, 0, 0, 6.0, 20.0)
+    dome = BRepPrimAPI_MakeSphere(gp_Pnt(0, 0, 20), 6.0).Shape()
+    pin = fuse(part, dome)
+    block = box(40, 0, 0, 40, 30, 20)
+    maker = BRepFilletAPI_MakeFillet(block)
+    for edge in unique(block, TopAbs_EDGE):
+        maker.Add(4.0, TopoDS.Edge(edge))
+    return fuse(pin, maker.Shape())
+
+
 PARTS = {
     "bracket": bracket,
     "stepped": stepped,
@@ -163,6 +225,9 @@ PARTS = {
     "offset": offset,
     "tilted": tilted,
     "shaft": shaft,
+    "chamfered": chamfered,
+    "filleted": filleted,
+    "domed": domed,
 }
 
 

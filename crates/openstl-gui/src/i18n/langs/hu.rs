@@ -27,7 +27,7 @@ translations! {
     MenuClose => "Modell bezárása",
     MenuExit => "Kilépés",
     FlatFaces => "Sík lapok: {0}",
-    CylinderFaces => "Hengeres lapok: {0}",
+    CurvedFaces => "Íves lapok: {0}",
     Help => "Súgó",
     DropFileHere => "Húzzon ide egy {0} fájlt",
     OrClickToBrowse => "vagy kattintson a tallózáshoz",

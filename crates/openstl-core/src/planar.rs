@@ -16,7 +16,7 @@
 //! the `f32` rounding of a round decimal (`25.4`) is written back as that decimal.
 
 use crate::Mesh;
-use crate::cylinder::Cylinder;
+use crate::curved::Curved;
 use crate::step::format::snap;
 use crate::topology::Topology;
 use crate::validate::{cross, dot, norm, sub};
@@ -53,20 +53,21 @@ impl Plane {
     }
 }
 
-/// The regions of a mesh: planar ones, and the cylinders made of several of them.
+/// The regions of a mesh: planar ones, and the curved surfaces (cylinders, cones,
+/// tori, spheres) made of several of them.
 ///
-/// Region numbers `0..planes.len()` are planar and the cylinders follow, so a
-/// region that is a cylinder has a number from `planes.len()` on.
+/// Region numbers `0..planes.len()` are planar and the curved surfaces follow, so
+/// a region that is curved has a number from `planes.len()` on.
 #[derive(Debug, Clone)]
 pub(crate) struct Regions {
     /// Region of every triangle, or [`FREE`].
     pub region_of: Vec<u32>,
     /// Plane of every planar region (a region keeps its number when demoted).
     pub planes: Vec<Plane>,
-    /// Cylinders, found among the planar regions.
-    pub cylinders: Vec<Cylinder>,
-    /// For a triangle in a cylinder, the planar region (or [`FREE`]) it belonged
-    /// to before; empty when there are no cylinders.
+    /// Curved surfaces, found among the planar regions.
+    pub curved: Vec<Curved>,
+    /// For a triangle in a curved surface, the planar region (or [`FREE`]) it
+    /// belonged to before; empty when there are none.
     pub original: Vec<u32>,
     /// How far from its surface a corner of a region may lie.
     pub tolerance: f64,
@@ -78,7 +79,7 @@ impl Regions {
         Regions {
             region_of: vec![FREE; triangles],
             planes: Vec::new(),
-            cylinders: Vec::new(),
+            curved: Vec::new(),
             original: Vec::new(),
             tolerance: 0.0,
         }
@@ -86,17 +87,17 @@ impl Regions {
 
     /// Number of regions of every kind.
     pub(crate) fn count(&self) -> usize {
-        self.planes.len() + self.cylinders.len()
+        self.planes.len() + self.curved.len()
     }
 
-    /// Is this region a cylinder?
-    pub(crate) fn is_cylinder(&self, region: u32) -> bool {
+    /// Is this region a curved surface?
+    pub(crate) fn is_curved(&self, region: u32) -> bool {
         region != FREE && region as usize >= self.planes.len()
     }
 
-    /// The cylinder of region `region`.
-    pub(crate) fn cylinder(&self, region: u32) -> &Cylinder {
-        &self.cylinders[region as usize - self.planes.len()]
+    /// The surface of region `region`.
+    pub(crate) fn curved(&self, region: u32) -> &Curved {
+        &self.curved[region as usize - self.planes.len()]
     }
 
     /// Number of triangles that belong to a region.
@@ -106,7 +107,7 @@ impl Regions {
     }
 
     /// Gives up the marked regions: a planar region turns back into free
-    /// triangles, a cylinder into the planar regions it was made of.
+    /// triangles, a curved surface into the planar regions it was made of.
     pub(crate) fn demote(&mut self, bad: &[bool]) {
         let planar = self.planes.len();
         for (t, region) in self.region_of.iter_mut().enumerate() {
@@ -148,7 +149,7 @@ pub(crate) fn grow(mesh: &Mesh, topology: &Topology) -> Regions {
     let mut regions = Regions {
         region_of: vec![FREE; count],
         planes: Vec::new(),
-        cylinders: Vec::new(),
+        curved: Vec::new(),
         original: Vec::new(),
         tolerance,
     };

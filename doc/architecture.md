@@ -23,9 +23,12 @@ crates/
     topology.rs           shared edges, the triangles of each edge, and shells of a closed mesh
     solid.rs              what can become a solid: checks, fixes, refusals (Blocker)
     planar.rs             planar regions: coplanar triangles found by region growing (M2)
+    curved.rs             the four curved surfaces as one type: cylinder, cone, torus, sphere (M3.2)
     cylinder.rs           rings and strips of planar facets that are one cylinder (M3.1)
+    bands.rs              cones, tori and spheres found by marching from a known circle (M3.2)
+    shapes.rs             which candidates (cylinders and bands) are kept
     brep.rs               faces from regions: edges, loops with holes, exact corners (M2),
-                          circles and cylindrical faces (M3.1)
+                          circles and curved faces with their seams (M3.1, M3.2)
     step/format.rs        STEP numbers, text, dates; snapping f32 to its decimal
     step/writer.rs        the STEP writer for any such solid (streamed)
     step/testkit.rs       independent STEP reader used by the tests (planes, cylinders, circles)
@@ -69,7 +72,7 @@ the GUI is built with `-p openstl-gui`.
 file --stl::parse--> MeshBuilder (welds vertices while reading)
      --> Mesh (indexed triangles) --validate::analyze--> MeshReport
      --> LoadedModel --solid::prepare--> Solid
-     --planar::grow--> Regions --cylinder::find--> Regions
+     --planar::grow--> Regions --shapes::find--> Regions
      --brep::build--> Brep --step::write_step--> STEP file
 ```
 
@@ -106,7 +109,7 @@ entity table is kept in memory:
 | Points | `CARTESIAN_POINT` | vertex |
 | Vertices | `VERTEX_POINT` | vertex |
 | Edges | `EDGE_CURVE`, `LINE`, `VECTOR` (magnitude 1), `DIRECTION`; or `CIRCLE`, `AXIS2_PLACEMENT_3D`, `CARTESIAN_POINT` and two `DIRECTION`s | edge shared by two faces (straight, or an arc or circle) |
-| Faces | `ADVANCED_FACE`; for each loop a `FACE_OUTER_BOUND` (first) or `FACE_BOUND` (a hole), an `EDGE_LOOP` and an `ORIENTED_EDGE` for every edge; `PLANE`, `AXIS2_PLACEMENT_3D`, `DIRECTION` (and one more `DIRECTION` for the reference of a merged face); or `CYLINDRICAL_SURFACE` with its placement, point and two directions | face |
+| Faces | `ADVANCED_FACE`; for each loop a `FACE_OUTER_BOUND` (first) or `FACE_BOUND` (a hole), an `EDGE_LOOP` and an `ORIENTED_EDGE` for every edge; `PLANE`, `AXIS2_PLACEMENT_3D`, `DIRECTION` (and one more `DIRECTION` for the reference of a merged face); or `CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `TOROIDAL_SURFACE` or `SPHERICAL_SURFACE` with its placement, point and two directions | face |
 | Shells | `CLOSED_SHELL`, `MANIFOLD_SOLID_BREP` | separate piece |
 
 Two faces share every `EDGE_CURVE` and run along it in opposite directions, so the
@@ -126,6 +129,16 @@ whole circle starts and ends at one vertex. A cylinder that goes all round is on
 loop: the circle at one end, the seam up the cylinder, the circle at the other end
 the other way, the seam down again, so the seam is one `EDGE_CURVE` used twice by
 the same face in opposite directions.
+
+The other surfaces of revolution are written the same way. A cone is a
+`CONICAL_SURFACE` placed at one of its circles (the narrower one, with the axis
+pointing to the side where it widens, so the half angle is positive); a torus a
+`TOROIDAL_SURFACE` and a sphere a `SPHERICAL_SURFACE`, both placed at their centre.
+The seam of a cone is a line, that of a torus or a sphere an arc of the circle of
+its profile, a `CIRCLE` in a plane through the axis. A face that closes at a point
+(a dome, a cone to its apex) is one loop with a single circle and no seam. Every
+circle round one axis starts at the same place, whichever surface made it, so the
+seams of the faces on either side of it meet.
 
 **Exact numbers.**
 
@@ -176,18 +189,21 @@ Measured on one thread: 200,000 triangles written one face each in 0.85 s using
 1. `step/testkit.rs` reads the file back in the tests, without using the writer:
    every reference resolves, every edge is used by exactly two faces in opposite
    directions, every loop is closed and lies on its surface (a plane with the
-   normal following the loop, a cylinder with its corners at the radius, circles
-   on the axis, straight edges along it), every face belongs to one shell, and the
-   volume rebuilt from the file equals the mesh's. For a cylinder that volume is
-   computed from the cylinder itself, by integrating over angle and height, and
-   the sense of the face is checked against the way its loops run.
+   normal following the loop; a cylinder, cone, torus or sphere with its corners,
+   circles, seams and straight edges on it), every face belongs to one shell, and
+   the volume rebuilt from the file equals the mesh's. For a surface of revolution
+   that volume is computed from the surface itself by integrating along its
+   profile (Green's theorem over the circles that bound the face), the sense of the
+   face is checked against the way its loops run, and the seam of a torus or a
+   sphere must go as far round the profile as the face does: the wrong arc, which
+   OpenCASCADE showed as a face of 270 degrees, fails a test.
 2. `scripts/verify_step.py` reads the file with **OpenCASCADE** (the kernel behind
    FreeCAD and many CAD tools) and compares it with the STL: valid solid, only
-   planes and cylinders (their number when it is told, and each one's radius, axis
-   and position listed), same bounding box, volume and area, in every unit, and the
-   number of faces when it is told. With cylinders the match is looser: a true
-   cylinder is rounder than the facets whose corners lie on it, by the sagitta of a
-   facet (1.25e-3 of the radius for 0.1 radian). All the sample models passed (box,
+   planes, cylinders, cones, tori and spheres (their numbers when it is told, and
+   the size of each listed), same bounding box, volume and area, in every unit, and
+   the number of faces when it is told. With curved surfaces the match is looser: a
+   true surface is rounder than the facets whose corners lie on it, by the sagitta of
+   a facet (1.25e-3 of the radius for 0.1 radian). All the sample models passed (box,
    inch cube, L-bracket, hexagonal prism, 48-segment cylinder, sphere, two separate
    boxes), a 199,080-face sphere, and the CAD-like parts of `scripts/make_parts.py`
    (see M2 and M3.1).
@@ -195,8 +211,8 @@ Measured on one thread: 200,000 triangles written one face each in 0.85 s using
    so this checks the syntax independently.
 
 The maintainer opened the files of M1 and M2 in Autodesk Fusion with models of
-their own: they import correctly. The files with cylinders (M3.1) have not been
-opened in Fusion yet.
+their own: they import correctly. The files with curved surfaces (M3.1 and M3.2)
+have not been opened in Fusion yet.
 
 ## Technology choices
 
@@ -530,6 +546,13 @@ triangles, no cylinder in it): 24 s with `--planar`, 49 s by default, 910,149 fa
 each link of each region, which on a sphere of 160,000 triangles was 33 s; a strip
 that was grown and rejected is now marked, and the same sphere takes 3 s.
 
+With the bands as well (M3.2), a sphere of 1,957,200 triangles takes 21 s by default
+and 13 s with `--planar`. While the bands were being written it took more than six
+minutes: a fine sphere has strips beside its poles that look like cylinders to within
+the tolerance, each of them was a candidate with a ring to march from, and every march
+walked over the whole sphere. A cylinder is now refused if what lies across its ring
+is almost parallel to its axis, which is how the next strip of the same surface looks.
+
 Sizes of the Windows executables (release): `openstl.exe` 0.62 MB,
 `openstl-gui.exe` about 7.3 MB.
 
@@ -539,7 +562,7 @@ Sizes of the Windows executables (release): `openstl.exe` 0.62 MB,
 |---|---|---|
 | Faceted | each triangle is a planar face of a closed solid; opens in any CAD but has thousands of faces | M1 (done) |
 | Planar faces | coplanar triangles merged into real faces with holes | M2 (done) |
-| Analytic surfaces | cylinders, cones, spheres, tori recognised; edges from surface intersections | M3.1 cylinders (done), M3.2 the rest |
+| Analytic surfaces | cylinders, cones, tori, spheres recognised; edges from surface intersections | M3.1 cylinders and M3.2 cones, tori and spheres round circles (done), M3.3 the rest |
 | Regularised | parallel/perpendicular/coaxial/equal-radius snapping, deviation report | M4 |
 | Free-form | NURBS patches for organic regions | M5 |
 
@@ -709,26 +732,96 @@ tilted axis, noise, a sphere (no cylinder), a pin with a lifted rim corner (not 
 cylinder), the file of each (read back by the independent reader, volume from the
 cylinder itself) and the command line.
 
-**Limits.** Cylinders only. A cylinder that meets another cylinder, a cone or a
-tilted plane (a hole drilled across a shaft), or that is cut by free triangles,
-stays as flat faces: its boundary would be a saddle curve, which M3.2 or later has
-to describe. An arc of fewer than three facets stays flat. A very coarse
-tessellation (a ring of fewer than 8 facets) is taken for a prism. Models from
-scans have no exact cylinder to find. Not yet opened in Autodesk Fusion.
+**Limits.** A cylinder that meets another cylinder or a tilted plane (a hole drilled
+across a shaft) stays as flat faces: its boundary would be a saddle curve, which M3.3
+or later has to describe. A cylinder that ends against facets that are no band is
+refused. An arc of fewer than three facets stays flat. A very coarse tessellation (a
+ring of fewer than 8 facets) is taken for a prism. Models from scans have no exact
+cylinder to find. Not yet opened in Autodesk Fusion.
 
-### M3.2 - cones, spheres, tori (design)
+### M3.2 - cones, tori and spheres round circles (done)
 
-- The same scheme with other primitives: regions grown over smooth adjacency are
-  tested against a cone (normals meeting an axis at one angle), a sphere and a
-  torus, with RANSAC for robustness where a group can have outliers and least
-  squares for the result. Radii and positions come from the vertices, which lie on
-  the true surface.
-- A plane meets a cone or a tilted cylinder in an ellipse, a parabola or a
-  hyperbola; the edges become `CIRCLE` or `ELLIPSE` curves, or B-spline curves where
-  two curved surfaces meet.
-- Fillets are cylinders or tori tangent to two faces; chamfers are planes or cones.
-- The hard part is the topology where near-tangent surfaces meet: the intersection
-  curves must close consistently around every face.
+Implemented in `curved.rs` (the surfaces), `bands.rs` (finding them), `shapes.rs`
+(deciding), with `brep.rs` and `step/writer.rs` building and writing them. The
+bracket-like parts of M3.1 had every chamfer and fillet round a circular edge as
+thousands of facets, and a boss with a chamfered rim was not even a cylinder (its
+end was no plane). How it works, and what turned out differently:
+
+1. **Not in the regions.** The facets of a torus are coplanar in pairs, so
+   `planar::grow` already made regions of them; those of a cone or a sphere are
+   single triangles that no region contains (OpenCASCADE's chamfer is a strip of
+   triangles between circles of different numbers of points). The first version
+   marched over regions and found no cone: everything works on *units*, which are
+   regions and loose triangles alike, and the rings and neighbours are told by
+   triangle.
+2. **Marching from a circle that is known** (`bands::march`). The seeds are the closed
+   circular boundaries of flat faces with at least 8 corners (a fit of a circle in the
+   plane of the face, within three tolerances) and the end rings of the cylinder
+   candidates. The circle gives the axis, which is not searched for: it is the normal
+   of the plane, or the axis of the cylinder. Every corner of every unit across it is
+   a point `(distance from the axis, height)`; a unit joins when the points stay on
+   one curve, a line (found as a total least squares fit) else a circle (algebraic
+   fit, then Gauss-Newton). A flat face perpendicular to the axis never joins. A
+   circle needs 5 distinct points, 3 to define it and 2 to prove it: any three points
+   are on a circle, and the first version took a flat face for a bend.
+3. **What the curve is.** A line slanted between half a degree and 85 degrees from the
+   axis is a cone (a flatter one is a cylinder, which the other finder has already
+   taken, a steeper one a plane); a circle whose centre is on the axis is a sphere, one
+   off it, on the side of the points, a torus. Every corner must then be within one and
+   a half tolerances of the surface and all the facets must face the same side of it
+   (this gives `concave`, as for a cylinder).
+4. **Exact numbers.** The radii, the centre and the axis go to round decimals, as for a
+   cylinder; a cone is built from its two end rings, with their radii and heights
+   rounded, and not from the fitted line: the line was a few parts in 10^9 off and the
+   volume of a chamfer was not exact. The axis of a torus or a sphere is given the
+   canonical sign, so that surfaces round the same line start their circles from the
+   same direction.
+5. **Candidates and the verdict** (`shapes::resolve`). A circle is the edge of exactly
+   two faces, so a cylinder that ends against a ring of facets is a face only if that
+   ring is, and a band whose far ring meets facets that are nothing is not one. Every
+   candidate lists the triangles across each of its rings that are not a flat face
+   perpendicular to the axis; it is kept if each of those belongs to a candidate that
+   is kept, and the rest go back to flat regions. A band's far ring is a seed in its
+   turn: a chamfer, a fillet and a bore follow each other round one axis.
+6. **Faces** (`brep.rs`). The circle between two surfaces round one axis is measured on
+   the corners of the chain (they lie on both) and made exact where a neighbour says
+   so; a surface that goes all round is two circles and a seam, which is a line on a
+   cone and an arc of the profile on a torus or a sphere (the arc is the one that
+   contains the facet farthest from both circles: choosing it by one of the first
+   facets, which lies on a circle, gave faces of 270 degrees); a dome or a cone to its
+   apex is a single circle. How far the circles are from the surfaces on their two
+   sides is measured and counted in the uncertainty of the file, like the corners.
+
+**Checked** (OpenCASCADE, valid in every case): a plate with a countersunk bore and a
+boss with a chamfered rim, 2,426 triangles: 7 planes, 2 cylinders and 3 cones of 45
+degrees, volume 1.2e-5 and area 1.4e-6 from the STL (1,535 faces before); a boss with a
+rounded base and rim and a rounded bore, 25,216 triangles: 7 + 2 cylinders + 3 tori
+(R 13 r 3, R 8 r 2, R 7.5 r 1.5), volume 2.9e-5 (12,355 faces before); a pin with a dome:
+a sphere of radius 6 and the cylinder under it. Every earlier part gives what it gave.
+The unit tests build solids of revolution (`testutil::revolution`) with a chamfer, a
+countersink, a rounded rim, a rounded base and a dome, check the surfaces found and
+their numbers, the faces, edges and loops, the files read back by the independent
+reader (the volume of each against its closed form, which also proves the arcs and
+the senses), a wobbling ring that is no surface (everything stays flat), and a fine
+sphere (nothing to start from).
+
+**Limits.** Only whole rings: a rounded corner of a plate, a chamfer on a part of a
+circle, or a box with all its edges rounded (cylinders along the edges, spheres at the
+corners) stays flat faces. A ring whose axis is not the one of the circle the march
+starts from is not found. A cone or a torus not next to a circular edge, a flat face or
+a cylinder that is recognised, is not found either. Not yet opened in Autodesk Fusion.
+
+### M3.3 - parts of rings and other curves (design)
+
+- A band that is only part of a ring (the rounded corner of a plate, a box with its
+  edges rounded) has boundaries that are arcs and lines, and corners where three
+  surfaces meet: the machinery of M2 and M3.1 for placing corners already handles
+  that for cylinders, and the finder has to learn to start from an arc, a line or a
+  corner instead of a whole circle.
+- Where two curved surfaces that are not coaxial meet (a hole drilled across a shaft),
+  the edge is a saddle curve: a B-spline curve in STEP, with the pcurves a CAD system
+  wants. The hard part is the topology where near-tangent surfaces meet: the
+  intersection curves must close consistently around every face.
 
 ### M4 and M5
 
@@ -777,15 +870,16 @@ machine.
 
 ## Testing
 
-About 230 tests run with `cargo test --workspace`:
+About 255 tests run with `cargo test --workspace`:
 
 - Core: unit tests next to the code, with a small toolkit (`testutil.rs`) that
   builds cubes, spheres, models made of cells (`voxels`: big flat faces made of many
-  coplanar triangles, with holes), prisms of a polygon or of a rounded square, and
-  plates with a round hole (the facets of a tessellated cylinder), and writes binary
-  and ASCII STL; the STEP writer is checked by an independent reader
-  (`step/testkit.rs`) that follows loops with holes, reads circles and cylinders and
-  judges the file by its own declared uncertainty.
+  coplanar triangles, with holes), prisms of a polygon or of a rounded square, plates
+  with a round hole (the facets of a tessellated cylinder) and solids of revolution
+  (`revolution` and `arc`: chamfers, fillets, domes), and writes binary and ASCII
+  STL; the STEP writer is checked by an independent reader (`step/testkit.rs`) that
+  follows loops with holes, reads circles and the four curved surfaces, integrates
+  their volumes and judges the file by its own declared uncertainty.
 - View: unit tests of the camera (drag directions, clamping, matrices, up axes,
   degenerate bounds).
 - CLI: unit tests of the parser and end-to-end tests running the real executable.
@@ -817,7 +911,8 @@ About 230 tests run with `cargo test --workspace`:
 - Outside `cargo test`: `scripts/make_parts.py` and `scripts/verify_step.py`
   (OpenCASCADE builds a part, tessellates it, openstl converts it, OpenCASCADE reads
   the result and compares volume, area, bounding box and the number of faces and of
-  cylinders; seven parts, among them a tilted bracket and a shaft), and
+  each curved kind; ten parts, among them a tilted bracket, a shaft, a chamfered
+  boss, a rounded one and a dome), and
   `scripts/check_fonts.py` (every text can be drawn), described under Languages.
 - Planned: deviation reports between the STL and the STEP, once M3 and M4 give
   something finer to compare.

@@ -96,6 +96,51 @@ fn write_pin(name: &str, sides: usize) -> PathBuf {
     path
 }
 
+/// Writes a binary STL of a solid of revolution about the z axis: `profile` lists
+/// points (distance from the axis, height) counter-clockwise, `sides` flat facets go
+/// round it, a segment that ends on the axis becomes a fan of triangles.
+fn write_revolved(name: &str, profile: &[(f64, f64)], sides: usize) -> PathBuf {
+    let point = |p: (f64, f64), i: usize| -> [f32; 3] {
+        let angle = std::f64::consts::TAU * i as f64 / sides as f64;
+        [
+            (p.0 * angle.cos()) as f32,
+            (p.0 * angle.sin()) as f32,
+            p.1 as f32,
+        ]
+    };
+    let mut triangles: Vec<[[f32; 3]; 3]> = Vec::new();
+    for k in 0..profile.len() {
+        let (p, q) = (profile[k], profile[(k + 1) % profile.len()]);
+        if p.0 == 0.0 && q.0 == 0.0 {
+            continue;
+        }
+        for i in 0..sides {
+            let j = (i + 1) % sides;
+            let (a, b, c, d) = (point(p, i), point(p, j), point(q, j), point(q, i));
+            if p.0 == 0.0 {
+                triangles.push([a, c, d]);
+            } else if q.0 == 0.0 {
+                triangles.push([a, b, c]);
+            } else {
+                triangles.push([a, b, c]);
+                triangles.push([a, c, d]);
+            }
+        }
+    }
+    let mut bytes = vec![0u8; 80];
+    bytes.extend_from_slice(&(triangles.len() as u32).to_le_bytes());
+    for triangle in &triangles {
+        bytes.extend_from_slice(&[0u8; 12]);
+        for coordinate in triangle.iter().flatten() {
+            bytes.extend_from_slice(&coordinate.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[0u8; 2]);
+    }
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
 fn openstl(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_openstl"))
         .args(args)
@@ -343,6 +388,38 @@ fn a_round_pin_becomes_one_cylindrical_face_unless_planar_is_asked_for() {
     );
     let step = std::fs::read_to_string(&output).unwrap();
     assert!(!step.contains("CYLINDRICAL_SURFACE"), "{step}");
+}
+
+#[test]
+fn a_chamfered_pin_has_a_cone_and_a_cylinder_unless_planar_is_asked_for() {
+    // A pin of radius 5 and height 12 with a 45 degree chamfer on its rim.
+    let file = write_revolved(
+        "chamfer.stl",
+        &[(0., 0.), (5., 0.), (5., 11.), (4., 12.), (0., 12.)],
+        48,
+    );
+    let output = file.with_extension("step");
+    fresh(&output);
+    let analytic = openstl(&["convert", file.to_str().unwrap()]);
+    assert!(analytic.status.success(), "{}", text(&analytic.stderr));
+    assert!(
+        text(&analytic.stdout)
+            .contains("4 faces (2 planar, 1 cylindrical, 1 conical), 5 edges, 3 vertices"),
+        "{}",
+        text(&analytic.stdout)
+    );
+    let step = std::fs::read_to_string(&output).unwrap();
+    assert!(step.contains("CONICAL_SURFACE('',#"), "{step}");
+
+    let planar = openstl(&["convert", file.to_str().unwrap(), "--overwrite", "--planar"]);
+    assert!(planar.status.success(), "{}", text(&planar.stderr));
+    assert!(
+        !text(&planar.stdout).contains("conical"),
+        "{}",
+        text(&planar.stdout)
+    );
+    let step = std::fs::read_to_string(&output).unwrap();
+    assert!(!step.contains("CONICAL_SURFACE"), "{step}");
 }
 
 #[test]

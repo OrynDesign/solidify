@@ -27,7 +27,7 @@ translations! {
     MenuClose => "Закрити модель",
     MenuExit => "Вийти",
     FlatFaces => "Плоских граней: {0}",
-    CylinderFaces => "Циліндричні грані: {0}",
+    CurvedFaces => "Криволінійні грані: {0}",
     Help => "Довідка",
     DropFileHere => "Перетягніть сюди файл {0}",
     OrClickToBrowse => "або натисніть, щоб вибрати",

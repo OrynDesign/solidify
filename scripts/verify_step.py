@@ -8,11 +8,12 @@ STL, the file is sound. This is a development tool, not part of the program.
 Setup (once):   python3 -m venv venv && venv/bin/pip install cadquery-ocp
 Usage:          venv/bin/python scripts/verify_step.py model.stl model.step [--unit mm|cm|m|in]
                                                          [--solids N] [--faces N] [--cylinders N]
+                                                         [--cones N] [--tori N] [--spheres N]
 
 Checks: the STEP is read without errors; it holds the expected number of solids
-(and of faces, when --faces is given) and only planes and cylinders (the number of
-cylinders is checked when --cylinders is given, and their radii and axes are
-listed); the shape is valid for OpenCASCADE; its bounding box, volume and area match
+(and of faces, when --faces is given) and only planes, cylinders, cones, tori and
+spheres (their numbers are checked when --cylinders, --cones, --tori or --spheres
+is given, and their sizes are listed); the shape is valid for OpenCASCADE; its bounding box, volume and area match
 the STL (the box to the precision of an f32, 1.5e-7 of its value; volume and area to
 1e-5 relative). With cylinders the match is looser, because a true cylinder is rounder
 than the facets of its mesh, whose corners lie on it: volume and area to 1e-3, the box
@@ -25,6 +26,7 @@ have holes or more than three edges, which is what merging triangles produced.
 Exit status 0 when everything passes.
 """
 import argparse
+import math
 import struct
 import sys
 
@@ -33,7 +35,13 @@ from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepGProp import BRepGProp
-from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Plane
+from OCP.GeomAbs import (
+    GeomAbs_Cone,
+    GeomAbs_Cylinder,
+    GeomAbs_Plane,
+    GeomAbs_Sphere,
+    GeomAbs_Torus,
+)
 from OCP.GProp import GProp_GProps
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPControl import STEPControl_Reader
@@ -104,6 +112,9 @@ def main():
     parser.add_argument("--solids", type=int, default=1, help="expected number of solids")
     parser.add_argument("--faces", type=int, help="expected number of faces")
     parser.add_argument("--cylinders", type=int, help="expected number of cylindrical faces")
+    parser.add_argument("--cones", type=int, help="expected number of conical faces")
+    parser.add_argument("--tori", type=int, help="expected number of toroidal faces")
+    parser.add_argument("--spheres", type=int, help="expected number of spherical faces")
     args = parser.parse_args()
 
     reader = STEPControl_Reader()
@@ -135,18 +146,51 @@ def main():
     check("valid shape", BRepCheck_Analyzer(shape).IsValid(), "BRepCheck_Analyzer")
 
     kinds = [BRepAdaptor_Surface(TopoDS.Face(face)).GetType() for face in face_list]
-    cylinders = [TopoDS.Face(f) for f, k in zip(face_list, kinds) if k == GeomAbs_Cylinder]
-    other = sum(k not in (GeomAbs_Plane, GeomAbs_Cylinder) for k in kinds)
-    check("surfaces", other == 0, f"{kinds.count(GeomAbs_Plane)} planes, {len(cylinders)} cylinders, {other} other")
-    if args.cylinders is not None:
-        check("cylinders", len(cylinders) == args.cylinders, f"{len(cylinders)} (expected {args.cylinders})")
-    for face in cylinders:
+    by_kind = {
+        name: [TopoDS.Face(f) for f, k in zip(face_list, kinds) if k == kind]
+        for name, kind in (
+            ("cylinders", GeomAbs_Cylinder),
+            ("cones", GeomAbs_Cone),
+            ("tori", GeomAbs_Torus),
+            ("spheres", GeomAbs_Sphere),
+        )
+    }
+    curved = [face for faces_of_kind in by_kind.values() for face in faces_of_kind]
+    other = len(kinds) - kinds.count(GeomAbs_Plane) - len(curved)
+    summary = ", ".join(f"{len(v)} {k}" for k, v in by_kind.items() if v)
+    check("surfaces", other == 0, f"{kinds.count(GeomAbs_Plane)} planes, {summary or 'no curved faces'}, {other} other")
+    for name in by_kind:
+        expected = getattr(args, name)
+        if expected is not None:
+            check(name, len(by_kind[name]) == expected, f"{len(by_kind[name])} (expected {expected})")
+
+    def scale_of(face):
+        """A length that says how big a curved face is (for the box tolerance)."""
+        surface = BRepAdaptor_Surface(face)
+        kind = surface.GetType()
+        if kind == GeomAbs_Cylinder:
+            return surface.Cylinder().Radius()
+        if kind == GeomAbs_Cone:
+            return surface.Cone().RefRadius() + 1.0
+        if kind == GeomAbs_Torus:
+            return surface.Torus().MajorRadius() + surface.Torus().MinorRadius()
+        return surface.Sphere().Radius()
+
+    for face in by_kind["cylinders"]:
         c = BRepAdaptor_Surface(face).Cylinder()
         a, o = c.Axis().Direction(), c.Location()
         print(
             f"    cylinder r={c.Radius():.6g} axis=({a.X():.3g}, {a.Y():.3g}, {a.Z():.3g}) "
             f"through ({o.X():.6g}, {o.Y():.6g}, {o.Z():.6g})"
         )
+    for face in by_kind["cones"]:
+        c = BRepAdaptor_Surface(face).Cone()
+        print(f"    cone half angle {math.degrees(c.SemiAngle()):.6g} deg, r={c.RefRadius():.6g} at its placement")
+    for face in by_kind["tori"]:
+        t = BRepAdaptor_Surface(face).Torus()
+        print(f"    torus R={t.MajorRadius():.6g} r={t.MinorRadius():.6g}")
+    for face in by_kind["spheres"]:
+        print(f"    sphere r={BRepAdaptor_Surface(face).Sphere().Radius():.6g}")
 
     box = Bnd_Box()
     BRepBndLib.AddOptimal_s(shape, box, False, False)
@@ -156,8 +200,8 @@ def main():
     # An f32 coordinate is only exact to ~1.5e-7 of its value, and the file holds the
     # round decimal (25.4) where the STL holds the nearest f32 (25.3999996).
     tolerance = 1e-9 + 1.5e-7 * max(abs(w) for w in want)
-    if cylinders:
-        tolerance += 0.00125 * max(BRepAdaptor_Surface(f).Cylinder().Radius() for f in cylinders)
+    if curved:
+        tolerance += 0.00125 * max(scale_of(f) for f in curved)
     worst = max(abs(g - w) for g, w in zip(got, want))
     check(
         "bounding box",
@@ -170,7 +214,7 @@ def main():
     # A model turned inside out has a negative signed volume; openSTL turns it around.
     wanted = abs(volume) * scale**3
     rel = abs(props.Mass() - wanted) / wanted
-    limit = 1e-3 if cylinders else 1e-5
+    limit = 1e-3 if curved else 1e-5
     check("volume", rel < limit, f"{props.Mass():.6f} mm3 vs {wanted:.6f} (relative {rel:.1e})")
     props = GProp_GProps()
     BRepGProp.SurfaceProperties_s(shape, props)

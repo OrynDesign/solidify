@@ -22,6 +22,7 @@ use std::io::{self, Write};
 
 use super::format::{real, string, timestamp, write_derived, write_real};
 use crate::brep::{Brep, Curve, Face, Surface};
+use crate::curved::Curved;
 use crate::solid::Solid;
 use crate::unit::LengthUnit;
 use crate::validate::{cross, dot, norm, sub};
@@ -83,6 +84,12 @@ pub struct StepStats {
     pub planar_faces: usize,
     /// Faces on a cylinder.
     pub cylindrical_faces: usize,
+    /// Faces on a cone.
+    pub conical_faces: usize,
+    /// Faces on a torus.
+    pub toroidal_faces: usize,
+    /// Faces on a sphere.
+    pub spherical_faces: usize,
     /// Separate solids.
     pub solids: usize,
     /// Size of the file in bytes.
@@ -106,8 +113,9 @@ struct Ids {
 /// placement and a normal; a face of several triangles has a direction of its own
 /// for the reference of the placement (the direction of an edge only lies in the
 /// plane up to the noise of the coordinates), while a triangle borrows the
-/// direction of its first edge, which lies in its plane exactly. A cylinder has
-/// the surface, a placement, a point of the axis and two directions.
+/// direction of its first edge, which lies in its plane exactly. A cylinder, a
+/// cone, a torus or a sphere has the surface, a placement, a point of the axis and
+/// two directions.
 fn face_entities(brep: &Brep, face: &Face) -> u64 {
     let loops: u64 = brep
         .loops_of(face)
@@ -116,7 +124,7 @@ fn face_entities(brep: &Brep, face: &Face) -> u64 {
         .sum();
     match face.surface {
         Surface::Plane => 4 + u64::from(face.merged) + loops,
-        Surface::Cylinder(_) => 6 + loops,
+        Surface::Curved(_) => 6 + loops,
     }
 }
 
@@ -317,10 +325,34 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
                 )?;
             }
         }
-        if let Surface::Cylinder(index) = face.surface {
-            let cylinder = &brep.cylinders[index as usize];
-            write!(w, "#{plane}=CYLINDRICAL_SURFACE('',#{},", plane + 1)?;
-            write_derived(&mut w, cylinder.radius)?;
+        if let Surface::Curved(index) = face.surface {
+            let surface = &brep.curved[index as usize];
+            // The point the surface is placed at, and the numbers that go with it.
+            let (location, sizes): ([f64; 3], Vec<f64>) = match surface {
+                Curved::Cylinder(c) => {
+                    write!(w, "#{plane}=CYLINDRICAL_SURFACE('',#{},", plane + 1)?;
+                    (c.origin, vec![c.radius])
+                }
+                Curved::Cone(c) => {
+                    write!(w, "#{plane}=CONICAL_SURFACE('',#{},", plane + 1)?;
+                    let at = std::array::from_fn(|i| c.apex[i] + c.base * c.axis[i]);
+                    (at, vec![c.base * c.half_angle.tan(), c.half_angle])
+                }
+                Curved::Torus(t) => {
+                    write!(w, "#{plane}=TOROIDAL_SURFACE('',#{},", plane + 1)?;
+                    (t.centre, vec![t.major, t.minor])
+                }
+                Curved::Sphere(s) => {
+                    write!(w, "#{plane}=SPHERICAL_SURFACE('',#{},", plane + 1)?;
+                    (s.centre, vec![s.radius])
+                }
+            };
+            for (k, size) in sizes.iter().enumerate() {
+                if k > 0 {
+                    w.write_all(b",")?;
+                }
+                write_derived(&mut w, *size)?;
+            }
             w.write_all(b");\n")?;
             writeln!(
                 w,
@@ -331,13 +363,13 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
                 plane + 4
             )?;
             write!(w, "#{}=CARTESIAN_POINT('',(", plane + 2)?;
-            write_triple(&mut w, cylinder.origin, write_derived)?;
+            write_triple(&mut w, location, write_derived)?;
             w.write_all(b"));\n")?;
             write!(w, "#{}=DIRECTION('',(", plane + 3)?;
-            write_triple(&mut w, cylinder.axis, write_derived)?;
+            write_triple(&mut w, surface.axis(), write_derived)?;
             w.write_all(b"));\n")?;
             write!(w, "#{}=DIRECTION('',(", plane + 4)?;
-            write_triple(&mut w, cylinder.ref_dir, write_derived)?;
+            write_triple(&mut w, surface.ref_dir(), write_derived)?;
             w.write_all(b"));\n")?;
             continue;
         }
@@ -400,6 +432,9 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
         faces: brep.faces.len(),
         planar_faces: brep.planar_faces,
         cylindrical_faces: brep.cylindrical_faces,
+        conical_faces: brep.conical_faces,
+        toroidal_faces: brep.toroidal_faces,
+        spherical_faces: brep.spherical_faces,
         solids: brep.shells,
         bytes: w.bytes,
     })
@@ -581,8 +616,8 @@ mod tests {
     use crate::solid::prepare;
     use crate::step::testkit::{StepFile, verify};
     use crate::testutil::{
-        cube, holed_prism, model_of, polygon, prism, rounded_square, square_with_round_hole,
-        unit_cube, uv_sphere, voxels,
+        arc, cube, holed_prism, model_of, polygon, prism, revolution, rounded_square,
+        square_with_round_hole, unit_cube, uv_sphere, voxels,
     };
 
     fn write(triangles: &[crate::testutil::Tri], options: &StepOptions) -> (String, StepStats) {
@@ -959,5 +994,147 @@ mod tests {
         // The prism is smaller than the cylinder it is inscribed in.
         let cylinder = std::f64::consts::PI * 25.0 * 12.0;
         assert!(found.volume < cylinder && found.volume > 0.99 * cylinder);
+    }
+
+    use std::f64::consts::{FRAC_PI_2, PI};
+
+    #[test]
+    fn a_chamfer_is_a_cone_with_the_volume_of_a_frustum() {
+        let pin = revolution(
+            &[
+                (0.0, 0.0),
+                (5.0, 0.0),
+                (5.0, 11.0),
+                (4.0, 12.0),
+                (0.0, 12.0),
+            ],
+            48,
+        );
+        let (text, stats) = write(&pin, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(
+            (found.faces, found.cylinders, found.cones, found.circles),
+            (4, 1, 1, 3)
+        );
+        assert_eq!((stats.cylindrical_faces, stats.conical_faces), (1, 1));
+        assert!(text.contains("CONICAL_SURFACE('',#"), "{text}");
+        // A cylinder of height 11 and the frustum of the chamfer on it.
+        let exact = PI * 25.0 * 11.0 + PI / 3.0 * (25.0 + 20.0 + 16.0);
+        assert!(
+            (found.volume - exact).abs() < 1e-9 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn a_countersunk_hole_takes_its_cone_out_of_the_plate() {
+        let plate = revolution(
+            &[(3.0, 0.0), (10.0, 0.0), (10.0, 5.0), (4.5, 5.0), (3.0, 3.5)],
+            48,
+        );
+        let (text, _) = write(&plate, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(
+            (found.faces, found.cylinders, found.cones, found.holes),
+            (5, 2, 1, 2)
+        );
+        // The plate, minus the bore and the frustum of the countersink.
+        let exact = PI * (100.0 * 5.0 - 9.0 * 3.5 - 1.5 / 3.0 * (9.0 + 13.5 + 20.25));
+        assert!(
+            (found.volume - exact).abs() < 1e-9 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+        // The wall of a countersink looks into the hole.
+        assert!(text.contains(".F.);"), "{text}");
+    }
+
+    #[test]
+    fn a_rounded_rim_is_a_torus_with_the_volume_of_the_round() {
+        let mut profile = vec![(0.0, 0.0), (5.0, 0.0)];
+        profile.extend(arc((3.5, 10.5), 1.5, 0.0, FRAC_PI_2, 24));
+        profile.push((0.0, 12.0));
+        let (text, stats) = write(&revolution(&profile, 48), &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(
+            (found.faces, found.cylinders, found.tori, found.circles),
+            (4, 1, 1, 4)
+        );
+        assert_eq!(stats.toroidal_faces, 1);
+        assert!(text.contains("TOROIDAL_SURFACE('',#"), "{text}");
+        // The seam of the torus is an arc, the fourth circle.
+        let (m, r) = (3.5, 1.5);
+        let round = PI * (m * m * r + 2.0 * m * PI * r * r / 4.0 + 2.0 * r * r * r / 3.0);
+        let exact = PI * 25.0 * 10.5 + round;
+        assert!(
+            (found.volume - exact).abs() < 1e-9 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn a_rounded_base_adds_the_fillet_to_the_boss() {
+        // A boss of radius 4 on a plate of radius 10, filleted with radius 2.
+        let mut profile = vec![(0.0, 0.0), (10.0, 0.0), (10.0, 4.0)];
+        profile.extend(arc((6.0, 6.0), 2.0, -FRAC_PI_2, -PI, 24));
+        profile.extend([(4.0, 12.0), (0.0, 12.0)]);
+        let (text, _) = write(&revolution(&profile, 48), &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.tori, found.cylinders), (1, 2));
+        // Plate and boss, plus the fillet: the square 2 x 2 in the corner minus the
+        // quarter disc of the tube, turned about the axis (Pappus: area times the way
+        // its centre of area travels).
+        let (square, quarter) = (4.0, PI);
+        let disc_centroid = 6.0 - 4.0 * 2.0 / (3.0 * PI);
+        let area = square - quarter;
+        let corner_centroid = (square * 5.0 - quarter * disc_centroid) / area;
+        let fillet = 2.0 * PI * corner_centroid * area;
+        let exact = PI * 100.0 * 4.0 + PI * 16.0 * 8.0 + fillet;
+        assert!(
+            (found.volume - exact).abs() < 1e-9 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn a_dome_is_a_sphere_cap_with_the_volume_of_a_hemisphere() {
+        let mut profile = vec![(0.0, 0.0), (6.0, 0.0)];
+        profile.extend(arc((0.0, 14.0), 6.0, 0.0, FRAC_PI_2, 24));
+        let (text, stats) = write(&revolution(&profile, 48), &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(
+            (found.faces, found.cylinders, found.spheres, found.circles),
+            (3, 1, 1, 2)
+        );
+        assert_eq!(stats.spherical_faces, 1);
+        assert!(text.contains("SPHERICAL_SURFACE('',#"), "{text}");
+        let exact = PI * 36.0 * 14.0 + 2.0 / 3.0 * PI * 216.0;
+        assert!(
+            (found.volume - exact).abs() < 1e-9 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn a_dome_far_from_the_origin_is_still_consistent() {
+        let mut profile = vec![(0.0, 0.0), (6.0, 0.0)];
+        profile.extend(arc((0.0, 14.0), 6.0, 0.0, FRAC_PI_2, 24));
+        let moved: Vec<_> = revolution(&profile, 48)
+            .into_iter()
+            .map(|t| t.map(|p| [p[0] + 1234.5, p[1] - 987.25, p[2] + 4321.0]))
+            .collect();
+        let (text, _) = write(&moved, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.cylinders, found.spheres), (1, 1));
+        let exact = PI * 36.0 * 14.0 + 2.0 / 3.0 * PI * 216.0;
+        assert!(
+            (found.volume - exact).abs() < 1e-5 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
     }
 }

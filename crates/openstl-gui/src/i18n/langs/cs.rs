@@ -27,7 +27,7 @@ translations! {
     MenuClose => "Zavřít model",
     MenuExit => "Ukončit",
     FlatFaces => "Rovinné stěny: {0}",
-    CylinderFaces => "Válcové stěny: {0}",
+    CurvedFaces => "Zakřivené stěny: {0}",
     Help => "Nápověda",
     DropFileHere => "Přetáhněte sem soubor {0}",
     OrClickToBrowse => "nebo klikněte pro procházení",

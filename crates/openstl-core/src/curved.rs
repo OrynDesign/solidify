@@ -1,0 +1,335 @@
+//! The curved surfaces the converter can recognise: cylinders, cones, tori and
+//! spheres.
+//!
+//! All four are surfaces of revolution about an axis: each has a point on its
+//! axis, a unit direction for the axis and a reference direction perpendicular to
+//! it, where the angle about the axis starts. Every circle of such a surface that
+//! lies in a plane perpendicular to the axis (a *ring*) is a circle of the CAD
+//! file, which is why the rest of the converter can treat them alike: the edges
+//! between these surfaces and their neighbours are rings, and the signed distance
+//! of a point from the surface and its gradient are all that is needed to move a
+//! corner onto it.
+//!
+//! * a **cylinder** has one radius;
+//! * a **cone** has its apex, its axis pointing to the side where it widens, and
+//!   its half angle (between the axis and a straight line of the surface);
+//! * a **torus** has its centre, its axis, the radius of the circle its tube
+//!   follows (`major`) and the radius of the tube (`minor`);
+//! * a **sphere** has its centre and a radius. Its axis is only the direction its
+//!   rings are seen from: every line through the centre would do.
+//!
+//! In the profile of a surface, the half plane at one angle with the axis as its
+//! edge, a cylinder is a line parallel to the axis, a cone a slanted line, a torus a
+//! circle that does not touch the axis and a sphere a circle centred on it.
+
+use crate::cylinder::Cylinder;
+use crate::validate::{cross, dot, norm, sub};
+
+/// A cone: `radius = height * tan(half_angle)` at `height` along the axis from
+/// the apex.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Cone {
+    pub apex: [f64; 3],
+    /// Unit direction of the axis, from the apex towards the side where it widens.
+    pub axis: [f64; 3],
+    pub ref_dir: [f64; 3],
+    /// Angle between the axis and the surface, in radians, between 0 and a right angle.
+    pub half_angle: f64,
+    /// Height from the apex of the ring the file describes the cone by.
+    pub base: f64,
+    pub concave: bool,
+}
+
+/// A torus: the tube of radius `minor` that follows the circle of radius `major`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Torus {
+    pub centre: [f64; 3],
+    pub axis: [f64; 3],
+    pub ref_dir: [f64; 3],
+    pub major: f64,
+    pub minor: f64,
+    pub concave: bool,
+}
+
+/// A sphere (or the part of one a face covers).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sphere {
+    pub centre: [f64; 3],
+    pub axis: [f64; 3],
+    pub ref_dir: [f64; 3],
+    pub radius: f64,
+    pub concave: bool,
+}
+
+/// One of the curved surfaces.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Curved {
+    Cylinder(Cylinder),
+    Cone(Cone),
+    Torus(Torus),
+    Sphere(Sphere),
+}
+
+/// What a surface is, without its numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Cylinder,
+    Cone,
+    Torus,
+    Sphere,
+}
+
+fn unit_or_none(v: [f64; 3]) -> Option<[f64; 3]> {
+    let length = norm(v);
+    (length > 0.0 && length.is_finite()).then(|| v.map(|x| x / length))
+}
+
+impl Curved {
+    pub(crate) fn kind(&self) -> Kind {
+        match self {
+            Curved::Cylinder(_) => Kind::Cylinder,
+            Curved::Cone(_) => Kind::Cone,
+            Curved::Torus(_) => Kind::Torus,
+            Curved::Sphere(_) => Kind::Sphere,
+        }
+    }
+
+    /// A point of the axis: the apex of a cone, the centre of a torus or a sphere,
+    /// and for a cylinder the point its description starts from.
+    pub(crate) fn origin(&self) -> [f64; 3] {
+        match self {
+            Curved::Cylinder(c) => c.origin,
+            Curved::Cone(c) => c.apex,
+            Curved::Torus(t) => t.centre,
+            Curved::Sphere(s) => s.centre,
+        }
+    }
+
+    pub(crate) fn axis(&self) -> [f64; 3] {
+        match self {
+            Curved::Cylinder(c) => c.axis,
+            Curved::Cone(c) => c.axis,
+            Curved::Torus(t) => t.axis,
+            Curved::Sphere(s) => s.axis,
+        }
+    }
+
+    /// The direction every circle of the surface starts from.
+    pub(crate) fn ref_dir(&self) -> [f64; 3] {
+        match self {
+            Curved::Cylinder(c) => c.ref_dir,
+            Curved::Cone(c) => c.ref_dir,
+            Curved::Torus(t) => t.ref_dir,
+            Curved::Sphere(s) => s.ref_dir,
+        }
+    }
+
+    /// The material is on the side of the axis that the surface bulges away from
+    /// (a hole, a fillet of an inside corner): the normal of the face points the
+    /// other way from the normal of the surface.
+    pub(crate) fn concave(&self) -> bool {
+        match self {
+            Curved::Cylinder(c) => c.concave,
+            Curved::Cone(c) => c.concave,
+            Curved::Torus(t) => t.concave,
+            Curved::Sphere(s) => s.concave,
+        }
+    }
+
+    pub(crate) fn set_concave(&mut self, concave: bool) {
+        match self {
+            Curved::Cylinder(c) => c.concave = concave,
+            Curved::Cone(c) => c.concave = concave,
+            Curved::Torus(t) => t.concave = concave,
+            Curved::Sphere(s) => s.concave = concave,
+        }
+    }
+
+    /// Height along the axis from the origin, and distance from the axis.
+    pub(crate) fn profile(&self, p: [f64; 3]) -> (f64, f64) {
+        let axis = self.axis();
+        let r = sub(p, self.origin());
+        let h = dot(r, axis);
+        let flat = [r[0] - h * axis[0], r[1] - h * axis[1], r[2] - h * axis[2]];
+        (h, norm(flat))
+    }
+
+    /// Angle of `p` about the axis, from the reference direction, counter-clockwise.
+    pub(crate) fn angle(&self, p: [f64; 3]) -> f64 {
+        let r = sub(p, self.origin());
+        let side = cross(self.axis(), self.ref_dir());
+        dot(r, side).atan2(dot(r, self.ref_dir()))
+    }
+
+    /// Unit direction from the axis to `p`; none when `p` is on the axis.
+    pub(crate) fn radial(&self, p: [f64; 3]) -> Option<[f64; 3]> {
+        let axis = self.axis();
+        let r = sub(p, self.origin());
+        let h = dot(r, axis);
+        unit_or_none([r[0] - h * axis[0], r[1] - h * axis[1], r[2] - h * axis[2]])
+    }
+
+    /// Signed distance of `p` from the surface, positive on the side the normal
+    /// of the surface points to: away from the axis for a cylinder, a cone, the
+    /// tube of a torus and a sphere. Close to the surface it is the distance.
+    pub(crate) fn distance(&self, p: [f64; 3]) -> f64 {
+        let (h, rho) = self.profile(p);
+        match self {
+            Curved::Cylinder(c) => rho - c.radius,
+            Curved::Cone(c) => {
+                let (s, k) = c.half_angle.sin_cos();
+                rho * k - h * s
+            }
+            Curved::Torus(t) => ((rho - t.major).powi(2) + h * h).sqrt() - t.minor,
+            Curved::Sphere(s) => ((rho * rho) + h * h).sqrt() - s.radius,
+        }
+    }
+
+    /// Unit vector in which [`Curved::distance`] grows fastest (the normal of the
+    /// surface); none where it is not defined.
+    pub(crate) fn gradient(&self, p: [f64; 3]) -> Option<[f64; 3]> {
+        let axis = self.axis();
+        let (h, rho) = self.profile(p);
+        let radial = self.radial(p);
+        match self {
+            Curved::Cylinder(_) => radial,
+            Curved::Cone(c) => {
+                let (s, k) = c.half_angle.sin_cos();
+                let radial = radial?;
+                Some(std::array::from_fn(|i| k * radial[i] - s * axis[i]))
+            }
+            Curved::Torus(t) => {
+                let radial = radial.unwrap_or([0.0; 3]);
+                let (dr, length) = (rho - t.major, ((rho - t.major).powi(2) + h * h).sqrt());
+                (length > 0.0)
+                    .then(|| std::array::from_fn(|i| (dr * radial[i] + h * axis[i]) / length))
+            }
+            Curved::Sphere(_) => {
+                let r = sub(p, self.origin());
+                unit_or_none(r)
+            }
+        }
+    }
+
+    /// The point of the ring of the surface at height `h` (from the origin) and
+    /// distance `rho` from the axis, at an angle about the axis.
+    pub(crate) fn ring_point(&self, angle: f64, h: f64, rho: f64) -> [f64; 3] {
+        let (s, c) = angle.sin_cos();
+        let (axis, u) = (self.axis(), self.ref_dir());
+        let side = cross(axis, u);
+        let origin = self.origin();
+        std::array::from_fn(|i| origin[i] + h * axis[i] + rho * (c * u[i] + s * side[i]))
+    }
+}
+
+impl From<Cylinder> for Curved {
+    fn from(cylinder: Cylinder) -> Self {
+        Curved::Cylinder(cylinder)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cylinder::frame_of;
+
+    fn frame(axis: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+        let (u, _) = frame_of(axis);
+        (axis, u)
+    }
+
+    #[test]
+    fn a_point_on_each_surface_is_at_distance_zero_and_the_gradient_points_out() {
+        let (axis, ref_dir) = frame([0.0, 0.0, 1.0]);
+        let cone = Curved::Cone(Cone {
+            apex: [1.0, 2.0, 3.0],
+            axis,
+            ref_dir,
+            half_angle: 0.5,
+            base: 4.0,
+            concave: false,
+        });
+        let torus = Curved::Torus(Torus {
+            centre: [1.0, 2.0, 3.0],
+            axis,
+            ref_dir,
+            major: 5.0,
+            minor: 1.5,
+            concave: false,
+        });
+        let sphere = Curved::Sphere(Sphere {
+            centre: [1.0, 2.0, 3.0],
+            axis,
+            ref_dir,
+            radius: 2.5,
+            concave: false,
+        });
+        let cylinder = Curved::Cylinder(Cylinder {
+            origin: [1.0, 2.0, 3.0],
+            axis,
+            ref_dir,
+            radius: 2.0,
+            concave: false,
+        });
+        // a point at angle 0.7 about the axis
+        let angle: f64 = 0.7;
+        let ring = |c: &Curved, h: f64, rho: f64| c.ring_point(angle, h, rho);
+        let samples = [
+            (cylinder, ring(&cylinder, 1.3, 2.0)),
+            (cone, ring(&cone, 4.0, 4.0 * 0.5f64.tan())),
+            (
+                torus,
+                ring(&torus, 1.5 * 0.4f64.sin(), 5.0 + 1.5 * 0.4f64.cos()),
+            ),
+            (
+                sphere,
+                ring(&sphere, 2.5 * 0.9f64.sin(), 2.5 * 0.9f64.cos()),
+            ),
+        ];
+        for (surface, p) in samples {
+            assert!(
+                surface.distance(p).abs() < 1e-12,
+                "{:?}: {}",
+                surface.kind(),
+                surface.distance(p)
+            );
+            // Walking along the gradient leaves the surface by the same distance.
+            let g = surface.gradient(p).expect("a gradient");
+            assert!((norm(g) - 1.0).abs() < 1e-12);
+            let moved = std::array::from_fn(|i| p[i] + 1e-4 * g[i]);
+            let d = surface.distance(moved);
+            assert!((d - 1e-4).abs() < 1e-8, "{:?}: {d}", surface.kind());
+            // The angle about the axis comes back.
+            assert!(
+                (surface.angle(p) - angle).abs() < 1e-12,
+                "{:?}",
+                surface.kind()
+            );
+        }
+    }
+
+    #[test]
+    fn a_cone_is_its_own_tangent_along_a_straight_line() {
+        let (axis, ref_dir) = frame([0.0, 1.0, 0.0]);
+        let cone = Curved::Cone(Cone {
+            apex: [0.0; 3],
+            axis,
+            ref_dir,
+            half_angle: 0.3,
+            base: 2.0,
+            concave: false,
+        });
+        // Points along one straight line of the cone are all on it.
+        for h in [0.5, 1.0, 7.0] {
+            let p = cone.ring_point(1.1, h, h * 0.3f64.tan());
+            assert!(cone.distance(p).abs() < 1e-12);
+        }
+        // The normal is perpendicular to that line.
+        let (a, b) = (
+            cone.ring_point(1.1, 1.0, 0.3f64.tan()),
+            cone.ring_point(1.1, 3.0, 3.0 * 0.3f64.tan()),
+        );
+        let g = cone.gradient(a).unwrap();
+        assert!(dot(g, sub(b, a)).abs() < 1e-12);
+    }
+}

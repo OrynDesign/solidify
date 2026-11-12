@@ -9,8 +9,8 @@
 use std::fmt;
 
 use crate::brep::{self, Brep};
-use crate::cylinder;
 use crate::planar::{self, Regions};
+use crate::shapes;
 use crate::topology::Topology;
 use crate::validate::{DEGENERATE_RATIO, cross, dot, norm, sub};
 use crate::{Error, LoadedModel, Mesh, Result};
@@ -56,7 +56,7 @@ impl Solid {
             Regions::none(self.mesh.triangles.len())
         };
         if merge_planes && cylinders {
-            cylinder::find(&self.mesh, &self.topology, &mut regions);
+            shapes::find(&self.mesh, &self.topology, &mut regions);
         }
         brep::build(&self.mesh, &self.topology, regions)
     }

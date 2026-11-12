@@ -27,7 +27,7 @@ translations! {
     MenuClose => "Κλείσιμο μοντέλου",
     MenuExit => "Έξοδος",
     FlatFaces => "Επίπεδες έδρες: {0}",
-    CylinderFaces => "Κυλινδρικές έδρες: {0}",
+    CurvedFaces => "Καμπύλες έδρες: {0}",
     Help => "Βοήθεια",
     DropFileHere => "Αφήστε εδώ ένα αρχείο {0}",
     OrClickToBrowse => "ή κάντε κλικ για περιήγηση",

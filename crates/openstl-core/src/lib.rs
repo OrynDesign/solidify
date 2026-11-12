@@ -7,13 +7,16 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod bands;
 mod brep;
 pub mod convert;
+mod curved;
 mod cylinder;
 pub mod error;
 pub mod format;
 pub mod mesh;
 mod planar;
+mod shapes;
 pub mod solid;
 pub mod step;
 pub mod stl;

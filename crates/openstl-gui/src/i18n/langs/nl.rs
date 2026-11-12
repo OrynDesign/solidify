@@ -27,7 +27,7 @@ translations! {
     MenuClose => "Model sluiten",
     MenuExit => "Afsluiten",
     FlatFaces => "Platte vlakken: {0}",
-    CylinderFaces => "Cilindrische vlakken: {0}",
+    CurvedFaces => "Gebogen vlakken: {0}",
     Help => "Help",
     DropFileHere => "Sleep hier een {0}-bestand",
     OrClickToBrowse => "of klik om te bladeren",

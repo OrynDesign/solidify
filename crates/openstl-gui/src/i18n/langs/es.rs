@@ -27,7 +27,7 @@ translations! {
     MenuClose => "Cerrar modelo",
     MenuExit => "Salir",
     FlatFaces => "Caras planas: {0}",
-    CylinderFaces => "Caras cilíndricas: {0}",
+    CurvedFaces => "Caras curvas: {0}",
     Help => "Ayuda",
     DropFileHere => "Suelta aquí un archivo {0}",
     OrClickToBrowse => "o haz clic para buscarlo",

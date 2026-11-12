@@ -27,7 +27,7 @@ translations! {
     MenuClose => "关闭模型",
     MenuExit => "退出",
     FlatFaces => "平面数：{0}",
-    CylinderFaces => "圆柱面数：{0}",
+    CurvedFaces => "曲面数：{0}",
     Help => "帮助",
     DropFileHere => "将 {0} 文件拖放到此处",
     OrClickToBrowse => "或点击浏览",

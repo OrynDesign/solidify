@@ -186,10 +186,22 @@ fn run_convert(convert: Convert) -> Result<(), String> {
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }
-    let faces = match (report.planar_faces, report.cylindrical_faces) {
-        (0, 0) => format!("{} faces", report.faces),
-        (p, 0) => format!("{} faces ({p} planar)", report.faces),
-        (p, c) => format!("{} faces ({p} planar, {c} cylindrical)", report.faces),
+    let kinds = [
+        (report.planar_faces, "planar"),
+        (report.cylindrical_faces, "cylindrical"),
+        (report.conical_faces, "conical"),
+        (report.toroidal_faces, "toroidal"),
+        (report.spherical_faces, "spherical"),
+    ];
+    let named: Vec<String> = kinds
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, name)| format!("{n} {name}"))
+        .collect();
+    let faces = if named.is_empty() {
+        format!("{} faces", report.faces)
+    } else {
+        format!("{} faces ({})", report.faces, named.join(", "))
     };
     println!(
         "Wrote {}: {} solid(s), {faces}, {} edges, {} vertices, {}",

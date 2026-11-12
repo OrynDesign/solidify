@@ -27,6 +27,7 @@
 
 use crate::Mesh;
 use crate::brep::solve3;
+use crate::curved::Curved;
 use crate::planar::Regions;
 use crate::topology::Topology;
 use crate::validate::{cross, dot, norm, sub};
@@ -41,11 +42,11 @@ const MIN_FACETS_ARC: usize = 3;
 /// How far from parallel to the axis the edge between two facets may be (radians).
 const AXIS_ANGLE: f64 = 5e-3;
 /// How far from perpendicular or parallel to the axis an end plane may be (radians).
-const PLANE_ANGLE: f64 = 5e-3;
+pub(crate) const PLANE_ANGLE: f64 = 5e-3;
 /// While a group grows its corners may be this many tolerances off the cylinder.
-const ROUGH: f64 = 3.0;
+pub(crate) const ROUGH: f64 = 3.0;
 /// At the end every corner must be within this many tolerances.
-const STRICT: f64 = 1.5;
+pub(crate) const STRICT: f64 = 1.5;
 /// Largest number of decimals tried when looking for the round value of a size.
 const DESIGN_DIGITS: i32 = 8;
 
@@ -66,49 +67,6 @@ pub(crate) struct Cylinder {
 }
 
 impl Cylinder {
-    /// The third direction of the frame: `axis x ref_dir`.
-    pub(crate) fn side(&self) -> [f64; 3] {
-        cross(self.axis, self.ref_dir)
-    }
-
-    /// Height of `p` along the axis from `origin`.
-    pub(crate) fn height(&self, p: [f64; 3]) -> f64 {
-        dot(sub(p, self.origin), self.axis)
-    }
-
-    /// Distance of `p` from the axis.
-    pub(crate) fn rho(&self, p: [f64; 3]) -> f64 {
-        let r = sub(p, self.origin);
-        let h = dot(r, self.axis);
-        norm([
-            r[0] - h * self.axis[0],
-            r[1] - h * self.axis[1],
-            r[2] - h * self.axis[2],
-        ])
-    }
-
-    /// Signed distance of `p` from the surface (positive outside).
-    pub(crate) fn distance(&self, p: [f64; 3]) -> f64 {
-        self.rho(p) - self.radius
-    }
-
-    /// Angle of `p` about the axis, from `ref_dir`, counter-clockwise.
-    pub(crate) fn angle(&self, p: [f64; 3]) -> f64 {
-        let r = sub(p, self.origin);
-        dot(r, self.side()).atan2(dot(r, self.ref_dir))
-    }
-
-    /// The point of the surface at an angle and a height.
-    pub(crate) fn point(&self, angle: f64, height: f64) -> [f64; 3] {
-        let (s, c) = angle.sin_cos();
-        let side = self.side();
-        std::array::from_fn(|i| {
-            self.origin[i]
-                + self.radius * (c * self.ref_dir[i] + s * side[i])
-                + height * self.axis[i]
-        })
-    }
-
     /// Unit direction from the axis to `p`; none when `p` is on the axis.
     pub(crate) fn radial(&self, p: [f64; 3]) -> Option<[f64; 3]> {
         let r = sub(p, self.origin);
@@ -121,6 +79,14 @@ impl Cylinder {
         let length = norm(flat);
         (length > 0.0).then(|| flat.map(|x| x / length))
     }
+}
+
+/// The direction every circle round the line of `axis` starts from, whichever way
+/// the axis points: surfaces that share a circle must start it at the same place,
+/// or the seams of their faces would not meet.
+pub(crate) fn start_direction(axis: [f64; 3]) -> [f64; 3] {
+    let canonical = axis_of(axis).unwrap_or(axis);
+    frame_of(canonical).0
 }
 
 /// Two unit directions that complete `axis` to a right-handed frame.
@@ -138,7 +104,7 @@ pub(crate) fn frame_of(axis: [f64; 3]) -> ([f64; 3], [f64; 3]) {
 
 /// `value` rounded to the shortest decimal within `eps` of it: a size designed as
 /// `3.2` and stored as `3.2000001` comes back as `3.2`.
-fn design(value: f64, eps: f64) -> f64 {
+pub(crate) fn design(value: f64, eps: f64) -> f64 {
     for digits in 0..=DESIGN_DIGITS {
         let scale = 10f64.powi(digits);
         let rounded = (value * scale).round() / scale;
@@ -152,123 +118,137 @@ fn design(value: f64, eps: f64) -> f64 {
 /// A shared straight boundary between two planar regions that could be two
 /// neighbouring facets of a cylinder.
 #[derive(Clone, Copy)]
-struct Link {
-    other: u32,
+pub(crate) struct Link {
+    pub other: u32,
     /// Unit direction of the shared edge (its sign is arbitrary).
-    dir: [f64; 3],
-    length: f64,
+    pub dir: [f64; 3],
+    pub length: f64,
     /// The solid bends away from the viewer here (a convex edge).
-    convex: bool,
+    pub convex: bool,
 }
 
-/// What was found: the regions of a cylinder and the cylinder.
-struct Found {
-    members: Vec<u32>,
-    cylinder: Cylinder,
+/// A circle where a group ends: every edge of the group that is a chord of it.
+#[derive(Debug, Clone)]
+pub(crate) struct Ring {
+    /// Height along the axis, from the origin the group was measured from.
+    pub height: f64,
+    /// Distance of the chords' ends from the axis.
+    pub rho: f64,
+    /// The triangles across the ring that are not part of a flat face
+    /// perpendicular to the axis: facets of another curved surface, which has to be
+    /// found as well for the group to be a face (a circle is the edge of exactly two
+    /// faces).
+    pub neighbours: Vec<u32>,
+    /// A flat face perpendicular to the axis lies across some of the ring.
+    pub plane_across: bool,
 }
 
-struct Context<'a> {
-    topology: &'a Topology,
-    positions: &'a [[f64; 3]],
-    regions: &'a Regions,
-    tolerance: f64,
+/// What was found: the regions of a curved surface (and the triangles that were in
+/// no region, for a surface whose facets are not coplanar in pairs) and the surface.
+pub(crate) struct Found {
+    pub members: Vec<u32>,
+    /// Triangles that were not part of any region.
+    pub triangles: Vec<u32>,
+    pub surface: Curved,
+    /// The rings it ends at, lowest first.
+    pub rings: Vec<Ring>,
+}
+
+pub(crate) struct Context<'a> {
+    pub topology: &'a Topology,
+    pub positions: &'a [[f64; 3]],
+    /// The corners of every triangle of the mesh.
+    pub triangles: &'a [[u32; 3]],
+    pub regions: &'a Regions,
+    pub tolerance: f64,
     /// Triangles of every planar region: `tris[tri_start[r]..tri_start[r + 1]]`.
     tri_start: Vec<usize>,
     tris: Vec<u32>,
     /// Corners of every planar region, without repeats.
     vert_start: Vec<usize>,
     verts: Vec<u32>,
-    links: Vec<Vec<Link>>,
+    pub links: Vec<Vec<Link>>,
 }
 
 impl Context<'_> {
-    fn tris_of(&self, r: u32) -> &[u32] {
+    /// Unit normal of a triangle of the mesh (pointing out of the solid).
+    pub(crate) fn triangle_normal(&self, t: u32) -> [f64; 3] {
+        let [a, b, c] = self.triangles[t as usize].map(|v| self.positions[v as usize]);
+        let n = cross(sub(b, a), sub(c, a));
+        let length = norm(n);
+        if length > 0.0 {
+            n.map(|x| x / length)
+        } else {
+            n
+        }
+    }
+
+    /// Unit normal of the flat face a triangle belongs to, or its own normal.
+    pub(crate) fn normal_of(&self, t: u32) -> [f64; 3] {
+        let r = self.regions.region_of[t as usize];
+        if (r as usize) < self.regions.planes.len() {
+            self.regions.planes[r as usize].normal
+        } else {
+            self.triangle_normal(t)
+        }
+    }
+
+    pub(crate) fn tris_of(&self, r: u32) -> &[u32] {
         &self.tris[self.tri_start[r as usize]..self.tri_start[r as usize + 1]]
     }
 
-    fn verts_of(&self, r: u32) -> &[u32] {
+    pub(crate) fn verts_of(&self, r: u32) -> &[u32] {
         &self.verts[self.vert_start[r as usize]..self.vert_start[r as usize + 1]]
     }
 }
 
-/// Finds the cylinders among the planar regions and turns them into regions of
-/// their own.
-pub(crate) fn find(mesh: &Mesh, topology: &Topology, regions: &mut Regions) {
-    let planar = regions.planes.len();
-    let tolerance = regions.tolerance;
-    if planar < MIN_FACETS_ARC || tolerance <= 0.0 {
-        return;
-    }
-    let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
-
-    let found = {
-        let cx = build_context(mesh, topology, &positions, regions, tolerance);
-        let mut taken = vec![false; planar];
-        // Bit k of `tried[r]`: the k-th link of `r` lies in a strip that was grown
-        // and rejected, growing it again from there would find the same.
-        let mut tried = vec![0u8; planar];
-        let mut found: Vec<Found> = Vec::new();
-        let mut scratch = Scratch::new(planar, mesh.vertices.len());
-        // The narrowest facets first.
-        let mut order: Vec<(f64, u32)> = (0..planar as u32)
-            .filter(|&r| !cx.links[r as usize].is_empty())
-            .map(|r| (facet_width(&cx, r, cx.links[r as usize][0].dir), r))
-            .collect();
-        order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        for &(_, seed) in &order {
-            let seed = seed as usize;
-            if taken[seed] {
+/// The cylinders among the planar regions of the model, before it is known what
+/// lies against their rings.
+pub(crate) fn candidates(cx: &Context, vertices: usize) -> Vec<Found> {
+    let planar = cx.regions.planes.len();
+    let mut taken = vec![false; planar];
+    // Bit k of `tried[r]`: the k-th link of `r` lies in a strip that was grown
+    // and rejected, growing it again from there would find the same.
+    let mut tried = vec![0u8; planar];
+    let mut found: Vec<Found> = Vec::new();
+    let mut scratch = Scratch::new(planar, vertices);
+    // The narrowest facets first.
+    let mut order: Vec<(f64, u32)> = (0..planar as u32)
+        .filter(|&r| !cx.links[r as usize].is_empty())
+        .map(|r| (facet_width(cx, r, cx.links[r as usize][0].dir), r))
+        .collect();
+    order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    for &(_, seed) in &order {
+        let seed = seed as usize;
+        if taken[seed] {
+            continue;
+        }
+        for (k, link) in cx.links[seed].iter().enumerate().take(4) {
+            if taken[link.other as usize] || tried[seed] & (1 << k) != 0 {
                 continue;
             }
-            for (k, link) in cx.links[seed].iter().enumerate().take(4) {
-                if taken[link.other as usize] || tried[seed] & (1 << k) != 0 {
-                    continue;
+            if let Some(group) = grow(cx, seed as u32, link, &taken, &mut scratch) {
+                for &m in &group.members {
+                    taken[m as usize] = true;
                 }
-                if let Some(group) = grow(&cx, seed as u32, link, &taken, &mut scratch) {
-                    for &m in &group.members {
-                        taken[m as usize] = true;
-                    }
-                    found.push(group);
-                    break;
-                }
-                let axis = scratch.visited_axis;
-                for &m in &scratch.visited {
-                    for (j, l) in cx.links[m as usize].iter().enumerate().take(4) {
-                        if dot(l.dir, axis).abs() >= (2.0 * AXIS_ANGLE).cos() {
-                            tried[m as usize] |= 1 << j;
-                        }
+                found.push(group);
+                break;
+            }
+            let axis = scratch.visited_axis;
+            for &m in &scratch.visited {
+                for (j, l) in cx.links[m as usize].iter().enumerate().take(4) {
+                    if dot(l.dir, axis).abs() >= (2.0 * AXIS_ANGLE).cos() {
+                        tried[m as usize] |= 1 << j;
                     }
                 }
             }
         }
-        found
-    };
-    if found.is_empty() {
-        return;
     }
-
-    regions.original = regions.region_of.clone();
-    let mut members_of: Vec<(u32, u32)> = Vec::new(); // (planar region, cylinder id)
-    for (k, group) in found.iter().enumerate() {
-        let id = (planar + k) as u32;
-        for &m in &group.members {
-            members_of.push((m, id));
-        }
-        regions.cylinders.push(group.cylinder);
-    }
-    let mut new_id = vec![u32::MAX; planar];
-    for &(m, id) in &members_of {
-        new_id[m as usize] = id;
-    }
-    for region in &mut regions.region_of {
-        if (*region as usize) < planar && new_id[*region as usize] != u32::MAX {
-            *region = new_id[*region as usize];
-        }
-    }
+    found
 }
 
-fn build_context<'a>(
-    mesh: &Mesh,
+pub(crate) fn build_context<'a>(
+    mesh: &'a Mesh,
     topology: &'a Topology,
     positions: &'a [[f64; 3]],
     regions: &'a Regions,
@@ -312,6 +292,7 @@ fn build_context<'a>(
     let mut cx = Context {
         topology,
         positions,
+        triangles: &mesh.triangles,
         regions,
         tolerance,
         tri_start,
@@ -468,6 +449,64 @@ struct Fit {
     radius: f64,
 }
 
+/// The circle through flat points: its centre and radius (an algebraic fit, then
+/// Gauss-Newton on the distances themselves).
+pub(crate) fn fit_circle(flat: &[[f64; 2]]) -> Option<(f64, f64, f64)> {
+    // Algebraic fit: x^2 + y^2 = A x + B y + C.
+    let (mut sxx, mut sxy, mut syy, mut sx, mut sy) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    let (mut sxz, mut syz, mut sz) = (0.0, 0.0, 0.0);
+    for &[x, y] in flat {
+        let z = x * x + y * y;
+        sxx += x * x;
+        sxy += x * y;
+        syy += y * y;
+        sx += x;
+        sy += y;
+        sxz += x * z;
+        syz += y * z;
+        sz += z;
+    }
+    let n = flat.len() as f64;
+    let solution = solve3(
+        [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]],
+        [sxz, syz, sz],
+    )?;
+    let (mut cx0, mut cy0) = (solution[0] / 2.0, solution[1] / 2.0);
+    let mut radius = (solution[2] + cx0 * cx0 + cy0 * cy0).max(0.0).sqrt();
+
+    // Refine to minimise the distances themselves (Gauss-Newton).
+    for _ in 0..5 {
+        let mut a = [[0.0; 3]; 3];
+        let mut b = [0.0; 3];
+        for &[x, y] in flat {
+            let (dx, dy) = (x - cx0, y - cy0);
+            let r = (dx * dx + dy * dy).sqrt();
+            if r <= 0.0 {
+                continue;
+            }
+            let row = [-dx / r, -dy / r, -1.0];
+            let residual = r - radius;
+            for i in 0..3 {
+                b[i] -= row[i] * residual;
+                for j in 0..3 {
+                    a[i][j] += row[i] * row[j];
+                }
+            }
+        }
+        let Some(step) = solve3(a, b) else { break };
+        cx0 += step[0];
+        cy0 += step[1];
+        radius += step[2];
+        if step.iter().all(|s| s.abs() < 1e-14) {
+            break;
+        }
+    }
+    if !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
+    Some((cx0, cy0, radius))
+}
+
 /// The circle through the corners of `members`, seen along `axis`.
 fn fit_group(cx: &Context, members: &[u32], axis: [f64; 3], scratch: &mut Scratch) -> Option<Fit> {
     scratch.epoch += 1;
@@ -502,58 +541,7 @@ fn fit_group(cx: &Context, members: &[u32], axis: [f64; 3], scratch: &mut Scratc
         })
         .collect();
 
-    // Algebraic fit: x^2 + y^2 = A x + B y + C.
-    let (mut sxx, mut sxy, mut syy, mut sx, mut sy) = (0.0, 0.0, 0.0, 0.0, 0.0);
-    let (mut sxz, mut syz, mut sz) = (0.0, 0.0, 0.0);
-    for &[x, y] in &flat {
-        let z = x * x + y * y;
-        sxx += x * x;
-        sxy += x * y;
-        syy += y * y;
-        sx += x;
-        sy += y;
-        sxz += x * z;
-        syz += y * z;
-        sz += z;
-    }
-    let n = flat.len() as f64;
-    let solution = solve3(
-        [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]],
-        [sxz, syz, sz],
-    )?;
-    let (mut cx0, mut cy0) = (solution[0] / 2.0, solution[1] / 2.0);
-    let mut radius = (solution[2] + cx0 * cx0 + cy0 * cy0).max(0.0).sqrt();
-
-    // Refine to minimise the distances themselves (Gauss-Newton).
-    for _ in 0..5 {
-        let mut a = [[0.0; 3]; 3];
-        let mut b = [0.0; 3];
-        for &[x, y] in &flat {
-            let (dx, dy) = (x - cx0, y - cy0);
-            let r = (dx * dx + dy * dy).sqrt();
-            if r <= 0.0 {
-                continue;
-            }
-            let row = [-dx / r, -dy / r, -1.0];
-            let residual = r - radius;
-            for i in 0..3 {
-                b[i] -= row[i] * residual;
-                for j in 0..3 {
-                    a[i][j] += row[i] * row[j];
-                }
-            }
-        }
-        let Some(step) = solve3(a, b) else { break };
-        cx0 += step[0];
-        cy0 += step[1];
-        radius += step[2];
-        if step.iter().all(|s| s.abs() < 1e-14) {
-            break;
-        }
-    }
-    if !radius.is_finite() || radius <= 0.0 {
-        return None;
-    }
+    let (cx0, cy0, radius) = fit_circle(&flat)?;
     let centre = [
         mean[0] + u[0] * cx0 + v[0] * cy0,
         mean[1] + u[1] * cx0 + v[1] * cy0,
@@ -786,18 +774,42 @@ fn grow_group(
         return None;
     }
 
-    let (lowest, _) = ends(cx, &members, in_group, taken, &probe)?;
+    let tris: Vec<u32> = members
+        .iter()
+        .flat_map(|&m| cx.tris_of(m).iter().copied())
+        .collect();
+    let planar = cx.regions.planes.len();
+    let in_group_tri = |t: u32| {
+        let r = cx.regions.region_of[t as usize];
+        (r as usize) < planar && in_group[r as usize]
+    };
+    let rings = boundary(cx, &tris, &in_group_tri, probe.axis, probe.origin, true)?;
+    if rings.len() != 2 {
+        return None; // a cylinder ends at exactly two heights
+    }
+    let lowest = rings[0].height;
     let mut cylinder = probe;
     cylinder.concave = concave;
+    let cylinder = finish(cylinder, lowest, tolerance, ring);
+    // The rings, measured from the origin the cylinder now has.
+    let rings = rings
+        .into_iter()
+        .map(|r| Ring {
+            height: r.height - lowest,
+            ..r
+        })
+        .collect();
     Some(Found {
         members,
-        cylinder: finish(cylinder, lowest, tolerance, ring),
+        triangles: Vec::new(),
+        surface: Curved::Cylinder(cylinder),
+        rings,
     })
 }
 
 /// The unit axis along `sum`, turned so that its largest component is positive:
 /// the sign of an axis is arbitrary, this makes it a stable one.
-fn axis_of(sum: [f64; 3]) -> Option<[f64; 3]> {
+pub(crate) fn axis_of(sum: [f64; 3]) -> Option<[f64; 3]> {
     let axis = normalised(sum)?;
     let largest = (0..3)
         .max_by(|&i, &j| axis[i].abs().total_cmp(&axis[j].abs()))
@@ -814,59 +826,101 @@ fn normalised(v: [f64; 3]) -> Option<[f64; 3]> {
     (length > 0.0 && length.is_finite()).then(|| v.map(|x| x / length))
 }
 
-/// The two heights at which a group ends against planes perpendicular to its
-/// axis, if everything around it is such a plane or one parallel to the axis.
-fn ends(
+/// The rings a group of facets ends at, lowest first.
+///
+/// Every edge of the group that borders another triangle must be a chord of a ring
+/// (both its ends at one height along the axis), or, if `tangent_ok`, run along the
+/// axis against a plane parallel to it (a cylinder tangent to a wall). A chord of a
+/// ring is the edge of a circle whatever lies across it: a plane perpendicular to the
+/// axis, or a ring of facets of another curved surface, which the caller has to find
+/// too. Anything else makes it `None`.
+pub(crate) fn boundary(
     cx: &Context,
-    members: &[u32],
-    in_group: &[bool],
-    taken: &[bool],
-    cylinder: &Cylinder,
-) -> Option<(f64, f64)> {
-    let planar = cx.regions.planes.len();
-    let region = &cx.regions.region_of;
-    let (perpendicular, parallel) = ((PLANE_ANGLE.cos()), (PLANE_ANGLE.sin()));
-    let mut heights: Vec<f64> = Vec::new();
-    for &m in members {
-        for &t in cx.tris_of(m) {
-            for side in 0..3 {
-                let e = cx.topology.sides[t as usize][side].0 as usize;
-                let [x, y] = cx.topology.edge_triangles[e];
-                let other = if x == t { y } else { x };
-                let r = region[other as usize];
-                if (r as usize) < planar && in_group[r as usize] {
-                    continue;
+    tris: &[u32],
+    in_group: &dyn Fn(u32) -> bool,
+    axis: [f64; 3],
+    origin: [f64; 3],
+    tangent_ok: bool,
+) -> Option<Vec<Ring>> {
+    let (perpendicular, parallel) = (PLANE_ANGLE.cos(), PLANE_ANGLE.sin());
+    let gap = 4.0 * cx.tolerance;
+    // (height, distance from the axis, triangle across, is it a plane perpendicular)
+    let mut chords: Vec<(f64, f64, u32, bool)> = Vec::new();
+    for &t in tris {
+        for side in 0..3 {
+            let e = cx.topology.sides[t as usize][side].0 as usize;
+            let [x, y] = cx.topology.edge_triangles[e];
+            let other = if x == t { y } else { x };
+            if in_group(other) {
+                continue;
+            }
+            let c = dot(cx.normal_of(other), axis).abs();
+            let [a, b] = cx.topology.edges[e];
+            let (pa, pb) = (cx.positions[a as usize], cx.positions[b as usize]);
+            let (ha, hb) = (dot(sub(pa, origin), axis), dot(sub(pb, origin), axis));
+            if (ha - hb).abs() <= gap {
+                // Across the ring of a cylinder there is a plane perpendicular to the
+                // axis or facets that are clearly tilted along it, the first of another
+                // curved surface. A neighbour that is nearly parallel to the axis is the
+                // next strip of the same surface: the facets of a fine sphere beside the
+                // strip at its pole look like a cylinder, and are not one. (A band
+                // against a cylinder is another matter: the wall is parallel to its axis.)
+                if tangent_ok && c <= parallel {
+                    return None;
                 }
-                if (r as usize) >= planar || taken[r as usize] {
-                    return None; // free triangles, or another cylinder
-                }
-                let c = dot(cx.regions.planes[r as usize].normal, cylinder.axis).abs();
-                if c >= perpendicular {
-                    for &v in &cx.topology.edges[e] {
-                        heights.push(cylinder.height(cx.positions[v as usize]));
-                    }
-                } else if c > parallel {
-                    return None; // a tilted plane: the edge would be an ellipse
-                }
+                let rho = |p: [f64; 3]| {
+                    let r = sub(p, origin);
+                    let h = dot(r, axis);
+                    norm([r[0] - h * axis[0], r[1] - h * axis[1], r[2] - h * axis[2]])
+                };
+                chords.push((
+                    (ha + hb) / 2.0,
+                    (rho(pa) + rho(pb)) / 2.0,
+                    other,
+                    c >= perpendicular,
+                ));
+            } else if !(tangent_ok && c <= parallel) {
+                return None; // neither a ring nor a tangent line
             }
         }
     }
-    if heights.is_empty() {
+    if chords.is_empty() {
         return None;
     }
-    heights.sort_by(f64::total_cmp);
-    let gap = 4.0 * cx.tolerance;
-    let mut clusters: Vec<(f64, usize)> = Vec::new();
-    for h in heights {
-        match clusters.last_mut() {
-            Some((mean, n)) if (h - *mean).abs() <= gap => {
-                *mean = (*mean * *n as f64 + h) / (*n + 1) as f64;
-                *n += 1;
+    chords.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut rings: Vec<Ring> = Vec::new();
+    let mut count = 0usize;
+    for (h, rho, across, plane) in chords {
+        match rings.last_mut() {
+            Some(ring) if (h - ring.height).abs() <= gap => {
+                if (rho - ring.rho).abs() > gap {
+                    return None; // not one circle
+                }
+                ring.height = (ring.height * count as f64 + h) / (count + 1) as f64;
+                ring.rho = (ring.rho * count as f64 + rho) / (count + 1) as f64;
+                count += 1;
+                if plane {
+                    ring.plane_across = true;
+                } else {
+                    ring.neighbours.push(across);
+                }
             }
-            _ => clusters.push((h, 1)),
+            _ => {
+                count = 1;
+                rings.push(Ring {
+                    height: h,
+                    rho,
+                    neighbours: if plane { Vec::new() } else { vec![across] },
+                    plane_across: plane,
+                });
+            }
         }
     }
-    (clusters.len() == 2).then(|| (clusters[0].0, clusters[1].0))
+    for ring in &mut rings {
+        ring.neighbours.sort_unstable();
+        ring.neighbours.dedup();
+    }
+    Some(rings)
 }
 
 /// The origin goes to the lower end of the axis, and the axis, the centre and the
@@ -911,6 +965,14 @@ mod tests {
         Tri, holed_prism, polygon, prism, rounded_square, square_with_round_hole, uv_sphere,
     };
 
+    /// The `k`-th curved surface, which the test knows is a cylinder.
+    fn cylinder_at(regions: &Regions, k: usize) -> Cylinder {
+        let Curved::Cylinder(cylinder) = regions.curved[k] else {
+            panic!("surface {k} is not a cylinder");
+        };
+        cylinder
+    }
+
     fn regions_of(triangles: &[Tri]) -> Regions {
         let mut builder = MeshBuilder::new();
         for t in triangles {
@@ -919,17 +981,17 @@ mod tests {
         let mesh = builder.finish();
         let topology = Topology::build(&mesh).unwrap();
         let mut regions = grow_planes(&mesh, &topology);
-        find(&mesh, &topology, &mut regions);
+        crate::shapes::find(&mesh, &topology, &mut regions);
         regions
     }
 
     #[test]
     fn a_round_pin_is_one_cylinder_with_round_numbers() {
         let regions = regions_of(&prism(&polygon(32, 5.0, [10.0, 20.0], 0.3), 0.0, 12.0));
-        assert_eq!(regions.cylinders.len(), 1);
+        assert_eq!(regions.curved.len(), 1);
         // two caps, and the 32 facets are now one cylinder
         assert_eq!(regions.planes.len(), 2 + 32);
-        let c = regions.cylinders[0];
+        let c = cylinder_at(&regions, 0);
         assert_eq!(c.axis, [0.0, 0.0, 1.0]);
         assert!((c.radius - 5.0).abs() < 1e-5, "{}", c.radius);
         assert!((c.origin[0] - 10.0).abs() < 1e-5 && (c.origin[1] - 20.0).abs() < 1e-5);
@@ -938,7 +1000,7 @@ mod tests {
         let in_cylinder = regions
             .region_of
             .iter()
-            .filter(|&&r| regions.is_cylinder(r))
+            .filter(|&&r| regions.is_curved(r))
             .count();
         assert_eq!(in_cylinder, 64);
     }
@@ -947,8 +1009,8 @@ mod tests {
     fn a_round_hole_is_a_concave_cylinder() {
         let (outer, inner) = square_with_round_hole(20.0, 6, 6.0);
         let regions = regions_of(&holed_prism(&outer, &inner, 0.0, 8.0));
-        assert_eq!(regions.cylinders.len(), 1);
-        let c = regions.cylinders[0];
+        assert_eq!(regions.curved.len(), 1);
+        let c = cylinder_at(&regions, 0);
         assert!(c.concave);
         assert!((c.radius - 6.0).abs() < 1e-5, "{}", c.radius);
         assert!(c.origin[0].abs() < 1e-5 && c.origin[1].abs() < 1e-5);
@@ -957,15 +1019,15 @@ mod tests {
     #[test]
     fn a_rounded_corner_is_an_arc_of_a_cylinder() {
         let regions = regions_of(&prism(&rounded_square(20.0, 5.0, 6), 0.0, 10.0));
-        assert_eq!(regions.cylinders.len(), 1, "{:?}", regions.planes.len());
-        let c = regions.cylinders[0];
+        assert_eq!(regions.curved.len(), 1, "{:?}", regions.planes.len());
+        let c = cylinder_at(&regions, 0);
         assert!((c.radius - 5.0).abs() < 1e-5, "{}", c.radius);
         assert!((c.origin[0] - 15.0).abs() < 1e-5 && (c.origin[1] - 15.0).abs() < 1e-5);
         assert!(!c.concave);
         let facets = regions
             .region_of
             .iter()
-            .filter(|&&r| regions.is_cylinder(r))
+            .filter(|&&r| regions.is_curved(r))
             .count();
         assert_eq!(facets, 12); // six quads
     }
@@ -975,19 +1037,19 @@ mod tests {
         // A hexagon is as likely a design as a circle: it stays a prism.
         assert!(
             regions_of(&prism(&polygon(6, 5.0, [0.0, 0.0], 0.0), 0.0, 4.0))
-                .cylinders
+                .curved
                 .is_empty()
         );
         // Ten sides turn by 36 degrees, more than a tessellated circle.
         assert!(
             regions_of(&prism(&polygon(10, 5.0, [0.0, 0.0], 0.0), 0.0, 4.0))
-                .cylinders
+                .curved
                 .is_empty()
         );
         // Sixteen sides turn by 22.5 degrees.
         assert_eq!(
             regions_of(&prism(&polygon(16, 5.0, [0.0, 0.0], 0.0), 0.0, 4.0))
-                .cylinders
+                .curved
                 .len(),
             1
         );
@@ -996,7 +1058,7 @@ mod tests {
     #[test]
     fn a_sphere_has_no_cylinder() {
         // Its bands are flat quads in rings, but they end against tilted planes.
-        assert!(regions_of(&uv_sphere(24, 36, 10.0)).cylinders.is_empty());
+        assert!(regions_of(&uv_sphere(24, 36, 10.0)).curved.is_empty());
     }
 
     #[test]
@@ -1013,8 +1075,8 @@ mod tests {
             })
             .collect();
         let regions = regions_of(&tilted);
-        assert_eq!(regions.cylinders.len(), 1);
-        let cyl = regions.cylinders[0];
+        assert_eq!(regions.curved.len(), 1);
+        let cyl = cylinder_at(&regions, 0);
         let expected = [0.0, -s, c];
         let off = norm(cross(cyl.axis, expected));
         assert!(off < 1e-5, "axis {:?}", cyl.axis);
@@ -1032,7 +1094,7 @@ mod tests {
             .into_iter()
             .map(|t| t.map(jitter))
             .collect();
-        assert_eq!(regions_of(&noisy).cylinders.len(), 1);
+        assert_eq!(regions_of(&noisy).curved.len(), 1);
     }
 
     #[test]
@@ -1043,7 +1105,7 @@ mod tests {
         let mut bad = vec![false; regions.count()];
         bad[planar] = true; // the cylinder
         regions.demote(&bad);
-        assert!(regions.region_of.iter().all(|&r| !regions.is_cylinder(r)));
+        assert!(regions.region_of.iter().all(|&r| !regions.is_curved(r)));
         assert_ne!(before, regions.region_of);
         assert_eq!(regions.region_of, regions.original);
     }

@@ -1933,7 +1933,7 @@ mod tests {
                 panic!("the conversion failed");
             };
             assert_eq!(
-                (report.faces, report.planar_faces, report.cylindrical_faces),
+                (report.faces, report.planar_faces, report.curved_faces()),
                 (faces, flat, round),
                 "{surfaces:?}"
             );
@@ -1943,11 +1943,11 @@ mod tests {
                 round > 0,
                 "{surfaces:?}"
             );
-            // The result card names the cylindrical faces, only if there are.
+            // The result card names the curved faces, only if there are.
             let out = frame(&ctx, &mut app, size, 10.0);
             let shown = texts(&out);
             assert_eq!(
-                shown.iter().any(|t| t.2.contains("Cylindrical faces: 1")),
+                shown.iter().any(|t| t.2.contains("Curved faces: 1")),
                 round > 0,
                 "{surfaces:?}"
             );

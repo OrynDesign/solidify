@@ -3,9 +3,9 @@
 //!
 //! It understands exactly the entities the writer emits, resolves every
 //! reference, and rebuilds the geometry from the file: faces, loops, shared
-//! edges, planes, cylinders, circles and the volume of the solid (a plane by the
-//! area of its loops, a cylinder by integrating over its own angle and height, so
-//! none of it depends on how the writer computed anything).
+//! edges, planes, cylinders, cones, tori, spheres, circles and the volume of the
+//! solid (a plane by the area of its loops, a surface of revolution by integrating
+//! along its profile, so none of it depends on how the writer computed anything).
 
 use std::collections::{HashMap, HashSet};
 
@@ -195,6 +195,12 @@ pub(crate) struct Verified {
     pub holes: usize,
     /// Faces on a cylinder.
     pub cylinders: usize,
+    /// Faces on a cone.
+    pub cones: usize,
+    /// Faces on a torus.
+    pub tori: usize,
+    /// Faces on a sphere.
+    pub spheres: usize,
     /// Edges that are circles or arcs.
     pub circles: usize,
     /// Volume enclosed by all the solids, rebuilt from the faces in the file.
@@ -225,11 +231,139 @@ fn length(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 
+/// The numbers that follow the placement in the arguments of a surface:
+/// `CONICAL_SURFACE('',#n,radius,angle)` gives `[radius, angle]`.
+fn trailing_numbers(args: &str) -> Vec<f64> {
+    let inner = args.trim().trim_start_matches('(').trim_end_matches(')');
+    inner
+        .split(',')
+        .map(str::trim)
+        .skip_while(|t| !t.starts_with('#'))
+        .skip(1)
+        .map(|t| {
+            t.parse()
+                .unwrap_or_else(|_| panic!("bad number `{t}` in {args}"))
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Cylinder,
+    Cone,
+    Torus,
+    Sphere,
+}
+
+/// A surface of revolution as the file declares it: a cylinder (radius), a cone
+/// (radius at the placement, half angle), a torus (major and minor radius) or a
+/// sphere (radius). Its profile is the curve it makes in a half plane through the
+/// axis, a point of which is `(distance from the axis, height along it)`.
+#[derive(Clone, Copy)]
+struct Revolved {
+    shape: Shape,
+    frame: Placement,
+    first: f64,
+    second: f64,
+}
+
+impl Revolved {
+    /// Signed distance of a point from the surface, near it.
+    fn distance(&self, rho: f64, z: f64) -> f64 {
+        match self.shape {
+            Shape::Cylinder => rho - self.first,
+            Shape::Cone => (rho - self.first - z * self.second.tan()) * self.second.cos(),
+            Shape::Torus => (rho - self.first).hypot(z) - self.second,
+            Shape::Sphere => rho.hypot(z) - self.first,
+        }
+    }
+
+    /// `[rho, z, d rho / ds, d z / ds]` at the profile parameter `s`.
+    fn profile(&self, s: f64) -> [f64; 4] {
+        match self.shape {
+            Shape::Cylinder => [self.first, s, 0.0, 1.0],
+            Shape::Cone => {
+                let (sin, cos) = self.second.sin_cos();
+                [self.first + s * sin, s * cos, sin, cos]
+            }
+            Shape::Torus => {
+                let (sin, cos) = s.sin_cos();
+                let r = self.second;
+                [self.first + r * cos, r * sin, -r * sin, r * cos]
+            }
+            Shape::Sphere => {
+                let (sin, cos) = s.sin_cos();
+                let r = self.first;
+                [r * cos, r * sin, -r * sin, r * cos]
+            }
+        }
+    }
+
+    /// The profile parameter of a point of the surface.
+    fn parameter(&self, rho: f64, z: f64) -> f64 {
+        match self.shape {
+            Shape::Cylinder => z,
+            Shape::Cone => z / self.second.cos(),
+            Shape::Torus => z.atan2(rho - self.first),
+            Shape::Sphere => z.atan2(rho),
+        }
+    }
+
+    /// After how much the parameter comes back to the same point, if it does.
+    fn period(&self) -> Option<f64> {
+        matches!(self.shape, Shape::Torus | Shape::Sphere).then_some(std::f64::consts::TAU)
+    }
+
+    /// The parameter of the point of the profile on the axis that is reached from `s`
+    /// going the way `dir` says (the apex of a cone, a pole of a sphere).
+    fn pole(&self, s: f64, dir: f64) -> Option<f64> {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        match self.shape {
+            Shape::Cone => {
+                let apex = -self.first / self.second.sin();
+                (dir * (apex - s) > 0.0).then_some(apex)
+            }
+            Shape::Sphere => {
+                let k = (s - FRAC_PI_2) / PI;
+                let k = if dir > 0.0 {
+                    k.floor() + 1.0
+                } else {
+                    k.ceil() - 1.0
+                };
+                Some(FRAC_PI_2 + k * PI)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Simpson's rule over many small intervals: the profiles are smooth.
+fn integrate(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    if a == b {
+        return 0.0;
+    }
+    let n = 2000;
+    let h = (b - a) / n as f64;
+    let mut sum = f(a) + f(b);
+    for k in 1..n {
+        sum += f(a + k as f64 * h) * if k % 2 == 1 { 4.0 } else { 2.0 };
+    }
+    sum * h / 3.0
+}
+
+/// How a face uses a circle round the axis of its surface: where in the profile
+/// the circle is and how far round it runs.
+struct Ring {
+    s: f64,
+    turned: f64,
+    from_angle: f64,
+}
+
 /// The surface of a face, as the file declares it (positions relative to the
 /// first vertex).
 enum Surface {
     Plane { point: [f64; 3], normal: [f64; 3] },
-    Cylinder { frame: Placement, radius: f64 },
+    Revolved(Revolved),
 }
 
 /// Checks the file as a CAD system would and rebuilds its geometry: every
@@ -239,6 +373,11 @@ enum Surface {
 /// the normal points, each hole the other way, no vertex used twice), every face
 /// belongs to one shell, and the result encloses a volume. Panics with a message
 /// otherwise.
+///
+/// The volume of a flat face comes from the area of its loops. That of a face on a
+/// surface of revolution comes from integrating along its profile: with the surface
+/// `p(angle, s) = c + rho(s) u(angle) + z(s) axis`, a third of `p . normal` over the
+/// face, which Green's theorem turns into a sum over the circles that bound it.
 pub(crate) fn verify(file: &StepFile) -> Verified {
     // The uncertainty the file declares: how far a vertex may lie from a surface.
     let uncertainty = {
@@ -348,18 +487,31 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
     let faces = file.ids_named("ADVANCED_FACE");
     let mut volume = 0.0;
     let mut holes = 0;
-    let mut cylinders = 0;
+    let (mut cylinders, mut cones, mut tori, mut spheres) = (0, 0, 0, 0);
     for &face in &faces {
         let r = file.refs_of(face);
         assert!(r.len() >= 2, "face #{face}: bounds and a surface");
         let (&surface_id, bounds) = r.split_last().expect("a face has a surface");
         let surface_args = file.refs_of(surface_id);
+        let same_sense = file.args(face).ends_with(".T.)");
+        let revolved = |shape: Shape| {
+            let mut frame = file.placement(surface_args[0]);
+            frame.location = sub(frame.location, origin);
+            let sizes = trailing_numbers(file.args(surface_id));
+            assert!(
+                sizes.iter().all(|s| s.is_finite()) && sizes[0] > 0.0,
+                "face #{face}: sizes {sizes:?}"
+            );
+            Surface::Revolved(Revolved {
+                shape,
+                frame,
+                first: sizes[0],
+                second: sizes.get(1).copied().unwrap_or(0.0),
+            })
+        };
         let surface = match file.entities[&surface_id].name.as_str() {
             "PLANE" => {
-                assert!(
-                    file.args(face).ends_with(".T.)"),
-                    "face #{face}: same sense expected"
-                );
+                assert!(same_sense, "face #{face}: same sense expected");
                 let placement = file.placement(surface_args[0]);
                 Surface::Plane {
                     point: sub(placement.location, origin),
@@ -368,11 +520,19 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
             }
             "CYLINDRICAL_SURFACE" => {
                 cylinders += 1;
-                let mut frame = file.placement(surface_args[0]);
-                frame.location = sub(frame.location, origin);
-                let radius = last_number(file.args(surface_id));
-                assert!(radius > 0.0, "face #{face}: radius {radius}");
-                Surface::Cylinder { frame, radius }
+                revolved(Shape::Cylinder)
+            }
+            "CONICAL_SURFACE" => {
+                cones += 1;
+                revolved(Shape::Cone)
+            }
+            "TOROIDAL_SURFACE" => {
+                tori += 1;
+                revolved(Shape::Torus)
+            }
+            "SPHERICAL_SURFACE" => {
+                spheres += 1;
+                revolved(Shape::Sphere)
             }
             other => panic!("face #{face}: surface {other}"),
         };
@@ -380,9 +540,9 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
         // A vertex belongs to one place of one loop of a plane.
         let mut used = HashSet::new();
         let mut total = [0.0; 3];
-        let mut wall = 0.0;
-        // The area the loops enclose in (angle, height), signed by the way they run.
-        let mut unrolled = 0.0;
+        let mut rings: Vec<Ring> = Vec::new();
+        // How far round its circle the seam of a torus or a sphere goes.
+        let mut seam_span: Option<f64> = None;
         for (i, &bound) in bounds.iter().enumerate() {
             let expected = if i == 0 {
                 "FACE_OUTER_BOUND"
@@ -427,13 +587,18 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
                 match &curves[&edge] {
                     Curve::Line => {
                         area = add(area, cross(p, q));
-                        if let Surface::Cylinder { frame, radius } = &surface {
-                            let along = sub(q, p);
-                            let across = length(cross(along, frame.axis));
-                            assert!(
-                                across <= 1e-6 * length(along) + slack(*radius),
-                                "face #{face}: a straight edge of a cylinder must run along its axis"
-                            );
+                        if let Surface::Revolved(rev) = &surface {
+                            // A straight edge of a surface of revolution lies on it.
+                            for k in 0..=8 {
+                                let t = k as f64 / 8.0;
+                                let at: [f64; 3] =
+                                    std::array::from_fn(|j| p[j] + t * (q[j] - p[j]));
+                                let (_, z, rho) = rev.frame.polar(at);
+                                assert!(
+                                    rev.distance(rho, z).abs() <= slack(1.0 + length(at)),
+                                    "face #{face}: a straight edge leaves its surface"
+                                );
+                            }
                         }
                     }
                     Curve::Circle { frame, radius } => {
@@ -475,34 +640,45 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
                                     "face #{face}: a circle {off:e} off its plane"
                                 );
                             }
-                            Surface::Cylinder {
-                                frame: skin,
-                                radius: r,
-                            } => {
-                                assert!(
-                                    dot(circle.axis, skin.axis) > 1.0 - 1e-9,
-                                    "face #{face}: a circle must go round the axis of its cylinder"
-                                );
-                                let (_, _, off_axis) = skin.polar(centre);
-                                assert!(
-                                    (radius - r).abs() <= slack(*r) && off_axis <= slack(*r),
-                                    "face #{face}: a circle that is not on its cylinder"
-                                );
-                                // The wall adds up, along the edge, minus the height
-                                // times the integral of r (c.rho + r) / 3 over the angle
-                                // (rho: the radial direction): the loops of a face
-                                // run the way that makes this the volume under it.
-                                let (angle, height, _) = skin.polar(p);
-                                let u = skin.reference;
-                                let v = cross(skin.axis, u);
-                                let c = skin.location;
-                                let (a, b) = (angle, angle + turned);
-                                let integral = r / 3.0
-                                    * (dot(c, u) * (b.sin() - a.sin())
-                                        - dot(c, v) * (b.cos() - a.cos())
-                                        + r * turned);
-                                wall -= height * integral;
-                                unrolled -= height * turned;
+                            Surface::Revolved(rev) => {
+                                let axis = rev.frame.axis;
+                                if length(cross(circle.axis, axis)) < 1e-9 {
+                                    // A ring round the axis of the surface.
+                                    let (_, z, off_axis) = rev.frame.polar(centre);
+                                    assert!(
+                                        off_axis <= slack(*radius),
+                                        "face #{face}: a ring that is not round the axis"
+                                    );
+                                    assert!(
+                                        rev.distance(*radius, z).abs() <= slack(*radius + z.abs()),
+                                        "face #{face}: a ring that is not on its surface"
+                                    );
+                                    let direction = dot(circle.axis, axis).signum();
+                                    rings.push(Ring {
+                                        s: rev.parameter(*radius, z),
+                                        turned: turned * direction,
+                                        from_angle: rev.frame.polar(p).0,
+                                    });
+                                } else {
+                                    // The seam of a torus or a sphere: an arc across.
+                                    seam_span = Some(swept);
+                                    let start = circle.polar(p).0;
+                                    let v = cross(circle.axis, circle.reference);
+                                    for k in 0..=8 {
+                                        let angle = start + turned * k as f64 / 8.0;
+                                        let (sin, cos) = angle.sin_cos();
+                                        let at: [f64; 3] = std::array::from_fn(|j| {
+                                            centre[j]
+                                                + radius * (cos * circle.reference[j] + sin * v[j])
+                                        });
+                                        let (_, z, rho) = rev.frame.polar(at);
+                                        assert!(
+                                            rev.distance(rho, z).abs()
+                                                <= slack(*radius + length(at)),
+                                            "face #{face}: a seam that leaves its surface"
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
@@ -546,13 +722,13 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
                         );
                     }
                 }
-                Surface::Cylinder { frame, radius } => {
+                Surface::Revolved(rev) => {
                     for corner in &corners {
-                        let (_, _, distance) = frame.polar(*corner);
+                        let (_, z, rho) = rev.frame.polar(*corner);
+                        let off = rev.distance(rho, z).abs();
                         assert!(
-                            (distance - radius).abs() <= slack(scale),
-                            "face #{face}: a corner is {:e} off its cylinder (declared {uncertainty:e})",
-                            (distance - radius).abs()
+                            off <= slack(scale),
+                            "face #{face}: a corner is {off:e} off its surface (declared {uncertainty:e})"
                         );
                     }
                 }
@@ -563,19 +739,11 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
             total = add(total, area);
         }
 
-        if matches!(surface, Surface::Cylinder { .. }) {
-            // The loops run counter-clockwise seen from the side the face looks to:
-            // from outside for `.T.`, from inside (a hole) for `.F.`.
-            assert!(
-                (unrolled > 0.0) == file.args(face).ends_with(".T.)"),
-                "face #{face}: its sense does not match the way its loops run"
-            );
-        }
         volume += match &surface {
             // A third of the distance of the plane from the origin times the
             // area of the face (outer loop minus holes).
             Surface::Plane { point, normal } => dot(*normal, *point) * dot(*normal, total) / 6.0,
-            Surface::Cylinder { .. } => wall,
+            Surface::Revolved(rev) => revolved_volume(face, rev, same_sense, &rings, seam_span),
         };
     }
 
@@ -612,10 +780,89 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
         solids: solids.len(),
         holes,
         cylinders,
+        cones,
+        tori,
+        spheres,
         circles: curves
             .values()
             .filter(|c| matches!(c, Curve::Circle { .. }))
             .count(),
         volume,
     }
+}
+
+/// The volume a face on a surface of revolution contributes: a third of
+/// `p . normal` summed over the face, found from the circles that bound it.
+///
+/// With `p = c + rho(s) u(a) + z(s) axis`, the integrand over (angle `a`, profile `s`)
+/// is `f0(s) + f1(s) c.u(a)`, and Green's theorem turns the integral over the face
+/// into minus the integral, along each bounding circle, of what the integrand adds
+/// up to from a fixed `s` to the circle. The fixed `s` is the first circle, or the
+/// pole where a face ends in a point.
+fn revolved_volume(
+    face: u64,
+    rev: &Revolved,
+    same_sense: bool,
+    rings: &[Ring],
+    seam_span: Option<f64>,
+) -> f64 {
+    assert!(
+        matches!(rings.len(), 1 | 2),
+        "face #{face}: {} rings round its axis",
+        rings.len()
+    );
+    let sense = if same_sense { 1.0 } else { -1.0 };
+    // The way the face lies from its first circle, along the profile.
+    let direction = rings[0].turned.signum() * sense;
+    let mut s: Vec<f64> = vec![rings[0].s];
+    let reference = if rings.len() == 2 {
+        let raw = rings[1].s;
+        s.push(match rev.period() {
+            Some(period) => s[0] + direction * ((raw - s[0]) * direction).rem_euclid(period),
+            None => raw,
+        });
+        // The seam must go the way the face does, not the other way round the circle
+        // of the profile.
+        if rev.period().is_some() {
+            let span = seam_span.unwrap_or_else(|| panic!("face #{face}: it has no seam"));
+            assert!(
+                (span - (s[1] - s[0]).abs()).abs() < 1e-6,
+                "face #{face}: its seam goes {span} round the profile, the face {}",
+                (s[1] - s[0]).abs()
+            );
+        }
+        s[0]
+    } else {
+        rev.pole(s[0], direction)
+            .unwrap_or_else(|| panic!("face #{face}: a face with one circle must end in a pole"))
+    };
+
+    let frame = &rev.frame;
+    let (u, a) = (frame.reference, frame.axis);
+    let v = cross(a, u);
+    let c = frame.location;
+    let (c_a, c_u, c_v) = (dot(c, a), dot(c, u), dot(c, v));
+    let f0 = |s: f64| {
+        let [rho, z, d_rho, d_z] = rev.profile(s);
+        rho * (-d_rho * (c_a + z) + d_z * rho) / 3.0
+    };
+    let f1 = |s: f64| {
+        let [rho, _, _, d_z] = rev.profile(s);
+        rho * d_z / 3.0
+    };
+    let mut wall = 0.0;
+    // The area the loops enclose in (angle, profile), signed by the way they run.
+    let mut unrolled = 0.0;
+    for (ring, &s_ring) in rings.iter().zip(&s) {
+        let (from, to) = (ring.from_angle, ring.from_angle + ring.turned);
+        let ends = c_u * (to.sin() - from.sin()) - c_v * (to.cos() - from.cos());
+        wall -= integrate(reference, s_ring, f0) * ring.turned
+            + integrate(reference, s_ring, f1) * ends;
+        unrolled -= (s_ring - reference) * ring.turned;
+    }
+    assert!(
+        (unrolled > 0.0) == same_sense,
+        "face #{face}: its sense does not match the way its loops run"
+    );
+    wall
 }
