@@ -12,8 +12,50 @@ pub enum Msg {
     Subtitle,
     /// "Language"
     Language,
-    /// "INPUT"
-    Input,
+    /// "File"
+    MenuFile,
+    /// "Import..."
+    MenuImport,
+    /// "Settings"
+    MenuSettings,
+    /// "Theme"
+    MenuTheme,
+    /// "Light mode"
+    ThemeLight,
+    /// "Dark mode"
+    ThemeDark,
+    /// "PC mode" (the look follows the computer's setting)
+    ThemeSystem,
+    /// "Surfaces"
+    MenuSurfaces,
+    /// "Merge flat faces"
+    SurfacesMerge,
+    /// "One face per triangle"
+    SurfacesTriangles,
+    /// "Reset settings..."
+    MenuReset,
+    /// "Reset settings"
+    ResetTitle,
+    /// "Go back to the defaults (dark look, English, flat faces merged) and forget the recent files?"
+    ResetQuestion,
+    /// "Open Recent"
+    MenuRecent,
+    /// "No recent files"
+    RecentEmpty,
+    /// "Clear menu"
+    ClearRecent,
+    /// "Export as {0}..."
+    MenuExport,
+    /// "Show in folder"
+    MenuShowInFolder,
+    /// "Close model"
+    MenuClose,
+    /// "Exit"
+    MenuExit,
+    /// "Flat faces: {0}"
+    FlatFaces,
+    /// "Help"
+    Help,
     /// "Drop a {0} file here"
     DropFileHere,
     /// "or click to browse"
@@ -24,10 +66,14 @@ pub enum Msg {
     ChooseModelTitle,
     /// "OUTPUT"
     Output,
-    /// "units:"
-    UnitsLabel,
     /// "An STL has no unit: say what its numbers mean. They are never scaled; the unit only tells the CAD tool how to read them."
     UnitsHelp,
+    /// "Units"
+    Units,
+    /// "Millimetres is the default."
+    UnitsDefault,
+    /// "STEP is the standard format for exchanging CAD models: programs such as Fusion, SolidWorks or FreeCAD can open it."
+    HelpStep,
     /// "millimetres"
     UnitMillimetres,
     /// "centimetres"
@@ -42,8 +88,6 @@ pub enum Msg {
     NoticeFolder,
     /// "`{0}` is not a supported input file (supported: {1})"
     NoticeUnsupported,
-    /// "No model selected yet."
-    NoModelYet,
     /// "Reading and checking the model..."
     ReadingModel,
     /// "Cannot access {0}: {1}"
@@ -154,8 +198,6 @@ pub enum Msg {
     UpY,
     /// "Drag: rotate   Shift+drag / right-drag: pan   Wheel: zoom   Double-click: fit"
     ControlsHint,
-    /// "Load a model to preview it here."
-    PreviewPlaceholder,
     /// "3D preview unavailable: {0}"
     PreviewUnavailable,
     /// "it needs OpenGL 3.1 or newer."
@@ -175,14 +217,37 @@ impl Msg {
     pub const ALL: &'static [Msg] = &[
         Msg::Subtitle,
         Msg::Language,
-        Msg::Input,
+        Msg::MenuFile,
+        Msg::MenuImport,
+        Msg::MenuSettings,
+        Msg::MenuTheme,
+        Msg::ThemeLight,
+        Msg::ThemeDark,
+        Msg::ThemeSystem,
+        Msg::MenuSurfaces,
+        Msg::SurfacesMerge,
+        Msg::SurfacesTriangles,
+        Msg::MenuReset,
+        Msg::ResetTitle,
+        Msg::ResetQuestion,
+        Msg::MenuRecent,
+        Msg::RecentEmpty,
+        Msg::ClearRecent,
+        Msg::MenuExport,
+        Msg::MenuShowInFolder,
+        Msg::MenuClose,
+        Msg::MenuExit,
+        Msg::FlatFaces,
+        Msg::Help,
         Msg::DropFileHere,
         Msg::OrClickToBrowse,
         Msg::ClickToChooseAnother,
         Msg::ChooseModelTitle,
         Msg::Output,
-        Msg::UnitsLabel,
         Msg::UnitsHelp,
+        Msg::Units,
+        Msg::UnitsDefault,
+        Msg::HelpStep,
         Msg::UnitMillimetres,
         Msg::UnitCentimetres,
         Msg::UnitMetres,
@@ -190,7 +255,6 @@ impl Msg {
         Msg::ChooseWhereToSave,
         Msg::NoticeFolder,
         Msg::NoticeUnsupported,
-        Msg::NoModelYet,
         Msg::ReadingModel,
         Msg::ErrCannotAccess,
         Msg::ErrInvalidStl,
@@ -246,7 +310,6 @@ impl Msg {
         Msg::UpZ,
         Msg::UpY,
         Msg::ControlsHint,
-        Msg::PreviewPlaceholder,
         Msg::PreviewUnavailable,
         Msg::ProblemNeedsOpenGl,
         Msg::ProblemTooLarge,

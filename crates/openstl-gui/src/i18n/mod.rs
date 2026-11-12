@@ -63,6 +63,19 @@ macro_rules! languages {
                     $(Lang::$variant => langs::$module::text(msg),)*
                 }
             }
+
+            /// The short code of the language (`en`, `it`...: the name of its
+            /// module), which is how it is written in the settings file.
+            pub fn code(self) -> &'static str {
+                match self {
+                    $(Lang::$variant => stringify!($module),)*
+                }
+            }
+
+            /// The language with this code (see [`Lang::code`]), if there is one.
+            pub fn from_code(code: &str) -> Option<Lang> {
+                Lang::ALL.iter().copied().find(|lang| lang.code() == code)
+            }
         }
     };
 }
@@ -246,6 +259,18 @@ mod tests {
         assert_eq!(Lang::ALL.len(), 17);
         assert_eq!(Lang::ALL[0], Lang::English);
         assert_eq!(Lang::default(), Lang::English);
+    }
+
+    #[test]
+    fn languages_have_distinct_codes_that_find_them_again() {
+        let codes: HashSet<_> = Lang::ALL.iter().map(|l| l.code()).collect();
+        assert_eq!(codes.len(), Lang::ALL.len());
+        for &lang in Lang::ALL {
+            assert_eq!(Lang::from_code(lang.code()), Some(lang));
+        }
+        assert_eq!(Lang::English.code(), "en");
+        assert_eq!(Lang::from_code("xx"), None);
+        assert_eq!(Lang::from_code(""), None);
     }
 
     #[test]

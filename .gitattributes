@@ -19,3 +19,4 @@
 *.stp binary
 *.png binary
 *.ico binary
+*.rgba binary

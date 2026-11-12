@@ -1,11 +1,16 @@
 //! The converter window.
 //!
-//! Layout: a header with the language selector, an *Input* zone and an *Output*
-//! block (format and units) side by side, the 3D preview of the loaded model
-//! below them, its validation report in a panel on the right and a *Convert*
-//! button at the bottom. Dropping a file anywhere in the window selects the
-//! model, and so does clicking the Input zone. *Convert* opens the native save
-//! dialog, where the user chooses the folder and the name of the STEP file.
+//! One calm flow: drop a model, see it large in the 3D view, read what the
+//! check found in the inspector, press *Convert*. Until there is a model the
+//! stage shows a single drop area (`hero.rs`); afterwards it shows the 3D preview
+//! (`viewer.rs`) with a slim floating inspector (`inspector.rs`) and a toolbar
+//! (`overlay.rs`) over it. The top bar (`topbar.rs`) has the name and the menus
+//! (File, Settings with the language, Help). Dropping a file anywhere in the window selects the model,
+//! and so does clicking the drop area or the file card. *Convert* opens the native
+//! save dialog, where the user chooses the folder and the name of the STEP file.
+//!
+//! This file holds the state, the worker threads and the frame. The look (colours,
+//! sizes) is in `theme.rs` and the building blocks in `widgets.rs` and `icons.rs`.
 //!
 //! Every text comes from [`crate::i18n`] and is looked up each time the window
 //! is drawn, from state that holds data (a [`Notice`], a [`Failure`], the
@@ -15,39 +20,54 @@
 //! Reading and converting run on worker threads so the window never freezes on
 //! big models.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-use eframe::egui::{
-    self, Align, Align2, Color32, CursorIcon, FontId, Layout, RichText, Sense, Stroke, StrokeKind,
-    Vec2,
-};
+use eframe::egui::{self, IconData, Margin, Sense, pos2};
 use openstl_core::{
-    Blocker, Error, ExportOptions, ExportReport, InputFormat, LengthUnit, LoadedModel, MeshReport,
-    OutputFormat, StlKind, export_blockers, format_number, human_size,
+    Blocker, Error, ExportOptions, ExportReport, FaceMode, InputFormat, LengthUnit, LoadedModel,
+    OutputFormat, export_blockers, export_with,
 };
 
 use crate::drop::{DropKind, classify};
 use crate::fonts::{self, Cjk};
 use crate::i18n::{Lang, Msg};
-use crate::viewer::Viewer;
+use crate::settings::{self, Settings, Surfaces, ThemeChoice};
+use crate::theme::{self, INSPECTOR_WIDTH, STAGE_MARGIN, TOPBAR_HEIGHT};
+use crate::viewer::{View, Viewer};
+use crate::widgets::{self, palette};
 
-const ZONE_HEIGHT: f32 = 84.0;
-const OK_COLOR: Color32 = Color32::from_rgb(70, 170, 90);
-/// Drawn before the language selector, so it can be found in any language.
-const LANGUAGE_ICON: &str = "🌐";
-/// Tall enough to list every language without scrolling.
-const LANGUAGE_LIST_HEIGHT: f32 = 420.0;
+/// How long a look at which files exist stays valid, in seconds (the menus ask
+/// every frame; the disk is asked this often).
+const EXISTENCE_SECONDS: f64 = 2.0;
+/// The icon of the window (the small drawing of the logo, 64 x 64 raw RGBA).
+const WINDOW_ICON: &[u8] = include_bytes!("../assets/icons/window-64.rgba");
+const WINDOW_ICON_SIZE: u32 = 64;
+const _: () = assert!(WINDOW_ICON.len() == (WINDOW_ICON_SIZE * WINDOW_ICON_SIZE * 4) as usize);
 
-/// Opens the window; `initial` pre-selects the input file.
+/// Opens the window; `initial` pre-selects the input file. The look, the language,
+/// the surfaces and the recent files of the last run come back from the settings
+/// file (see `settings.rs`); without one the window is dark and English, merges flat
+/// faces and has no recent files.
 pub fn run(initial: Option<PathBuf>) -> eframe::Result {
+    let settings_path = settings::path();
+    let saved = settings_path
+        .as_deref()
+        .map(Settings::load_from)
+        .unwrap_or_default();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("openSTL")
             .with_inner_size([1100.0, 720.0])
             .with_min_inner_size([860.0, 560.0])
+            .with_icon(IconData {
+                rgba: WINDOW_ICON.to_vec(),
+                width: WINDOW_ICON_SIZE,
+                height: WINDOW_ICON_SIZE,
+            })
             .with_drag_and_drop(true),
         // The 3D preview needs a depth buffer; multisampling smooths its edges.
         depth_buffer: 24,
@@ -58,7 +78,16 @@ pub fn run(initial: Option<PathBuf>) -> eframe::Result {
         "openSTL",
         options,
         Box::new(move |cc| {
-            let mut app = App::default();
+            let mut app = App {
+                lang: saved.language,
+                theme: saved.theme,
+                surfaces: saved.surfaces,
+                recent: saved.recent,
+                settings_path,
+                ..App::default()
+            };
+            theme::apply(&cc.egui_ctx);
+            theme::set_look(&cc.egui_ctx, app.theme);
             cc.egui_ctx
                 .set_fonts(fonts::definitions(Cjk::first_for(app.lang)));
             if let Some(path) = initial {
@@ -70,7 +99,7 @@ pub fn run(initial: Option<PathBuf>) -> eframe::Result {
 }
 
 /// Why reading or converting did not work.
-enum Failure {
+pub(crate) enum Failure {
     /// The library could not do it, or refused to.
     Error(Error),
     /// The worker thread ended without an answer.
@@ -78,7 +107,7 @@ enum Failure {
 }
 
 impl Failure {
-    fn text(&self, lang: Lang) -> String {
+    pub(crate) fn text(&self, lang: Lang) -> String {
         match self {
             Failure::Error(error) => lang.error(error),
             Failure::WorkerStopped => lang.t(Msg::ErrWorkerStopped).to_string(),
@@ -88,7 +117,7 @@ impl Failure {
 
 /// Progress of reading the selected model.
 #[derive(Default)]
-enum LoadState {
+pub(crate) enum LoadState {
     #[default]
     Idle,
     /// The model, and what stands in the way of exporting it (empty if nothing).
@@ -99,7 +128,7 @@ enum LoadState {
 
 /// Progress of the conversion.
 #[derive(Default)]
-enum ConvertState {
+pub(crate) enum ConvertState {
     #[default]
     Idle,
     Running(Receiver<Result<ExportReport, Error>>),
@@ -107,30 +136,50 @@ enum ConvertState {
     Failed(Failure),
 }
 
-struct App {
+pub(crate) struct App {
     /// The language of every text of the window.
-    lang: Lang,
-    input_format: InputFormat,
-    output_format: OutputFormat,
+    pub(crate) lang: Lang,
+    /// The look: dark, light, or the same as the computer.
+    pub(crate) theme: ThemeChoice,
+    /// How triangles become faces when converting.
+    pub(crate) surfaces: Surfaces,
+    /// The files opened last, the most recent first.
+    pub(crate) recent: Vec<PathBuf>,
+    /// Which of the files the menus mention still exist.
+    pub(crate) existence: Existence,
+    /// Where the settings are remembered (`None`: nowhere, as in the tests, which
+    /// must not touch the settings of the person running them).
+    pub(crate) settings_path: Option<PathBuf>,
+    pub(crate) input_format: InputFormat,
+    pub(crate) output_format: OutputFormat,
     /// What the numbers of the STL mean (an STL has no unit).
-    unit: LengthUnit,
-    input: Option<PathBuf>,
+    pub(crate) unit: LengthUnit,
+    pub(crate) input: Option<PathBuf>,
     /// Folder of the last file saved, where the next save dialog starts.
-    last_save_dir: Option<PathBuf>,
-    load: LoadState,
+    pub(crate) last_save_dir: Option<PathBuf>,
+    pub(crate) load: LoadState,
     /// Why the loaded model cannot be exported yet; empty when it can.
-    blockers: Vec<Blocker>,
-    convert: ConvertState,
-    /// Why the last dropped item was ignored.
-    notice: Option<Notice>,
+    pub(crate) blockers: Vec<Blocker>,
+    pub(crate) convert: ConvertState,
+    /// Why the last dropped item was ignored, and when (egui's clock, in seconds).
+    pub(crate) notice: Option<Notice>,
+    pub(crate) notice_since: f64,
     /// 3D preview of the loaded model.
-    viewer: Viewer,
+    pub(crate) viewer: Viewer,
+    /// Where things were drawn in the last frame, for the tests of the layout.
+    #[cfg(test)]
+    pub(crate) probes: Vec<(&'static str, egui::Rect)>,
 }
 
 impl Default for App {
     fn default() -> Self {
         Self {
             lang: Lang::default(),
+            theme: ThemeChoice::default(),
+            surfaces: Surfaces::default(),
+            recent: Vec::new(),
+            existence: Existence::default(),
+            settings_path: None,
             input_format: InputFormat::ALL[0],
             output_format: OutputFormat::ALL[0],
             unit: LengthUnit::default(),
@@ -140,14 +189,27 @@ impl Default for App {
             blockers: Vec::new(),
             convert: ConvertState::Idle,
             notice: None,
+            notice_since: 0.0,
             viewer: Viewer::default(),
+            #[cfg(test)]
+            probes: Vec::new(),
         }
     }
 }
 
 impl App {
+    /// Records where `name` was drawn (only the tests look at it).
+    #[cfg(test)]
+    pub(crate) fn probe(&mut self, name: &'static str, rect: egui::Rect) {
+        self.probes.push((name, rect));
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub(crate) fn probe(&mut self, _name: &'static str, _rect: egui::Rect) {}
+
     /// Uses a dropped or picked path as the model to convert.
-    fn accept(&mut self, ctx: &egui::Context, path: PathBuf) {
+    pub(crate) fn accept(&mut self, ctx: &egui::Context, path: PathBuf) {
         match classify(&path) {
             DropKind::Input(format) => {
                 self.notice = None;
@@ -163,14 +225,37 @@ impl App {
                     })
                 }));
             }
-            DropKind::Folder => self.notice = Some(Notice::Folder(file_name(&path))),
-            DropKind::Unsupported => self.notice = Some(Notice::Unsupported(file_name(&path))),
+            DropKind::Folder => self.refuse(ctx, Notice::Folder(file_name(&path))),
+            DropKind::Unsupported => self.refuse(ctx, Notice::Unsupported(file_name(&path))),
         }
     }
 
-    /// Switches every text of the window to `lang`. The CJK fonts are always
-    /// loaded; only their order changes, and only between Japanese and the rest.
-    fn set_language(&mut self, ctx: &egui::Context, lang: Lang) {
+    fn refuse(&mut self, ctx: &egui::Context, notice: Notice) {
+        self.notice = Some(notice);
+        self.notice_since = ctx.input(|i| i.time);
+    }
+
+    /// The file dialog that chooses a model.
+    pub(crate) fn pick_file(&mut self, ctx: &egui::Context) {
+        let picked = rfd::FileDialog::new()
+            .set_title(self.lang.t(Msg::ChooseModelTitle))
+            .add_filter(self.input_format.name(), self.input_format.extensions())
+            .pick_file();
+        if let Some(path) = picked {
+            self.accept(ctx, path);
+        }
+    }
+
+    /// Switches every text of the window to `lang` and remembers it. The CJK fonts
+    /// are always loaded; only their order changes, and only between Japanese and
+    /// the rest.
+    pub(crate) fn set_language(&mut self, ctx: &egui::Context, lang: Lang) {
+        self.apply_language(ctx, lang);
+        self.save_settings();
+    }
+
+    /// [`App::set_language`] without writing the settings.
+    fn apply_language(&mut self, ctx: &egui::Context, lang: Lang) {
         if Cjk::first_for(lang) != Cjk::first_for(self.lang) {
             // New fonts apply from the next pass: make sure there is one now.
             ctx.set_fonts(fonts::definitions(Cjk::first_for(lang)));
@@ -179,9 +264,103 @@ impl App {
         self.lang = lang;
     }
 
+    /// Chooses how triangles become faces, and remembers it.
+    pub(crate) fn set_surfaces(&mut self, surfaces: Surfaces) {
+        self.surfaces = surfaces;
+        self.save_settings();
+    }
+
+    /// Puts a look in effect (the colours of the window and the title bar) and
+    /// remembers it.
+    pub(crate) fn set_theme(&mut self, ctx: &egui::Context, choice: ThemeChoice) {
+        self.theme = choice;
+        theme::set_look(ctx, choice);
+        self.save_settings();
+    }
+
+    /// Writes the language and the look to the settings file, if there is one
+    /// (silently: a settings file that cannot be written is not a reason to bother
+    /// anyone).
+    fn save_settings(&self) {
+        if let Some(path) = &self.settings_path {
+            Settings {
+                theme: self.theme,
+                language: self.lang,
+                surfaces: self.surfaces,
+                recent: self.recent.clone(),
+            }
+            .save_to(path);
+        }
+    }
+
+    /// Settings > Reset settings...: after a question, forgets everything that was
+    /// remembered (the file is deleted) and puts the defaults in effect at once:
+    /// dark look, English, flat faces merged, no recent files.
+    pub(crate) fn reset_settings(&mut self, ctx: &egui::Context) {
+        let answer = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title(self.lang.t(Msg::ResetTitle))
+            .set_description(self.lang.t(Msg::ResetQuestion))
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show();
+        if answer == rfd::MessageDialogResult::Yes {
+            self.apply_defaults(ctx);
+        }
+    }
+
+    /// The part of the reset that follows a yes (tested without the dialog).
+    pub(crate) fn apply_defaults(&mut self, ctx: &egui::Context) {
+        if let Some(path) = &self.settings_path {
+            let _ = std::fs::remove_file(path);
+        }
+        let defaults = Settings::default();
+        self.theme = defaults.theme;
+        theme::set_look(ctx, self.theme);
+        self.apply_language(ctx, defaults.language);
+        self.surfaces = defaults.surfaces;
+        self.recent = defaults.recent;
+    }
+
+    /// File > Open Recent > Clear menu.
+    pub(crate) fn clear_recent(&mut self) {
+        self.recent.clear();
+        self.save_settings();
+    }
+
+    /// File > Close model: back to the welcome screen. Reading a model can be
+    /// cancelled this way (its result is simply dropped); it is not offered while a
+    /// conversion is writing a file.
+    pub(crate) fn close_model(&mut self) {
+        if matches!(self.convert, ConvertState::Running(_)) {
+            return;
+        }
+        self.viewer.set_model(None);
+        self.load = LoadState::Idle;
+        self.convert = ConvertState::Idle;
+        self.blockers.clear();
+        self.input = None;
+    }
+
+    /// What File > Show in folder reveals: the STEP saved by the last successful
+    /// conversion, otherwise the loaded model; `None` if neither is there (anymore).
+    pub(crate) fn reveal_target(&mut self, now: f64) -> Option<PathBuf> {
+        let converted = match &self.convert {
+            ConvertState::Done(report) => Some(report.output.clone()),
+            _ => None,
+        };
+        let model = match &self.load {
+            LoadState::Loaded(model) => Some(model.path.clone()),
+            _ => None,
+        };
+        converted
+            .into_iter()
+            .chain(model)
+            .find(|path| self.existence.exists(now, path))
+    }
+
     /// The Convert button: asks where to save the file and under what name, then
     /// converts. Cancelling the dialog does nothing.
-    fn request_convert(&mut self, ctx: &egui::Context) {
+    pub(crate) fn request_convert(&mut self, ctx: &egui::Context) {
         let LoadState::Loaded(model) = &self.load else {
             return;
         };
@@ -223,8 +402,12 @@ impl App {
             unit: self.unit,
             overwrite,
         };
+        let faces = match self.surfaces {
+            Surfaces::Merge => FaceMode::Planar,
+            Surfaces::Triangles => FaceMode::Triangles,
+        };
         self.convert = ConvertState::Running(spawn(ctx, move || {
-            openstl_core::export(&model, format, &output, &options)
+            export_with(&model, format, &output, &options, faces)
         }));
     }
 
@@ -234,6 +417,8 @@ impl App {
             match rx.try_recv() {
                 Ok(Ok((model, blockers))) => {
                     self.blockers = blockers;
+                    settings::remember(&mut self.recent, &model.path);
+                    self.save_settings();
                     let model = Arc::new(model);
                     self.viewer.set_model(Some(Arc::clone(&model)));
                     self.load = LoadState::Loaded(model);
@@ -256,10 +441,10 @@ impl App {
             }
         }
     }
-}
 
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    /// One frame of the window. `gl` is the OpenGL context of the 3D view (`None`
+    /// when there is none, which the view then says).
+    fn draw(&mut self, ui: &mut egui::Ui, gl: Option<&eframe::glow::Context>) {
         let ctx = ui.ctx().clone();
         self.poll();
 
@@ -274,56 +459,82 @@ impl eframe::App for App {
         for path in dropped {
             self.accept(&ctx, path);
         }
+        let dropping = dragging_a_model(&ctx);
 
-        // Highlight the Input zone for a model being dragged over the window (also
-        // when the OS hides the path).
-        let hovered: Vec<Option<PathBuf>> =
-            ctx.input(|i| i.raw.hovered_files.iter().map(|f| f.path.clone()).collect());
-        let hovers = |wanted: fn(&DropKind) -> bool| {
-            hovered.iter().any(|p| match p {
-                Some(p) => wanted(&classify(p)),
-                None => true,
-            })
-        };
-        let hover_input = hovers(|k| matches!(k, DropKind::Input(_)));
+        let p = palette(ui);
+        egui::Panel::top("top_bar")
+            .exact_size(TOPBAR_HEIGHT)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.canvas)
+                    .inner_margin(Margin::symmetric(18, 0)),
+            )
+            .show(ui, |ui| self.top_bar(ui));
 
-        egui::Panel::top("header").show(ui, |ui| {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.heading("openSTL");
-                ui.label(RichText::new(self.lang.t(Msg::Subtitle)).weak());
-                self.language_selector(ui, &ctx);
-            });
-            ui.add_space(6.0);
-        });
-
-        egui::Panel::bottom("footer").show(ui, |ui| {
-            ui.add_space(8.0);
-            self.footer(ui, &ctx);
-            ui.add_space(8.0);
-        });
-
-        egui::Panel::right("report")
-            .resizable(true)
-            .default_size(290.0)
+        let free = egui::CentralPanel::no_frame()
             .show(ui, |ui| {
-                ui.add_space(8.0);
-                egui::ScrollArea::vertical().show(ui, |ui| self.report(ui));
-            });
+                let stage = ui.max_rect();
+                self.stage(ui, stage, gl, dropping)
+            })
+            .inner;
+        self.notice_toast(&ctx, free);
+    }
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            if let Some(notice) = &self.notice {
-                ui.colored_label(ui.visuals().warn_fg_color, notice.text(self.lang));
-                ui.add_space(4.0);
-            }
-            ui.columns(2, |columns| {
-                self.input_zone(&mut columns[0], &ctx, hover_input);
-                self.output_block(&mut columns[1]);
-            });
-            ui.add_space(8.0);
-            self.viewer
-                .show(ui, frame.gl().map(|gl| gl.as_ref()), self.lang);
-        });
+    /// The area under the top bar: the drop area, or the model with its panels.
+    /// Returns the part of it that no panel covers.
+    fn stage(
+        &mut self,
+        ui: &mut egui::Ui,
+        stage: egui::Rect,
+        gl: Option<&eframe::glow::Context>,
+        dropping: bool,
+    ) -> egui::Rect {
+        let p = palette(ui);
+        widgets::vertical_gradient(ui.painter(), stage, p.stage_top, p.stage_bottom);
+        if !matches!(self.load, LoadState::Loaded(_)) {
+            self.hero(ui, stage, dropping);
+            return stage;
+        }
+
+        // The inspector floats at the right; the model is framed in what is left.
+        let width = INSPECTOR_WIDTH.min(stage.width() * 0.5);
+        let inspector = egui::Rect::from_min_max(
+            pos2(
+                stage.right() - STAGE_MARGIN - width,
+                stage.top() + STAGE_MARGIN,
+            ),
+            pos2(stage.right() - STAGE_MARGIN, stage.bottom() - STAGE_MARGIN),
+        );
+        let free = egui::Rect::from_min_max(
+            stage.min,
+            pos2(inspector.left() - STAGE_MARGIN, stage.max.y),
+        );
+        let response = ui.interact(stage, ui.id().with("stage"), Sense::click_and_drag());
+        let view = View {
+            rect: stage,
+            free,
+            response: &response,
+            palette: p,
+        };
+        self.viewer.show(ui, &view, gl, self.lang);
+        self.inspector(ui, inspector);
+        self.controls_hint(ui, free);
+        self.drop_overlay(ui, stage, free, dropping);
+        let ctx = ui.ctx().clone();
+        self.toolbar(&ctx, free.center().x - stage.center().x);
+        self.probe("stage", stage);
+        self.probe("inspector", inspector);
+        free
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.draw(ui, frame.gl().map(|gl| gl.as_ref()));
+    }
+
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        theme::clear_color(visuals)
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
@@ -333,241 +544,19 @@ impl eframe::App for App {
     }
 }
 
-impl App {
-    /// The language selector at the right end of the header. Every language is
-    /// named in itself, so it can be found whatever the current one is.
-    fn language_selector(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let mut chosen = self.lang;
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // Right to left: the selector first, then the icon on its left.
-            egui::ComboBox::from_id_salt("language")
-                .selected_text(self.lang.native_name())
-                .height(LANGUAGE_LIST_HEIGHT)
-                .show_ui(ui, |ui| {
-                    for &lang in Lang::ALL {
-                        ui.selectable_value(&mut chosen, lang, lang.native_name());
-                    }
-                })
-                .response
-                .on_hover_text(self.lang.t(Msg::Language));
-            ui.label(LANGUAGE_ICON);
-        });
-        if chosen != self.lang {
-            self.set_language(ctx, chosen);
-        }
-    }
-
-    fn input_zone(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, highlight: bool) {
-        let lang = self.lang;
-        ui.label(RichText::new(lang.t(Msg::Input)).strong());
-        egui::ComboBox::from_id_salt("input_format")
-            .selected_text(self.input_format.name())
-            .show_ui(ui, |ui| {
-                for format in InputFormat::ALL {
-                    ui.selectable_value(&mut self.input_format, *format, format.name());
-                }
-            });
-        ui.add_space(6.0);
-
-        let (title, detail) = match &self.input {
-            Some(path) => (
-                shorten(&file_name(path), 34),
-                lang.t(Msg::ClickToChooseAnother).to_string(),
-            ),
-            None => (
-                lang.tf(Msg::DropFileHere, &[&self.input_format]),
-                lang.t(Msg::OrClickToBrowse).to_string(),
-            ),
-        };
-        let mut response = drop_zone(ui, highlight, &title, &detail);
-        if let Some(path) = &self.input {
-            response = response.on_hover_text(path.display().to_string());
-        }
-        if response.clicked() {
-            let picked = rfd::FileDialog::new()
-                .set_title(lang.t(Msg::ChooseModelTitle))
-                .add_filter(self.input_format.name(), self.input_format.extensions())
-                .pick_file();
-            if let Some(path) = picked {
-                self.accept(ctx, path);
-            }
-        }
-    }
-
-    /// The output format and units. There is nothing to drop here: where the file
-    /// goes is chosen when converting.
-    fn output_block(&mut self, ui: &mut egui::Ui) {
-        let lang = self.lang;
-        ui.label(RichText::new(lang.t(Msg::Output)).strong());
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("output_format")
-                .selected_text(self.output_format.name())
-                .show_ui(ui, |ui| {
-                    for format in OutputFormat::ALL {
-                        ui.selectable_value(&mut self.output_format, *format, format.name());
-                    }
-                });
-            ui.label(lang.t(Msg::UnitsLabel));
-            let before = self.unit;
-            egui::ComboBox::from_id_salt("unit")
-                .selected_text(lang.unit(self.unit))
-                .show_ui(ui, |ui| {
-                    for unit in LengthUnit::ALL {
-                        ui.selectable_value(&mut self.unit, unit, lang.unit(unit));
-                    }
-                })
-                .response
-                .on_hover_text(lang.t(Msg::UnitsHelp));
-            if self.unit != before {
-                self.convert = ConvertState::Idle;
-            }
-        });
-        ui.add_space(6.0);
-        ui.label(RichText::new(lang.t(Msg::ChooseWhereToSave)).weak());
-    }
-
-    fn report(&self, ui: &mut egui::Ui) {
-        let lang = self.lang;
-        let warn = ui.visuals().warn_fg_color;
-        match &self.load {
-            LoadState::Idle => {
-                ui.label(RichText::new(lang.t(Msg::NoModelYet)).weak());
-            }
-            LoadState::Loading(_) => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(lang.t(Msg::ReadingModel));
-                });
-            }
-            LoadState::Failed(failure) => {
-                ui.colored_label(ui.visuals().error_fg_color, failure.text(lang));
-            }
-            LoadState::Loaded(model) => {
-                let kind = match model.stl_kind {
-                    Some(StlKind::Binary) => lang.t(Msg::BinaryStl),
-                    Some(StlKind::Ascii) => lang.t(Msg::AsciiStl),
-                    None => model.format.name(),
-                };
-                ui.label(RichText::new(kind).strong());
-                report_table(ui, lang, &model.report);
-                ui.add_space(4.0);
-                for warning in &model.warnings {
-                    let text = lang.tf(Msg::WarningLine, &[&lang.warning(warning)]);
-                    ui.colored_label(warn, text);
-                }
-                let issues = model.report.issues();
-                if issues.is_empty() {
-                    ui.colored_label(OK_COLOR, lang.t(Msg::ValidClosedSolid));
-                } else {
-                    for issue in &issues {
-                        ui.colored_label(warn, format!("- {}", lang.issue(issue)));
-                    }
-                }
-                ui.add_space(6.0);
-                ui.label(RichText::new(lang.t(Msg::StepExport)).strong());
-                if self.blockers.is_empty() {
-                    ui.colored_label(OK_COLOR, lang.t(Msg::ExportReady));
-                } else {
-                    ui.colored_label(warn, lang.t(Msg::ExportNotYet));
-                    for blocker in &self.blockers {
-                        ui.colored_label(warn, format!("- {}", lang.blocker(blocker)));
-                    }
-                }
-            }
-        }
-    }
-
-    fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let lang = self.lang;
-        let mut convert_clicked = false;
-        ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                let loaded = matches!(self.load, LoadState::Loaded(_));
-                let running = matches!(self.convert, ConvertState::Running(_));
-                let ready = loaded && self.blockers.is_empty() && !running;
-                let button = egui::Button::new(RichText::new(lang.t(Msg::Convert)).size(16.0))
-                    .min_size(Vec2::new(140.0, 34.0));
-                let mut response = ui.add_enabled(ready, button);
-                if loaded && !self.blockers.is_empty() {
-                    response = response.on_disabled_hover_text(lang.t(Msg::ConvertDisabled));
-                }
-                convert_clicked = response.clicked();
-
-                match &self.convert {
-                    ConvertState::Idle => {}
-                    ConvertState::Running(_) => {
-                        ui.spinner();
-                        ui.label(lang.t(Msg::Converting));
-                    }
-                    ConvertState::Done(report) => {
-                        let text = lang.tf(
-                            Msg::SavedTo,
-                            &[
-                                &report.output.display(),
-                                &report.faces,
-                                &human_size(report.bytes),
-                            ],
-                        );
-                        ui.colored_label(OK_COLOR, text);
-                    }
-                    ConvertState::Failed(failure) => {
-                        ui.colored_label(ui.visuals().error_fg_color, failure.text(lang));
-                    }
-                }
-            });
-            if let ConvertState::Done(report) = &self.convert {
-                for warning in &report.warnings {
-                    let text = lang.tf(Msg::NoteLine, &[&lang.warning(warning)]);
-                    ui.colored_label(ui.visuals().warn_fg_color, text);
-                }
-            }
-        });
-
-        if convert_clicked {
-            self.request_convert(ctx);
-        }
-    }
-}
-
-/// The measurements of the model as a table of label and value.
-fn report_table(ui: &mut egui::Ui, lang: Lang, report: &MeshReport) {
-    let [x, y, z] = report.size();
-    let size = format!(
-        "{} × {} × {}",
-        format_number(x),
-        format_number(y),
-        format_number(z)
-    );
-    let yes_no = |value: bool| lang.t(if value { Msg::Yes } else { Msg::No });
-    let orientation = lang.t(if report.is_consistently_oriented() {
-        Msg::OrientationConsistent
-    } else {
-        Msg::OrientationInconsistent
-    });
-
-    egui::Grid::new("model_report")
-        .num_columns(2)
-        .spacing([14.0, 4.0])
-        .show(ui, |ui| {
-            let mut row = |label: Msg, value: &str| {
-                ui.label(RichText::new(lang.t(label)).weak());
-                ui.label(value);
-                ui.end_row();
-            };
-            row(Msg::RowTriangles, &report.triangles.to_string());
-            row(Msg::RowVertices, &report.vertices.to_string());
-            row(Msg::RowBoundingBox, &size);
-            row(Msg::RowSurfaceArea, &format_number(report.surface_area));
-            row(Msg::RowVolume, &format_number(report.signed_volume));
-            row(Msg::RowShells, &report.shells.to_string());
-            row(Msg::RowWatertight, yes_no(report.is_closed()));
-            row(Msg::RowOrientation, orientation);
-        });
-    ui.label(RichText::new(format!("({})", lang.t(Msg::NoUnitsNote))).weak());
+/// Whether a model is being dragged over the window (also when the system hides
+/// the path, in which case it is assumed to be one).
+fn dragging_a_model(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        i.raw.hovered_files.iter().any(|file| match &file.path {
+            Some(path) => matches!(classify(path), DropKind::Input(_)),
+            None => true,
+        })
+    })
 }
 
 /// Why a dropped item was ignored.
-enum Notice {
+pub(crate) enum Notice {
     /// A folder was dropped.
     Folder(String),
     /// A file that is not a supported model was dropped.
@@ -575,7 +564,7 @@ enum Notice {
 }
 
 impl Notice {
-    fn text(&self, lang: Lang) -> String {
+    pub(crate) fn text(&self, lang: Lang) -> String {
         match self {
             Notice::Folder(name) => lang.tf(Msg::NoticeFolder, &[name]),
             Notice::Unsupported(name) => {
@@ -584,42 +573,6 @@ impl Notice {
             }
         }
     }
-}
-
-/// A large clickable rectangle with a title and a hint, highlighted while a
-/// suitable item is being dragged over the window.
-fn drop_zone(ui: &mut egui::Ui, highlight: bool, title: &str, detail: &str) -> egui::Response {
-    let size = Vec2::new(ui.available_width(), ZONE_HEIGHT);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let response = response.on_hover_cursor(CursorIcon::PointingHand);
-    let visuals = ui.visuals();
-    let active = highlight || response.hovered();
-    let accent = visuals.selection.bg_fill;
-    let (fill, stroke) = if active {
-        (accent.gamma_multiply(0.25), Stroke::new(2.0, accent))
-    } else {
-        (
-            visuals.extreme_bg_color,
-            Stroke::new(1.5, visuals.widgets.noninteractive.bg_stroke.color),
-        )
-    };
-    let painter = ui.painter();
-    painter.rect(rect, 8.0, fill, stroke, StrokeKind::Inside);
-    painter.text(
-        rect.center() - Vec2::new(0.0, 12.0),
-        Align2::CENTER_CENTER,
-        title,
-        FontId::proportional(18.0),
-        visuals.strong_text_color(),
-    );
-    painter.text(
-        rect.center() + Vec2::new(0.0, 14.0),
-        Align2::CENTER_CENTER,
-        detail,
-        FontId::proportional(13.0),
-        visuals.weak_text_color(),
-    );
-    response
 }
 
 /// Runs `job` on a new thread and wakes the UI when it finishes.
@@ -636,15 +589,36 @@ fn spawn<T: Send + 'static>(
     rx
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     )
 }
 
+/// Which files exist, as the menus need to know (every frame): the disk is asked
+/// at most every [`EXISTENCE_SECONDS`].
+#[derive(Default)]
+pub(crate) struct Existence {
+    checked_at: f64,
+    known: HashMap<PathBuf, bool>,
+}
+
+impl Existence {
+    pub(crate) fn exists(&mut self, now: f64, path: &Path) -> bool {
+        if !(0.0..=EXISTENCE_SECONDS).contains(&(now - self.checked_at)) {
+            self.known.clear();
+            self.checked_at = now;
+        }
+        *self
+            .known
+            .entry(path.to_path_buf())
+            .or_insert_with(|| path.exists())
+    }
+}
+
 /// Shortens `text` to at most `max` characters, keeping its start and end.
-fn shorten(text: &str, max: usize) -> String {
+pub(crate) fn shorten(text: &str, max: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= max {
         return text.to_string();
@@ -653,4 +627,1455 @@ fn shorten(text: &str, max: usize) -> String {
     let head: String = chars[..keep / 2 + keep % 2].iter().collect();
     let tail: String = chars[chars.len() - keep / 2..].iter().collect();
     format!("{head}...{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    //! The window is drawn without a display: egui lays out and paints into
+    //! shapes in memory, which is enough to catch panics (an unregistered font
+    //! family, a bad layout) and to check where things end up, in every language,
+    //! theme and window size. The 3D view needs OpenGL and is not part of this.
+
+    use super::*;
+    use crate::theme::Palette;
+    use eframe::egui::{Pos2, RawInput, Rect, Theme, Vec2};
+
+    /// One frame of `app` in a window of `size` points.
+    fn frame(ctx: &egui::Context, app: &mut App, size: Vec2, time: f64) -> egui::FullOutput {
+        frame_with(ctx, app, size, time, |_| {})
+    }
+
+    /// Like [`frame`], with a chance to add input (the mouse, a file being dragged).
+    fn frame_with(
+        ctx: &egui::Context,
+        app: &mut App,
+        size: Vec2,
+        time: f64,
+        more_input: impl FnOnce(&mut RawInput),
+    ) -> egui::FullOutput {
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            time: Some(time),
+            ..Default::default()
+        };
+        more_input(&mut input);
+        let mut frame = eframe::Frame::_new_kittest();
+        app.probes.clear();
+        ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame))
+    }
+
+    /// Input that moves the pointer to `pos` and clicks there: pressed at frame 3,
+    /// released at frame 4 (the frames are numbered from 0 by the caller).
+    fn click_at(pos: Pos2) -> impl Fn(usize, &mut RawInput) {
+        click_at_frame(pos, 3)
+    }
+
+    /// Like [`click_at`], pressed at frame `press` and released at the next one.
+    fn click_at_frame(pos: Pos2, press: usize) -> impl Fn(usize, &mut RawInput) {
+        move |i, input| {
+            input.events.push(egui::Event::PointerMoved(pos));
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            if i == press {
+                input.events.push(button(true));
+            }
+            if i == press + 1 {
+                input.events.push(button(false));
+            }
+        }
+    }
+
+    /// Where `name` is drawn once `app` has settled (the middle of its probe).
+    fn where_is(theme: Theme, app: &mut App, size: Vec2, name: &str) -> Pos2 {
+        let ctx = context(theme, Cjk::first_for(app.lang));
+        for t in [0.0, 0.1, 0.2] {
+            frame(&ctx, app, size, t);
+        }
+        let rect = app
+            .probes
+            .iter()
+            .find(|(n, _)| *n == name)
+            .unwrap_or_else(|| panic!("{name} was not drawn"))
+            .1;
+        rect.center()
+    }
+
+    /// The frames of a click at `pos` in `ctx`, from time `t0` on; the last frame
+    /// shows the result.
+    fn click_in(
+        ctx: &egui::Context,
+        app: &mut App,
+        size: Vec2,
+        pos: Pos2,
+        t0: f64,
+    ) -> egui::FullOutput {
+        let click = click_at(pos);
+        let mut last = None;
+        for i in 0..7 {
+            let t = t0 + i as f64 * 0.1;
+            last = Some(frame_with(ctx, app, size, t, |input| click(i, input)));
+        }
+        last.unwrap()
+    }
+
+    /// A click on `name`, in a context of its own.
+    fn click_on(
+        theme: Theme,
+        app: &mut App,
+        size: Vec2,
+        name: &str,
+    ) -> (egui::Context, egui::FullOutput) {
+        let pos = where_is(theme, app, size, name);
+        let ctx = context(theme, Cjk::first_for(app.lang));
+        let out = click_in(&ctx, app, size, pos, 0.0);
+        (ctx, out)
+    }
+
+    fn context(theme: Theme, cjk: Cjk) -> egui::Context {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.set_theme(theme);
+        ctx.set_fonts(fonts::definitions(cjk));
+        ctx
+    }
+
+    /// A closed model (a tetrahedron) read from a file, as the window would.
+    fn tetrahedron() -> (LoadedModel, Vec<Blocker>) {
+        let stl = "solid t\n\
+            facet normal 0 0 -1\nouter loop\nvertex 0 0 0\nvertex 0 1 0\nvertex 1 0 0\nendloop\nendfacet\n\
+            facet normal 0 -1 0\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 0 1\nendloop\nendfacet\n\
+            facet normal -1 0 0\nouter loop\nvertex 0 0 0\nvertex 0 0 1\nvertex 0 1 0\nendloop\nendfacet\n\
+            facet normal 1 1 1\nouter loop\nvertex 1 0 0\nvertex 0 1 0\nvertex 0 0 1\nendloop\nendfacet\n\
+            endsolid t\n";
+        // One file per call: the tests run in parallel.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("openstl_gui_test_{}_{n}.stl", std::process::id()));
+        std::fs::write(&path, stl).unwrap();
+        let model = openstl_core::load(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let blockers = export_blockers(&model);
+        (model, blockers)
+    }
+
+    fn with_model(lang: Lang) -> App {
+        let (model, blockers) = tetrahedron();
+        let mut app = App {
+            lang,
+            blockers,
+            ..App::default()
+        };
+        let model = Arc::new(model);
+        app.viewer.set_model(Some(Arc::clone(&model)));
+        app.load = LoadState::Loaded(model);
+        app
+    }
+
+    #[test]
+    fn every_language_draws_in_both_themes_and_sizes() {
+        for theme in [Theme::Light, Theme::Dark] {
+            for &lang in Lang::ALL {
+                let ctx = context(theme, Cjk::first_for(lang));
+                for (i, size) in [Vec2::new(1100.0, 720.0), Vec2::new(860.0, 560.0)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    // Both the welcome and a loaded model, with a note about a
+                    // refused drop on top.
+                    let mut welcome = App {
+                        lang,
+                        ..App::default()
+                    };
+                    let mut loaded = with_model(lang);
+                    loaded.notice = Some(Notice::Folder("models".into()));
+                    for app in [&mut welcome, &mut loaded] {
+                        // The first pass installs the fonts, the next ones draw.
+                        for pass in 0..2 {
+                            let t = (i * 2 + pass) as f64 * 0.016;
+                            let out = frame(&ctx, app, size, t);
+                            assert!(!out.shapes.is_empty(), "{lang:?} {theme:?} {size:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every piece of text that was painted: its rectangle, the rectangle it is
+    /// clipped to, and the text itself.
+    fn texts(out: &egui::FullOutput) -> Vec<(Rect, Rect, String)> {
+        fn walk(shape: &egui::Shape, clip: Rect, found: &mut Vec<(Rect, Rect, String)>) {
+            match shape {
+                egui::Shape::Text(text) => found.push((
+                    text.galley.rect.translate(text.pos.to_vec2()),
+                    clip,
+                    text.galley.job.text.clone(),
+                )),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, clip, found)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for clipped in &out.shapes {
+            walk(&clipped.shape, clipped.clip_rect, &mut found);
+        }
+        found
+    }
+
+    /// Problems in the text of one frame: text that spills out sideways from where
+    /// it is clipped, and texts that overlap each other.
+    fn text_problems(out: &egui::FullOutput) -> Vec<String> {
+        let found = texts(out);
+        let mut problems = Vec::new();
+        for (rect, clip, text) in &found {
+            if rect.left() < clip.left() - 1.0 || rect.right() > clip.right() + 1.0 {
+                problems.push(format!("spills out of {clip:?}: {text:?} at {rect:?}"));
+            }
+        }
+        for (i, (a, clip_a, text_a)) in found.iter().enumerate() {
+            for (b, clip_b, text_b) in &found[i + 1..] {
+                // Only what is really visible can collide.
+                let (a, b) = (a.intersect(*clip_a), b.intersect(*clip_b));
+                let both = a.intersect(b);
+                if a.is_positive() && b.is_positive() && both.width() > 2.0 && both.height() > 3.0 {
+                    problems.push(format!("overlap: {text_a:?} and {text_b:?} at {both:?}"));
+                }
+            }
+        }
+        problems
+    }
+
+    #[test]
+    fn no_text_spills_out_or_overlaps_in_any_language() {
+        // A model that cannot be exported, so the list of reasons is on screen too.
+        let open_model = || {
+            let mut app = with_model(Lang::English);
+            app.blockers = vec![
+                Blocker::BoundaryEdges(1234),
+                Blocker::InwardShells {
+                    inward: 3,
+                    total: 8,
+                },
+                Blocker::Topology("a long detail of what failed inside".into()),
+            ];
+            app
+        };
+        let mut failures = Vec::new();
+        for &lang in Lang::ALL {
+            let ctx = context(Theme::Light, Cjk::first_for(lang));
+            for size in [Vec2::new(860.0, 560.0), Vec2::new(1100.0, 720.0)] {
+                let mut welcome = App::default();
+                let mut loading_failed = App {
+                    load: LoadState::Failed(Failure::Error(Error::InvalidStl(
+                        "unexpected end of file at line 12".into(),
+                    ))),
+                    ..App::default()
+                };
+                let mut loaded = with_model(lang);
+                let mut blocked = open_model();
+                for app in [&mut welcome, &mut loading_failed, &mut loaded, &mut blocked] {
+                    app.lang = lang;
+                }
+                loaded.notice = Some(Notice::Unsupported("part.step".into()));
+                loaded.convert = ConvertState::Failed(Failure::WorkerStopped);
+                for (name, app) in [
+                    ("welcome", &mut welcome),
+                    ("failed", &mut loading_failed),
+                    ("loaded", &mut loaded),
+                    ("blocked", &mut blocked),
+                ] {
+                    frame(&ctx, app, size, 0.0);
+                    let out = frame(&ctx, app, size, 0.5);
+                    for problem in text_problems(&out) {
+                        failures.push(format!("{lang:?} {name} {size:?}: {problem}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{}",
+            failures.join(
+                "
+"
+            )
+        );
+    }
+
+    /// Draws a set of screens into pictures (PPM files) in the folder named by
+    /// `OPENSTL_PREVIEW_DIR`, to look at the layout without opening the window.
+    /// It needs no display; the 3D view is a disc standing for the model.
+    #[test]
+    #[ignore = "writes pictures; run with OPENSTL_PREVIEW_DIR set"]
+    fn render_previews() {
+        use crate::preview::{ModelMarker, Textures, render};
+        use std::path::PathBuf;
+
+        let Some(dir) = std::env::var_os("OPENSTL_PREVIEW_DIR").map(PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Settles the animations (about a second of frames), then saves the last.
+        let shoot = |name: &str,
+                     theme: Theme,
+                     app: &mut App,
+                     size: Vec2,
+                     more: &dyn Fn(usize, &mut RawInput)| {
+            let ctx = context(theme, Cjk::first_for(app.lang));
+            let mut textures = Textures::default();
+            let mut last = None;
+            for i in 0..14 {
+                let t = i as f64 * 0.1;
+                let out = frame_with(&ctx, app, size, t, |input| more(i, input));
+                textures.update(&out.textures_delta);
+                if i == 13 {
+                    last = Some(out);
+                }
+            }
+            let out = last.unwrap();
+            let primitives = ctx.tessellate(out.shapes, 1.0);
+            let palette = Palette::of(theme == Theme::Dark);
+            let marker = app
+                .probes
+                .iter()
+                .find(|(n, _)| *n == "stage")
+                .zip(app.probes.iter().find(|(n, _)| *n == "inspector"))
+                .map(|((_, stage), (_, inspector))| {
+                    let free_right = inspector.left() - STAGE_MARGIN;
+                    ModelMarker {
+                        center: pos2((stage.left() + free_right) / 2.0, stage.center().y),
+                        radius: 120.0,
+                        color: palette.model,
+                    }
+                });
+            let canvas = render(
+                &primitives,
+                &textures,
+                size,
+                1.0,
+                palette.canvas,
+                marker.as_ref(),
+            );
+            canvas.save_ppm(&dir.join(format!("{name}.ppm"))).unwrap();
+        };
+
+        let big = Vec2::new(1100.0, 720.0);
+        let small = Vec2::new(860.0, 560.0);
+        let none = |_: usize, _: &mut RawInput| {};
+        let dragging = |_: usize, input: &mut RawInput| {
+            input.hovered_files.push(egui::HoveredFile {
+                path: Some(PathBuf::from("part.stl")),
+                ..Default::default()
+            });
+        };
+        let pointer_on_card = |_: usize, input: &mut RawInput| {
+            input
+                .events
+                .push(egui::Event::PointerMoved(pos2(550.0, 400.0)));
+        };
+
+        for (theme, tag) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+            shoot(
+                &format!("welcome-{tag}"),
+                theme,
+                &mut App::default(),
+                big,
+                &none,
+            );
+            shoot(
+                &format!("welcome-hover-{tag}"),
+                theme,
+                &mut App::default(),
+                big,
+                &pointer_on_card,
+            );
+            shoot(
+                &format!("welcome-drag-{tag}"),
+                theme,
+                &mut App::default(),
+                big,
+                &dragging,
+            );
+            shoot(
+                &format!("loaded-{tag}"),
+                theme,
+                &mut with_model(Lang::English),
+                big,
+                &none,
+            );
+        }
+
+        let mut app = with_model(Lang::English);
+        app.blockers = vec![
+            Blocker::BoundaryEdges(1234),
+            Blocker::InwardShells {
+                inward: 3,
+                total: 8,
+            },
+        ];
+        shoot("loaded-blocked-light", Theme::Light, &mut app, big, &none);
+
+        let mut app = with_model(Lang::English);
+        app.notice = Some(Notice::Unsupported("part.step".into()));
+        app.notice_since = 0.0;
+        shoot("loaded-notice-light", Theme::Light, &mut app, big, &none);
+
+        let mut app = with_model(Lang::English);
+        shoot("loaded-drag-light", Theme::Light, &mut app, big, &dragging);
+
+        let mut app = with_model(Lang::English);
+        let out_path = dir.join("converted.step");
+        if let LoadState::Loaded(model) = &app.load {
+            let options = ExportOptions {
+                unit: LengthUnit::default(),
+                overwrite: true,
+            };
+            let report =
+                openstl_core::export(model, OutputFormat::Step, &out_path, &options).unwrap();
+            app.convert = ConvertState::Done(report);
+        }
+        shoot("loaded-done-light", Theme::Light, &mut app, big, &none);
+
+        let mut app = with_model(Lang::English);
+        app.convert = ConvertState::Failed(Failure::Error(Error::OutputExists(
+            "C:/models/part.step".into(),
+        )));
+        shoot("loaded-failed-dark", Theme::Dark, &mut app, big, &none);
+
+        let mut app = App {
+            input: Some("C:/models/bracket.stl".into()),
+            ..App::default()
+        };
+        let (_keep_open, rx) = std::sync::mpsc::channel();
+        app.load = LoadState::Loading(rx);
+        shoot("loading-light", Theme::Light, &mut app, big, &none);
+
+        let mut app = App {
+            load: LoadState::Failed(Failure::Error(Error::InvalidStl(
+                "unexpected end of file at line 12".into(),
+            ))),
+            ..App::default()
+        };
+        shoot("failed-light", Theme::Light, &mut app, big, &none);
+
+        for (lang, tag) in [
+            (Lang::German, "de"),
+            (Lang::Japanese, "ja"),
+            (Lang::Greek, "el"),
+        ] {
+            shoot(
+                &format!("loaded-small-{tag}"),
+                Theme::Light,
+                &mut with_model(lang),
+                small,
+                &none,
+            );
+        }
+        let mut app = App {
+            lang: Lang::German,
+            ..App::default()
+        };
+        shoot("welcome-small-de", Theme::Dark, &mut app, small, &none);
+
+        // The Theme submenu: Settings is clicked, then Theme.
+        for (name, theme, lang, size) in [
+            ("menu-theme-dark", Theme::Dark, Lang::English, big),
+            ("menu-theme-light", Theme::Light, Lang::English, big),
+            ("menu-theme-small-el-dark", Theme::Dark, Lang::Greek, small),
+        ] {
+            let mut app = App {
+                lang,
+                ..App::default()
+            };
+            let settings = where_is(theme, &mut app, size, "menu_settings");
+            let ctx = context(theme, Cjk::first_for(lang));
+            let out = click_in(&ctx, &mut app, size, settings, 0.0);
+            let theme_entry = texts(&out)
+                .into_iter()
+                .find(|t| t.2.trim() == lang.t(Msg::MenuTheme))
+                .expect("the Theme entry is shown")
+                .0
+                .center();
+            let script = move |i: usize, input: &mut RawInput| {
+                let (pos, press) = if i < 7 {
+                    (settings, 3)
+                } else {
+                    (theme_entry, 9)
+                };
+                click_at_frame(pos, press)(i, input);
+            };
+            shoot(name, theme, &mut app, size, &script);
+        }
+
+        // Menus and the popover of the question mark, opened by a click.
+        for (name, theme, lang, size, target, welcome) in [
+            (
+                "menu-file-light",
+                Theme::Light,
+                Lang::English,
+                big,
+                "menu_file",
+                true,
+            ),
+            (
+                "menu-settings-dark",
+                Theme::Dark,
+                Lang::English,
+                big,
+                "menu_settings",
+                false,
+            ),
+            (
+                "menu-help-light",
+                Theme::Light,
+                Lang::English,
+                big,
+                "menu_help",
+                true,
+            ),
+            (
+                "help-popover-light",
+                Theme::Light,
+                Lang::English,
+                big,
+                "help",
+                false,
+            ),
+            (
+                "help-popover-small-de-dark",
+                Theme::Dark,
+                Lang::German,
+                small,
+                "help",
+                false,
+            ),
+            (
+                "help-popover-small-ja-light",
+                Theme::Light,
+                Lang::Japanese,
+                small,
+                "help",
+                false,
+            ),
+        ] {
+            let mut app = if welcome {
+                App {
+                    lang,
+                    ..App::default()
+                }
+            } else {
+                with_model(lang)
+            };
+            let pos = where_is(theme, &mut app, size, target);
+            shoot(name, theme, &mut app, size, &click_at(pos));
+        }
+
+        // The menus in use: files in the recent list, and each submenu open (the
+        // click that opens the menu is at frame 3, the one that opens its entry
+        // at frame 9; the parent entry is found from a first run).
+        let recent_dir = dir.join("recent-files");
+        std::fs::create_dir_all(&recent_dir).unwrap();
+        let recent: Vec<PathBuf> = ["bracket.stl", "gear-housing-v3.stl", "gone.stl"]
+            .iter()
+            .map(|name| {
+                let path = recent_dir.join(name);
+                if *name != "gone.stl" {
+                    std::fs::write(&path, "x").unwrap();
+                }
+                path
+            })
+            .collect();
+        for (name, theme, lang, size, probe, parent) in [
+            (
+                "menu-recent-light",
+                Theme::Light,
+                Lang::English,
+                big,
+                "menu_file",
+                Msg::MenuRecent,
+            ),
+            (
+                "menu-language-dark",
+                Theme::Dark,
+                Lang::English,
+                big,
+                "menu_settings",
+                Msg::Language,
+            ),
+            (
+                "menu-language-small-ja-light",
+                Theme::Light,
+                Lang::Japanese,
+                small,
+                "menu_settings",
+                Msg::Language,
+            ),
+            (
+                "menu-language-small-ru-dark",
+                Theme::Dark,
+                Lang::Russian,
+                small,
+                "menu_settings",
+                Msg::Language,
+            ),
+            (
+                "menu-surfaces-light",
+                Theme::Light,
+                Lang::English,
+                big,
+                "menu_settings",
+                Msg::MenuSurfaces,
+            ),
+            (
+                "menu-surfaces-small-de-dark",
+                Theme::Dark,
+                Lang::German,
+                small,
+                "menu_settings",
+                Msg::MenuSurfaces,
+            ),
+        ] {
+            let mut app = with_model(lang);
+            app.recent = recent.clone();
+            let title = where_is(theme, &mut app, size, probe);
+            let ctx = context(theme, Cjk::first_for(lang));
+            let out = click_in(&ctx, &mut app, size, title, 0.0);
+            let entry = texts(&out)
+                .into_iter()
+                .find(|t| t.2.trim() == lang.t(parent))
+                .expect("the entry is shown")
+                .0
+                .center();
+            let script = move |i: usize, input: &mut RawInput| {
+                let (pos, press) = if i < 7 { (title, 3) } else { (entry, 9) };
+                click_at_frame(pos, press)(i, input);
+            };
+            shoot(name, theme, &mut app, size, &script);
+        }
+
+        // A cube converted with flat faces merged: the result says how many.
+        let cube = openstl_core::load(&write_cube(&recent_dir, "cube.stl")).unwrap();
+        let mut app = App {
+            blockers: export_blockers(&cube),
+            ..App::default()
+        };
+        let cube = Arc::new(cube);
+        app.viewer.set_model(Some(Arc::clone(&cube)));
+        let options = ExportOptions {
+            unit: LengthUnit::default(),
+            overwrite: true,
+        };
+        let step = dir.join("cube.step");
+        let report = openstl_core::export(&cube, OutputFormat::Step, &step, &options).unwrap();
+        app.load = LoadState::Loaded(cube);
+        app.convert = ConvertState::Done(report);
+        shoot("loaded-done-flat-light", Theme::Light, &mut app, big, &none);
+        shoot(
+            "loaded-done-flat-small-de-dark",
+            Theme::Dark,
+            &mut App {
+                lang: Lang::German,
+                ..app
+            },
+            small,
+            &none,
+        );
+    }
+
+    /// Texts that are on screen in `after` and were not in `before`: what a popover
+    /// or a menu added.
+    fn added_texts(
+        before: &egui::FullOutput,
+        after: &egui::FullOutput,
+    ) -> Vec<(Rect, Rect, String)> {
+        let seen: Vec<String> = texts(before).into_iter().map(|t| t.2).collect();
+        texts(after)
+            .into_iter()
+            .filter(|(_, _, text)| !seen.contains(text))
+            .collect()
+    }
+
+    #[test]
+    fn the_help_popover_opens_on_a_click_and_its_text_fits_in_every_language() {
+        let mut failures = Vec::new();
+        for &lang in Lang::ALL {
+            for size in [Vec2::new(860.0, 560.0), Vec2::new(1100.0, 720.0)] {
+                let mut app = with_model(lang);
+                let ctx = context(Theme::Light, Cjk::first_for(lang));
+                frame(&ctx, &mut app, size, 0.0);
+                let before = frame(&ctx, &mut app, size, 0.1);
+                let (_, after) = click_on(Theme::Light, &mut app, size, "help");
+                let added = added_texts(&before, &after);
+                // The three paragraphs and the two other titles are there.
+                let wanted = [
+                    lang.t(Msg::HelpStep),
+                    lang.t(Msg::UnitsHelp),
+                    lang.t(Msg::UnitsDefault),
+                    lang.t(Msg::ChooseWhereToSave),
+                ];
+                let screen = Rect::from_min_size(Pos2::ZERO, size);
+                for want in wanted {
+                    let found = added.iter().find(|(_, _, text)| text.trim() == want);
+                    match found {
+                        None => failures.push(format!("{lang:?} {size:?}: {want:?} is not shown")),
+                        Some((rect, _, _)) if !screen.contains_rect(*rect) => {
+                            failures.push(format!(
+                                "{lang:?} {size:?}: {want:?} leaves the window: {rect:?}"
+                            ));
+                        }
+                        Some(_) => {}
+                    }
+                }
+                // No two of the new texts overlap.
+                for (i, (a, _, ta)) in added.iter().enumerate() {
+                    for (b, _, tb) in &added[i + 1..] {
+                        let both = a.intersect(*b);
+                        if both.width() > 2.0 && both.height() > 3.0 {
+                            failures.push(format!("{lang:?} {size:?}: {ta:?} overlaps {tb:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn the_menus_open_and_the_theme_can_be_chosen_in_the_submenu() {
+        let size = Vec2::new(1100.0, 720.0);
+        let mut app = App::default();
+        // A window that starts dark: that is the default.
+        assert_eq!(app.theme, ThemeChoice::Dark);
+        let ctx = context(Theme::Dark, Cjk::Chinese);
+        frame(&ctx, &mut app, size, 0.0);
+        let before = frame(&ctx, &mut app, size, 0.1);
+        let probe = |app: &App, name: &str| {
+            app.probes
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap()
+                .1
+                .center()
+        };
+        let english = |msg| Lang::English.t(msg);
+
+        // File shows Import... (a plain action).
+        let pos = probe(&app, "menu_file");
+        let out = click_in(&ctx, &mut app, size, pos, 1.0);
+        let added = added_texts(&before, &out);
+        assert!(added.iter().any(|t| t.2.trim() == english(Msg::MenuImport)));
+        // A click elsewhere closes it again.
+        click_in(&ctx, &mut app, size, pos2(500.0, 600.0), 2.0);
+
+        // Settings shows Theme, an entry with options of its own: the options
+        // appear in a submenu once Theme is chosen, not before.
+        let mut t0 = 3.0;
+        let mut choose = |app: &mut App, want: Msg| {
+            let pos = probe(app, "menu_settings");
+            let out = click_in(&ctx, app, size, pos, t0);
+            let names: Vec<String> = texts(&out).into_iter().map(|t| t.2).collect();
+            assert!(names.iter().any(|t| t.trim() == english(Msg::MenuTheme)));
+            assert!(!names.iter().any(|t| t.trim() == english(Msg::ThemeLight)));
+            let theme = texts(&out)
+                .into_iter()
+                .find(|t| t.2.trim() == english(Msg::MenuTheme))
+                .unwrap();
+            let out = click_in(&ctx, app, size, theme.0.center(), t0 + 1.0);
+            let item = texts(&out)
+                .into_iter()
+                .find(|t| t.2.trim() == english(want))
+                .expect("the option is shown in the submenu");
+            click_in(&ctx, app, size, item.0.center(), t0 + 2.0);
+            t0 += 3.0;
+        };
+
+        // Light and dark switch the window whatever the system says.
+        choose(&mut app, Msg::ThemeLight);
+        assert_eq!((app.theme, ctx.theme()), (ThemeChoice::Light, Theme::Light));
+        choose(&mut app, Msg::ThemeDark);
+        assert_eq!((app.theme, ctx.theme()), (ThemeChoice::Dark, Theme::Dark));
+        // PC mode hands the choice back to the computer.
+        choose(&mut app, Msg::ThemeSystem);
+        assert_eq!(app.theme, ThemeChoice::System);
+        assert_eq!(
+            ctx.options(|options| options.theme_preference),
+            egui::ThemePreference::System
+        );
+    }
+
+    #[test]
+    fn the_choices_are_saved_and_come_back() {
+        let dir = scratch_dir("settings");
+        let path = dir.join("settings.txt");
+        let ctx = context(Theme::Dark, Cjk::Chinese);
+
+        let mut app = App {
+            settings_path: Some(path.clone()),
+            ..App::default()
+        };
+        assert!(!path.exists(), "nothing is written before a choice");
+        app.set_theme(&ctx, ThemeChoice::System);
+        app.set_language(&ctx, Lang::Italian);
+        app.set_surfaces(Surfaces::Triangles);
+        app.recent = vec![PathBuf::from("/models/Bracket.stl")];
+        app.save_settings();
+        assert_eq!(
+            Settings::load_from(&path),
+            Settings {
+                theme: ThemeChoice::System,
+                language: Lang::Italian,
+                surfaces: Surfaces::Triangles,
+                recent: vec![PathBuf::from("/models/Bracket.stl")],
+            }
+        );
+
+        // Without a settings file (the tests, a system with no home folder) nothing
+        // is written anywhere and nothing fails.
+        let mut nowhere = App::default();
+        nowhere.set_theme(&ctx, ThemeChoice::Light);
+        nowhere.set_language(&ctx, Lang::German);
+        nowhere.set_surfaces(Surfaces::Merge);
+        assert_eq!(Settings::load_from(&path).language, Lang::Italian);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_settings_forgets_the_file_and_applies_the_defaults_at_once() {
+        let dir = scratch_dir("reset");
+        let path = dir.join("settings.txt");
+        let ctx = context(Theme::Light, Cjk::Japanese);
+        let mut app = App {
+            settings_path: Some(path.clone()),
+            ..App::default()
+        };
+        app.set_theme(&ctx, ThemeChoice::Light);
+        app.set_language(&ctx, Lang::Japanese);
+        app.set_surfaces(Surfaces::Triangles);
+        app.recent = vec![PathBuf::from("/models/a.stl")];
+        app.save_settings();
+        assert!(path.exists());
+
+        app.apply_defaults(&ctx);
+        assert!(!path.exists(), "the settings file is deleted");
+        assert_eq!(app.theme, ThemeChoice::Dark);
+        assert_eq!(ctx.theme(), Theme::Dark);
+        assert_eq!(app.lang, Lang::English);
+        assert_eq!(app.surfaces, Surfaces::Merge);
+        assert!(app.recent.is_empty());
+        // The window goes on working in the language it fell back to.
+        frame(&ctx, &mut app, Vec2::new(860.0, 560.0), 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder of this test's own, empty.
+    fn scratch_dir(tag: &str) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("openstl_gui_test_{tag}_{}_{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The text of an ASCII STL of a unit cube: 12 triangles that make 6 flat faces.
+    fn cube_stl() -> String {
+        // Each quad, seen from outside, counterclockwise.
+        let quads = [
+            ([0, 0, -1], [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]]),
+            ([0, 0, 1], [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]),
+            ([0, -1, 0], [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]),
+            ([0, 1, 0], [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]]),
+            ([-1, 0, 0], [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]]),
+            ([1, 0, 0], [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]]),
+        ];
+        let mut stl = String::from("solid cube\n");
+        for (n, q) in quads {
+            for tri in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+                stl += &format!("facet normal {} {} {}\nouter loop\n", n[0], n[1], n[2]);
+                for v in tri {
+                    stl += &format!("vertex {} {} {}\n", v[0], v[1], v[2]);
+                }
+                stl += "endloop\nendfacet\n";
+            }
+        }
+        stl + "endsolid cube\n"
+    }
+
+    /// Writes the cube into `dir` and returns its path.
+    fn write_cube(dir: &Path, name: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, cube_stl()).unwrap();
+        path
+    }
+
+    /// Frames of `app` until `done` holds (a worker thread has finished).
+    fn wait_for(
+        ctx: &egui::Context,
+        app: &mut App,
+        size: Vec2,
+        t0: f64,
+        done: impl Fn(&App) -> bool,
+    ) {
+        for i in 0..400 {
+            frame(ctx, app, size, t0 + i as f64 * 0.01);
+            if done(app) {
+                return;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the worker did not finish in four seconds");
+    }
+
+    fn row<'a>(rows: &'a [crate::topbar::Row], label: &str) -> &'a crate::topbar::Row {
+        rows.iter()
+            .find(|row| row.label == label)
+            .unwrap_or_else(|| panic!("no entry {label:?} in {rows:?}"))
+    }
+
+    #[test]
+    fn the_file_menu_offers_what_can_be_done_in_each_state() {
+        let english = |msg| Lang::English.t(msg);
+        let enabled = |app: &mut App| {
+            let rows = app.menu_rows(0.0, &["File"]);
+            [
+                Msg::MenuImport,
+                Msg::MenuExit,
+                Msg::MenuClose,
+                Msg::MenuShowInFolder,
+            ]
+            .map(|msg| row(&rows, english(msg)).enabled)
+            .into_iter()
+            .chain([row(&rows, "Export as STEP...").enabled])
+            .collect::<Vec<_>>()
+        };
+        // [Import, Exit, Close model, Show in folder, Export]
+
+        // Nothing loaded: only Import and Exit.
+        assert_eq!(
+            enabled(&mut App::default()),
+            [true, true, false, false, false]
+        );
+
+        // A model is loaded (its file is on disk): everything, but for the case
+        // where the file is gone, and the model cannot be exported.
+        let mut app = with_model(Lang::English);
+        let LoadState::Loaded(model) = &app.load else {
+            unreachable!()
+        };
+        let model_path = model.path.clone();
+        std::fs::write(&model_path, "solid x\nendsolid x\n").unwrap();
+        assert_eq!(enabled(&mut app), [true, true, true, true, true]);
+        app.blockers = vec![Blocker::BoundaryEdges(1)];
+        assert_eq!(enabled(&mut app), [true, true, true, true, false]);
+        app.blockers.clear();
+
+        // While a file is being written: no export, no closing, no leaving.
+        let (_keep_open, rx) = mpsc::channel();
+        app.convert = ConvertState::Running(rx);
+        assert_eq!(enabled(&mut app), [true, false, false, true, false]);
+        app.convert = ConvertState::Idle;
+
+        // While a model is being read: it can be closed (that cancels it).
+        let (_keep_open, rx) = mpsc::channel();
+        let mut loading = App {
+            load: LoadState::Loading(rx),
+            ..App::default()
+        };
+        assert_eq!(enabled(&mut loading), [true, true, true, false, false]);
+
+        // The model's file disappeared: nothing to show (after the cache expires).
+        std::fs::remove_file(&model_path).unwrap();
+        assert!(!app.menu_rows(10.0, &["File"]).is_empty());
+        assert!(!row(&app.menu_rows(10.0, &["File"]), "Show in folder").enabled);
+
+        // The label follows the output format.
+        let rows = app.menu_rows(10.0, &["File"]);
+        assert!(rows.iter().any(|r| r.label == "Export as STEP..."));
+    }
+
+    #[test]
+    fn show_in_folder_prefers_the_saved_step_then_the_model() {
+        let dir = scratch_dir("reveal");
+        let model_path = write_cube(&dir, "cube.stl");
+        let (model, blockers) = {
+            let model = openstl_core::load(&model_path).unwrap();
+            let blockers = export_blockers(&model);
+            (model, blockers)
+        };
+        let mut app = App {
+            blockers,
+            ..App::default()
+        };
+        assert_eq!(app.reveal_target(0.0), None);
+        app.load = LoadState::Loaded(Arc::new(model));
+        assert_eq!(app.reveal_target(0.0), Some(model_path.clone()));
+
+        // After a conversion: the STEP file.
+        let output = dir.join("cube.step");
+        let LoadState::Loaded(model) = &app.load else {
+            unreachable!()
+        };
+        let options = ExportOptions {
+            unit: LengthUnit::default(),
+            overwrite: true,
+        };
+        let report = openstl_core::export(model, OutputFormat::Step, &output, &options).unwrap();
+        app.convert = ConvertState::Done(report);
+        assert_eq!(app.reveal_target(0.0), Some(output.clone()));
+
+        // The STEP file was moved away: the model is shown (the check is cached for
+        // a moment, so time must pass first).
+        std::fs::remove_file(&output).unwrap();
+        assert_eq!(app.reveal_target(10.0), Some(model_path.clone()));
+        std::fs::remove_file(&model_path).unwrap();
+        assert_eq!(app.reveal_target(20.0), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_model_goes_back_to_the_welcome_screen_unless_a_file_is_being_written() {
+        // A loaded model: back to the beginning.
+        let mut app = with_model(Lang::English);
+        app.input = Some("part.stl".into());
+        app.convert = ConvertState::Failed(Failure::WorkerStopped);
+        app.close_model();
+        assert!(matches!(app.load, LoadState::Idle));
+        assert!(matches!(app.convert, ConvertState::Idle));
+        assert!(app.input.is_none() && app.blockers.is_empty());
+
+        // A model being read: closing cancels it (the answer is dropped).
+        let (tx, rx) = mpsc::channel();
+        let mut app = App {
+            load: LoadState::Loading(rx),
+            ..App::default()
+        };
+        app.close_model();
+        assert!(matches!(app.load, LoadState::Idle));
+        assert!(tx.send(Err(Error::InvalidStl("late".into()))).is_err());
+
+        // A file being written: nothing happens.
+        let mut app = with_model(Lang::English);
+        let (_keep_open, rx) = mpsc::channel();
+        app.convert = ConvertState::Running(rx);
+        app.close_model();
+        assert!(matches!(app.load, LoadState::Loaded(_)));
+        assert!(matches!(app.convert, ConvertState::Running(_)));
+    }
+
+    #[test]
+    fn the_settings_menu_lists_the_looks_the_languages_and_the_surfaces() {
+        let mut app = App::default();
+        let settings = app.menu_rows(0.0, &["Settings"]);
+        let labels: Vec<_> = settings.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Theme", "Language", "Surfaces", "-", "Reset settings..."]
+        );
+
+        // The look: dark is the current one at first.
+        let looks = app.menu_rows(0.0, &["Settings", "Theme"]);
+        let checked: Vec<_> = looks.iter().filter(|r| r.checked).collect();
+        assert_eq!(looks.len(), 3);
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked[0].label, "Dark mode");
+
+        // Every language in its own name, the current one checked.
+        let languages = app.menu_rows(0.0, &["Settings", "Language"]);
+        let names: Vec<_> = languages.iter().map(|r| r.label.as_str()).collect();
+        let wanted: Vec<_> = Lang::ALL.iter().map(|l| l.native_name()).collect();
+        assert_eq!(names, wanted);
+        assert_eq!(languages.len(), 17);
+        assert_eq!(
+            languages.iter().filter(|r| r.checked).count(),
+            1,
+            "{languages:?}"
+        );
+        assert!(row(&languages, "English").checked);
+
+        // Surfaces: merging is the default.
+        let surfaces = app.menu_rows(0.0, &["Settings", "Surfaces"]);
+        assert_eq!(surfaces.len(), 2);
+        assert!(row(&surfaces, "Merge flat faces").checked);
+        assert!(!row(&surfaces, "One face per triangle").checked);
+        app.surfaces = Surfaces::Triangles;
+        let surfaces = app.menu_rows(0.0, &["Settings", "Surfaces"]);
+        assert!(row(&surfaces, "One face per triangle").checked);
+        assert!(!row(&surfaces, "Merge flat faces").checked);
+    }
+
+    #[test]
+    fn open_recent_shows_names_tooltips_and_missing_files() {
+        let dir = scratch_dir("recent_rows");
+        let there = write_cube(&dir, "there.stl");
+        let gone = dir.join("gone.stl");
+        let long = write_cube(&dir, &format!("{}.stl", "a-very-long-name-".repeat(5)));
+        let mut app = App::default();
+
+        // Nothing yet: one entry that says so and cannot be chosen.
+        let rows = app.menu_rows(0.0, &["File", "Open Recent"]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, "No recent files");
+        assert!(!rows[0].enabled);
+
+        app.recent = vec![there.clone(), gone.clone(), long.clone()];
+        let rows = app.menu_rows(0.0, &["File", "Open Recent"]);
+        let labels: Vec<_> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(rows.len(), 5, "{labels:?}");
+        assert_eq!(rows[0].label, "there.stl");
+        assert_eq!(rows[1].label, "gone.stl");
+        assert_eq!(rows[3].label, "-");
+        assert_eq!(rows[4].label, "Clear menu");
+        // The whole path is the tooltip; a file that is gone stays but is greyed.
+        assert_eq!(rows[0].hint, Some(there.display().to_string()));
+        assert!(rows[0].enabled);
+        assert_eq!(rows[1].hint, Some(gone.display().to_string()));
+        assert!(!rows[1].enabled);
+        assert!(rows[4].enabled);
+        // A long name is shortened for the menu, whole in the tooltip.
+        assert!(rows[2].label.chars().count() <= 36 && rows[2].label.contains("..."));
+        assert_eq!(rows[2].hint, Some(long.display().to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_recent_file_opens_from_the_menu_is_remembered_and_the_list_clears() {
+        let dir = scratch_dir("recent_click");
+        let there = write_cube(&dir, "there.stl");
+        let settings_path = dir.join("settings.txt");
+        let size = Vec2::new(1100.0, 720.0);
+        let ctx = context(Theme::Dark, Cjk::Chinese);
+        let mut app = App {
+            settings_path: Some(settings_path.clone()),
+            recent: vec![dir.join("gone.stl"), there.clone()],
+            ..App::default()
+        };
+        frame(&ctx, &mut app, size, 0.0);
+        frame(&ctx, &mut app, size, 0.1);
+
+        // File > Open Recent > there.stl
+        let file = app
+            .probes
+            .iter()
+            .find(|(n, _)| *n == "menu_file")
+            .unwrap()
+            .1
+            .center();
+        let out = click_in(&ctx, &mut app, size, file, 1.0);
+        let recent = texts(&out)
+            .into_iter()
+            .find(|t| t.2.trim() == "Open Recent")
+            .expect("Open Recent is in the File menu")
+            .0
+            .center();
+        let out = click_in(&ctx, &mut app, size, recent, 2.0);
+        let entry = texts(&out)
+            .into_iter()
+            .find(|t| t.2.trim() == "there.stl")
+            .expect("the file is listed")
+            .0
+            .center();
+        click_in(&ctx, &mut app, size, entry, 3.0);
+        assert!(
+            matches!(app.load, LoadState::Loading(_) | LoadState::Loaded(_)),
+            "the file is being read"
+        );
+        wait_for(&ctx, &mut app, size, 4.0, |app| {
+            matches!(app.load, LoadState::Loaded(_))
+        });
+        assert_eq!(app.input.as_deref(), Some(there.as_path()));
+        // It moved to the top of the list, and the file has it.
+        assert_eq!(app.recent[0], there);
+        assert_eq!(Settings::load_from(&settings_path).recent[0], there);
+
+        // File > Open Recent > Clear menu empties it, in the file too.
+        let out = click_in(&ctx, &mut app, size, file, 10.0);
+        let recent = texts(&out)
+            .into_iter()
+            .find(|t| t.2.trim() == "Open Recent")
+            .unwrap()
+            .0
+            .center();
+        let out = click_in(&ctx, &mut app, size, recent, 11.0);
+        let clear = texts(&out)
+            .into_iter()
+            .find(|t| t.2.trim() == "Clear menu")
+            .expect("Clear menu is listed")
+            .0
+            .center();
+        click_in(&ctx, &mut app, size, clear, 12.0);
+        assert!(app.recent.is_empty());
+        assert!(Settings::load_from(&settings_path).recent.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_surfaces_choice_decides_how_the_faces_are_made() {
+        let dir = scratch_dir("surfaces");
+        let model_path = write_cube(&dir, "cube.stl");
+        let size = Vec2::new(1100.0, 720.0);
+        let ctx = context(Theme::Light, Cjk::Chinese);
+        for (surfaces, faces, flat) in [(Surfaces::Merge, 6, 6), (Surfaces::Triangles, 12, 0)] {
+            let model = openstl_core::load(&model_path).unwrap();
+            let mut app = App {
+                surfaces,
+                blockers: export_blockers(&model),
+                ..App::default()
+            };
+            assert!(app.blockers.is_empty(), "the cube can be exported");
+            app.load = LoadState::Loaded(Arc::new(model));
+            let output = dir.join(format!("cube-{faces}.step"));
+            app.start_convert(&ctx, output.clone(), true);
+            wait_for(&ctx, &mut app, size, 0.0, |app| {
+                matches!(app.convert, ConvertState::Done(_) | ConvertState::Failed(_))
+            });
+            let ConvertState::Done(report) = &app.convert else {
+                panic!("the conversion failed");
+            };
+            assert_eq!(
+                (report.faces, report.planar_faces),
+                (faces, flat),
+                "{surfaces:?}"
+            );
+            // The result card says how many flat faces there are, only if there are.
+            let out = frame(&ctx, &mut app, size, 10.0);
+            let shown = texts(&out);
+            let flat_note = shown.iter().any(|t| t.2.contains("Flat faces: 6"));
+            assert_eq!(flat_note, flat == 6, "{surfaces:?}");
+            assert_eq!(
+                shown.iter().any(|t| t.2.contains("Flat faces")),
+                flat > 0,
+                "{surfaces:?}"
+            );
+            assert!(
+                text_problems(&out).is_empty(),
+                "{surfaces:?}: {:?}",
+                text_problems(&out)
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn choosing_in_the_settings_menu_changes_and_saves_the_language_and_the_surfaces() {
+        let dir = scratch_dir("choose");
+        let settings_path = dir.join("settings.txt");
+        let size = Vec2::new(1100.0, 720.0);
+        let ctx = context(Theme::Dark, Cjk::Chinese);
+        let mut app = App {
+            settings_path: Some(settings_path.clone()),
+            ..App::default()
+        };
+        frame(&ctx, &mut app, size, 0.0);
+        frame(&ctx, &mut app, size, 0.1);
+        let settings = app
+            .probes
+            .iter()
+            .find(|(n, _)| *n == "menu_settings")
+            .unwrap()
+            .1
+            .center();
+
+        let mut t0 = 1.0;
+        let mut choose = |app: &mut App, parent: &str, entry: &str| {
+            let out = click_in(&ctx, app, size, settings, t0);
+            let parent = texts(&out)
+                .into_iter()
+                .find(|t| t.2.trim() == parent)
+                .unwrap_or_else(|| panic!("no {parent:?} in the Settings menu"))
+                .0
+                .center();
+            let out = click_in(&ctx, app, size, parent, t0 + 1.0);
+            let entry = texts(&out)
+                .into_iter()
+                .find(|t| t.2.trim() == entry)
+                .unwrap_or_else(|| panic!("no {entry:?} in the submenu"))
+                .0
+                .center();
+            click_in(&ctx, app, size, entry, t0 + 2.0);
+            t0 += 3.0;
+        };
+
+        choose(&mut app, "Surfaces", "One face per triangle");
+        assert_eq!(app.surfaces, Surfaces::Triangles);
+        assert_eq!(
+            Settings::load_from(&settings_path).surfaces,
+            Surfaces::Triangles
+        );
+        // A language with its own font, by its own name.
+        choose(&mut app, "Language", "日本語");
+        assert_eq!(app.lang, Lang::Japanese);
+        assert_eq!(Settings::load_from(&settings_path).language, Lang::Japanese);
+        // The menus now speak it: the title is Japanese.
+        assert_eq!(
+            app.menu_rows(0.0, &["設定"]).len(),
+            5,
+            "the Settings menu is titled 設定"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_menus_and_their_submenus_fit_in_every_language() {
+        // The tightest window. A model is loaded and the list of recent files has
+        // a short name, a gone file and a very long name.
+        let size = Vec2::new(860.0, 560.0);
+        let dir = scratch_dir("menus_fit");
+        let there = write_cube(&dir, "part.stl");
+        let long_name = format!("{}.stl", "a-very-long-file-name-".repeat(6));
+        let long = write_cube(&dir, &long_name);
+        let recent = vec![there, dir.join("gone.stl"), long];
+        let recent_names = [
+            "part.stl".to_string(),
+            "gone.stl".to_string(),
+            shorten(&long_name, 36),
+        ];
+
+        let mut failures = Vec::new();
+        for &lang in Lang::ALL {
+            let export = lang.tf(Msg::MenuExport, &[&OutputFormat::ALL[0].name()]);
+            let t = |msg| lang.t(msg).to_string();
+            // (what is opened, what must be seen)
+            let scenarios: Vec<(&str, &str, Option<String>, Vec<String>)> = vec![
+                (
+                    "File",
+                    "menu_file",
+                    None,
+                    vec![
+                        t(Msg::MenuImport),
+                        t(Msg::MenuRecent),
+                        export,
+                        t(Msg::MenuShowInFolder),
+                        t(Msg::MenuClose),
+                        t(Msg::MenuExit),
+                    ],
+                ),
+                (
+                    "File > Open Recent",
+                    "menu_file",
+                    Some(t(Msg::MenuRecent)),
+                    recent_names
+                        .iter()
+                        .cloned()
+                        .chain([t(Msg::ClearRecent), t(Msg::MenuRecent)])
+                        .collect(),
+                ),
+                (
+                    "Settings",
+                    "menu_settings",
+                    None,
+                    vec![
+                        t(Msg::MenuTheme),
+                        t(Msg::Language),
+                        t(Msg::MenuSurfaces),
+                        t(Msg::MenuReset),
+                    ],
+                ),
+                (
+                    "Settings > Theme",
+                    "menu_settings",
+                    Some(t(Msg::MenuTheme)),
+                    vec![
+                        t(Msg::ThemeDark),
+                        t(Msg::ThemeLight),
+                        t(Msg::ThemeSystem),
+                        t(Msg::MenuTheme),
+                    ],
+                ),
+                (
+                    "Settings > Language",
+                    "menu_settings",
+                    Some(t(Msg::Language)),
+                    Lang::ALL
+                        .iter()
+                        .map(|l| l.native_name().to_string())
+                        .chain([t(Msg::Language)])
+                        .collect(),
+                ),
+                (
+                    "Settings > Surfaces",
+                    "menu_settings",
+                    Some(t(Msg::MenuSurfaces)),
+                    vec![
+                        t(Msg::SurfacesMerge),
+                        t(Msg::SurfacesTriangles),
+                        t(Msg::MenuSurfaces),
+                    ],
+                ),
+            ];
+            for (name, probe, parent, wanted) in scenarios {
+                let mut app = with_model(lang);
+                app.recent = recent.clone();
+                let ctx = context(Theme::Dark, Cjk::first_for(lang));
+                frame(&ctx, &mut app, size, 0.0);
+                let before = frame(&ctx, &mut app, size, 0.1);
+                let pos = app
+                    .probes
+                    .iter()
+                    .find(|(n, _)| *n == probe)
+                    .unwrap()
+                    .1
+                    .center();
+                let mut out = click_in(&ctx, &mut app, size, pos, 1.0);
+                if let Some(parent) = &parent {
+                    let entry = texts(&out)
+                        .into_iter()
+                        .find(|t| t.2.trim() == parent)
+                        .unwrap_or_else(|| panic!("{lang:?} {name}: no {parent:?}"));
+                    out = click_in(&ctx, &mut app, size, entry.0.center(), 2.0);
+                }
+                let added = added_texts(&before, &out);
+                let screen = Rect::from_min_size(Pos2::ZERO, size);
+                for want in &wanted {
+                    match added.iter().find(|t| t.2.trim() == want) {
+                        None => failures.push(format!("{lang:?} {name}: {want:?} is not shown")),
+                        Some((rect, _, _)) if !screen.contains_rect(*rect) => failures.push(
+                            format!("{lang:?} {name}: {want:?} leaves the window: {rect:?}"),
+                        ),
+                        Some(_) => {}
+                    }
+                }
+                for (i, (a, _, ta)) in added.iter().enumerate() {
+                    for (b, _, tb) in &added[i + 1..] {
+                        let both = a.intersect(*b);
+                        if both.width() > 2.0 && both.height() > 3.0 {
+                            failures.push(format!("{lang:?} {name}: {ta:?} overlaps {tb:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn the_inspector_floats_inside_the_stage_with_the_button_at_its_foot() {
+        let ctx = context(Theme::Light, Cjk::Chinese);
+        let size = Vec2::new(860.0, 560.0);
+        let mut app = with_model(Lang::English);
+        for pass in 0..3 {
+            frame(&ctx, &mut app, size, pass as f64 * 0.016);
+        }
+        let probe = |name| app.probes.iter().find(|(n, _)| *n == name).map(|(_, r)| *r);
+        let (stage, inspector) = (probe("stage").unwrap(), probe("inspector").unwrap());
+        assert!(stage.contains_rect(inspector), "{stage:?} {inspector:?}");
+        assert!(inspector.width() <= INSPECTOR_WIDTH + 0.5);
+        let button = probe("convert").expect("the Convert button is drawn");
+        assert!(inspector.contains_rect(button), "{inspector:?} {button:?}");
+        // Under the button there is only the padding and a caption of up to
+        // three lines.
+        assert!(
+            button.bottom() > inspector.bottom() - 100.0,
+            "the button is at the foot of the panel: {inspector:?} {button:?}"
+        );
+        let body = probe("body").expect("the scrolling body is drawn");
+        assert!(body.bottom() <= button.top(), "{body:?} {button:?}");
+    }
 }
