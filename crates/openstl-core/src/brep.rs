@@ -207,33 +207,61 @@ struct RawLoop {
 
 /// What a boundary between a curved surface and its neighbour is.
 enum Boundary {
-    /// A circle: the neighbour is a plane perpendicular to the axis, or another
-    /// curved surface round the same axis.
-    Circle,
-    /// A line along the axis: the neighbour is a plane parallel to it (a cylinder).
+    /// A circle, or an arc of one: a ring about the axis of the region given (the
+    /// surface itself or its neighbour), against a plane perpendicular to it or
+    /// another curved surface.
+    Circle(u32),
+    /// A straight line: the neighbour is a plane tangent to the surface along it (a
+    /// cylinder, a cone).
     Line,
     /// Neither: the surface cannot be built exactly.
     Unsupported,
 }
 
-fn classify(regions: &Regions, surface: u32, other: u32) -> Boundary {
+/// How the regions `surface` and `other` meet along an edge whose middle is `middle`.
+fn classify(regions: &Regions, surface: u32, other: u32, middle: [f64; 3]) -> Boundary {
     if other == FREE {
         return Boundary::Unsupported;
     }
-    let surface = regions.curved(surface);
-    let axis = surface.axis();
+    let own = regions.curved(surface);
+    let axis = own.axis();
+    let (cos, sin) = (PLANE_ANGLE.cos(), PLANE_ANGLE.sin());
     if regions.is_curved(other) {
-        let along = dot(axis, regions.curved(other).axis()).abs();
-        return if along >= PLANE_ANGLE.cos() {
-            Boundary::Circle
+        let neighbour = regions.curved(other);
+        // The circle is a ring about the axis of the surface that has a meaningful
+        // one: a cylinder before anything, a sphere (any line through its centre will
+        // do) last.
+        let rank = |s: &Curved| match s.kind() {
+            Kind::Cylinder => 0,
+            Kind::Cone | Kind::Torus => 1,
+            Kind::Sphere => 2,
+        };
+        let coaxial = dot(axis, neighbour.axis()).abs() >= cos;
+        return if coaxial {
+            Boundary::Circle(if rank(neighbour) < rank(own) {
+                other
+            } else {
+                surface
+            })
+        } else if rank(own) == 0 {
+            Boundary::Circle(surface)
+        } else if rank(neighbour) == 0 {
+            Boundary::Circle(other)
         } else {
             Boundary::Unsupported
         };
     }
-    let along = dot(regions.planes[other as usize].normal, axis).abs();
-    if along >= PLANE_ANGLE.cos() {
-        Boundary::Circle
-    } else if along <= PLANE_ANGLE.sin() && matches!(surface, Curved::Cylinder(_)) {
+    let normal = regions.planes[other as usize].normal;
+    let along = dot(normal, axis).abs();
+    if along >= cos {
+        Boundary::Circle(surface)
+    } else if (along <= sin && own.kind() == Kind::Cylinder)
+        || (own.kind() == Kind::Cone
+            && own
+                .gradient(middle)
+                .is_some_and(|g| dot(g, normal).abs() >= cos))
+    {
+        // a plane tangent to the surface along a straight line of it
         Boundary::Line
     } else {
         Boundary::Unsupported
@@ -286,7 +314,7 @@ fn circle_segment(
     chain: &mut Chain,
     is_node: &[bool],
     segments: &mut Segments,
-) {
+) -> bool {
     let (axis, origin) = (surface.axis(), surface.origin());
     let eps = tolerance / 8.0;
     let count = chain.vertices.len() as f64;
@@ -295,6 +323,14 @@ fn circle_segment(
         let (h, rho) = surface.profile(cx.positions[v as usize]);
         height += h / count;
         radius += rho / count;
+    }
+    // Every corner of the chain must be on one circle about the axis.
+    let spread = 8.0 * tolerance;
+    for &v in &chain.vertices {
+        let (h, rho) = surface.profile(cx.positions[v as usize]);
+        if (h - height).abs() > spread || (rho - radius).abs() > spread {
+            return false;
+        }
     }
     match across {
         Across::Plane(plane) if dot(plane.normal, axis).abs() > 0.5 => {
@@ -369,6 +405,7 @@ fn circle_segment(
         segments.forward[edge as usize] =
             cx.topology.edges[edge as usize][0] == chain.vertices[index];
     }
+    true
 }
 
 /// The seam of a surface that goes all round, between the points where two of its
@@ -491,28 +528,50 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         let (ra, rb) = (region[ta as usize], region[tb as usize]);
         if let Some(c) = [ra, rb].into_iter().find(|&r| regions.is_curved(r)) {
             let other = if ra == c { rb } else { ra };
-            match classify(regions, c, other) {
-                Boundary::Circle => {
+            let (pa, pb) = (cx.positions[low as usize], cx.positions[high as usize]);
+            let middle = std::array::from_fn(|i| (pa[i] + pb[i]) / 2.0);
+            match classify(regions, c, other, middle) {
+                Boundary::Circle(owner) => {
                     chain.collect(e as u32, topology, &held, &is_node);
-                    let across = if regions.is_curved(other) {
-                        Across::Curved(regions.curved(other))
+                    let (own, across) = if owner == c {
+                        let across = if regions.is_curved(other) {
+                            Across::Curved(regions.curved(other))
+                        } else {
+                            Across::Plane(&regions.planes[other as usize])
+                        };
+                        (regions.curved(c), across)
                     } else {
-                        Across::Plane(&regions.planes[other as usize])
+                        (regions.curved(other), Across::Curved(regions.curved(c)))
                     };
-                    circle_segment(
+                    if !circle_segment(
                         cx,
-                        regions.curved(c),
+                        own,
                         across,
                         tolerance,
                         &mut chain,
                         &is_node,
                         &mut segments,
-                    );
+                    ) {
+                        // Not a circle after all: give both surfaces up, and mark the
+                        // chain so that it is not looked at again.
+                        bad[c as usize] = true;
+                        if regions.is_curved(other) {
+                            bad[other as usize] = true;
+                        }
+                        any_bad = true;
+                        let id = segments.push([low, high], Curve::Line);
+                        for &edge in &chain.edges {
+                            segments.of[edge as usize] = id;
+                        }
+                    }
                     continue;
                 }
                 Boundary::Line => {}
                 Boundary::Unsupported => {
                     bad[c as usize] = true;
+                    if regions.is_curved(other) {
+                        bad[other as usize] = true;
+                    }
                     any_bad = true;
                 }
             }
@@ -1231,8 +1290,8 @@ mod tests {
     use crate::MeshBuilder;
     use crate::planar::grow;
     use crate::testutil::{
-        arc, cube, holed_prism, polygon, prism, revolution, rounded_square, square_with_round_hole,
-        uv_sphere, voxels,
+        arc, cube, holed_prism, polygon, prism, revolution, rounded_box, rounded_square,
+        slab_with_top_edge, square_with_round_hole, uv_sphere, voxels,
     };
 
     fn brep_of(triangles: &[[[f32; 3]; 3]], merge: bool) -> Brep {
@@ -1515,6 +1574,78 @@ mod tests {
             .find(|f| matches!(f.surface, Surface::Curved(i) if brep.curved[i as usize].kind() == Kind::Cone))
             .expect("a conical face");
         assert!(!cone.same_sense, "its normal points into the hole");
+    }
+
+    #[test]
+    fn a_box_with_every_edge_rounded_is_closed_with_corners_where_three_surfaces_meet() {
+        let brep = brep_with_cylinders(&rounded_box((40.0, 30.0, 20.0), 4.0, 12));
+        assert_eq!(
+            (
+                brep.faces.len(),
+                brep.planar_faces,
+                brep.cylindrical_faces,
+                brep.spherical_faces
+            ),
+            (26, 6, 12, 8)
+        );
+        // Every strip ends in a circle against a sphere and runs along a flat face in
+        // a straight line: 24 arcs and 24 lines, and the 24 corners where a sphere,
+        // a strip and a flat face meet.
+        let circles = brep
+            .curves
+            .iter()
+            .filter(|c| matches!(c, Curve::Circle { .. }))
+            .count();
+        assert_eq!((brep.edges.len(), circles, brep.points.len()), (48, 24, 24));
+        assert_eq!(genus(&brep), 0);
+        assert_closed(&brep);
+        // The corners are where the surfaces are: on the spheres and the cylinders to
+        // the noise of the numbers.
+        assert!(brep.deviation < 1e-4, "{}", brep.deviation);
+    }
+
+    #[test]
+    fn a_rounded_top_edge_closes_with_a_torus_between_two_strips_and_the_corner() {
+        let brep = brep_with_cylinders(&slab_with_top_edge(
+            (40.0, 30.0, 10.0),
+            6.0,
+            2.0,
+            true,
+            (12, 12),
+        ));
+        assert_eq!(
+            (
+                brep.faces.len(),
+                brep.planar_faces,
+                brep.cylindrical_faces,
+                brep.toroidal_faces
+            ),
+            (18, 6, 8, 4)
+        );
+        assert_eq!(genus(&brep), 0);
+        assert_closed(&brep);
+    }
+
+    #[test]
+    fn a_chamfered_top_edge_closes_with_a_cone_tangent_to_the_chamfer_planes() {
+        let brep = brep_with_cylinders(&slab_with_top_edge(
+            (40.0, 30.0, 10.0),
+            6.0,
+            1.5,
+            false,
+            (12, 12),
+        ));
+        assert_eq!(
+            (
+                brep.faces.len(),
+                brep.planar_faces,
+                brep.cylindrical_faces,
+                brep.conical_faces
+            ),
+            (18, 10, 4, 4)
+        );
+        assert_eq!(genus(&brep), 0);
+        assert_closed(&brep);
     }
 
     #[test]

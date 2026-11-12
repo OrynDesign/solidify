@@ -23,12 +23,12 @@
 //! What is not found: a band that is only part of a ring (a rounded corner of a
 //! plate), and a ring whose axis is not that of the circle it starts from.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use crate::curved::{Cone, Curved, Sphere, Torus};
 use crate::cylinder::{
-    Context, Found, PLANE_ANGLE, ROUGH, STRICT, axis_of, boundary, design, fit_circle, frame_of,
-    start_direction,
+    Context, Edges, Found, PLANE_ANGLE, ROUGH, STRICT, axis_of, boundary, design, fit_circle,
+    frame_of, start_direction,
 };
 use crate::planar::FREE;
 use crate::validate::{dot, norm, sub};
@@ -38,6 +38,12 @@ const MIN_UNITS: usize = 8;
 /// A circle of the boundary of a flat face has at least this many corners to start
 /// a band from (fewer is a polygon, which is as likely a design).
 const MIN_LOOP: usize = 8;
+/// A band has corners at least this many different angles round its axis (a column
+/// of facets has two), and two angles are different if they are this far apart.
+const MIN_COLUMNS: usize = 3;
+const MIN_COLUMN_GAP: f64 = 2e-3;
+/// Up to this many points the profile is fitted again at every unit.
+const FIT_EVERY_UNIT: usize = 12;
 /// A circle for a profile needs this many distinct points: three to define it and
 /// two to prove it.
 const MIN_CIRCLE_POINTS: usize = 5;
@@ -214,8 +220,22 @@ pub(crate) fn candidates(cx: &Context, cylinders: &[Found], taken: &mut [bool]) 
             queue.extend(circle_seeds(&units, r, taken));
         }
     }
+    // The biggest circles first. A band marched round its own axis takes all its facets;
+    // marched from a smaller circle beside it (the strip along the side of a plate, at
+    // the corner where the torus of the rounded edge starts) it would take a column of
+    // them that happens to lie on a circle about that axis, and leave the torus short.
+    let mut queue: VecDeque<Seed> = {
+        let mut seeds: Vec<Seed> = queue.into();
+        seeds.sort_by(|a, b| b.rho.total_cmp(&a.rho));
+        seeds.into()
+    };
 
     let mut walk = Walk::new(taken.len());
+    // The units that a march that failed has been over: a seed that starts inside
+    // them has nothing new to find. A fine sphere has strips beside its poles that
+    // look like cylinders to within the tolerance, each of them is a candidate with a
+    // ring to march from, and every march would walk over the whole sphere.
+    let mut explored = vec![false; taken.len()];
     let mut found: Vec<Found> = Vec::new();
     while let Some(seed) = queue.pop_front() {
         let starts: Vec<u32> = seed
@@ -224,11 +244,11 @@ pub(crate) fn candidates(cx: &Context, cylinders: &[Found], taken: &mut [bool]) 
             .copied()
             .filter(|&u| !taken[u as usize])
             .collect();
-        if starts.is_empty() {
+        if starts.is_empty() || starts.iter().all(|&u| explored[u as usize]) {
             continue;
         }
         let seed = Seed { starts, ..seed };
-        let band = march(&units, &seed, taken, &mut walk);
+        let band = march(&units, &seed, taken, &mut walk, &mut explored);
         walk.clear();
         let Some(band) = band else { continue };
         for &m in &band.members {
@@ -360,12 +380,29 @@ fn to_profile(seed: &Seed, p: [f64; 3]) -> [f64; 2] {
 
 /// Marches from `seed` over the units across it while their corners stay on one
 /// profile, and turns what it reached into a surface if it is one.
-fn march(units: &Units, seed: &Seed, taken: &[bool], walk: &mut Walk) -> Option<Found> {
+fn march(
+    units: &Units,
+    seed: &Seed,
+    taken: &[bool],
+    walk: &mut Walk,
+    explored: &mut [bool],
+) -> Option<Found> {
     let cx = units.cx;
     let tolerance = cx.tolerance;
     let limit = ROUGH * tolerance;
     let perpendicular = PLANE_ANGLE.cos();
+    // The points of the profile, one for each place of the half plane (a grid of cells
+    // of twice the tolerance finds the one that is already there at once), and the
+    // curve they lie on: a few points are fitted again at every unit, many are only
+    // checked against the curve and fitted again when their number has doubled, so
+    // that a march costs what it walks over and not the square of it.
+    let cell = 2.0 * tolerance;
+    let cell_of = |q: [f64; 2]| ((q[0] / cell).floor() as i64, (q[1] / cell).floor() as i64);
     let mut points: Vec<[f64; 2]> = vec![[seed.rho, 0.0]];
+    let mut grid: HashMap<(i64, i64), [f64; 2]> = HashMap::new();
+    grid.insert(cell_of(points[0]), points[0]);
+    let mut model: Option<Profile> = None;
+    let mut next_refit = 2 * FIT_EVERY_UNIT;
     let mut members: Vec<u32> = Vec::new();
     let mut queue: VecDeque<u32> = VecDeque::new();
     for &s in &seed.starts {
@@ -383,21 +420,44 @@ fn march(units: &Units, seed: &Seed, taken: &[bool], walk: &mut Walk) -> Option<
         fresh.clear();
         units.corners(x, |v| {
             let q = to_profile(seed, cx.positions[v as usize]);
-            let known = points
-                .iter()
-                .chain(fresh.iter())
-                .any(|p| (p[0] - q[0]).hypot(p[1] - q[1]) <= 2.0 * tolerance);
+            let (i, j) = cell_of(q);
+            let near = |p: &[f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) <= cell;
+            let known = (i - 1..=i + 1)
+                .flat_map(|a| (j - 1..=j + 1).map(move |b| (a, b)))
+                .any(|key| grid.get(&key).is_some_and(near))
+                || fresh.iter().any(near);
             if !known {
                 fresh.push(q);
             }
         });
         if !fresh.is_empty() {
-            let mut trial = points.clone();
-            trial.extend_from_slice(&fresh);
-            if fit_profile(&trial, limit).is_none() {
+            let accepted = match model {
+                Some(curve) if points.len() >= FIT_EVERY_UNIT => {
+                    fresh.iter().all(|&q| curve.distance(q) <= limit)
+                }
+                _ => {
+                    let mut trial = points.clone();
+                    trial.extend_from_slice(&fresh);
+                    let fitted = fit_profile(&trial, limit);
+                    if trial.len() >= FIT_EVERY_UNIT {
+                        model = fitted;
+                    }
+                    fitted.is_some()
+                }
+            };
+            if !accepted {
                 continue; // the profile bends here: the next band starts
             }
-            points = trial;
+            for &q in &fresh {
+                grid.insert(cell_of(q), q);
+            }
+            points.extend_from_slice(&fresh);
+            if points.len() >= next_refit {
+                if let Some(better) = fit_profile(&points, limit) {
+                    model = Some(better);
+                }
+                next_refit = 2 * points.len();
+            }
         }
         walk.in_group[x as usize] = true;
         members.push(x);
@@ -417,6 +477,33 @@ fn march(units: &Units, seed: &Seed, taken: &[bool], walk: &mut Walk) -> Option<
     }
     if members.len() < MIN_UNITS {
         return None;
+    }
+    for &m in &members {
+        explored[m as usize] = true;
+    }
+    // A band goes some way round its axis: the facets of one column of a torus, which
+    // all lie on a circle about the axis of the strip beside it, are not a sphere.
+    {
+        let (u, v) = frame_of(seed.axis);
+        let mut azimuths: Vec<f64> = Vec::new();
+        for &m in &members {
+            units.corners(m, |c| {
+                let r = sub(cx.positions[c as usize], seed.origin);
+                let h = dot(r, seed.axis);
+                let flat: [f64; 3] = std::array::from_fn(|i| r[i] - h * seed.axis[i]);
+                if norm(flat) > 20.0 * tolerance {
+                    azimuths.push(dot(flat, v).atan2(dot(flat, u)));
+                }
+            });
+        }
+        azimuths.sort_by(f64::total_cmp);
+        let columns = 1 + azimuths
+            .windows(2)
+            .filter(|w| w[1] - w[0] > MIN_COLUMN_GAP)
+            .count();
+        if columns < MIN_COLUMNS {
+            return None;
+        }
     }
     let profile = fit_profile(&points, limit)?;
     // The axis of a torus or a sphere may point either way: take the canonical one.
@@ -551,36 +638,65 @@ fn march(units: &Units, seed: &Seed, taken: &[bool], walk: &mut Walk) -> Option<
     surface.set_concave(outward == 0);
 
     // Where it ends: rings, never a loose edge.
-    let surface = round_off(surface, tolerance);
     let mut tris: Vec<u32> = Vec::new();
     for &m in &members {
         units.each_triangle(m, |t| tris.push(t));
     }
-    let rings = boundary(
+    // A cone or a torus ends in rings and, if it is part of a ring, along its profile; a
+    // sphere may be bounded by arcs that have no common axis.
+    let sphere = matches!(surface, Curved::Sphere(_));
+    let ends = boundary(
         cx,
         &tris,
         &|t| walk.in_group[units.of(t) as usize],
         surface.axis(),
         surface.origin(),
-        false,
+        if sphere { Edges::Free } else { Edges::Band },
     )?;
-    if rings.is_empty() || rings.len() > 2 {
+    let rings = ends.rings;
+    if !sphere && (rings.is_empty() || rings.len() > 2) {
         return None;
     }
+    // A flat face tangent to a cone along a straight line of it (the chamfer along the
+    // edge of a plate whose corner is a quarter of a cone) is no reason to refuse it.
+    let planar = cx.regions.planes.len();
+    let sides: Vec<u32> = ends
+        .sides
+        .into_iter()
+        .filter(|&(t, middle)| {
+            let flat = (cx.regions.region_of[t as usize] as usize) < planar;
+            let tangent = matches!(surface, Curved::Cone(_))
+                && surface
+                    .gradient(middle)
+                    .is_some_and(|g| dot(g, cx.normal_of(t)).abs() >= PLANE_ANGLE.cos());
+            !(flat && tangent)
+        })
+        .map(|(t, _)| t)
+        .collect();
     let (regions, triangles): (Vec<u32>, Vec<u32>) =
         members.iter().partition(|&&m| units.is_region(m));
+    // The numbers of a patch are less sure than those of a whole ring.
+    let surface = round_off(surface, tolerance, sphere || !sides.is_empty());
     Some(Found {
         members: regions,
         triangles: triangles.into_iter().map(|u| u - units.planar).collect(),
         surface,
         rings,
+        sides,
     })
 }
 
 /// The numbers of the surface as the design most likely had them: the radii, and the
 /// centre when the axis runs along a coordinate axis.
-fn round_off(surface: Curved, tolerance: f64) -> Curved {
-    let eps = tolerance / 8.0;
+///
+/// A patch of a sphere or a part of a ring leaves its radii and its centre
+/// correlated, as the arc of a cylinder does: its margin is wider.
+fn round_off(surface: Curved, tolerance: f64, patch: bool) -> Curved {
+    let eps = if patch {
+        tolerance / 2.0
+    } else {
+        tolerance / 8.0
+    };
     let along_axis = |axis: [f64; 3]| axis.iter().filter(|x| x.abs() < 1e-9).count() == 2;
     let snap_point = |p: [f64; 3], axis: [f64; 3]| {
         if along_axis(axis) {
@@ -611,7 +727,7 @@ mod tests {
     use crate::MeshBuilder;
     use crate::curved::Kind;
     use crate::planar::{Regions, grow};
-    use crate::testutil::{Tri, arc, revolution, uv_sphere};
+    use crate::testutil::{Tri, arc, revolution, rounded_box, slab_with_top_edge, uv_sphere};
     use crate::topology::Topology;
     use std::f64::consts::FRAC_PI_2;
 
@@ -781,5 +897,76 @@ mod tests {
         // A zigzag is neither.
         let zigzag = [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0], [3.0, 1.0], [4.0, 0.2]];
         assert!(fit_profile(&zigzag, 1e-6).is_none());
+    }
+
+    #[test]
+    fn a_rounded_top_edge_is_cylinders_along_the_sides_and_a_torus_at_each_corner() {
+        let regions = regions_of(&slab_with_top_edge(
+            (40.0, 30.0, 10.0),
+            6.0,
+            2.0,
+            true,
+            (12, 12),
+        ));
+        // the four vertical corners and the four strips along the sides
+        assert_eq!(of_kind(&regions, Kind::Cylinder).len(), 8);
+        let tori = of_kind(&regions, Kind::Torus);
+        assert_eq!(tori.len(), 4);
+        for torus in tori {
+            let Curved::Torus(t) = torus else {
+                unreachable!()
+            };
+            assert_eq!((t.major, t.minor), (4.0, 2.0));
+            assert!(!t.concave);
+        }
+    }
+
+    #[test]
+    fn a_chamfered_top_edge_is_a_cone_at_each_corner_and_planes_along_the_sides() {
+        let regions = regions_of(&slab_with_top_edge(
+            (40.0, 30.0, 10.0),
+            6.0,
+            1.5,
+            false,
+            (12, 12),
+        ));
+        assert_eq!(of_kind(&regions, Kind::Cylinder).len(), 4);
+        let cones = of_kind(&regions, Kind::Cone);
+        assert_eq!(cones.len(), 4);
+        for cone in cones {
+            let Curved::Cone(c) = cone else {
+                unreachable!()
+            };
+            assert!((c.half_angle - std::f64::consts::FRAC_PI_4).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_box_with_every_edge_rounded_is_twelve_cylinders_and_eight_spheres() {
+        let regions = regions_of(&rounded_box((40.0, 30.0, 20.0), 4.0, 12));
+        assert_eq!(of_kind(&regions, Kind::Cylinder).len(), 12);
+        let spheres = of_kind(&regions, Kind::Sphere);
+        assert_eq!(spheres.len(), 8);
+        let mut centres: Vec<[i64; 3]> = spheres
+            .iter()
+            .map(|c| {
+                let Curved::Sphere(s) = c else { unreachable!() };
+                assert_eq!(s.radius, 4.0);
+                assert!(!s.concave);
+                s.centre.map(|x| x.round() as i64)
+            })
+            .collect();
+        centres.sort_unstable();
+        // the corners of the inner box, 32 x 22 x 12
+        let mut corners = Vec::new();
+        for x in [-16, 16] {
+            for y in [-11, 11] {
+                for z in [-6, 6] {
+                    corners.push([x, y, z]);
+                }
+            }
+        }
+        corners.sort_unstable();
+        assert_eq!(centres, corners);
     }
 }

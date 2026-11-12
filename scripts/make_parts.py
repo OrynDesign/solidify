@@ -23,7 +23,13 @@ another cylinder, which openSTL does not recognise yet, so it stays flat faces),
 chamfered (a plate with a countersunk bore and a boss with a chamfered rim: cones),
 filleted (a boss with a rounded base and rim, and a rounded bore: tori), domed (a
 pin with a hemispherical end, and a box with every edge rounded: a sphere and
-cylinders, and spheres at the corners).
+cylinders, and spheres at the corners), rounded_plate (a plate with rounded corners
+and its top edge rounded: cylinders along the edges, a quarter of a torus at each
+corner), chamfered_plate (the same with a chamfer: planes along the edges, a quarter
+of a cone at each corner) and rounded_box (a box with every edge rounded: twelve
+cylinders and eight spheres), combo (a plate with rounded corners and a chamfered
+top edge, a boss with a rounded base and four countersunk holes: every kind
+of surface at once).
 """
 import math
 import sys
@@ -133,6 +139,23 @@ def round_edges(shape, edges, radius):
     return maker.Shape()
 
 
+def edges_at_height(shape, z):
+    """The edges of `shape` that lie in the plane at height `z` (lines and circles)."""
+    found = []
+    for edge in unique(shape, TopAbs_EDGE):
+        curve = BRepAdaptor_Curve(TopoDS.Edge(edge))
+        if curve.GetType() == GeomAbs_Line:
+            first = curve.Value(curve.FirstParameter())
+            last = curve.Value(curve.LastParameter())
+            if abs(first.Z() - z) < 1e-6 and abs(last.Z() - z) < 1e-6:
+                found.append(TopoDS.Edge(edge))
+        elif curve.GetType() == GeomAbs_Circle:
+            circle = curve.Circle()
+            if abs(circle.Location().Z() - z) < 1e-6 and abs(abs(circle.Axis().Direction().Z()) - 1) < 1e-9:
+                found.append(TopoDS.Edge(edge))
+    return found
+
+
 def bracket():
     part = fillet_vertical(box(0, 0, 0, 80, 50, 12), 4.0)
     part = fuse(part, cylinder(40, 25, 12, 9.0, 8.0))
@@ -217,6 +240,35 @@ def domed():
     return fuse(pin, maker.Shape())
 
 
+def rounded_plate():
+    plate = fillet_vertical(box(0, 0, 0, 60, 40, 10), 6.0)
+    return round_edges(plate, edges_at_height(plate, 10.0), 2.0)
+
+
+def chamfered_plate():
+    plate = fillet_vertical(box(0, 0, 0, 60, 40, 10), 6.0)
+    return chamfer(plate, edges_at_height(plate, 10.0), 1.5)
+
+
+def combo():
+    plate = fillet_vertical(box(0, 0, 0, 80, 50, 10), 6.0)
+    plate = chamfer(plate, edges_at_height(plate, 10.0), 1.0)
+    part = fuse(plate, cylinder(40, 25, 10, 9.0, 8.0))
+    part = round_edges(part, circle_edges(part, 10, 9.0), 2.0)  # the foot of the boss
+    for x, y in ((14, 12), (66, 12), (14, 38), (66, 38)):
+        part = cut(part, cylinder(x, y, -1, 3.0, 12))
+        part = chamfer(part, circle_edges(part, 10, 3.0), 1.0)  # a countersink
+    return part
+
+
+def rounded_box():
+    block = box(0, 0, 0, 40, 30, 20)
+    maker = BRepFilletAPI_MakeFillet(block)
+    for edge in unique(block, TopAbs_EDGE):
+        maker.Add(4.0, TopoDS.Edge(edge))
+    return maker.Shape()
+
+
 PARTS = {
     "bracket": bracket,
     "stepped": stepped,
@@ -228,6 +280,10 @@ PARTS = {
     "chamfered": chamfered,
     "filleted": filleted,
     "domed": domed,
+    "rounded_plate": rounded_plate,
+    "chamfered_plate": chamfered_plate,
+    "rounded_box": rounded_box,
+    "combo": combo,
 }
 
 

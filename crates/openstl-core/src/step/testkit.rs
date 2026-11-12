@@ -351,6 +351,64 @@ fn integrate(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
     sum * h / 3.0
 }
 
+/// How many points of an arc the volume of a patch of a sphere is summed over.
+const ARC_SAMPLES: usize = 400;
+
+/// The volume a patch of a sphere contributes, from the loop that bounds it: a third of
+/// `p . normal` over the patch, as an integral along the loop (Green's theorem, in
+/// angle and latitude about an axis chosen so that the patch has no pole in it).
+///
+/// With the sphere at `c` and `p = c + R (cos(lat) rho(angle) + sin(lat) axis)`, the
+/// integrand over (angle, latitude) is `R^2 cos(lat) (c . n + R) / 3`, `n` being the
+/// outward normal, and the sum over the loop in the order it is run is the volume
+/// whichever way the face looks.
+fn sphere_patch_volume(face: u64, rev: &Revolved, trace: &[[f64; 3]]) -> f64 {
+    let (c, r) = (rev.frame.location, rev.first);
+    let direction = |p: [f64; 3]| {
+        let d = sub(p, c);
+        d.map(|x| x / length(d))
+    };
+    let mean = trace
+        .iter()
+        .fold([0.0; 3], |sum, &p| add(sum, direction(p)));
+    let centre = mean.map(|x| x / length(mean));
+    // An axis at right angles to the middle of the patch: no pole in the patch.
+    let smallest = (0..3)
+        .min_by(|&i, &j| centre[i].abs().total_cmp(&centre[j].abs()))
+        .expect("three axes");
+    let mut unit = [0.0; 3];
+    unit[smallest] = 1.0;
+    let axis = cross(centre, unit);
+    let axis = axis.map(|x| x / length(axis));
+    let (u, v) = (centre, cross(axis, centre));
+    let (c_u, c_v, c_a) = (dot(c, u), dot(c, v), dot(c, axis));
+
+    let angles: Vec<(f64, f64)> = trace
+        .iter()
+        .map(|&p| {
+            let d = direction(p);
+            (dot(d, v).atan2(dot(d, u)), dot(d, axis).asin())
+        })
+        .collect();
+    // P(angle, latitude): minus the integral of the integrand from the equator.
+    let potential = |angle: f64, lat: f64| {
+        -(r * r / 3.0)
+            * ((c_u * angle.cos() + c_v * angle.sin()) * (lat / 2.0 + (2.0 * lat).sin() / 4.0)
+                + c_a * lat.sin().powi(2) / 2.0
+                + r * lat.sin())
+    };
+    assert!(
+        angles.iter().all(|a| a.0.abs() < 3.0),
+        "face #{face}: a patch that goes round the sphere"
+    );
+    let mut volume = 0.0;
+    for k in 0..angles.len() {
+        let (a, b) = (angles[k], angles[(k + 1) % angles.len()]);
+        volume += 0.5 * (potential(a.0, a.1) + potential(b.0, b.1)) * (b.0 - a.0);
+    }
+    volume
+}
+
 /// How a face uses a circle round the axis of its surface: where in the profile
 /// the circle is and how far round it runs.
 struct Ring {
@@ -543,6 +601,8 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
         let mut rings: Vec<Ring> = Vec::new();
         // How far round its circle the seam of a torus or a sphere goes.
         let mut seam_span: Option<f64> = None;
+        // The points the loops of the face run through, loop by loop.
+        let mut traced: Vec<Vec<[f64; 3]>> = Vec::new();
         for (i, &bound) in bounds.iter().enumerate() {
             let expected = if i == 0 {
                 "FACE_OUTER_BOUND"
@@ -563,6 +623,7 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
             let mut chain: Vec<(u64, u64)> = Vec::new();
             let mut area = [0.0; 3];
             let mut has_circle = false;
+            let mut trace: Vec<[f64; 3]> = Vec::new();
             for oriented in file.refs_of(lp) {
                 let edge = file.refs_of(oriented)[0];
                 let ends = file.refs_of(edge);
@@ -586,6 +647,7 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
                 chain.push((from, to));
                 match &curves[&edge] {
                     Curve::Line => {
+                        trace.push(p);
                         area = add(area, cross(p, q));
                         if let Surface::Revolved(rev) = &surface {
                             // A straight edge of a surface of revolution lies on it.
@@ -620,6 +682,16 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
                             swept
                         };
                         let turned = if forward { swept } else { -swept };
+                        // Where the arc goes, for a face that has no pair of circles.
+                        let start = circle.polar(p).0;
+                        let side = cross(circle.axis, circle.reference);
+                        for k in 0..ARC_SAMPLES {
+                            let angle = start + turned * k as f64 / ARC_SAMPLES as f64;
+                            let (sin, cos) = angle.sin_cos();
+                            trace.push(std::array::from_fn(|j| {
+                                centre[j] + radius * (cos * circle.reference[j] + sin * side[j])
+                            }));
+                        }
                         // The integral of p x dp along the arc.
                         area = add(
                             area,
@@ -737,12 +809,24 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
                 holes += 1;
             }
             total = add(total, area);
+            traced.push(trace);
         }
 
         volume += match &surface {
             // A third of the distance of the plane from the origin times the
             // area of the face (outer loop minus holes).
             Surface::Plane { point, normal } => dot(*normal, *point) * dot(*normal, total) / 6.0,
+            // A patch of a sphere that is bounded by arcs of circles round different axes
+            // (the corner of a box with rounded edges) has no pair of circles to go by.
+            Surface::Revolved(rev)
+                if rev.shape == Shape::Sphere
+                    && (rings.is_empty() || (rings.len() == 1 && seam_span.is_some())) =>
+            {
+                traced
+                    .iter()
+                    .map(|trace| sphere_patch_volume(face, rev, trace))
+                    .sum()
+            }
             Surface::Revolved(rev) => revolved_volume(face, rev, same_sense, &rings, seam_span),
         };
     }

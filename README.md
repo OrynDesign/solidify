@@ -6,12 +6,13 @@
 
 <p align="center"><b>Turn STL meshes into CAD files you can open and edit.</b></p>
 
-> **Status: early development (milestone M3.2).** openSTL reads and checks STL
+> **Status: early development (milestone M3 done).** openSTL reads and checks STL
 > files, shows them in a 3D preview and writes them as **STEP solids in which
 > flat areas are real faces, with their holes, and holes, bores, bosses, chamfers,
-> fillets round circular edges and domes are true cylinders, cones, tori and
-> spheres**. Rounded corners, free-form surfaces and surfaces that meet along other
-> curves are still made of flat triangles; they are what the next milestones do: see
+> fillets, rounded corners and domes are true cylinders, cones, tori and spheres**.
+> Free-form surfaces and surfaces that meet along curves that are no circle or line
+> (a hole drilled across a shaft) are still made of flat triangles; they are what the
+> next milestones do: see
 > [How close to a native CAD file?](#how-close-to-a-native-cad-file) and the
 > [roadmap](#roadmap). The command line and the window recognise these surfaces by
 > default; you can ask for less. The window speaks [17 languages](#languages).
@@ -339,9 +340,15 @@ allow it.
   only if the chamfer is one too, and the other way round: the candidates stay when
   what lies across each of their circles is a flat face perpendicular to the axis or
   another candidate that stays, and go back to flat faces otherwise.
-- **Whole rings.** A band has to go all round its circles. A rounded corner of a plate,
-  or a box with all its edges rounded, is only part of a ring and stays flat faces
-  for now, as does a ring whose axis is not that of the circle the march starts from.
+- **Parts of rings too.** A band does not have to go all round: the corner of a plate
+  with a rounded or a chamfered top edge is a quarter of a torus or of a cone, and every
+  corner of a box with all its edges rounded is a patch of a sphere. They are found the
+  same way, from the end of the cylinder next to them, and kept when everything beside
+  them (the strips along the sides, the flat faces tangent to a cone) is recognised or
+  flat.
+- **What it does not find:** a ring whose axis is not that of the circle the march starts
+  from, and a cone or a torus that is next to no circular edge, flat face or cylinder that
+  is recognised.
 - A cone to its apex, a sphere cap and a dome are one face with a single circle;
   a band that goes all round is two circles and a seam (a line on a cone, an arc on a
   torus or a sphere).
@@ -356,7 +363,7 @@ allow it.
 | **STEP export**: a closed mesh becomes a solid, units mm/cm/m/in (AP214) | **Working.** Checked with OpenCASCADE and a strict STEP parser; opened in Autodesk Fusion by the maintainer with models of their own: imported correctly |
 | **Planar faces (M2)**: coplanar triangles merged into faces with holes, straight shared edges, exact corners | **Working.** Checked with OpenCASCADE on CAD-like parts (valid, same volume and area, the flat faces of the original found again); opened in Fusion by the maintainer with models of their own: imported correctly |
 | **Cylinders (M3.1)**: holes, bores, bosses and fillets as cylindrical faces bounded by circles, arcs and tangent lines, with round radii and axes; other curved areas stay as triangles | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on CAD-like parts (valid, same volume and area, the radii and axes of the original found again, also on a part turned about a skew axis); not yet opened in Fusion. The command line and the window do it by default |
-| **Cones, tori and spheres (M3.2)**: chamfers, countersinks, rounded rims, fillets round circular edges and domes as conical, toroidal and spherical faces bounded by circles; rings of facets that go all round | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on three parts (a chamfered boss and a countersunk bore: 12 faces instead of 1,535; a boss with a rounded base and rim: 12 faces instead of 12,355; a dome) and by an independent reader of the files that integrates the volume; not yet opened in Fusion. Parts of rings (rounded corners) are not found yet |
+| **Cones, tori and spheres (M3.2, M3.3)**: chamfers, countersinks, rounded rims, fillets round circular edges, rounded corners, boxes with every edge rounded and domes as conical, toroidal and spherical faces bounded by circles, arcs and tangent lines | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on seven parts (a chamfered boss and a countersunk bore: 12 faces instead of 1,535; a boss with a rounded base and rim: 12 instead of 12,355; a dome; a plate with a rounded or chamfered top edge: 18 each; a box with every edge rounded: 26 faces instead of 9,062; a plate with every feature at once: 29) and by an independent reader of the files that integrates the volume; not yet opened in Fusion |
 | Drag-and-drop window with the drop card, 3D preview (rotate, zoom, pan, fit, up axis), floating inspector, File and Settings menus (recent models, show in folder, surfaces), dark, light and PC look, saved settings | Working; tried on Windows 11 with earlier builds of this design. The menus, PC mode, the saved settings file, recent models, Show in folder, the choice of surfaces in the window and the Charcoal blue logo and colours have so far only been drawn without a display (tests and pictures) |
 | Convert button with its save dialog, unit selector and overwrite confirmation in the window | Working; tried on Windows 11 |
 | Window in 17 languages, switched at once from Settings > Language (English by default) | Working; tried on Windows 11. The translations are machine-made and have not been reviewed by native speakers |
@@ -376,7 +383,7 @@ Windows 11 PC with the release build:
 A mesh that cannot be merged stays as large as before (about 500 bytes per
 triangle); a part with large flat faces gets orders of magnitude smaller.
 Looking for curved surfaces is an extra pass: on a sphere of 1.96 million triangles,
-which has none, it took 21 s by default against 13 s with `--planar`.
+which has none, it took 27 s by default against 12 s with `--planar`.
 
 Known limits of the input: STL files carry **no units**, so sizes are reported
 without one; curved surfaces are stored as flat triangles, so they are only
@@ -392,7 +399,7 @@ approximated.
 | **M2** | Merge coplanar triangles into real planar faces with holes | Done; imported correctly in Fusion |
 | **M3.1** | Recognise cylinders (holes, bores, bosses, fillets) | Done, in the command line and the window; to be tried in Fusion |
 | **M3.2** | Recognise cones, tori and spheres round circles (chamfers, fillets round circular edges, domes) | Done, in the command line and the window; to be tried in Fusion |
-| **M3.3** | Recognise rings that are only partly there (rounded corners, boxes with rounded edges) and surfaces that meet along other curves | Next |
+| **M3.3** | Recognise rings that are only partly there (rounded corners, boxes with rounded edges) | Done, in the command line and the window; to be tried in Fusion. **This closes M3** |
 | **M4** | Regularise geometry (parallel, perpendicular, coaxial, equal radii) and report the deviation from the original mesh | Planned |
 | **M5** | Free-form regions as NURBS patches | Idea |
 
@@ -409,8 +416,8 @@ original one, with the dimensions preserved. What each stage delivers:
 | **M1** | A real solid, but every triangle is a separate flat face: thousands of faces on a curved part | Exact on flat faces. Curved surfaces stay as facets |
 | **M2** | Flat areas become single faces, with their holes: a bracket's plates are plates. Curved areas are still facets | Exact on flat faces, to the precision of the numbers |
 | **M3.1** | Holes, bores, bosses and fillets become true cylinders that can be selected, measured and edited | Exact radii and axes (see below) |
-| **M3.2** (today) | Chamfers, countersinks, fillets round circular edges and domes become true cones, tori and spheres. Rounded corners are still facets | Exact radii, angles and axes |
-| **M3.3** | Rounded corners and boxes with rounded edges, and surfaces that meet along other curves | Exact radii |
+| **M3.2** | Chamfers, countersinks, fillets round circular edges and domes become true cones, tori and spheres | Exact radii, angles and axes |
+| **M3.3** (today) | Rounded corners and boxes with rounded edges too: every cylinder, cone, torus and sphere of a CAD part. What meets along a curve that is no circle or line (a hole drilled across a shaft) is still facets | Exact radii, angles and axes |
 | **M4** | Parallel, perpendicular and equal-radius features snapped as in the original design, plus a report of the largest deviation from the STL | As designed |
 | **M5** | Free-form surfaces as NURBS patches | Approximate, within a stated tolerance |
 

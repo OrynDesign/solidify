@@ -546,12 +546,14 @@ triangles, no cylinder in it): 24 s with `--planar`, 49 s by default, 910,149 fa
 each link of each region, which on a sphere of 160,000 triangles was 33 s; a strip
 that was grown and rejected is now marked, and the same sphere takes 3 s.
 
-With the bands as well (M3.2), a sphere of 1,957,200 triangles takes 21 s by default
-and 13 s with `--planar`. While the bands were being written it took more than six
-minutes: a fine sphere has strips beside its poles that look like cylinders to within
-the tolerance, each of them was a candidate with a ring to march from, and every march
-walked over the whole sphere. A cylinder is now refused if what lies across its ring
-is almost parallel to its axis, which is how the next strip of the same surface looks.
+With the bands as well (M3.2, M3.3), a sphere of 1,957,200 triangles takes 27 s by
+default and 12 s with `--planar`. A fine sphere has strips beside its poles that look
+like cylinders to within the tolerance; each of them is a candidate cylinder with a ring
+to march from, and a march over the whole sphere that was quadratic (a point of the
+profile looked for among all the others, a fit at every unit) took more than six minutes.
+Now the march is linear (points are found in a grid of cells, the profile is checked
+against the curve and fitted again only when the points have doubled) and a march that
+failed marks what it has been over, so that the sphere is walked over once.
 
 Sizes of the Windows executables (release): `openstl.exe` 0.62 MB,
 `openstl-gui.exe` about 7.3 MB.
@@ -805,23 +807,60 @@ reader (the volume of each against its closed form, which also proves the arcs a
 the senses), a wobbling ring that is no surface (everything stays flat), and a fine
 sphere (nothing to start from).
 
-**Limits.** Only whole rings: a rounded corner of a plate, a chamfer on a part of a
-circle, or a box with all its edges rounded (cylinders along the edges, spheres at the
-corners) stays flat faces. A ring whose axis is not the one of the circle the march
-starts from is not found. A cone or a torus not next to a circular edge, a flat face or
-a cylinder that is recognised, is not found either. Not yet opened in Autodesk Fusion.
+**Limits.** M3.2 found whole rings only; M3.3 lifts that. A ring whose axis is not the one
+of the circle the march starts from is not found. A cone or a torus not next to a circular
+edge, a flat face or a cylinder that is recognised, is not found either. Not yet opened in
+Autodesk Fusion.
 
-### M3.3 - parts of rings and other curves (design)
+### M3.3 - parts of rings (done)
 
-- A band that is only part of a ring (the rounded corner of a plate, a box with its
-  edges rounded) has boundaries that are arcs and lines, and corners where three
-  surfaces meet: the machinery of M2 and M3.1 for placing corners already handles
-  that for cylinders, and the finder has to learn to start from an arc, a line or a
-  corner instead of a whole circle.
-- Where two curved surfaces that are not coaxial meet (a hole drilled across a shaft),
-  the edge is a saddle curve: a B-spline curve in STEP, with the pcurves a CAD system
-  wants. The hard part is the topology where near-tangent surfaces meet: the
-  intersection curves must close consistently around every face.
+A plate with rounded corners whose top edge is rounded or chamfered, and a box with every
+edge rounded, are the CAD parts that M3.2 left flat: a quarter of a torus or of a cone at
+each corner, a sphere in each corner of the box. Everything the part has was already
+found except those pieces, and without them its cylinders had nothing to end against.
+
+1. **The edges of a band are no longer only rings** (`cylinder::boundary` with `Edges`).
+   Besides circles about the axis (chords at one height) a cylinder may have tangent lines
+   against a plane parallel to its axis; a cone or a torus that is only part of a ring has
+   chords along its profile, in a plane through the axis, where it meets the strip along the
+   side; a patch of a sphere is bounded by arcs about different axes and may have anything.
+   The triangles across those edges are the *sides* of the candidate. A flat face tangent to
+   a cone along a straight line of it (the chamfer along an edge) is no reason to refuse it.
+2. **The verdict looks at the sides too** (`shapes::resolve`): a candidate stays if what is
+   across its rings and its sides is a flat face or a candidate that stays.
+3. **Biggest circle first.** A torus marched from the end of the strip along a side (a
+   circle of radius 2) gets a column of facets that happens to lie on a circle about that
+   axis, as a bogus sphere of 12 facets, and the torus marched from the corner of the plate
+   (radius 6) is left short and dies with its neighbours. A band marched round its own axis
+   takes all its facets: the seeds go by decreasing radius. A band must also have corners at
+   three angles about its axis.
+4. **Faces and edges** (`brep.rs`). The circle between two surfaces is a ring about the axis
+   of the one that has a meaningful axis (a cylinder first, then a cone or a torus, a sphere
+   last), so the torus meets the strip along a side in a circle about the axis of the strip;
+   a plane tangent to a cone is a line; a chain that is not one circle (all its corners at
+   one height and one distance from the axis) gives both surfaces up. The corners where
+   three surfaces meet are placed on all of them, as for the arcs of M3.1. The radii of a
+   patch are rounded with the wider margin of an arc.
+5. **Verification.** `step/testkit.rs` finds the volume of a patch of a sphere from the loop
+   that bounds it (Green's theorem in angle and latitude about an axis with no pole in the
+   patch), and a torus or cone that is part of a ring needs no more than its pair of arcs.
+   The unit tests build a slab with a rounded or chamfered top edge and a box with every
+   edge rounded (`testutil::slab_with_top_edge`, `rounded_box`) and check the surfaces, the
+   topology (26 faces, 48 edges and 24 corners for the box, genus 0) and each volume against
+   its closed form to 1e-9 (1e-6 for the box).
+
+**Checked** (OpenCASCADE, valid in every case, volume and area within 8e-5): a plate with a
+chamfered top edge (10 planes, 4 cylinders, 4 cones of 45 degrees), one with a rounded top
+edge (6, 8, 4 tori of R 4 r 2), a box with every edge rounded (6, 12, 8 spheres of r 4: 26
+faces, 9,062 before), the dome part complete (7 planes, 13 cylinders, 9 spheres: 29 faces,
+9,049 before), a plate with a chamfered top edge, a boss with a rounded foot and four
+countersunk holes (11 planes, 9 cylinders, 8 cones and a torus), and every earlier part
+unchanged.
+
+**Limits.** What is left as flat faces, in a valid solid: two curved surfaces that meet along
+a curve that is no circle or line (a hole drilled across a shaft: the edge is a saddle
+curve, which STEP wants as a B-spline with the pcurves a CAD system needs), free-form
+surfaces, and bands next to nothing recognised. They are for M5, with the NURBS patches.
 
 ### M4 and M5
 
@@ -870,7 +909,7 @@ machine.
 
 ## Testing
 
-About 255 tests run with `cargo test --workspace`:
+About 265 tests run with `cargo test --workspace`:
 
 - Core: unit tests next to the code, with a small toolkit (`testutil.rs`) that
   builds cubes, spheres, models made of cells (`voxels`: big flat faces made of many
@@ -911,8 +950,9 @@ About 255 tests run with `cargo test --workspace`:
 - Outside `cargo test`: `scripts/make_parts.py` and `scripts/verify_step.py`
   (OpenCASCADE builds a part, tessellates it, openstl converts it, OpenCASCADE reads
   the result and compares volume, area, bounding box and the number of faces and of
-  each curved kind; ten parts, among them a tilted bracket, a shaft, a chamfered
-  boss, a rounded one and a dome), and
+  each curved kind; fourteen parts, among them a tilted bracket, a shaft, a chamfered
+  boss, a rounded one, a dome, plates with a rounded or a chamfered top edge, a
+  rounded box and a plate with every feature), and
   `scripts/check_fonts.py` (every text can be drawn), described under Languages.
 - Planned: deviation reports between the STL and the STEP, once M3 and M4 give
   something finer to compare.

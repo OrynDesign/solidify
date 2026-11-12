@@ -87,12 +87,15 @@ fn resolve(cx: &cylinder::Context, triangles: usize, found: &mut Vec<Found>) {
             if !alive[i] {
                 continue;
             }
-            let supported = found[i].rings.iter().all(|ring| {
-                ring.neighbours.iter().all(|&r| {
-                    let j = owner[r as usize];
-                    j != u32::MAX && j as usize != i && alive[j as usize]
-                })
-            });
+            let kept = |t: &u32| {
+                let j = owner[*t as usize];
+                j != u32::MAX && j as usize != i && alive[j as usize]
+            };
+            let supported = found[i]
+                .rings
+                .iter()
+                .all(|ring| ring.neighbours.iter().all(kept))
+                && found[i].sides.iter().all(kept);
             if !supported {
                 alive[i] = false;
                 changed = true;

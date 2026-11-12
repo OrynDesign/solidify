@@ -616,8 +616,8 @@ mod tests {
     use crate::solid::prepare;
     use crate::step::testkit::{StepFile, verify};
     use crate::testutil::{
-        arc, cube, holed_prism, model_of, polygon, prism, revolution, rounded_square,
-        square_with_round_hole, unit_cube, uv_sphere, voxels,
+        arc, cube, holed_prism, model_of, polygon, prism, revolution, rounded_box, rounded_square,
+        slab_with_top_edge, square_with_round_hole, unit_cube, uv_sphere, voxels,
     };
 
     fn write(triangles: &[crate::testutil::Tri], options: &StepOptions) -> (String, StepStats) {
@@ -1133,6 +1133,86 @@ mod tests {
         let exact = PI * 36.0 * 14.0 + 2.0 / 3.0 * PI * 216.0;
         assert!(
             (found.volume - exact).abs() < 1e-5 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    /// The area of a slab `w` x `d` with corners of radius `c`, cut in by `t` all round.
+    fn slab_area(w: f64, d: f64, c: f64, t: f64) -> f64 {
+        (w - 2.0 * t) * (d - 2.0 * t) - (4.0 - PI) * (c - t).powi(2)
+    }
+
+    /// Simpson's rule, for the volume of the rounded or chamfered part of a slab.
+    fn integral(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+        let n = 2000;
+        let h = (b - a) / n as f64;
+        let mut sum = f(a) + f(b);
+        for k in 1..n {
+            sum += f(a + k as f64 * h) * if k % 2 == 1 { 4.0 } else { 2.0 };
+        }
+        sum * h / 3.0
+    }
+
+    #[test]
+    fn a_rounded_top_edge_is_a_torus_at_each_corner_and_keeps_the_volume() {
+        let slab = slab_with_top_edge((40.0, 30.0, 10.0), 6.0, 2.0, true, (12, 12));
+        let (text, stats) = write(&slab, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(
+            (found.faces, found.cylinders, found.tori, found.solids),
+            (18, 8, 4, 1)
+        );
+        assert_eq!((stats.cylindrical_faces, stats.toroidal_faces), (8, 4));
+        // The part under the rounded edge: a cross-section that shrinks as the circle
+        // of the profile rises, from height H - r to H.
+        let (w, d, c, h, r) = (40.0, 30.0, 6.0, 10.0, 2.0);
+        let round = integral(0.0, FRAC_PI_2, |phi| {
+            slab_area(w, d, c, r * (1.0 - phi.cos())) * r * phi.cos()
+        });
+        let exact = slab_area(w, d, c, 0.0) * (h - r) + round;
+        assert!(
+            (found.volume - exact).abs() < 1e-9 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn a_chamfered_top_edge_is_a_cone_at_each_corner_and_keeps_the_volume() {
+        let slab = slab_with_top_edge((40.0, 30.0, 10.0), 6.0, 1.5, false, (12, 12));
+        let (text, _) = write(&slab, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        // six flat faces and the four chamfers along the sides
+        assert_eq!((found.faces, found.cylinders, found.cones), (18, 4, 4));
+        let (w, d, c, h, e) = (40.0, 30.0, 6.0, 10.0, 1.5);
+        let exact = slab_area(w, d, c, 0.0) * (h - e) + integral(0.0, e, |t| slab_area(w, d, c, t));
+        assert!(
+            (found.volume - exact).abs() < 1e-9 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn a_box_with_every_edge_rounded_is_cylinders_and_spheres_with_the_volume_of_the_sum() {
+        let block = rounded_box((40.0, 30.0, 20.0), 4.0, 12);
+        let (text, stats) = write(&block, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(
+            (found.faces, found.cylinders, found.spheres, found.solids),
+            (26, 12, 8, 1)
+        );
+        assert_eq!((stats.cylindrical_faces, stats.spherical_faces), (12, 8));
+        // the inner box 32 x 22 x 12, its faces pushed out by r, its edges rounded
+        // off by quarter cylinders, its corners by eighth spheres
+        let (a, b, c, r) = (32.0, 22.0, 12.0, 4.0);
+        let exact = a * b * c
+            + 2.0 * (a * b + b * c + c * a) * r
+            + (a + b + c) * PI * r * r
+            + 4.0 / 3.0 * PI * r * r * r;
+        assert!(
+            (found.volume - exact).abs() < 1e-6 * exact,
             "{} vs {exact}",
             found.volume
         );

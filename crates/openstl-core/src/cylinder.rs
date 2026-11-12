@@ -152,6 +152,10 @@ pub(crate) struct Found {
     pub surface: Curved,
     /// The rings it ends at, lowest first.
     pub rings: Vec<Ring>,
+    /// Triangles across the other edges of a part of a ring (where it ends along its
+    /// profile), or of a patch of a sphere, that are not a flat face tangent to it:
+    /// facets of another curved surface that has to be found as well.
+    pub sides: Vec<u32>,
 }
 
 pub(crate) struct Context<'a> {
@@ -783,7 +787,15 @@ fn grow_group(
         let r = cx.regions.region_of[t as usize];
         (r as usize) < planar && in_group[r as usize]
     };
-    let rings = boundary(cx, &tris, &in_group_tri, probe.axis, probe.origin, true)?;
+    let rings = boundary(
+        cx,
+        &tris,
+        &in_group_tri,
+        probe.axis,
+        probe.origin,
+        Edges::Cylinder,
+    )?
+    .rings;
     if rings.len() != 2 {
         return None; // a cylinder ends at exactly two heights
     }
@@ -804,6 +816,7 @@ fn grow_group(
         triangles: Vec::new(),
         surface: Curved::Cylinder(cylinder),
         rings,
+        sides: Vec::new(),
     })
 }
 
@@ -826,26 +839,60 @@ fn normalised(v: [f64; 3]) -> Option<[f64; 3]> {
     (length > 0.0 && length.is_finite()).then(|| v.map(|x| x / length))
 }
 
-/// The rings a group of facets ends at, lowest first.
+/// What a group may have along its boundary besides the circles of its rings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Edges {
+    /// Tangent lines against a plane parallel to the axis (a cylinder).
+    Cylinder,
+    /// Chords that lie in a plane through the axis, along the profile: where a part
+    /// of a ring (a quarter of a torus at a rounded corner) ends.
+    Band,
+    /// Anything: a patch of a sphere is bounded by arcs of circles that have no
+    /// common axis.
+    Free,
+}
+
+/// Where a group of facets ends.
+pub(crate) struct Ends {
+    /// The rings, lowest first.
+    pub rings: Vec<Ring>,
+    /// The triangle across every other edge that is not a tangent plane's line,
+    /// with the middle of that edge.
+    pub sides: Vec<(u32, [f64; 3])>,
+}
+
+/// The rings a group of facets ends at, lowest first, and what else it borders.
 ///
 /// Every edge of the group that borders another triangle must be a chord of a ring
-/// (both its ends at one height along the axis), or, if `tangent_ok`, run along the
-/// axis against a plane parallel to it (a cylinder tangent to a wall). A chord of a
-/// ring is the edge of a circle whatever lies across it: a plane perpendicular to the
-/// axis, or a ring of facets of another curved surface, which the caller has to find
-/// too. Anything else makes it `None`.
+/// (both its ends at one height along the axis) or what `edges` allows: a tangent
+/// line against a plane parallel to the axis (a cylinder), a chord in a plane through
+/// the axis (a part of a ring), anything (a sphere). A chord of a ring is the edge of
+/// a circle whatever lies across it: a plane perpendicular to the axis, or a ring of
+/// facets of another curved surface, which the caller has to find too. Anything else
+/// makes it `None`.
 pub(crate) fn boundary(
     cx: &Context,
     tris: &[u32],
     in_group: &dyn Fn(u32) -> bool,
     axis: [f64; 3],
     origin: [f64; 3],
-    tangent_ok: bool,
-) -> Option<Vec<Ring>> {
+    edges: Edges,
+) -> Option<Ends> {
     let (perpendicular, parallel) = (PLANE_ANGLE.cos(), PLANE_ANGLE.sin());
     let gap = 4.0 * cx.tolerance;
+    let (u, v) = frame_of(axis);
+    let rho = |p: [f64; 3]| {
+        let r = sub(p, origin);
+        let h = dot(r, axis);
+        norm([r[0] - h * axis[0], r[1] - h * axis[1], r[2] - h * axis[2]])
+    };
+    let azimuth = |p: [f64; 3]| {
+        let r = sub(p, origin);
+        dot(r, v).atan2(dot(r, u))
+    };
     // (height, distance from the axis, triangle across, is it a plane perpendicular)
     let mut chords: Vec<(f64, f64, u32, bool)> = Vec::new();
+    let mut sides: Vec<(u32, [f64; 3])> = Vec::new();
     for &t in tris {
         for side in 0..3 {
             let e = cx.topology.sides[t as usize][side].0 as usize;
@@ -859,32 +906,37 @@ pub(crate) fn boundary(
             let (pa, pb) = (cx.positions[a as usize], cx.positions[b as usize]);
             let (ha, hb) = (dot(sub(pa, origin), axis), dot(sub(pb, origin), axis));
             if (ha - hb).abs() <= gap {
-                // Across the ring of a cylinder there is a plane perpendicular to the
-                // axis or facets that are clearly tilted along it, the first of another
-                // curved surface. A neighbour that is nearly parallel to the axis is the
-                // next strip of the same surface: the facets of a fine sphere beside the
-                // strip at its pole look like a cylinder, and are not one. (A band
-                // against a cylinder is another matter: the wall is parallel to its axis.)
-                if tangent_ok && c <= parallel {
-                    return None;
-                }
-                let rho = |p: [f64; 3]| {
-                    let r = sub(p, origin);
-                    let h = dot(r, axis);
-                    norm([r[0] - h * axis[0], r[1] - h * axis[1], r[2] - h * axis[2]])
-                };
+                // Across a ring there is a plane perpendicular to the axis or facets of
+                // another curved surface, which the caller has to find too.
                 chords.push((
                     (ha + hb) / 2.0,
                     (rho(pa) + rho(pb)) / 2.0,
                     other,
                     c >= perpendicular,
                 ));
-            } else if !(tangent_ok && c <= parallel) {
-                return None; // neither a ring nor a tangent line
+                continue;
+            }
+            let middle = std::array::from_fn(|i| (pa[i] + pb[i]) / 2.0);
+            match edges {
+                Edges::Cylinder => {
+                    if c > parallel {
+                        return None; // neither a ring nor a tangent line
+                    }
+                }
+                Edges::Band => {
+                    // A chord of the profile: both ends at one angle round the axis.
+                    let turn = (azimuth(pa) - azimuth(pb)).abs();
+                    let turn = turn.min(std::f64::consts::TAU - turn);
+                    if rho(pa).max(rho(pb)) * turn > gap {
+                        return None;
+                    }
+                    sides.push((other, middle));
+                }
+                Edges::Free => sides.push((other, middle)),
             }
         }
     }
-    if chords.is_empty() {
+    if chords.is_empty() && (edges != Edges::Free || sides.is_empty()) {
         return None;
     }
     chords.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -920,7 +972,9 @@ pub(crate) fn boundary(
         ring.neighbours.sort_unstable();
         ring.neighbours.dedup();
     }
-    Some(rings)
+    sides.sort_by_key(|&(t, _)| t);
+    sides.dedup_by_key(|&mut (t, _)| t);
+    Some(Ends { rings, sides })
 }
 
 /// The origin goes to the lower end of the axis, and the axis, the centre and the

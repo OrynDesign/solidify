@@ -3,6 +3,51 @@
 Entries are grouped by milestone, newest first. See the
 [roadmap](../README.md#roadmap) for what is planned.
 
+## M3.3 - parts of rings (M3 is closed)
+
+**Added**
+
+- **Rounded corners and boxes with rounded edges.** The corner of a plate whose top edge is
+  rounded or chamfered is a quarter of a torus or of a cone, every corner of a box with all
+  its edges rounded a patch of a sphere. A plate with a chamfered top edge is 18 faces
+  (10 planes, 4 cylinders, 4 cones), one with a rounded top edge 18 (6, 8, 4 tori), a box
+  with every edge rounded 26 (6, 12 cylinders, 8 spheres) instead of 9,062, and the dome
+  part 29 instead of 9,049. A plate with a chamfered top edge, a boss with a rounded foot
+  and four countersunk holes is 29 (11, 9, 8 cones and a torus).
+- `cylinder::boundary` takes what a group may have besides circles about its axis
+  (`Edges`): tangent lines (a cylinder), chords in a plane through the axis (a part of a
+  ring), anything (a patch of a sphere). The triangles across those edges are the *sides*
+  of the candidate, and `shapes::resolve` looks at them as at the rings. A flat face
+  tangent to a cone along a line of it (the chamfer along an edge) does not stop it.
+- `brep.rs`: the circle between two surfaces is a ring about the axis of the one that has
+  a meaningful axis (a cylinder first, a sphere last); a plane tangent to a cone is a line;
+  a chain that is not one circle gives both surfaces up.
+- `step/testkit.rs` finds the volume of a patch of a sphere from its loop;
+  `testutil::slab_with_top_edge` and `rounded_box` build the parts; new tests for the
+  surfaces, the topology (26 faces, 48 edges, 24 corners, genus 0) and the volumes against
+  their closed forms.
+- `scripts/make_parts.py`: `rounded_plate`, `chamfered_plate`, `rounded_box` and `combo`.
+
+**Changed**
+
+- The march is linear: the points of a profile are found in a grid of cells, and a profile
+  with many points is only checked against its curve and fitted again when the points have
+  doubled. A march that failed marks what it has been over. The seeds go biggest circle
+  first (a band marched from a small circle beside the true one took a column of facets
+  and left the rest short), a band needs corners at three angles about its axis, and the
+  radii of a patch are rounded with the wider margin of an arc.
+- A sphere of 1.96 million triangles takes 27 s by default (12 s with `--planar`).
+
+**Checked** (OpenCASCADE, valid, volume within 8e-5): the four new parts, the dome part and every earlier
+one, unchanged.
+
+**Not yet**
+
+- The files with curved surfaces have not been opened in Autodesk Fusion.
+- Two curved surfaces that meet along a curve that is no circle or line (a hole drilled
+  across a shaft), free-form surfaces and bands next to nothing recognised stay flat
+  faces: the first needs B-spline edges, with the other two they are for M5.
+
 ## M3.2 - cones, tori and spheres
 
 **Added**
