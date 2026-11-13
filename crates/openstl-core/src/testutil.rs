@@ -74,6 +74,44 @@ pub fn ascii_stl(name: &str, triangles: &[[[f32; 3]; 3]]) -> String {
     out
 }
 
+/// A cube of side 20 turned about a skew axis and moved, so that no face is parallel to a
+/// coordinate plane: its faces are only as flat as the digits it is written with.
+pub fn tilted_cube() -> Vec<Tri> {
+    use crate::validate::{cross, dot};
+    let axis = {
+        let n = 14.0f64.sqrt();
+        [3.0 / n, -1.0 / n, 2.0 / n]
+    };
+    let (s, c) = (1.1f64.sin(), 1.1f64.cos());
+    let turn = |p: [f32; 3]| -> [f32; 3] {
+        let p = p.map(f64::from);
+        let k = cross(axis, p);
+        let d = dot(axis, p);
+        [0, 1, 2].map(|i| {
+            (p[i] * c + k[i] * s + axis[i] * d * (1.0 - c)) as f32 + 5.0 * (i as f32 + 1.0)
+        })
+    };
+    cube([0.0; 3], 20.0, false)
+        .into_iter()
+        .map(|t| t.map(turn))
+        .collect()
+}
+
+/// The triangles as an ASCII STL whose numbers have `digits` significant digits.
+pub fn rounded_ascii_stl(triangles: &[Tri], digits: usize) -> String {
+    let mut text = String::from("solid x\n");
+    for tri in triangles {
+        text.push_str("facet normal 0 0 0\nouter loop\n");
+        for p in tri {
+            let words: Vec<String> = p.iter().map(|c| format!("{:.*e}", digits - 1, c)).collect();
+            text.push_str(&format!("vertex {}\n", words.join(" ")));
+        }
+        text.push_str("endloop\nendfacet\n");
+    }
+    text.push_str("endsolid x\n");
+    text
+}
+
 /// The six faces of the unit cube `[0, 1]^3` as counter-clockwise quads seen
 /// from outside, with the direction each one faces.
 const CUBE_FACES: [([i32; 3], [[f32; 3]; 4]); 6] = [

@@ -39,6 +39,15 @@ eframe = { version = "0.35", default-features = false, features = ["x11", "wayla
 # draws no title bar for a Wayland window (an Adwaita-styled one, with its own font).
 winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
 
+# macOS: documents that Finder, the Dock or `open` hand to the program arrive as Apple
+# events, not as arguments, and winit 0.30 does not pass them on (`src/macos.rs`). The
+# three crates are in the tree already (eframe, winit and rfd use them): these lines only
+# list them, with the few features the program uses, and bring no new crate.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSString", "NSURL"] }
+
 # Build time only (nothing of it ends up in the program): puts the icon and the
 # version information in the .exe through the Windows SDK's resource compiler.
 # Without its default features it needs nothing but `version_check`.

@@ -10,8 +10,9 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use crate::obj;
+use crate::ply;
 use crate::solid::prepare;
-use crate::step::{StepOptions, write_step};
+use crate::step::{StepOptions, StepStats, write_step};
 use crate::stl::{self, StlKind};
 use crate::threemf;
 use crate::unit::LengthUnit;
@@ -88,6 +89,19 @@ pub fn load_as(path: &Path, format: InputFormat) -> Result<LoadedModel> {
         }
         InputFormat::Obj => {
             let parsed = obj::read_file(path)?;
+            let report = analyze(&parsed.mesh);
+            Ok(LoadedModel {
+                path: path.to_path_buf(),
+                format,
+                stl_kind: None,
+                declared_unit: None,
+                mesh: parsed.mesh,
+                report,
+                warnings: parsed.warnings,
+            })
+        }
+        InputFormat::Ply => {
+            let parsed = ply::read_file(path)?;
             let report = analyze(&parsed.mesh);
             Ok(LoadedModel {
                 path: path.to_path_buf(),
@@ -217,41 +231,81 @@ fn export_step(
     options: &ExportOptions,
     faces: FaceMode,
 ) -> Result<ExportReport> {
-    if is_same_file(&model.path, output) {
+    check_output(&model.path, output, options)?;
+    let solid = prepare(model)?;
+    let warnings = solid_warnings(solid.flipped, solid.dropped_triangles);
+    let step_options = step_options(&part_name(&model.path), output, options.unit, faces);
+    let stats = write_atomically(output, |writer| write_step(&solid, &step_options, writer))?;
+    Ok(report_of(&stats, output, warnings))
+}
+
+/// Refuses an output that is the model's own file, or that exists when it must not be
+/// replaced.
+pub(crate) fn check_output(model: &Path, output: &Path, options: &ExportOptions) -> Result<()> {
+    if is_same_file(model, output) {
         return Err(Error::OutputIsInput(output.to_path_buf()));
     }
     if !options.overwrite && output.exists() {
         return Err(Error::OutputExists(output.to_path_buf()));
     }
-    let solid = prepare(model)?;
+    Ok(())
+}
 
+/// What `prepare` did to the mesh that the user should be told.
+pub(crate) fn solid_warnings(flipped: bool, dropped_triangles: usize) -> Vec<Warning> {
     let mut warnings = Vec::new();
-    if solid.flipped {
+    if flipped {
         warnings.push(Warning::TurnedInsideOut);
     }
-    if solid.dropped_triangles > 0 {
-        warnings.push(Warning::DroppedTriangles(solid.dropped_triangles));
+    if dropped_triangles > 0 {
+        warnings.push(Warning::DroppedTriangles(dropped_triangles));
     }
+    warnings
+}
 
-    let name = model
-        .path
+/// The name of the part: the model's file name without its extension.
+pub(crate) fn part_name(model: &Path) -> String {
+    model
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "part".into());
-    let step_options = StepOptions {
-        unit: options.unit,
-        name,
+        .unwrap_or_else(|| "part".into())
+}
+
+/// What recognition a [`FaceMode`] asks for: whether to merge planes, to find the curved
+/// surfaces and to align them (the arguments of `Solid::brep`).
+pub(crate) fn recognition(faces: FaceMode) -> (bool, bool, bool) {
+    (
+        faces != FaceMode::Triangles,
+        matches!(faces, FaceMode::Aligned | FaceMode::Analytic),
+        faces == FaceMode::Aligned,
+    )
+}
+
+/// The options the STEP writer gets for a part, a file and a [`FaceMode`].
+pub(crate) fn step_options(
+    name: &str,
+    output: &Path,
+    unit: LengthUnit,
+    faces: FaceMode,
+) -> StepOptions {
+    let (merge_planes, cylinders, align) = recognition(faces);
+    StepOptions {
+        unit,
+        name: name.to_string(),
         file_name: output
             .file_name()
             .map_or_else(|| "part.step".into(), |n| n.to_string_lossy().into_owned()),
         created: None,
-        merge_planes: faces != FaceMode::Triangles,
-        cylinders: matches!(faces, FaceMode::Aligned | FaceMode::Analytic),
-        align: faces == FaceMode::Aligned,
-    };
-    let stats = write_atomically(output, |writer| write_step(&solid, &step_options, writer))?;
-    Ok(ExportReport {
+        merge_planes,
+        cylinders,
+        align,
+    }
+}
+
+/// The report of an export from what the STEP writer counted.
+pub(crate) fn report_of(stats: &StepStats, output: &Path, warnings: Vec<Warning>) -> ExportReport {
+    ExportReport {
         output: output.to_path_buf(),
         vertices: stats.vertices,
         edges: stats.edges,
@@ -267,7 +321,7 @@ fn export_step(
         max_deviation: stats.max_distance,
         mean_deviation: stats.mean_distance,
         warnings,
-    })
+    }
 }
 
 /// True when both paths exist and lead to the same file.
@@ -280,7 +334,7 @@ fn is_same_file(a: &Path, b: &Path) -> bool {
 
 /// Runs `write` on a temporary file next to `path`, then moves it into place.
 /// If anything fails the temporary file is removed and `path` is untouched.
-fn write_atomically<T>(
+pub(crate) fn write_atomically<T>(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<fs::File>) -> io::Result<T>,
 ) -> Result<T> {

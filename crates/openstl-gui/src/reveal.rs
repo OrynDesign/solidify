@@ -18,7 +18,17 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 
+use crate::i18n::Msg;
 use crate::settings::Os;
+
+/// The text of the menu entry that calls [`reveal`] on `os`: a Mac calls it "Reveal in
+/// Finder" (in each language, what macOS itself says), the others "Show in folder".
+pub fn menu_label(os: Os) -> Msg {
+    match os {
+        Os::Mac => Msg::MenuRevealInFinder,
+        Os::Windows | Os::Other => Msg::MenuShowInFolder,
+    }
+}
 
 /// A command to run, as data.
 #[derive(Debug, PartialEq, Eq)]
@@ -186,6 +196,23 @@ mod tests {
         // A bare file name is in the current folder.
         let commands = commands_for(Os::Other, Path::new("part.step"));
         assert_eq!(commands[1].args, [OsString::from(".")]);
+    }
+
+    #[test]
+    fn a_mac_calls_the_entry_reveal_in_finder_in_every_language_and_the_others_do_not() {
+        assert_eq!(menu_label(Os::Mac), Msg::MenuRevealInFinder);
+        assert_eq!(menu_label(Os::Windows), Msg::MenuShowInFolder);
+        assert_eq!(menu_label(Os::Other), Msg::MenuShowInFolder);
+        use crate::i18n::Lang;
+        for &lang in Lang::ALL {
+            let mac = lang.t(Msg::MenuRevealInFinder);
+            // Finder is "Finder" everywhere but in Chinese, where macOS calls it 访达.
+            assert!(
+                mac.contains("Finder") || mac.contains('访'),
+                "{lang:?}: {mac}"
+            );
+            assert_ne!(mac, lang.t(Msg::MenuShowInFolder), "{lang:?}");
+        }
     }
 
     // Absolute paths look different on Windows, where the tests also run.

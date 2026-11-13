@@ -177,7 +177,7 @@ fn info_on_an_unsupported_extension_names_the_supported_ones() {
     assert_eq!(out.status.code(), Some(1));
     let stderr = text(&out.stderr);
     assert!(
-        stderr.contains("`.dxf`") && stderr.contains("STL, 3MF, OBJ"),
+        stderr.contains("`.dxf`") && stderr.contains("STL, 3MF, OBJ, PLY"),
         "{stderr}"
     );
 }
@@ -706,7 +706,7 @@ fn a_file_that_is_not_a_3mf_is_refused_with_the_format_in_the_message() {
 fn the_help_lists_the_input_formats_and_the_new_units() {
     let out = openstl(&["--help"]);
     let stdout = text(&out.stdout);
-    assert!(stdout.contains("input : STL, 3MF, OBJ"), "{stdout}");
+    assert!(stdout.contains("input : STL, 3MF, OBJ, PLY"), "{stdout}");
     assert!(stdout.contains("um, mm, cm, m, in, ft"), "{stdout}");
 }
 
@@ -889,5 +889,476 @@ fn an_obj_that_is_not_closed_is_repaired_and_the_notice_is_printed() {
         text(&refused.stderr).contains("cannot be exported as a solid"),
         "{}",
         text(&refused.stderr)
+    );
+}
+
+/// Writes a PLY of the cube of edge 2 (eight vertices, the first `kept` of its six
+/// faces as quads), as text or as little-endian binary with doubles for the
+/// coordinates and the normals and a colour that are not wanted, and returns its path.
+fn write_ply(name: &str, binary: bool, kept: usize) -> PathBuf {
+    let corners: [[u8; 3]; 8] = [
+        [0, 0, 0],
+        [1, 0, 0],
+        [1, 1, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+        [1, 0, 1],
+        [1, 1, 1],
+        [0, 1, 1],
+    ];
+    let quads: [[u8; 4]; 6] = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [3, 7, 6, 2],
+        [0, 4, 7, 3],
+        [1, 2, 6, 5],
+    ];
+    let format = if binary {
+        "binary_little_endian"
+    } else {
+        "ascii"
+    };
+    let mut bytes = format!(
+        "ply\nformat {format} 1.0\ncomment a cube\nelement vertex 8\nproperty double x\nproperty double y\n\
+         property double z\nproperty float nx\nproperty uchar red\nelement face {kept}\n\
+         property list uchar int vertex_indices\nend_header\n"
+    )
+    .into_bytes();
+    for corner in corners {
+        let [x, y, z] = corner.map(|c| f64::from(c) * 2.0);
+        if binary {
+            for value in [x, y, z] {
+                bytes.extend(value.to_le_bytes());
+            }
+            bytes.extend(0.5f32.to_le_bytes());
+            bytes.push(200);
+        } else {
+            bytes.extend(format!("{x} {y} {z} 0.5 200\n").into_bytes());
+        }
+    }
+    for quad in &quads[..kept] {
+        if binary {
+            bytes.push(4);
+            for c in quad {
+                bytes.extend(i32::from(*c).to_le_bytes());
+            }
+        } else {
+            bytes.extend(
+                format!("4 {} {} {} {}\n", quad[0], quad[1], quad[2], quad[3]).into_bytes(),
+            );
+        }
+    }
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+#[test]
+fn a_ply_in_text_or_binary_is_converted_and_the_tool_says_it_declares_no_unit() {
+    for (name, binary) in [("cube_text.ply", false), ("cube_binary.ply", true)] {
+        let file = write_ply(name, binary, 6);
+        let step = fresh(&file.with_extension("step"));
+        let out = openstl(&["convert", file.to_str().unwrap()]);
+        assert!(out.status.success(), "{name}: {}", text(&out.stderr));
+        let stdout = text(&out.stdout);
+        assert!(stdout.contains("12 triangles, closed solid"), "{stdout}");
+        assert!(stdout.contains("6 faces (6 planar)"), "{stdout}");
+        assert!(
+            stdout.contains(
+                "Units: millimetres (the file declares no unit; use --unit to change it)."
+            ),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("(distance from the vertices of the PLY to the result)"),
+            "{stdout}"
+        );
+        let content = std::fs::read_to_string(&step).unwrap();
+        assert!(
+            content.contains("CARTESIAN_POINT('',(2.,2.,2.))"),
+            "{content}"
+        );
+    }
+}
+
+#[test]
+fn info_describes_a_ply_and_a_ply_that_is_not_closed_is_repaired() {
+    let file = write_ply("repair_notice.ply", true, 5);
+    let step = fresh(&file.with_extension("step"));
+    let info = text(&openstl(&["info", file.to_str().unwrap()]).stdout);
+    assert!(info.contains("(PLY)"), "{info}");
+    assert!(
+        info.contains("Unit          : not declared by the file"),
+        "{info}"
+    );
+    assert!(info.contains("Repair (done by `convert`"), "{info}");
+    let out = openstl(&["convert", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("warning: repair: 1 holes closed with 2 triangles"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(step.exists());
+}
+
+#[test]
+fn a_ply_that_is_a_point_cloud_or_damaged_is_refused_with_the_format_and_the_place() {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cloud.ply");
+    std::fs::write(
+        &path,
+        "ply\nformat ascii 1.0\nelement vertex 2\nproperty float x\nproperty float y\n\
+         property float z\nend_header\n0 0 0\n1 1 1\n",
+    )
+    .unwrap();
+    let out = openstl(&["convert", path.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("invalid PLY file: the file has no faces: it is a point cloud"),
+        "{}",
+        text(&out.stderr)
+    );
+    let cut = write_ply("cut.ply", true, 6);
+    let bytes = std::fs::read(&cut).unwrap();
+    std::fs::write(&cut, &bytes[..bytes.len() - 7]).unwrap();
+    let out = openstl(&["convert", cut.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("the file ends too soon, in face 5 (byte"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+// ----- the face report -----
+
+/// The text of a report, which the tests read with plain string searches: the format has one
+/// line per face, so a line is a face.
+fn read_report(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+#[test]
+fn convert_can_write_a_json_report_of_the_faces_it_wrote() {
+    let file = write_cube("report_cube.stl");
+    let step = fresh(&file.with_extension("step"));
+    let report = fresh(&file.with_extension("json"));
+    let out = openstl(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("6 faces (6 planar)"), "{stdout}");
+    assert!(
+        stdout.contains(
+            "(JSON, version 1): 6 recognised faces, every triangle belongs to a recognised face."
+        ),
+        "{stdout}"
+    );
+    assert!(step.exists());
+    let json = read_report(&report);
+    assert!(
+        json.starts_with("{\n  \"format\": \"openstl-face-report\",\n  \"version\": 1,\n"),
+        "{json}"
+    );
+    assert!(json.contains("\"file\": \"report_cube.stl\""), "{json}");
+    assert!(json.contains("\"unit\": \"mm\""), "{json}");
+    assert!(json.contains("\"mode\": \"aligned\""), "{json}");
+    assert!(
+        json.contains("\"plane\": {\"faces\": 6, \"triangles\": 12, \"area\": 6.0}"),
+        "{json}"
+    );
+    // One line per face.
+    let faces: Vec<&str> = json
+        .lines()
+        .filter(|l| l.contains("\"kind\": \"plane\", \"triangles\""))
+        .collect();
+    assert_eq!(faces.len(), 6, "{json}");
+    assert!(
+        faces
+            .iter()
+            .all(|l| l.contains("\"geometry\": {\"normal\": [")),
+        "{json}"
+    );
+    assert!(json.contains("\"patches\": []"), "{json}");
+    assert!(json.ends_with("}\n"));
+}
+
+#[test]
+fn the_report_is_in_the_unit_that_was_chosen_and_follows_the_face_mode() {
+    let file = write_cube("report_modes.stl");
+    let report = fresh(&file.with_extension("json"));
+    fresh(&file.with_extension("step"));
+    let out = openstl(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+        "--unit",
+        "in",
+        "--triangles",
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let json = read_report(&report);
+    assert!(json.contains("\"unit\": \"in\""), "{json}");
+    assert!(json.contains("\"mode\": \"triangles\""), "{json}");
+    // Every triangle is a face of its own: one patch of the twelve, no recognised face.
+    assert!(json.contains("\"faces\": [],"), "{json}");
+    assert!(json.contains("\"patches\": 1,"), "{json}");
+    assert!(
+        text(&out.stdout)
+            .contains("0 recognised faces, 12 triangles in 1 patches were not recognised."),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+#[test]
+fn a_csv_report_has_a_header_and_a_row_for_every_face() {
+    let file = write_pin("report_pin.stl", 48);
+    let report = fresh(&file.with_extension("csv"));
+    fresh(&file.with_extension("step"));
+    let out = openstl(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("(CSV): 3 recognised faces"),
+        "{}",
+        text(&out.stdout)
+    );
+    let csv = read_report(&report);
+    let lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(lines.len(), 1 + 3, "{csv}");
+    assert!(
+        lines[0].starts_with("id,kind,triangles,area,min_x,"),
+        "{csv}"
+    );
+    let width = lines[0].split(',').count();
+    assert!(lines.iter().all(|l| l.split(',').count() == width), "{csv}");
+    let cylinder: Vec<&str> = lines
+        .iter()
+        .find(|l| l.contains(",cylinder,"))
+        .unwrap()
+        .split(',')
+        .collect();
+    let radius = lines[0].split(',').position(|c| c == "radius").unwrap();
+    let measured: f64 = cylinder[radius].parse().unwrap();
+    assert!((measured - 5.0).abs() < 1e-4, "{csv}");
+    let length = lines[0].split(',').position(|c| c == "length").unwrap();
+    let measured: f64 = cylinder[length].parse().unwrap();
+    assert!((measured - 12.0).abs() < 1e-4, "{csv}");
+}
+
+#[test]
+fn info_writes_the_same_report_as_convert_without_converting() {
+    let file = write_pin("report_info.stl", 48);
+    let step = fresh(&file.with_extension("step"));
+    let from_convert = fresh(&file.with_extension("convert.json"));
+    let from_info = fresh(&file.with_extension("info.json"));
+    let out = openstl(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--report",
+        from_convert.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    fresh(&step);
+    let out = openstl(&[
+        "info",
+        file.to_str().unwrap(),
+        "--report",
+        from_info.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("Verdict: valid closed solid."),
+        "{}",
+        text(&out.stdout)
+    );
+    assert!(
+        text(&out.stdout).contains("Face report: "),
+        "{}",
+        text(&out.stdout)
+    );
+    assert!(!step.exists(), "info converts nothing");
+    assert_eq!(read_report(&from_info), read_report(&from_convert));
+}
+
+#[test]
+fn triangles_that_no_face_took_are_the_leftover_patches_of_the_report() {
+    // The faces of a tetrahedron are single triangles: nothing to merge.
+    let file = write_tetrahedron("report_tetra.stl");
+    let report = fresh(&file.with_extension("json"));
+    let out = openstl(&[
+        "info",
+        file.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout)
+            .contains("0 recognised faces, 4 triangles in 1 patches were not recognised."),
+        "{}",
+        text(&out.stdout)
+    );
+    let json = read_report(&report);
+    let patch = json
+        .lines()
+        .find(|l| l.contains("\"kind\": \"leftover\"") && l.contains("\"id\""))
+        .unwrap();
+    assert!(patch.contains("\"triangles\": 4"), "{json}");
+    assert!(!patch.contains("geometry"), "{json}");
+    assert!(
+        json.contains("\"leftover\": {\"faces\": 4, \"triangles\": 4,"),
+        "{json}"
+    );
+    assert!(
+        json.contains("\"faces\": 4,\n    \"triangles\": 4,"),
+        "{json}"
+    );
+}
+
+#[test]
+fn a_report_is_not_written_over_a_file_unless_overwrite_is_given() {
+    let file = write_cube("report_exists.stl");
+    let step = fresh(&file.with_extension("step"));
+    let report = fresh(&file.with_extension("json"));
+    std::fs::write(&report, "precious").unwrap();
+    let out = openstl(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("already exists"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(
+        text(&out.stderr).contains("--overwrite"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(read_report(&report), "precious");
+    assert!(
+        !step.exists(),
+        "nothing is converted when the report cannot be written"
+    );
+    let out = openstl(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+        "--overwrite",
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(read_report(&report).contains("openstl-face-report"));
+    assert!(step.exists());
+}
+
+#[test]
+fn a_report_never_replaces_the_model_or_the_converted_file() {
+    let file = write_cube("report_clash.stl");
+    let step = fresh(&file.with_extension("step"));
+    let before = std::fs::read(&file).unwrap();
+    let out = openstl(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--report",
+        file.to_str().unwrap(),
+        "--overwrite",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("would replace the model"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    let out = openstl(&[
+        "convert",
+        file.to_str().unwrap(),
+        "-o",
+        step.to_str().unwrap(),
+        "--report",
+        step.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("would both be"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!step.exists());
+    let out = openstl(&[
+        "info",
+        file.to_str().unwrap(),
+        "--report",
+        file.to_str().unwrap(),
+        "--overwrite",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn a_model_that_cannot_be_a_solid_gets_no_report_and_says_why() {
+    let file = write_tetrahedron_parts("report_open.stl", 3);
+    let report = fresh(&file.with_extension("json"));
+    let out = openstl(&[
+        "info",
+        file.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+        "--no-repair",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("cannot be exported as a solid"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!report.exists());
+    // Repaired first, as `convert` does it, the model has a report.
+    let out = openstl(&[
+        "info",
+        file.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        read_report(&report).contains("\"triangles\": 4,"),
+        "{}",
+        read_report(&report)
+    );
+}
+
+#[test]
+fn the_help_describes_the_report() {
+    let help = text(&openstl(&["--help"]).stdout);
+    assert!(help.contains("--report <FILE>"), "{help}");
+    assert!(
+        help.contains("FACE REPORT:") && help.contains("openstl-face-report"),
+        "{help}"
+    );
+    // `info` does not accept the options of a conversion without a report.
+    let out = openstl(&["info", "model.stl", "--unit", "in"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("--report"),
+        "{}",
+        text(&out.stderr)
     );
 }

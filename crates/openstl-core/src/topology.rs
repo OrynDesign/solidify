@@ -195,6 +195,7 @@ mod tests {
         let mesh = Mesh {
             vertices: vec![[0.0; 3], [1.0, 0.0, 0.0]],
             triangles: vec![[0, 0, 1]],
+            ..Default::default()
         };
         assert!(Topology::build(&mesh).err().unwrap().contains("repeats"));
     }

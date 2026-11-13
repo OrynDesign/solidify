@@ -20,7 +20,8 @@
 //! on Wayland.
 //!
 //! The rules are data in, data out so that they are tested on every system; the
-//! `exec` itself is in `session.rs`.
+//! `exec` itself is in `session.rs`. On macOS only the first step applies
+//! ([`plan_mac`]).
 
 use std::ffi::OsString;
 
@@ -31,6 +32,7 @@ pub const GL_LEVEL: &str = "OPENSTL_GL";
 /// The highest step.
 pub const LAST_LEVEL: u8 = 2;
 /// The variable of Mesa that turns its software renderer on.
+#[cfg_attr(not(xdg), allow(dead_code))]
 pub const MESA_SOFTWARE: &str = "LIBGL_ALWAYS_SOFTWARE";
 
 /// Why the window could not be opened.
@@ -68,6 +70,7 @@ pub struct Retry {
 
 /// Whether and how to start again after `failure`, given the environment of the
 /// start that failed.
+#[cfg_attr(not(xdg), allow(dead_code))]
 pub fn plan(failure: Failure, var: impl Fn(&str) -> Option<OsString>) -> Option<Retry> {
     // Whether it was this program, not the person, that sent the window to X11 while
     // a Wayland compositor is there as well (see `backend.rs`): then Wayland is the
@@ -109,8 +112,32 @@ pub fn plan(failure: Failure, var: impl Fn(&str) -> Option<OsString>) -> Option<
     }
 }
 
+/// macOS: there is one window system and no Mesa, so the one thing to try is the
+/// window without multisampling (a Mac in a virtual machine may have no format with
+/// samples).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn plan_mac(failure: Failure, var: impl Fn(&str) -> Option<OsString>) -> Option<Retry> {
+    (failure == Failure::OpenGl && gl_level(&var) == 0).then(|| Retry {
+        env: vec![(GL_LEVEL, "1".to_string())],
+    })
+}
+
 /// What to tell on the console when there is no way to start again.
 pub fn advice(failure: Failure) -> &'static str {
+    if cfg!(target_os = "macos") {
+        return match failure {
+            Failure::Display => {
+                "openstl-gui could not open a window. It has to be started in a login session \
+                 (not over plain ssh)."
+            }
+            Failure::OpenGl => {
+                "openstl-gui could not get an OpenGL context. It needs OpenGL 3.2 or later, \
+                 which every Mac of the last ten years has; a virtual machine without 3D \
+                 acceleration may only offer OpenGL 2.1 and cannot show the window."
+            }
+            Failure::Other => "openstl-gui stopped because of an error.",
+        };
+    }
     match failure {
         Failure::Display => {
             "openstl-gui needs a graphical session (X11 or Wayland) and could not reach one. \
@@ -220,6 +247,17 @@ mod tests {
         // Not when there was nothing else to try.
         assert_eq!(plan(Failure::Display, env(&[("DISPLAY", ":0")])), None);
         assert_eq!(plan(Failure::Display, env(&[])), None);
+    }
+
+    #[test]
+    fn a_mac_tries_once_without_multisampling_and_nothing_else() {
+        let first = plan_mac(Failure::OpenGl, env(&[])).unwrap();
+        assert_eq!(first.env, [(GL_LEVEL, "1".to_string())]);
+        assert_eq!(plan_mac(Failure::OpenGl, env(&[(GL_LEVEL, "1")])), None);
+        assert_eq!(plan_mac(Failure::OpenGl, env(&[(GL_LEVEL, "2")])), None);
+        // No other window system to go to, no Mesa to turn on.
+        assert_eq!(plan_mac(Failure::Display, env(&[])), None);
+        assert_eq!(plan_mac(Failure::Other, env(&[])), None);
     }
 
     #[test]

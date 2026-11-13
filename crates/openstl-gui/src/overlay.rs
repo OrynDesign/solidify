@@ -22,6 +22,13 @@ pub const NOTICE_SECONDS: f64 = 8.0;
 /// Height of the toolbar: its controls and the space around them.
 const TOOLBAR_HEIGHT: f32 = 44.0;
 
+/// Where the bottom of the note about a refused drop was in the last frame (it is left out
+/// of the memory when there is no note): what else floats at the top of the view (the
+/// selector of the colours) keeps below it.
+pub(crate) fn notice_bottom(ctx: &egui::Context) -> Option<f32> {
+    ctx.data(|d| d.get_temp::<f32>(Id::new("notice_bottom")))
+}
+
 impl App {
     /// The toolbar floating at the bottom of the 3D view, centred in `free` (the
     /// part of the stage the inspector does not cover) whose middle is `shift`
@@ -126,6 +133,7 @@ impl App {
     /// small pill under the top bar, centred in `free` (what no panel covers), gone
     /// after a few seconds or when closed.
     pub(crate) fn notice_toast(&mut self, ctx: &egui::Context, free: Rect) {
+        ctx.data_mut(|d| d.remove::<f32>(Id::new("notice_bottom")));
         let Some(notice) = &self.notice else { return };
         let age = ctx.input(|i| i.time) - self.notice_since;
         if age >= NOTICE_SECONDS {
@@ -137,7 +145,7 @@ impl App {
         let (lang, p) = (self.lang, Palette::of_context(ctx));
         let text = notice.text(lang);
         let mut close = false;
-        Area::new(Id::new("notice"))
+        let shown = Area::new(Id::new("notice"))
             .movable(false)
             .anchor(
                 Align2::CENTER_TOP,
@@ -181,6 +189,8 @@ impl App {
                         });
                     });
             });
+        let bottom = shown.response.rect.bottom();
+        ctx.data_mut(|d| d.insert_temp(Id::new("notice_bottom"), bottom));
         if close {
             self.notice = None;
         }

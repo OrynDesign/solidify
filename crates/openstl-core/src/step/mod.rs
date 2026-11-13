@@ -11,4 +11,5 @@ mod writer;
 #[cfg(test)]
 pub(crate) mod testkit;
 
+pub(crate) use writer::write_brep;
 pub use writer::{StepOptions, StepStats, write_step};

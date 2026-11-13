@@ -97,6 +97,16 @@ impl Surfaces {
         Surfaces::Triangles,
     ];
 
+    /// How the library makes the faces for this choice.
+    pub fn mode(self) -> openstl_core::FaceMode {
+        match self {
+            Surfaces::Aligned => openstl_core::FaceMode::Aligned,
+            Surfaces::Shapes => openstl_core::FaceMode::Analytic,
+            Surfaces::Flat => openstl_core::FaceMode::Planar,
+            Surfaces::Triangles => openstl_core::FaceMode::Triangles,
+        }
+    }
+
     fn key(self) -> &'static str {
         match self {
             Surfaces::Aligned => "aligned",

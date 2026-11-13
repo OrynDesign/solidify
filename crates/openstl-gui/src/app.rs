@@ -28,7 +28,7 @@ use std::thread;
 
 use eframe::egui::{self, IconData, Margin, Sense, pos2};
 use openstl_core::{
-    Blocker, Error, ExportOptions, ExportReport, FaceMode, InputFormat, LengthUnit, LoadedModel,
+    Blocker, Error, ExportOptions, ExportReport, InputFormat, LengthUnit, LoadedModel,
     OutputFormat, export_blockers, export_with, repair,
 };
 
@@ -37,6 +37,7 @@ use crate::dialogs::{self, Job, Kind, Outcome, Pending};
 use crate::drop::{DropKind, classify, dialog_extensions, dialog_filter_list, unit_after_reading};
 use crate::fonts::{self, Cjk};
 use crate::i18n::{Lang, Msg};
+use crate::inspect::Inspection;
 use crate::settings::{self, Settings, Surfaces, ThemeChoice};
 use crate::theme::{self, INSPECTOR_WIDTH, STAGE_MARGIN, TOPBAR_HEIGHT};
 use crate::viewer::{View, Viewer};
@@ -56,6 +57,20 @@ const _: () = assert!(WINDOW_ICON.len() == (WINDOW_ICON_SIZE * WINDOW_ICON_SIZE 
 #[cfg(xdg)]
 const APP_ID: &str = "openstl";
 
+/// The icon given to the window: the small drawing of the logo, except inside a macOS
+/// `.app` bundle, where the Dock must keep the sharp icon of the bundle (an empty icon
+/// is what eframe takes for "none").
+fn window_icon() -> IconData {
+    if crate::macos::bundle_supplies_icon() {
+        return IconData::default();
+    }
+    IconData {
+        rgba: WINDOW_ICON.to_vec(),
+        width: WINDOW_ICON_SIZE,
+        height: WINDOW_ICON_SIZE,
+    }
+}
+
 /// Opens the window; `initial` pre-selects the input file. The look, the language,
 /// the surfaces and the recent files of the last run come back from the settings
 /// file (see `settings.rs`); without one the window is dark and English, merges flat
@@ -70,15 +85,11 @@ pub fn run(initial: Option<PathBuf>) -> eframe::Result {
         .with_title("openSTL")
         .with_inner_size([1100.0, 720.0])
         .with_min_inner_size([860.0, 560.0])
-        .with_icon(IconData {
-            rgba: WINDOW_ICON.to_vec(),
-            width: WINDOW_ICON_SIZE,
-            height: WINDOW_ICON_SIZE,
-        })
+        .with_icon(window_icon())
         .with_drag_and_drop(true);
     #[cfg(xdg)]
     let viewport = viewport.with_app_id(APP_ID);
-    #[cfg_attr(not(xdg), allow(unused_mut))]
+    #[cfg_attr(not(any(xdg, target_os = "macos")), allow(unused_mut))]
     let mut options = eframe::NativeOptions {
         viewport,
         // The 3D preview needs a depth buffer; multisampling smooths its edges.
@@ -89,6 +100,9 @@ pub fn run(initial: Option<PathBuf>) -> eframe::Result {
     // Linux and the BSDs: X11 or Wayland, and less multisampling after a failure.
     #[cfg(xdg)]
     crate::session::configure(&mut options);
+    // macOS: less multisampling after a failure.
+    #[cfg(target_os = "macos")]
+    crate::session::configure_mac(&mut options);
     eframe::run_native(
         "openSTL",
         options,
@@ -103,6 +117,7 @@ pub fn run(initial: Option<PathBuf>) -> eframe::Result {
                 ..App::default()
             };
             theme::apply(&cc.egui_ctx);
+            crate::macos::attach(&cc.egui_ctx);
             if app.follow_desktop && app.theme == ThemeChoice::System {
                 // The first frame already has the look of the desktop.
                 app.desktop_look.begin(&cc.egui_ctx);
@@ -195,6 +210,8 @@ pub(crate) struct App {
     pub(crate) desktop_look: Follower,
     /// 3D preview of the loaded model.
     pub(crate) viewer: Viewer,
+    /// The colour maps of the preview and the analysis they come from (`inspect.rs`).
+    pub(crate) inspection: Inspection,
     /// Where things were drawn in the last frame, for the tests of the layout.
     #[cfg(test)]
     pub(crate) probes: Vec<(&'static str, egui::Rect)>,
@@ -224,6 +241,7 @@ impl Default for App {
             follow_desktop: false,
             desktop_look: Follower::default(),
             viewer: Viewer::default(),
+            inspection: Inspection::default(),
             #[cfg(test)]
             probes: Vec::new(),
         }
@@ -240,6 +258,15 @@ impl App {
     #[cfg(not(test))]
     #[inline(always)]
     pub(crate) fn probe(&mut self, _name: &'static str, _rect: egui::Rect) {}
+
+    /// Uses the paths that the system opened with the program (Finder, the Dock, `open`:
+    /// a Mac only) as dropped files are used: the last model wins, an unsupported file
+    /// gets its note.
+    pub(crate) fn accept_opened(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        for path in paths {
+            self.accept(ctx, path);
+        }
+    }
 
     /// Uses a dropped or picked path as the model to convert.
     pub(crate) fn accept(&mut self, ctx: &egui::Context, path: PathBuf) {
@@ -475,14 +502,13 @@ impl App {
             unit: self.unit,
             overwrite,
         };
-        let faces = match self.surfaces {
-            Surfaces::Aligned => FaceMode::Aligned,
-            Surfaces::Shapes => FaceMode::Analytic,
-            Surfaces::Flat => FaceMode::Planar,
-            Surfaces::Triangles => FaceMode::Triangles,
-        };
-        self.convert = ConvertState::Running(spawn(ctx, move || {
-            export_with(&model, format, &output, &options, faces)
+        let faces = self.surfaces.mode();
+        // The faces on screen, when there are some for these surfaces, are the faces that
+        // are written: the file is made from them and nothing is recognised twice.
+        let analysis = self.inspection.analysis_for(&model, faces);
+        self.convert = ConvertState::Running(spawn(ctx, move || match analysis {
+            Some(analysis) => analysis.export(&output, &options),
+            None => export_with(&model, format, &output, &options, faces),
         }));
     }
 
@@ -531,6 +557,7 @@ impl App {
     fn draw(&mut self, ui: &mut egui::Ui, gl: Option<&eframe::glow::Context>) {
         let ctx = ui.ctx().clone();
         self.poll();
+        self.sync_inspection(&ctx);
         self.poll_dialog(&ctx);
         if self.follow_desktop && self.theme == ThemeChoice::System {
             self.desktop_look.update(&ctx);
@@ -551,6 +578,12 @@ impl App {
                 self.accept(&ctx, path);
             }
         }
+        // Files the system opened (Finder, the Dock: a Mac only), the same way.
+        if !waiting {
+            self.accept_opened(&ctx, crate::macos::take());
+        }
+        #[cfg(target_os = "macos")]
+        self.mac_shortcuts(&ctx);
         let dropping = !waiting && dragging_a_model(&ctx);
 
         let p = palette(ui);
@@ -610,6 +643,7 @@ impl App {
             free,
             response: &response,
             palette: p,
+            map: self.inspection.map_draw(),
         };
         self.viewer.show(ui, &view, gl, self.lang);
         self.inspector(ui, inspector);
@@ -617,6 +651,7 @@ impl App {
         self.drop_overlay(ui, stage, free, dropping);
         let ctx = ui.ctx().clone();
         self.toolbar(&ctx, free.center().x - stage.center().x);
+        self.view_panel(&ctx, free);
         self.probe("stage", stage);
         self.probe("inspector", inspector);
         free
@@ -695,7 +730,7 @@ impl Notice {
 }
 
 /// Runs `job` on a new thread and wakes the UI when it finishes.
-fn spawn<T: Send + 'static>(
+pub(crate) fn spawn<T: Send + 'static>(
     ctx: &egui::Context,
     job: impl FnOnce() -> T + Send + 'static,
 ) -> Receiver<T> {
@@ -1717,7 +1752,7 @@ mod tests {
                 Msg::MenuImport,
                 Msg::MenuExit,
                 Msg::MenuClose,
-                Msg::MenuShowInFolder,
+                crate::reveal::menu_label(crate::settings::Os::current()),
             ]
             .map(|msg| row(&rows, english(msg)).enabled)
             .into_iter()
@@ -1976,6 +2011,95 @@ mod tests {
             let text = lang.warning(&model.warnings[0]);
             assert!(
                 text.contains('1') && text.contains('2') && !text.contains('{'),
+                "{text}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A PLY of the cube with only the first `kept` of its six faces, as text or as
+    /// little-endian binary (double coordinates, a colour that is not wanted).
+    fn write_ply_cube(dir: &Path, name: &str, binary: bool, kept: usize) -> PathBuf {
+        let format = if binary {
+            "binary_little_endian"
+        } else {
+            "ascii"
+        };
+        let mut bytes = format!(
+            "ply\nformat {format} 1.0\nelement vertex 8\nproperty double x\nproperty double y\n\
+             property double z\nproperty uchar red\nelement face {kept}\n\
+             property list uchar int vertex_indices\nend_header\n"
+        )
+        .into_bytes();
+        for n in 1..=8 {
+            let [x, y, z] = cube_corner(n, 1).map(f64::from);
+            if binary {
+                for v in [x, y, z] {
+                    bytes.extend(v.to_le_bytes());
+                }
+                bytes.push(9);
+            } else {
+                bytes.extend(format!("{x} {y} {z} 9\n").into_bytes());
+            }
+        }
+        for quad in &CUBE_QUADS[..kept] {
+            if binary {
+                bytes.push(4);
+                for c in quad {
+                    bytes.extend((*c as i32 - 1).to_le_bytes());
+                }
+            } else {
+                bytes.extend(
+                    format!(
+                        "4 {} {} {} {}\n",
+                        quad[0] - 1,
+                        quad[1] - 1,
+                        quad[2] - 1,
+                        quad[3] - 1
+                    )
+                    .into_bytes(),
+                );
+            }
+        }
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_reading_thread_reads_a_ply_in_text_or_binary_and_repairs_it() {
+        let dir = scratch_dir("ply");
+        for binary in [false, true] {
+            let (model, blockers) =
+                read_model(&write_ply_cube(&dir, "closed.ply", binary, 6)).unwrap();
+            assert_eq!(model.format, InputFormat::Ply);
+            assert!(blockers.is_empty() && model.warnings.is_empty(), "{binary}");
+            assert_eq!(model.declared_unit, None);
+
+            let (model, blockers) =
+                read_model(&write_ply_cube(&dir, "open.ply", binary, 5)).unwrap();
+            assert!(blockers.is_empty(), "{binary}: {blockers:?}");
+            assert_eq!(
+                model.warnings,
+                [Warning::FilledHoles {
+                    holes: 1,
+                    triangles: 2
+                }]
+            );
+        }
+        // A point cloud is refused in the language of the window, naming the format.
+        let cloud = dir.join("cloud.ply");
+        std::fs::write(
+            &cloud,
+            "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\n\
+             property float z\nend_header\n0 0 0\n",
+        )
+        .unwrap();
+        let error = read_model(&cloud).unwrap_err();
+        for &lang in Lang::ALL {
+            let text = lang.error(&error);
+            assert!(
+                text.contains("PLY") && text.contains("point cloud"),
                 "{text}"
             );
         }
@@ -2403,7 +2527,7 @@ mod tests {
                         t(Msg::MenuImport),
                         t(Msg::MenuRecent),
                         export,
-                        t(Msg::MenuShowInFolder),
+                        t(crate::reveal::menu_label(crate::settings::Os::current())),
                         t(Msg::MenuClose),
                         t(Msg::MenuExit),
                     ],
@@ -2696,5 +2820,51 @@ mod tests {
         crate::desktop_theme::apply(&ctx, crate::desktop_theme::Look::Dark);
         frame(&ctx, &mut app, size, 0.3);
         assert_eq!(ctx.theme(), Theme::Light);
+    }
+
+    #[test]
+    fn a_model_that_the_system_hands_over_is_taken_like_a_dropped_one() {
+        // What Finder, the Dock or `open` give the program on a Mac: any supported
+        // format, in any case, and an unsupported file gets its note.
+        let ctx = context(Theme::Dark, Cjk::Chinese);
+        let size = Vec2::new(1100.0, 720.0);
+        let dir = scratch_dir("handed_over");
+        let stl = write_cube(&dir, "a.stl");
+        let obj = write_obj_cube(&dir, "b.OBJ", 6);
+        let threemf = write_3mf_cube(&dir, "c.3mf", "millimeter", 6);
+        let mut app = App::default();
+        for (path, format) in [
+            (&stl, InputFormat::Stl),
+            (&obj, InputFormat::Obj),
+            (&threemf, InputFormat::ThreeMf),
+        ] {
+            app.accept_opened(&ctx, vec![path.clone()]);
+            assert_eq!(app.input.as_deref(), Some(path.as_path()));
+            assert_eq!(app.input_format, format);
+            wait_for(&ctx, &mut app, size, 0.0, |a| {
+                matches!(a.load, LoadState::Loaded(_))
+            });
+            assert!(app.notice.is_none(), "{path:?}");
+        }
+
+        // Several at once: the last one is the model; a file the program does not read
+        // is refused with a note and leaves the model where it was.
+        app.accept_opened(&ctx, vec![stl.clone(), obj.clone()]);
+        assert_eq!(app.input.as_deref(), Some(obj.as_path()));
+        wait_for(&ctx, &mut app, size, 10.0, |a| {
+            matches!(a.load, LoadState::Loaded(_))
+        });
+        let other = dir.join("d.dxf");
+        std::fs::write(&other, "0\nSECTION\n").unwrap();
+        app.accept_opened(&ctx, vec![other]);
+        assert!(matches!(app.notice, Some(Notice::Unsupported(_))));
+        assert_eq!(app.input.as_deref(), Some(obj.as_path()));
+        assert!(matches!(app.load, LoadState::Loaded(_)));
+        // The note names the formats that are read, all of them.
+        let text = app.notice.as_ref().unwrap().text(Lang::English);
+        for format in InputFormat::ALL {
+            assert!(text.contains(format.name()), "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

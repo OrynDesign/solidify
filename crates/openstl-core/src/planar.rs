@@ -111,6 +111,21 @@ impl Regions {
         &self.curved[region as usize - self.planes.len()]
     }
 
+    /// How many faces the regions come to: one per region (planar or curved) that has
+    /// triangles and one for each triangle that is in none.
+    pub(crate) fn faces(&self) -> usize {
+        let mut used = vec![false; self.planes.len() + self.curved.len() + 1];
+        let mut free = 0;
+        for &r in &self.region_of {
+            if r == FREE {
+                free += 1;
+            } else if (r as usize) < used.len() {
+                used[r as usize] = true;
+            }
+        }
+        free + used.iter().filter(|&&u| u).count()
+    }
+
     /// Number of triangles that belong to a region.
     #[cfg(test)]
     pub(crate) fn merged_triangles(&self) -> usize {
@@ -134,7 +149,8 @@ impl Regions {
     }
 }
 
-/// How far from a plane a corner may lie in this mesh.
+/// How far from a plane a corner may lie in this mesh when its numbers are `f32`
+/// numbers that were never rounded further.
 pub(crate) fn tolerance(mesh: &Mesh) -> f64 {
     let mut largest = 0.0f64;
     let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
@@ -153,10 +169,50 @@ pub(crate) fn tolerance(mesh: &Mesh) -> f64 {
     (ULPS * f64::from(f32::EPSILON) * largest).min(MAX_FRACTION_OF_SIZE * size)
 }
 
-/// Finds the planar regions of a closed mesh.
+/// How many tolerances of a vertex off its surface the rounding of the numbers to a step
+/// of [`Mesh::resolution`] is worth: a coordinate is off by half of the step, a corner in
+/// three dimensions by up to 0.87 of it, and the margin keeps the faces that are exactly
+/// there from being split by the noise.
+const RESOLUTION_MARGIN: f64 = 2.0;
+/// The result of the coarser tolerance of a mesh whose numbers were rounded is kept when
+/// it comes to at most this share of the faces that the finer one comes to: a mesh whose
+/// numbers are only round (a design on a grid) comes to the same faces at both.
+pub(crate) const MIN_GAIN: f64 = 0.8;
+
+/// The coarser tolerance for a mesh read from a text file whose numbers have fewer digits
+/// than an `f32`, which are therefore not flat to the precision of an `f32` any more, or
+/// `None` when the numbers are as good as the finer tolerance assumes. It is only worth
+/// keeping when the faces that come out of it are clearly fewer (see [`MIN_GAIN`]).
+pub(crate) fn rounded_tolerance(mesh: &Mesh) -> Option<f64> {
+    let rounded = (RESOLUTION_MARGIN * mesh.resolution).min(MAX_FRACTION_OF_SIZE * size_of(mesh));
+    (rounded > 1.5 * tolerance(mesh)).then_some(rounded)
+}
+
+/// Finds the planar regions of a closed mesh with the tolerance of its `f32` numbers.
+#[cfg(test)]
 pub(crate) fn grow(mesh: &Mesh, topology: &Topology) -> Regions {
+    grow_at(mesh, topology, tolerance(mesh))
+}
+
+/// The size of the box around the mesh.
+fn size_of(mesh: &Mesh) -> f64 {
+    let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for vertex in &mesh.vertices {
+        for axis in 0..3 {
+            let c = f64::from(vertex[axis]);
+            low[axis] = low[axis].min(c);
+            high[axis] = high[axis].max(c);
+        }
+    }
+    if mesh.vertices.is_empty() {
+        return 0.0;
+    }
+    norm(sub(high, low))
+}
+
+/// The planar regions of a mesh with a given tolerance.
+pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regions {
     let count = mesh.triangles.len();
-    let tolerance = tolerance(mesh);
     let mut regions = Regions {
         region_of: vec![FREE; count],
         planes: Vec::new(),
@@ -427,7 +483,7 @@ pub(crate) fn smallest_eigenvector(mut a: [[f64; 3]; 3]) -> [f64; 3] {
 mod tests {
     use super::*;
     use crate::MeshBuilder;
-    use crate::testutil::{cube, voxels};
+    use crate::testutil::{cube, rounded_ascii_stl, tilted_cube, voxels};
 
     fn mesh_of(triangles: &[[[f32; 3]; 3]]) -> Mesh {
         let mut builder = MeshBuilder::new();
@@ -604,6 +660,46 @@ mod tests {
         // The same strip falling 0.2 tolerances is as flat as the noise: the face keeps it.
         let (_, regions) = regions_of(&slab_with_a_strip((0.2 * tolerance) as f32));
         assert_eq!(top(&regions), 4, "{:?}", sizes(&regions));
+    }
+
+    #[test]
+    fn faces_split_by_the_rounding_of_a_text_file_come_together_with_the_coarser_tolerance() {
+        let cube = tilted_cube();
+        // With every digit of an f32 the faces are flat to the noise of the numbers.
+        let (_, exact) = regions_of(&cube);
+        assert_eq!(exact.planes.len(), 6);
+        assert!(
+            rounded_tolerance(&mesh_of(&cube)).is_none(),
+            "no digits were counted"
+        );
+        // Written with five significant digits the four corners of a face are no longer
+        // in one plane, to the precision of an f32: the faces are split.
+        let mesh = crate::stl::parse(rounded_ascii_stl(&cube, 5).as_bytes())
+            .expect("a valid file")
+            .mesh;
+        assert!(mesh.resolution > 0.0, "the digits were counted");
+        let topology = Topology::build(&mesh).unwrap();
+        assert!(grow(&mesh, &topology).faces() > 6);
+        // ...and with the tolerance that follows the digits they come together again.
+        let rounded = rounded_tolerance(&mesh).expect("a coarser tolerance");
+        let regions = grow_at(&mesh, &topology, rounded);
+        assert_eq!(regions.planes.len(), 6);
+        assert_eq!(regions.faces(), 6);
+        assert!(regions.tolerance > 10.0 * tolerance(&mesh));
+    }
+
+    #[test]
+    fn numbers_that_are_only_round_come_to_the_same_faces_at_either_tolerance() {
+        // A cube on a grid of whole units, as if the design had been drawn that way: the
+        // planes are the same at both tolerances, which is how the finer one is kept.
+        let mut mesh = mesh_of(&crate::testutil::cube([0.0; 3], 20.0, false));
+        mesh.resolution = 1.0;
+        let topology = Topology::build(&mesh).unwrap();
+        let rounded = rounded_tolerance(&mesh).expect("a coarser tolerance to try");
+        assert_eq!(
+            grow(&mesh, &topology).faces(),
+            grow_at(&mesh, &topology, rounded).faces()
+        );
     }
 
     #[test]

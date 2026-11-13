@@ -222,7 +222,11 @@ pub fn write_step<W: Write>(solid: &Solid, options: &StepOptions, out: W) -> io:
     write_brep(&brep, options, out)
 }
 
-fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Result<StepStats> {
+pub(crate) fn write_brep<W: Write>(
+    brep: &Brep,
+    options: &StepOptions,
+    out: W,
+) -> io::Result<StepStats> {
     let vertices = brep.points.len() as u64;
     let solids = brep.shells as u64;
 

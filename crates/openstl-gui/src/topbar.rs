@@ -39,7 +39,7 @@ use crate::i18n::{Lang, Msg};
 use crate::icons;
 use crate::menu::{self, Entry, Menu};
 use crate::reveal;
-use crate::settings::{Surfaces, ThemeChoice};
+use crate::settings::{Os, Surfaces, ThemeChoice};
 use crate::theme::{TEXT_TITLE, TOPBAR_HEIGHT, semibold};
 use crate::widgets::palette;
 
@@ -131,8 +131,11 @@ impl App {
                     Entry::submenu(lang.t(Msg::MenuRecent), recent),
                     Entry::Separator,
                     Entry::action(export_label, MenuAction::Export).enabled(can_export),
-                    Entry::action(lang.t(Msg::MenuShowInFolder), MenuAction::ShowInFolder)
-                        .enabled(can_reveal),
+                    Entry::action(
+                        lang.t(reveal::menu_label(Os::current())),
+                        MenuAction::ShowInFolder,
+                    )
+                    .enabled(can_reveal),
                     Entry::Separator,
                     Entry::action(lang.t(Msg::MenuClose), MenuAction::CloseModel)
                         .enabled(can_close),

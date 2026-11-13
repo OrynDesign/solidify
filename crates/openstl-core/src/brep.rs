@@ -160,6 +160,11 @@ pub(crate) struct Brep {
     pub max_distance: f64,
     /// The mean of that distance over all the vertices of the mesh.
     pub mean_distance: f64,
+    /// The face of every triangle of the mesh (a number in [`Brep::faces`]).
+    pub triangle_face: Vec<u32>,
+    /// The distance of every vertex of the mesh from the result (the numbers
+    /// [`vertex_distances`] reduces to `max_distance` and `mean_distance`).
+    pub vertex_distance: Vec<f32>,
 }
 
 impl Brep {
@@ -1723,8 +1728,9 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         }
     }
 
-    let (max_distance, mean_distance) =
+    let (max_distance, mean_distance, vertex_distance) =
         vertex_distances(cx, regions, &points, &brep_id[..vertices]);
+    let triangle_face = faces_of_triangles(region, &first_triangle, faces.len());
 
     Ok(Attempt::Done(Box::new(Brep {
         points,
@@ -1750,7 +1756,37 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         deviation: deviation.max(segments.deviation).max(chord_deviation),
         max_distance,
         mean_distance,
+        triangle_face,
+        vertex_distance,
     })))
+}
+
+/// The number of the face every triangle ended up in: a free triangle is a face of its
+/// own and a region is one face, and the faces are numbered in the order of their first
+/// triangle (see where the faces are made, in `attempt`).
+fn faces_of_triangles(region: &[u32], first_triangle: &[u32], faces: usize) -> Vec<u32> {
+    let mut face_of_region = vec![NONE; first_triangle.len()];
+    let mut face_of = vec![NONE; region.len()];
+    let mut next = 0u32;
+    for (t, &r) in region.iter().enumerate() {
+        if r == FREE {
+            face_of[t] = next;
+            next += 1;
+        } else if first_triangle[r as usize] == t as u32 {
+            face_of_region[r as usize] = next;
+            next += 1;
+        }
+    }
+    debug_assert_eq!(
+        next as usize, faces,
+        "the faces are as many as the triangles say"
+    );
+    for (t, &r) in region.iter().enumerate() {
+        if r != FREE {
+            face_of[t] = face_of_region[r as usize];
+        }
+    }
+    face_of
 }
 
 /// How far the result is from the mesh it was made of: for every vertex of the
@@ -1764,6 +1800,8 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
 /// A vertex that only touches single triangles is exactly where it was, apart from
 /// the rounding of its numbers to the shortest decimals that give the same `f32`.
 ///
+/// The third value is the distance of every vertex, in the order of the mesh.
+///
 /// Only the vertices are measured. The flat triangles of a tessellated cylinder
 /// cut inside the true surface between their corners, and that gap belongs to the
 /// mesh, not to the result, which has the surface itself.
@@ -1772,10 +1810,10 @@ fn vertex_distances(
     regions: &Regions,
     points: &[[f64; 3]],
     brep_id: &[u32],
-) -> (f64, f64) {
+) -> (f64, f64, Vec<f32>) {
     let vertices = cx.positions.len();
     if vertices == 0 {
-        return (0.0, 0.0);
+        return (0.0, 0.0, Vec::new());
     }
     let mut distance = vec![0.0f64; vertices];
     for (t, &r) in regions.region_of.iter().enumerate() {
@@ -1800,7 +1838,8 @@ fn vertex_distances(
     }
     let largest = distance.iter().copied().fold(0.0, f64::max);
     let mean = distance.iter().sum::<f64>() / vertices as f64;
-    (largest, mean)
+    let per_vertex = distance.iter().map(|&d| d as f32).collect();
+    (largest, mean, per_vertex)
 }
 
 /// The next boundary half-edge of the same region after `(triangle, side)`,

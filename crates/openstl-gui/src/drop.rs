@@ -135,6 +135,18 @@ mod tests {
     }
 
     #[test]
+    fn a_ply_file_is_an_input_whatever_its_case() {
+        assert_eq!(
+            classify(Path::new("dir/part.ply")),
+            DropKind::Input(InputFormat::Ply)
+        );
+        assert_eq!(
+            classify(Path::new("PART.PLY")),
+            DropKind::Input(InputFormat::Ply)
+        );
+    }
+
+    #[test]
     fn folders_are_not_models() {
         assert_eq!(classify(&std::env::temp_dir()), DropKind::Folder);
     }
@@ -252,7 +264,8 @@ mod tests {
     fn the_linux_desktop_entry_offers_every_input_format_to_the_file_manager() {
         // The file manager of Linux opens a file with openSTL only if the desktop
         // entry names its type. The `match` has no wildcard: a new format does not
-        // compile until it is named here, and then it has to be in the entry.
+        // compile until it is named here, and then it has to be in the entry. Each
+        // format lists the type of newer systems and, where older ones differ, theirs.
         let entry = include_str!("../assets/linux/openstl.desktop");
         let mime = entry
             .lines()
@@ -260,15 +273,18 @@ mod tests {
             .expect("the entry has a MimeType line");
         let types: Vec<&str> = mime.split(';').filter(|t| !t.is_empty()).collect();
         for &format in InputFormat::ALL {
-            let wanted = match format {
-                InputFormat::Stl => "model/stl",
-                InputFormat::ThreeMf => "model/3mf",
-                InputFormat::Obj => "model/obj",
+            let wanted: &[&str] = match format {
+                InputFormat::Stl => &["model/stl", "model/x.stl-binary", "model/x.stl-ascii"],
+                InputFormat::ThreeMf => &["model/3mf", "application/vnd.ms-3mfdocument"],
+                InputFormat::Obj => &["model/obj", "application/x-tgif"],
+                InputFormat::Ply => &["application/x-ply"],
             };
-            assert!(
-                types.contains(&wanted),
-                "{format}: {wanted} is not in {types:?}"
-            );
+            for wanted in wanted {
+                assert!(
+                    types.contains(wanted),
+                    "{format}: {wanted} is not in {types:?}"
+                );
+            }
             assert!(
                 entry
                     .lines()

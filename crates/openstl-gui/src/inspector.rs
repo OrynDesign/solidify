@@ -91,6 +91,8 @@ impl App {
             }
         }
 
+        // What every face became, while a map is shown.
+        self.faces_section(ui);
         ui.add_space(GROUP_GAP);
         widgets::hairline(ui);
         ui.add_space(GROUP_GAP - 6.0);

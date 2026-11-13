@@ -54,14 +54,28 @@ impl Solid {
         cylinders: bool,
         align: bool,
     ) -> std::result::Result<Brep, String> {
+        let recognise = |tolerance: f64| {
+            let mut regions = planar::grow_at(&self.mesh, &self.topology, tolerance);
+            if cylinders {
+                shapes::find(&self.mesh, &self.topology, &mut regions);
+            }
+            regions
+        };
         let mut regions = if merge_planes {
-            planar::grow(&self.mesh, &self.topology)
+            let mut best = recognise(planar::tolerance(&self.mesh));
+            // The numbers of a text file written with few digits are not flat to the
+            // precision of an `f32`: the surfaces are looked for again with a tolerance
+            // that follows the digits, and that is kept when it finds clearly fewer faces.
+            if let Some(rounded) = planar::rounded_tolerance(&self.mesh) {
+                let coarse = recognise(rounded);
+                if (coarse.faces() as f64) <= planar::MIN_GAIN * best.faces() as f64 {
+                    best = coarse;
+                }
+            }
+            best
         } else {
             Regions::none(self.mesh.triangles.len())
         };
-        if merge_planes && cylinders {
-            shapes::find(&self.mesh, &self.topology, &mut regions);
-        }
         if merge_planes && align {
             regular::align(&self.mesh, &mut regions);
         }
@@ -258,6 +272,7 @@ fn clean(mesh: &Mesh) -> Cleaned {
         mesh: Mesh {
             vertices,
             triangles,
+            resolution: mesh.resolution,
         },
         dropped,
         slivers,
@@ -303,6 +318,20 @@ fn shell_volumes(mesh: &Mesh, topology: &Topology) -> Vec<ShellVolume> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_text_file_written_with_few_digits_still_comes_to_its_six_faces() {
+        use crate::convert::load_as;
+        use crate::testutil::{TempFile, rounded_ascii_stl, tilted_cube};
+        // Five significant digits split every face of a tilted cube in two, to the
+        // precision of an f32; the tolerance that follows the digits puts them together.
+        let text = rounded_ascii_stl(&tilted_cube(), 5);
+        let file = TempFile::new("cube.stl", text.as_bytes());
+        let model = load_as(file.path(), crate::InputFormat::Stl).unwrap();
+        assert!(model.mesh.resolution > 0.0);
+        let solid = prepare(&model).unwrap();
+        assert_eq!(solid.brep(true, true, true).unwrap().faces.len(), 6);
+    }
     use super::*;
     use crate::analyze;
     use crate::testutil::{Tri, cube, model_of, unit_cube};

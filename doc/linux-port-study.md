@@ -336,7 +336,7 @@ new dependency.
   id is empty, so the compositor groups the window under a generic icon. The fix is
   `ViewportBuilder::with_app_id(...)` plus a `.desktop` file of the same name and the
   icons in `hicolor/<size>/apps/`. The choice of the id (`openstl`, `openstl-gui`, or a
-  reverse-DNS name such as `io.github.EdoGue.openSTL` that Flatpak and AppStream
+  reverse-DNS name such as `org.openstl.openstl` that Flatpak and AppStream
   expect) is the maintainer's: it is the name of the file in the package.
 
 **Done (commit `gui: open on X11 under Wayland...`, `build:` for the files).** The window

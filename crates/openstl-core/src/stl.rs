@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::precision::{Digits, largest_coordinate};
 use crate::{Error, InputFormat, Mesh, MeshBuilder, Result, Warning};
 
 /// An error for a file that is not a valid STL.
@@ -172,6 +173,7 @@ fn parse_ascii(bytes: &[u8]) -> Result<Mesh> {
     let mut builder = MeshBuilder::new();
     let mut corners = [[0f32; 3]; 3];
     let mut filled = 0;
+    let mut digits = Digits::default();
 
     for (line_index, line) in text.lines().enumerate() {
         let line_no = line_index + 1;
@@ -187,6 +189,7 @@ fn parse_ascii(bytes: &[u8]) -> Result<Mesh> {
             let value: f32 = word
                 .parse()
                 .map_err(|_| invalid(format!("line {line_no}: invalid number `{word}`")))?;
+            digits.see(word);
             if !value.is_finite() {
                 return Err(invalid(format!(
                     "line {line_no}: NaN or infinite coordinate `{word}`"
@@ -203,7 +206,9 @@ fn parse_ascii(bytes: &[u8]) -> Result<Mesh> {
     if filled != 0 {
         return Err(invalid("the number of vertices is not a multiple of three"));
     }
-    Ok(builder.finish())
+    let mut mesh = builder.finish();
+    mesh.resolution = digits.step(largest_coordinate(&mesh.vertices));
+    Ok(mesh)
 }
 
 #[cfg(test)]

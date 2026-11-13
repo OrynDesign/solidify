@@ -55,12 +55,18 @@ pub enum InputFormat {
     ThreeMf,
     /// Wavefront OBJ: polygon meshes as text.
     Obj,
+    /// PLY, the Polygon File Format: polygon meshes as text or binary numbers.
+    Ply,
 }
 
 impl InputFormat {
     /// Every supported input format, in the order shown to the user.
-    pub const ALL: &'static [InputFormat] =
-        &[InputFormat::Stl, InputFormat::ThreeMf, InputFormat::Obj];
+    pub const ALL: &'static [InputFormat] = &[
+        InputFormat::Stl,
+        InputFormat::ThreeMf,
+        InputFormat::Obj,
+        InputFormat::Ply,
+    ];
 
     /// Human readable name.
     pub fn name(self) -> &'static str {
@@ -68,6 +74,7 @@ impl InputFormat {
             InputFormat::Stl => "STL",
             InputFormat::ThreeMf => "3MF",
             InputFormat::Obj => "OBJ",
+            InputFormat::Ply => "PLY",
         }
     }
 
@@ -77,6 +84,7 @@ impl InputFormat {
             InputFormat::Stl => &["stl"],
             InputFormat::ThreeMf => &["3mf"],
             InputFormat::Obj => &["obj"],
+            InputFormat::Ply => &["ply"],
         }
     }
 
@@ -192,6 +200,14 @@ mod tests {
             InputFormat::from_path(Path::new("B.OBJ")),
             Some(InputFormat::Obj)
         );
+        assert_eq!(
+            InputFormat::from_path(Path::new("a/b.ply")),
+            Some(InputFormat::Ply)
+        );
+        assert_eq!(
+            InputFormat::from_path(Path::new("B.PLY")),
+            Some(InputFormat::Ply)
+        );
         assert_eq!(InputFormat::from_path(Path::new("b.dxf")), None);
         assert_eq!(InputFormat::from_path(Path::new("noext")), None);
     }
@@ -269,6 +285,7 @@ mod tests {
         assert_eq!(InputFormat::Stl.to_string(), "STL");
         assert_eq!(InputFormat::ThreeMf.to_string(), "3MF");
         assert_eq!(InputFormat::Obj.to_string(), "OBJ");
+        assert_eq!(InputFormat::Ply.to_string(), "PLY");
         assert_eq!(OutputFormat::Step.to_string(), "STEP");
     }
 }

@@ -18,6 +18,10 @@ pub struct Mesh {
     pub vertices: Vec<[f32; 3]>,
     /// Triangles as triples of indices into [`Mesh::vertices`].
     pub triangles: Vec<[u32; 3]>,
+    /// The step the coordinates were rounded to in the file they were read from, when
+    /// that was coarser than an `f32` (a text file written with six significant digits
+    /// or four decimals), and `0.0` when it is not known or no finer than an `f32`.
+    pub resolution: f64,
 }
 
 impl Mesh {
@@ -72,6 +76,7 @@ impl MeshBuilder {
             mesh: Mesh {
                 vertices: Vec::with_capacity(vertices),
                 triangles: Vec::with_capacity(triangles),
+                resolution: 0.0,
             },
             lookup: HashMap::with_capacity_and_hasher(vertices, Default::default()),
         }

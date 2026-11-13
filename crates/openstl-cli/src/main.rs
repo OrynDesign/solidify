@@ -4,15 +4,18 @@
 //! openstl model.stl                 convert next to the input
 //! openstl convert model.stl -o out.step --unit mm
 //! openstl info model.stl            validation report only
+//! openstl convert model.stl --report faces.json   also write what every face became
+//! openstl info model.stl --report faces.csv       the same without converting
 //! ```
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use openstl_core::inspect::{REPORT_VERSION, report_is_csv};
 use openstl_core::{
-    Error, ExportOptions, FaceMode, InputFormat, LengthUnit, LoadedModel, OutputFormat,
-    export_blockers, export_with, format_distance, human_size, repair,
+    Analysis, Error, ExportOptions, FaceKind, FaceMode, InputFormat, LengthUnit, LoadedModel,
+    OutputFormat, analyse, export_blockers, export_with, format_distance, human_size, repair,
 };
 
 /// What the user asked for.
@@ -20,11 +23,12 @@ use openstl_core::{
 enum Command {
     Help,
     Version,
-    Info { input: PathBuf },
+    /// `info`: `output` is never set; the other options matter only with `report`.
+    Info(Convert),
     Convert(Convert),
 }
 
-/// The options of a conversion.
+/// The options of a conversion (and of the face report that `info` writes).
 #[derive(Debug, PartialEq)]
 struct Convert {
     input: PathBuf,
@@ -42,6 +46,8 @@ struct Convert {
     shapes: bool,
     /// Do not repair a model that is not a closed solid: refuse it.
     no_repair: bool,
+    /// Where to write what every face became (JSON, or CSV when the name ends in `.csv`).
+    report: Option<PathBuf>,
 }
 
 /// Why the program stopped.
@@ -78,18 +84,39 @@ fn parse(args: Vec<OsString>) -> Result<Command, String> {
     match first.to_str() {
         Some("-h" | "--help" | "help") => Ok(Command::Help),
         Some("-V" | "--version") => Ok(Command::Version),
-        Some("info") => {
-            let input = single_input(args.collect(), "info")?;
-            Ok(Command::Info { input })
-        }
-        Some("convert") => parse_convert(args.collect()),
+        Some("info") => parse_info(args.collect()),
+        Some("convert") => parse_convert(args.collect()).map(Command::Convert),
         Some(flag) if flag.starts_with('-') => Err(format!("unknown option `{flag}`")),
         // Anything else is a file: `openstl model.stl` converts it.
-        _ => parse_convert(std::iter::once(first).chain(args).collect()),
+        _ => parse_convert(std::iter::once(first).chain(args).collect()).map(Command::Convert),
     }
 }
 
-fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
+/// `info` takes the options of `convert` that shape the face report, and only with it.
+fn parse_info(args: Vec<OsString>) -> Result<Command, String> {
+    let options = parse_convert(args)?;
+    if options.output.is_some() {
+        return Err(
+            "`info` writes no model: `-o` is for `convert` (the face report has `--report`)".into(),
+        );
+    }
+    let others = options.unit.is_some()
+        || options.overwrite
+        || options.triangles
+        || options.planar
+        || options.shapes
+        || options.no_repair;
+    if others && options.report.is_none() {
+        return Err(
+            "`info` takes `--unit`, `--overwrite`, `--shapes`, `--planar`, `--triangles` \
+                    and `--no-repair` only together with `--report`"
+                .into(),
+        );
+    }
+    Ok(Command::Info(options))
+}
+
+fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
     let mut input = None;
     let mut output = None;
     let mut unit = None;
@@ -98,6 +125,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
     let mut planar = false;
     let mut shapes = false;
     let mut no_repair = false;
+    let mut report = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -124,6 +152,12 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
             Some("--planar") => planar = true,
             Some("--shapes") => shapes = true,
             Some("--no-repair") => no_repair = true,
+            Some("--report") => {
+                let value = args.next().ok_or("`--report` needs a file name")?;
+                if report.replace(PathBuf::from(value)).is_some() {
+                    return Err("`--report` given more than once".into());
+                }
+            }
             Some(flag) if flag.starts_with('-') => {
                 return Err(format!("unknown option `{flag}`"));
             }
@@ -135,7 +169,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
         }
     }
     let input = input.ok_or("missing input file")?;
-    Ok(Command::Convert(Convert {
+    Ok(Convert {
         input,
         output,
         unit,
@@ -144,18 +178,8 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
         planar,
         shapes,
         no_repair,
-    }))
-}
-
-fn single_input(args: Vec<OsString>, command: &str) -> Result<PathBuf, String> {
-    let mut args = args.into_iter();
-    let input = args
-        .next()
-        .ok_or_else(|| format!("`{command}` needs an input file"))?;
-    if args.next().is_some() {
-        return Err(format!("`{command}` takes a single input file"));
-    }
-    Ok(PathBuf::from(input))
+        report,
+    })
 }
 
 fn run(command: Command) -> Result<(), String> {
@@ -168,37 +192,63 @@ fn run(command: Command) -> Result<(), String> {
             println!("openstl {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        Command::Info { input } => {
-            let model = openstl_core::load(&input).map_err(|e| e.to_string())?;
-            print_report(&model);
-            Ok(())
-        }
+        Command::Info(options) => run_info(options),
         Command::Convert(convert) => run_convert(convert),
     }
 }
 
-fn run_convert(convert: Convert) -> Result<(), String> {
-    let model = openstl_core::load(&convert.input).map_err(|e| e.to_string())?;
-    println!("{}", summary_line(&model));
-    for warning in &model.warnings {
-        eprintln!("warning: {warning}");
-    }
-    // A model that is not a closed solid is repaired first, unless told not to.
-    let model = match (!convert.no_repair).then(|| repair(&model)).flatten() {
+fn run_info(options: Convert) -> Result<(), String> {
+    let model = openstl_core::load(&options.input).map_err(|e| e.to_string())?;
+    print_report(&model);
+    let Some(report) = &options.report else {
+        return Ok(());
+    };
+    // What `convert` would write: the model repaired if it needs it, in the unit it would use.
+    check_report_path(report, &options, None)?;
+    let model = repaired(model, &options, false);
+    let (unit, _) = choose_unit(options.unit, model.declared_unit);
+    let analysis = analyse(&model, face_mode(&options)).map_err(explain)?;
+    let export = ExportOptions {
+        unit,
+        overwrite: options.overwrite,
+    };
+    analysis.write_report(report, &export).map_err(explain)?;
+    println!("{}", report_line(&analysis, report));
+    Ok(())
+}
+
+/// The model repaired when it is not a closed solid, unless told not to. With `announce`
+/// the repairs are printed.
+fn repaired(model: LoadedModel, options: &Convert, announce: bool) -> LoadedModel {
+    match (!options.no_repair).then(|| repair(&model)).flatten() {
         Some(done) => {
-            for note in done.repairs.warnings() {
-                eprintln!("warning: {note}");
+            if announce {
+                for note in done.repairs.warnings() {
+                    eprintln!("warning: {note}");
+                }
             }
             done.model
         }
         None => model,
-    };
-    let format = OutputFormat::Step;
-    let output = convert
-        .output
-        .unwrap_or_else(|| format.default_output_path(&convert.input, None));
-    // What the unit is, and who said so: the user, the file, or nobody.
-    let (unit, origin) = match (convert.unit, model.declared_unit) {
+    }
+}
+
+/// How the triangles become faces, from the options.
+fn face_mode(options: &Convert) -> FaceMode {
+    if options.triangles {
+        FaceMode::Triangles
+    } else if options.planar {
+        FaceMode::Planar
+    } else if options.shapes {
+        FaceMode::Analytic
+    } else {
+        FaceMode::Aligned
+    }
+}
+
+/// What the unit is, and who said so: the user, the file, or nobody.
+fn choose_unit(chosen: Option<LengthUnit>, declared: Option<LengthUnit>) -> (LengthUnit, Origin) {
+    match (chosen, declared) {
         (Some(chosen), Some(declared)) if chosen != declared => {
             eprintln!(
                 "warning: --unit {chosen} overrides the unit the file declares ({})",
@@ -209,21 +259,105 @@ fn run_convert(convert: Convert) -> Result<(), String> {
         (Some(chosen), _) => (chosen, Origin::Chosen),
         (None, Some(declared)) => (declared, Origin::Declared),
         (None, None) => (LengthUnit::default(), Origin::Default),
+    }
+}
+
+/// Stops before any work if the report could not be written afterwards: it must not be the
+/// model or the converted file, and not exist unless `--overwrite` says it may be replaced.
+fn check_report_path(
+    report: &std::path::Path,
+    options: &Convert,
+    output: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let same = |a: &std::path::Path, b: &std::path::Path| {
+        a == b
+            || matches!(
+                (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+                (Ok(a), Ok(b)) if a == b
+            )
     };
+    if same(report, &options.input) {
+        return Err(format!(
+            "the report would replace the model {}; choose another name for `--report`",
+            report.display()
+        ));
+    }
+    if output.is_some_and(|output| same(report, output)) {
+        return Err(format!(
+            "the report and the converted file would both be {}; choose another name for `--report`",
+            report.display()
+        ));
+    }
+    if !options.overwrite && report.exists() {
+        return Err(format!(
+            "{} already exists; use --overwrite to replace it or choose another name for `--report`",
+            report.display()
+        ));
+    }
+    Ok(())
+}
+
+/// One line about a face report that was written.
+fn report_line(analysis: &Analysis, path: &std::path::Path) -> String {
+    let totals = analysis.totals();
+    let leftover = totals.of(FaceKind::Leftover);
+    let format = if report_is_csv(path) {
+        "CSV".to_string()
+    } else {
+        format!("JSON, version {REPORT_VERSION}")
+    };
+    let left = if leftover.triangles == 0 {
+        "every triangle belongs to a recognised face".to_string()
+    } else {
+        format!(
+            "{} triangles in {} patches were not recognised",
+            leftover.triangles, totals.patches
+        )
+    };
+    format!(
+        "Face report: {} ({format}): {} recognised faces, {left}.",
+        path.display(),
+        analysis.faces().len(),
+    )
+}
+
+fn run_convert(convert: Convert) -> Result<(), String> {
+    let model = openstl_core::load(&convert.input).map_err(|e| e.to_string())?;
+    println!("{}", summary_line(&model));
+    for warning in &model.warnings {
+        eprintln!("warning: {warning}");
+    }
+    // A model that is not a closed solid is repaired first, unless told not to.
+    let model = repaired(model, &convert, true);
+    let format = OutputFormat::Step;
+    let output = convert
+        .output
+        .clone()
+        .unwrap_or_else(|| format.default_output_path(&convert.input, None));
+    if let Some(report) = &convert.report {
+        check_report_path(report, &convert, Some(&output))?;
+    }
+    let (unit, origin) = choose_unit(convert.unit, model.declared_unit);
     let options = ExportOptions {
         unit,
         overwrite: convert.overwrite,
     };
-    let faces = if convert.triangles {
-        FaceMode::Triangles
-    } else if convert.planar {
-        FaceMode::Planar
-    } else if convert.shapes {
-        FaceMode::Analytic
-    } else {
-        FaceMode::Aligned
+    let faces = face_mode(&convert);
+    // With a report the faces are recognised once and both the file and the report come
+    // from them, so the report is about the file that was written.
+    let (report, analysis) = match &convert.report {
+        None => (
+            export_with(&model, format, &output, &options, faces).map_err(explain)?,
+            None,
+        ),
+        Some(_) => {
+            let analysis = analyse(&model, faces).map_err(explain)?;
+            (
+                analysis.export(&output, &options).map_err(explain)?,
+                Some(analysis),
+            )
+        }
     };
-    let report = export_with(&model, format, &output, &options, faces).map_err(explain)?;
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }
@@ -261,6 +395,10 @@ fn run_convert(convert: Convert) -> Result<(), String> {
         format = model.format,
     );
     println!("Units: {} ({}).", unit.name(), origin.explanation());
+    if let (Some(path), Some(analysis)) = (&convert.report, &analysis) {
+        analysis.write_report(path, &options).map_err(explain)?;
+        println!("{}", report_line(analysis, path));
+    }
     Ok(())
 }
 
@@ -390,6 +528,20 @@ fn help() -> String {
          \x20                         fillets stay rings of small flat faces)\n\
          \x20       --triangles       write one face per triangle, merging nothing\n\
          \x20       --no-repair       do not repair a model that is not a closed solid: refuse it\n\
+         \x20       --report <FILE>   also write what every face became, for a program to read: JSON\n\
+         \x20                         (CSV when FILE ends in .csv). `info` takes it too, with the\n\
+         \x20                         options above that shape the faces, and writes the report\n\
+         \x20                         without converting. See FACE REPORT below\n\
+         \n\
+         FACE REPORT:\n\
+         \x20   One entry per face of the STEP file: its kind (plane, cylinder, cone, torus,\n\
+         \x20   sphere, free-form, leftover), its numbers (radius, axis, half angle, ...), area,\n\
+         \x20   triangles, bounds, largest and mean deviation, with the totals and the deviation\n\
+         \x20   of the vertices (largest, mean, 95th and 99th percentile). Triangles that no face\n\
+         \x20   took are not listed one by one: those that touch along an edge are one entry of\n\
+         \x20   the kind `leftover`. Lengths are in the unit of the model (see --unit). The JSON\n\
+         \x20   has `\"format\": \"openstl-face-report\"` and a `\"version\"` ({report_version}) that\n\
+         \x20   changes only when a key is removed, renamed or changes meaning.\n\
          \n\
          SUPPORTED FORMATS:\n\
          \x20   input : {inputs}\n\
@@ -400,6 +552,7 @@ fn help() -> String {
          between their own corners: nothing is added or moved); `openstl info` says what would be\n\
          done and what is left.\n",
         version = env!("CARGO_PKG_VERSION"),
+        report_version = REPORT_VERSION,
         units = names(LengthUnit::ALL.iter().map(|u| u.symbol()).collect()),
         inputs = names(InputFormat::ALL.iter().map(|f| f.name()).collect()),
         outputs = names(OutputFormat::ALL.iter().map(|f| f.name()).collect()),
@@ -424,6 +577,7 @@ mod tests {
             planar: false,
             shapes: false,
             no_repair: false,
+            report: None,
         }
     }
 
@@ -528,12 +682,86 @@ mod tests {
     fn info_needs_exactly_one_input() {
         assert_eq!(
             parse(args(&["info", "a.stl"])),
-            Ok(Command::Info {
-                input: "a.stl".into()
-            })
+            Ok(Command::Info(convert("a.stl")))
         );
         assert!(parse(args(&["info"])).is_err());
         assert!(parse(args(&["info", "a.stl", "b.stl"])).is_err());
+    }
+
+    #[test]
+    fn report_names_the_file_for_what_every_face_became() {
+        assert_eq!(
+            parse(args(&["convert", "a.stl", "--report", "faces.json"])),
+            Ok(Command::Convert(Convert {
+                report: Some("faces.json".into()),
+                ..convert("a.stl")
+            }))
+        );
+        // The shorthand takes it too.
+        assert_eq!(
+            parse(args(&["a.stl", "--report", "f.csv", "--shapes"])),
+            Ok(Command::Convert(Convert {
+                report: Some("f.csv".into()),
+                shapes: true,
+                ..convert("a.stl")
+            }))
+        );
+        assert!(parse(args(&["a.stl", "--report"])).is_err());
+        assert!(
+            parse(args(&["a.stl", "--report", "x", "--report", "y"]))
+                .unwrap_err()
+                .contains("more than once")
+        );
+    }
+
+    #[test]
+    fn info_writes_a_report_in_the_unit_and_mode_it_is_given() {
+        assert_eq!(
+            parse(args(&[
+                "info",
+                "a.stl",
+                "--report",
+                "f.json",
+                "--unit",
+                "in",
+                "--triangles",
+                "--overwrite",
+                "--no-repair"
+            ])),
+            Ok(Command::Info(Convert {
+                report: Some("f.json".into()),
+                unit: Some(LengthUnit::Inch),
+                triangles: true,
+                overwrite: true,
+                no_repair: true,
+                ..convert("a.stl")
+            }))
+        );
+    }
+
+    #[test]
+    fn info_refuses_options_that_only_a_report_could_use() {
+        for option in [
+            "--unit=in",
+            "--overwrite",
+            "--shapes",
+            "--planar",
+            "--triangles",
+            "--no-repair",
+        ] {
+            let line: Vec<&str> = if option == "--unit=in" {
+                vec!["info", "a.stl", "--unit", "in"]
+            } else {
+                vec!["info", "a.stl", option]
+            };
+            let message = parse(args(&line)).unwrap_err();
+            assert!(
+                message.contains("only together with `--report`"),
+                "{option}: {message}"
+            );
+        }
+        let message = parse(args(&["info", "a.stl", "-o", "b.step"])).unwrap_err();
+        assert!(message.contains("--report"), "{message}");
     }
 
     #[test]

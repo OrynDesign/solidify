@@ -53,6 +53,9 @@ pub enum Msg {
     MenuExport,
     /// "Show in folder"
     MenuShowInFolder,
+    /// "Reveal in Finder": the same menu entry on a Mac, in the words that macOS itself
+    /// uses in each language
+    MenuRevealInFinder,
     /// "Close model"
     MenuClose,
     /// "Exit"
@@ -256,6 +259,76 @@ pub enum Msg {
     ProblemNoContext,
     /// "OpenGL error: {0}"
     ProblemOpenGl,
+    /// "Model"
+    ViewModel,
+    /// "Deviation"
+    ViewDeviation,
+    /// "Shapes"
+    ViewShapes,
+    /// "Analysing the model..."
+    Analysing,
+    /// "The colours cannot be made: {0}"
+    AnalysisFailed,
+    /// "The colours cannot be drawn: {0}"
+    ColoursUnavailable,
+    /// "Distance from the result"
+    LegendDeviation,
+    /// "How far each vertex of the model is from the face that replaces it. Between vertices a curve is cut by flat triangles; that gap is not counted."
+    DevHint,
+    /// "Largest: {0}"
+    DevLargest,
+    /// "Mean: {0}"
+    DevMean,
+    /// "95% of vertices: up to {0}"
+    DevP95,
+    /// "What the faces became"
+    LegendShapes,
+    /// "Flat face"
+    KindPlane,
+    /// "Cylinder"
+    KindCylinder,
+    /// "Cone"
+    KindCone,
+    /// "Torus"
+    KindTorus,
+    /// "Sphere"
+    KindSphere,
+    /// "Free-form"
+    KindFreeForm,
+    /// "Not recognised"
+    KindLeftover,
+    /// "Triangles that no face took. Each stays a flat face of its own in the STEP file."
+    LeftoverHint,
+    /// "Faces"
+    FacesTitle,
+    /// "Worst deviation first"
+    SortedWorstFirst,
+    /// "Largest first"
+    SortedLargestFirst,
+    /// "Every triangle belongs to a recognised face."
+    AllRecognised,
+    /// "Showing {0} of {1}"
+    ListCapped,
+    /// "Largest deviation"
+    RowMaxDeviation,
+    /// "Mean deviation"
+    RowMeanDeviation,
+    /// "Radius"
+    RowRadius,
+    /// "Length"
+    RowLength,
+    /// "Axis"
+    RowAxis,
+    /// "Half angle"
+    RowHalfAngle,
+    /// "Ring radius"
+    RowRingRadius,
+    /// "Tube radius"
+    RowTubeRadius,
+    /// "Normal"
+    RowNormal,
+    /// "Concave"
+    RowConcave,
 }
 
 // Only the tests walk through every message.
@@ -285,6 +358,7 @@ impl Msg {
         Msg::ClearRecent,
         Msg::MenuExport,
         Msg::MenuShowInFolder,
+        Msg::MenuRevealInFinder,
         Msg::MenuClose,
         Msg::MenuExit,
         Msg::FlatFaces,
@@ -381,5 +455,40 @@ impl Msg {
         Msg::ProblemTooLarge,
         Msg::ProblemNoContext,
         Msg::ProblemOpenGl,
+        Msg::ViewModel,
+        Msg::ViewDeviation,
+        Msg::ViewShapes,
+        Msg::Analysing,
+        Msg::AnalysisFailed,
+        Msg::ColoursUnavailable,
+        Msg::LegendDeviation,
+        Msg::DevHint,
+        Msg::DevLargest,
+        Msg::DevMean,
+        Msg::DevP95,
+        Msg::LegendShapes,
+        Msg::KindPlane,
+        Msg::KindCylinder,
+        Msg::KindCone,
+        Msg::KindTorus,
+        Msg::KindSphere,
+        Msg::KindFreeForm,
+        Msg::KindLeftover,
+        Msg::LeftoverHint,
+        Msg::FacesTitle,
+        Msg::SortedWorstFirst,
+        Msg::SortedLargestFirst,
+        Msg::AllRecognised,
+        Msg::ListCapped,
+        Msg::RowMaxDeviation,
+        Msg::RowMeanDeviation,
+        Msg::RowRadius,
+        Msg::RowLength,
+        Msg::RowAxis,
+        Msg::RowHalfAngle,
+        Msg::RowRingRadius,
+        Msg::RowTubeRadius,
+        Msg::RowNormal,
+        Msg::RowConcave,
     ];
 }

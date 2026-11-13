@@ -158,7 +158,9 @@ pub fn repair_mesh(mesh: &Mesh) -> (Mesh, Repairs) {
     orient_shells(vertices, &mut tris);
 
     repairs.flipped_triangles = tris.iter().filter(|t| t.flipped && !t.added).count();
-    (compact(vertices, &tris), repairs)
+    let mut repaired = compact(vertices, &tris);
+    repaired.resolution = mesh.resolution;
+    (repaired, repairs)
 }
 
 /// A triangle being worked on.
@@ -266,13 +268,14 @@ fn weld_cracks(vertices: &[[f32; 3]], tris: &mut Vec<Tri>, tol: f64, repairs: &m
         return;
     }
 
-    // Two corners of one triangle are never merged: it would collapse.
+    // Two corners of one triangle are never merged: it would collapse. Only the pairs
+    // that can be merged (one of the two is on the boundary) are kept in the list.
     let on_boundary: HashSet<u32> = boundary.iter().copied().collect();
     let mut together: HashSet<(u32, u32)> = HashSet::new();
     for tri in tris.iter() {
         for side in 0..3 {
             let (a, b) = (tri.corners[side], tri.corners[(side + 1) % 3]);
-            if on_boundary.contains(&a) && on_boundary.contains(&b) {
+            if on_boundary.contains(&a) || on_boundary.contains(&b) {
                 together.insert(edge_key(a, b));
             }
         }
@@ -283,29 +286,58 @@ fn weld_cracks(vertices: &[[f32; 3]], tris: &mut Vec<Tri>, tol: f64, repairs: &m
     for &v in &boundary {
         grid.entry(cell(v)).or_default().push(v);
     }
-    let mut sets = DisjointSets::new(vertices.len());
-    for &v in &boundary {
+    let near = |v: u32, grid: &HashMap<[i64; 3], Vec<u32>>| -> Vec<u32> {
         let c = cell(v);
         let p = point(vertices, v);
+        let mut found = Vec::new();
         for dx in -1..=1 {
             for dy in -1..=1 {
                 for dz in -1..=1 {
                     let Some(list) = grid.get(&[c[0] + dx, c[1] + dy, c[2] + dz]) else {
                         continue;
                     };
-                    for &w in list.iter().filter(|&&w| w > v) {
+                    for &w in list.iter().filter(|&&w| w != v) {
                         let d = sub(point(vertices, w), p);
-                        if dot(d, d) <= tol * tol && !together.contains(&(v, w)) {
-                            sets.union(v, w);
+                        if dot(d, d) <= tol * tol && !together.contains(&edge_key(v, w)) {
+                            found.push(w);
                         }
                     }
                 }
             }
         }
+        found
+    };
+    let mut sets = DisjointSets::new(vertices.len());
+    for &v in &boundary {
+        for w in near(v, &grid).into_iter().filter(|&w| w > v) {
+            sets.union(v, w);
+        }
+    }
+    // A corner that is not on the boundary can be a copy of one that is: the stray
+    // corner of a triangle repeated a hair apart, whose twin closes the edges of the
+    // surface. It joins the corners it lies near.
+    let mut used = vec![false; vertices.len()];
+    for tri in tris.iter() {
+        for &c in &tri.corners {
+            used[c as usize] = true;
+        }
+    }
+    let mut joined: Vec<u32> = Vec::new();
+    for w in 0..vertices.len() as u32 {
+        if !used[w as usize] || on_boundary.contains(&w) {
+            continue;
+        }
+        let neighbours = near(w, &grid);
+        if !neighbours.is_empty() {
+            for v in neighbours {
+                sets.union(v, w);
+            }
+            joined.push(w);
+        }
     }
 
     let mut clusters: HashMap<u32, Vec<u32>> = HashMap::new();
-    for &v in &boundary {
+    for &v in boundary.iter().chain(&joined) {
         clusters.entry(sets.find(v)).or_default().push(v);
     }
     let mut remap: HashMap<u32, u32> = HashMap::new();
@@ -823,6 +855,7 @@ fn compact(vertices: &[[f32; 3]], tris: &[Tri]) -> Mesh {
     Mesh {
         vertices: kept,
         triangles,
+        resolution: 0.0,
     }
 }
 
@@ -969,6 +1002,29 @@ mod tests {
         assert_eq!(done.repairs.welded_vertices, 4);
         assert_eq!(done.repairs.filled_holes, 0);
         assert_eq!(done.model.mesh.vertex_count(), 8);
+    }
+
+    #[test]
+    fn a_triangle_repeated_a_hair_apart_is_welded_and_removed() {
+        // One triangle of the cube is there twice: once where it belongs, so that it
+        // closes the edges of its neighbours, and once with its corners a millionth
+        // off, so that it hangs loose. The loose copy has no corner on the boundary
+        // that its twin does not hide, yet it must join the twin and go.
+        let mut broken = unit_cube();
+        let mut loose = broken[3];
+        for corner in &mut loose {
+            for c in corner.iter_mut() {
+                *c += if *c == 0.0 { 1e-6 } else { -1e-6 };
+            }
+        }
+        broken.push(loose);
+        let model = model_of(&broken);
+        let done = repair(&model).expect("a stray triangle to weld");
+        assert!(blockers(&done.model).is_empty());
+        assert_eq!(done.model.mesh.vertex_count(), 8);
+        assert_eq!(done.model.mesh.triangle_count(), 12);
+        assert_eq!(done.repairs.removed_duplicates, 1);
+        assert!((volume_of(&done.model) - 1.0).abs() < 1e-9);
     }
 
     #[test]

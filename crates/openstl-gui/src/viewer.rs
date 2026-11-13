@@ -22,6 +22,8 @@ use openstl_core::{LoadedModel, Mesh};
 use openstl_view::{Camera, UpAxis};
 
 use crate::i18n::{Lang, Msg};
+use crate::inspect::MapDraw;
+use crate::inspect_gl::{Look, MapGpu, MapMesh};
 use crate::theme::Palette;
 
 /// Colour of surfaces seen from behind: with a correctly oriented closed mesh
@@ -268,6 +270,8 @@ pub struct Viewer {
     problem: Option<Problem>,
     /// Whether the user has moved the camera since this model was loaded.
     touched: bool,
+    /// The colour maps on the GPU (`inspect_gl.rs`), apart from the plain preview.
+    maps: MapGpu,
 }
 
 impl Viewer {
@@ -290,6 +294,19 @@ impl Viewer {
             mesh.delete(gl);
         }
         self.uploaded_generation = None;
+        self.maps.destroy(gl);
+    }
+
+    /// Whether the preview cannot be shown at all (and says so instead): there is nothing
+    /// to colour then.
+    pub fn has_problem(&self) -> bool {
+        self.problem.is_some()
+    }
+
+    /// Why the colour maps cannot be drawn, if they cannot (the plain model is drawn
+    /// then).
+    pub fn map_problem(&self) -> Option<&str> {
+        self.maps.problem()
     }
 
     /// Which model axis points up.
@@ -348,6 +365,7 @@ impl Viewer {
     ) {
         if let Some(gl) = gl {
             self.sync_gpu(gl);
+            self.maps.sync(gl, view.map.as_ref().map(|map| map.data));
         }
 
         let (rect, free) = (view.rect, view.free);
@@ -379,7 +397,23 @@ impl Viewer {
         fit_into(&mut proj, rect, free);
         let front = view.palette.model;
         let slot = Arc::clone(&self.gl_mesh);
+        // A colour map, when one is chosen and the card has it: it is drawn in place of
+        // the plain model.
+        let map = view
+            .map
+            .as_ref()
+            .and_then(|map| map.which.map(|which| (which, map.highlight)));
+        let map_slot = self.maps.slot();
+        let look = Look {
+            back: BACK_COLOR,
+            fade_to: mid_stage(view.palette),
+        };
         let callback = egui_glow::CallbackFn::new(move |_info, painter| {
+            if let Some(what) = map
+                && MapMesh::draw(&map_slot, painter.gl(), (&view_matrix, &proj), what, &look)
+            {
+                return;
+            }
             if let Ok(guard) = slot.lock()
                 && let Some(mesh) = guard.as_ref()
             {
@@ -444,6 +478,16 @@ pub struct View<'a> {
     /// The mouse over the stage.
     pub response: &'a egui::Response,
     pub palette: &'a Palette,
+    /// The colours to draw instead of the plain model, if a map is chosen and ready.
+    pub map: Option<MapDraw<'a>>,
+}
+
+/// The middle of the stage behind the model, as the colour that dimmed parts fade to.
+fn mid_stage(palette: &Palette) -> [f32; 3] {
+    let (top, bottom) = (palette.stage_top, palette.stage_bottom);
+    std::array::from_fn(|k| {
+        (f32::from(top.to_array()[k]) + f32::from(bottom.to_array()[k])) / 2.0 / 255.0
+    })
 }
 
 /// Changes a column-major projection matrix that was made for a viewport the size

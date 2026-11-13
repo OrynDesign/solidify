@@ -27,15 +27,14 @@
 use std::fs;
 use std::path::Path;
 
+use crate::polygon::{Cutter, MAX_CORNERS};
+use crate::precision::{Digits, largest_coordinate};
 use crate::{Error, InputFormat, Mesh, MeshBuilder, Result, Warning};
 
 const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 /// How far into the file a zero byte is looked for: text has none, an object file
 /// (the other thing that is called `.obj`) and any binary data has.
 const SNIFF_LEN: usize = 4096;
-/// The most corners a face may have. Cutting a polygon into triangles takes time
-/// that grows with the square of it (and the cube, for a spiky one).
-const MAX_CORNERS: usize = 1000;
 /// Largest triangle count whose corners still fit `u32` vertex indices.
 const MAX_TRIANGLES: usize = (u32::MAX / 3) as usize;
 
@@ -122,6 +121,8 @@ struct Reader {
     polygon: Vec<[f32; 3]>,
     cutter: Cutter,
     cut: Vec<[usize; 3]>,
+    /// The digits the coordinates were written with.
+    digits: Digits,
 }
 
 impl Reader {
@@ -160,6 +161,9 @@ impl Reader {
                 invalid(format!("line {line_no}: a vertex needs three coordinates"))
             })?;
             *slot = number(word, line_no)?;
+            if let Ok(text) = std::str::from_utf8(word) {
+                self.digits.see(text);
+            }
         }
         if self.positions.len() >= u32::MAX as usize {
             return Err(invalid("more vertices than openSTL can index"));
@@ -239,10 +243,14 @@ impl Reader {
     fn finish(self) -> Result<ParsedObj> {
         match self.objects {
             0 => Err(invalid("the file contains no triangles")),
-            1 => Ok(ParsedObj {
-                mesh: self.builder.finish(),
-                warnings: Vec::new(),
-            }),
+            1 => {
+                let mut mesh = self.builder.finish();
+                mesh.resolution = self.digits.step(largest_coordinate(&mesh.vertices));
+                Ok(ParsedObj {
+                    mesh,
+                    warnings: Vec::new(),
+                })
+            }
             found => Err(Error::SeveralObjects {
                 format: InputFormat::Obj,
                 found,
@@ -280,134 +288,6 @@ fn whole(word: &[u8]) -> Option<i64> {
             .checked_add(i64::from(digit - b'0'))?;
     }
     Some(if negative { -value } else { value })
-}
-
-/// Cuts polygons into triangles by clipping ears.
-///
-/// The polygon is projected on the plane it lies in (the one that its Newell
-/// normal is most nearly perpendicular to, so the projection is never edge-on) and
-/// ears are clipped one at a time: a corner that turns the way the polygon turns,
-/// whose triangle holds no other corner. That cuts a concave polygon correctly. It
-/// also keeps every corner of the polygon as a corner of a triangle, which a
-/// closed mesh needs: a corner that is dropped from one face is still a corner of
-/// its neighbour, and the edge between them would be open.
-///
-/// A polygon that is degenerate (all its corners on a line, or twisted so that no
-/// ear exists) is cut as a fan instead, whose zero-area triangles the conversion
-/// reports and leaves out.
-#[derive(Default)]
-struct Cutter {
-    flat: Vec<[f64; 2]>,
-    ring: Vec<usize>,
-}
-
-fn cross(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-}
-
-impl Cutter {
-    /// The triangles of `polygon` (three corners or more), as indices into it, in
-    /// `out`, wound like the polygon.
-    fn cut(&mut self, polygon: &[[f32; 3]], out: &mut Vec<[usize; 3]>) {
-        out.clear();
-        let n = polygon.len();
-        if n == 3 {
-            out.push([0, 1, 2]);
-            return;
-        }
-        // Newell's normal of the polygon, and the axis it points along most.
-        let mut normal = [0f64; 3];
-        for i in 0..n {
-            let a = polygon[i].map(f64::from);
-            let b = polygon[(i + 1) % n].map(f64::from);
-            normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
-            normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
-            normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
-        }
-        let axis = (0..3)
-            .max_by(|&i, &j| normal[i].abs().total_cmp(&normal[j].abs()))
-            .unwrap_or(2);
-        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-        self.flat.clear();
-        self.flat
-            .extend(polygon.iter().map(|p| [f64::from(p[u]), f64::from(p[v])]));
-        // Twice the signed area: which way the polygon turns in the projection.
-        let area: f64 = (0..n)
-            .map(|i| {
-                let (a, b) = (self.flat[i], self.flat[(i + 1) % n]);
-                a[0] * b[1] - a[1] * b[0]
-            })
-            .sum();
-        let turn = if area >= 0.0 { 1.0 } else { -1.0 };
-
-        self.ring.clear();
-        self.ring.extend(0..n);
-        // A convex quad can be cut along either diagonal. The shorter one is used (a
-        // quad that is not quite flat then folds along its shorter diagonal, as
-        // modelling programs cut it), whichever corner the file starts at.
-        let mut first = 0;
-        if n == 4 && self.is_ear(0, turn) && self.is_ear(1, turn) {
-            let length = |a: usize, b: usize| -> f64 {
-                (0..3)
-                    .map(|c| (f64::from(polygon[a][c]) - f64::from(polygon[b][c])).powi(2))
-                    .sum()
-            };
-            // Clipping the corner 0 leaves the diagonal 1-3, clipping 1 leaves 0-2.
-            if length(0, 2) < length(1, 3) {
-                first = 1;
-            }
-        }
-        while self.ring.len() > 3 {
-            let m = self.ring.len();
-            let Some(k) = (0..m)
-                .map(|i| (i + first) % m)
-                .find(|&k| self.is_ear(k, turn))
-            else {
-                break;
-            };
-            first = 0;
-            let m = self.ring.len();
-            out.push([
-                self.ring[(k + m - 1) % m],
-                self.ring[k],
-                self.ring[(k + 1) % m],
-            ]);
-            self.ring.remove(k);
-        }
-        // What is left is a triangle, or a polygon without an ear: a fan.
-        for k in 1..self.ring.len() - 1 {
-            out.push([self.ring[0], self.ring[k], self.ring[k + 1]]);
-        }
-    }
-
-    /// Whether the corner at position `k` of the ring is an ear.
-    fn is_ear(&self, k: usize, turn: f64) -> bool {
-        let m = self.ring.len();
-        let (i, j, l) = (
-            self.ring[(k + m - 1) % m],
-            self.ring[k],
-            self.ring[(k + 1) % m],
-        );
-        let (a, b, c) = (self.flat[i], self.flat[j], self.flat[l]);
-        if cross(a, b, c) * turn <= 0.0 {
-            return false; // a reflex corner, or three corners on a line
-        }
-        // No other corner may lie in the triangle (on its border counts); a corner
-        // at the same place as one of the three does not.
-        self.ring.iter().all(|&o| {
-            if o == i || o == j || o == l {
-                return true;
-            }
-            let p = self.flat[o];
-            if p == a || p == b || p == c {
-                return true;
-            }
-            let inside = cross(a, b, p) * turn >= 0.0
-                && cross(b, c, p) * turn >= 0.0
-                && cross(c, a, p) * turn >= 0.0;
-            !inside
-        })
-    }
 }
 
 #[cfg(test)]
