@@ -130,6 +130,7 @@ translations! {
     WarnFlippedTriangles => "修復：外向きに反転した三角形：{0}。",
     WarnFilledHoles => "修復：閉じた穴：{0}。追加した三角形：{1}。",
     WarnSkippedObjects => "モデルに含まれないオブジェクト（サポート、サーフェス、補助オブジェクト）を除外しました：{0}。",
+    WarnCountFromSize => "ヘッダーの三角形数：{0}。ファイル内の三角形（すべて読み込み済み）：{1}。",
     Convert => "変換",
     ConvertDisabled => "このモデルはまだ書き出せません。右側のパネルを確認してください。",
     Converting => "変換中...",

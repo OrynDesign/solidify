@@ -12,7 +12,7 @@
 //! expanded), nesting and element size are limited, and the number of vertices
 //! and triangles is counted against a budget shared by every part of the file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Read};
 
 use quick_xml::events::attributes::Attribute;
@@ -27,6 +27,11 @@ pub(super) const MAX_VERTICES: usize = 30_000_000;
 pub(super) const MAX_TRIANGLES: usize = 30_000_000;
 /// The most objects, components and build items of all the parts together (each).
 pub(super) const MAX_RECORDS: usize = 1_000_000;
+/// The most events of the XML (a tag, a text, a comment each) of all the parts together.
+/// Everything that the limits above allow, in a file with a line to every element, comes to
+/// 190 million; a few hundred kilobytes of ZIP can inflate to billions of `<a/>`, which are
+/// cheap in memory and slow to read (5 million events a second).
+pub(super) const MAX_EVENTS: usize = 250_000_000;
 /// The deepest nesting of elements that is read.
 const MAX_DEPTH: usize = 64;
 /// The largest single piece of XML (a tag with its attributes, a text, a comment).
@@ -125,8 +130,8 @@ pub(super) struct Part {
     pub items: Vec<Item>,
 }
 
-/// How many vertices, triangles, objects, components and build items all the parts
-/// read so far hold.
+/// How many vertices, triangles, objects, components, build items and events of XML all
+/// the parts read so far hold.
 #[derive(Debug, Default)]
 pub(super) struct Budget {
     pub vertices: usize,
@@ -134,6 +139,7 @@ pub(super) struct Budget {
     pub objects: usize,
     pub components: usize,
     pub items: usize,
+    pub events: usize,
 }
 
 impl Budget {
@@ -318,7 +324,7 @@ pub(super) fn read_part<R: BufRead>(source: R, budget: &mut Budget) -> Result<Pa
         items: Vec::new(),
     };
     // The prefixes that the root element binds to the production extension.
-    let mut production: Vec<String> = Vec::new();
+    let mut production: HashSet<String> = HashSet::new();
     let mut seen_root = false;
     let mut current: Option<(u32, Object)> = None;
     let mut mesh = MeshData::default();
@@ -327,6 +333,12 @@ pub(super) fn read_part<R: BufRead>(source: R, budget: &mut Budget) -> Result<Pa
     loop {
         reader.get_mut().next_event();
         let event = reader.read_event_into(&mut buf).map_err(xml_error)?;
+        budget.events += 1;
+        if budget.events > MAX_EVENTS {
+            return Err(invalid(format!(
+                "more than {MAX_EVENTS} tags, texts and comments: too many for openSTL"
+            )));
+        }
         match event {
             Event::Start(e) => {
                 if stack.len() >= MAX_DEPTH {
@@ -544,9 +556,12 @@ pub(super) fn read_part<R: BufRead>(source: R, budget: &mut Budget) -> Result<Pa
 fn read_model_element(
     e: &BytesStart<'_>,
     part: &mut Part,
-    production: &mut Vec<String>,
+    production: &mut HashSet<String>,
 ) -> Result<()> {
-    let mut namespaces: Vec<(String, String)> = Vec::new();
+    // Looked up by prefix for every name of `requiredextensions`: a map, because the
+    // element is only limited in size, and a file may declare tens of thousands of
+    // prefixes (the first declaration of a prefix is the one that counts).
+    let mut namespaces: HashMap<String, String> = HashMap::new();
     let mut required = String::new();
     for attribute in e.attributes().with_checks(false) {
         let attribute = attribute.map_err(xml_error)?;
@@ -558,26 +573,21 @@ fn read_model_element(
         } else if key == b"requiredextensions" {
             required = value.into_owned();
         } else if let Some(prefix) = key.strip_prefix(b"xmlns:") {
-            namespaces.push((
-                String::from_utf8_lossy(prefix).into_owned(),
-                value.into_owned(),
-            ));
+            namespaces
+                .entry(String::from_utf8_lossy(prefix).into_owned())
+                .or_insert_with(|| value.into_owned());
         }
     }
     production.extend(
         namespaces
             .iter()
-            .filter(|(_, uri)| uri == PRODUCTION)
+            .filter(|(_, uri)| *uri == PRODUCTION)
             .map(|(prefix, _)| prefix.clone()),
     );
     // Extensions that change nothing that matters (colours, triangle sets, the
     // production paths) may be required; the others would give a different solid.
     for prefix in required.split_ascii_whitespace() {
-        let uri = namespaces
-            .iter()
-            .find(|(declared, _)| declared == prefix)
-            .map(|(_, uri)| uri.as_str());
-        match uri {
+        match namespaces.get(prefix).map(String::as_str) {
             Some(PRODUCTION | MATERIALS | TRIANGLE_SETS) => {}
             Some(uri) => {
                 return Err(Error::UnsupportedFeature {
@@ -597,12 +607,10 @@ fn read_model_element(
 }
 
 /// Whether `key` is the `path` attribute of the production extension.
-fn is_path(key: &[u8], production: &[String]) -> bool {
-    key.strip_suffix(b":path").is_some_and(|prefix| {
-        production
-            .iter()
-            .any(|declared| declared.as_bytes() == prefix)
-    })
+fn is_path(key: &[u8], production: &HashSet<String>) -> bool {
+    key.strip_suffix(b":path")
+        .and_then(|prefix| std::str::from_utf8(prefix).ok())
+        .is_some_and(|prefix| production.contains(prefix))
 }
 
 /// The value of an attribute with the five predefined entities and the character
@@ -992,6 +1000,51 @@ mod tests {
             read_part(&xml[..], &mut Budget::default()).unwrap().unit,
             LengthUnit::Metre
         );
+    }
+
+    #[test]
+    fn tens_of_thousands_of_prefixes_are_read_in_linear_time() {
+        // A `<model>` may be up to 16 MiB long. With 40,000 prefixes bound to the
+        // materials extension, all of them required, a list that is searched for every
+        // name needs 1.6 billion comparisons (seconds in a release build); a map needs
+        // 40,000 lookups. The same prefixes bound to the production extension are
+        // looked up for every `p:path` of an item.
+        let count = 40_000;
+        let declared: String = (0..count)
+            .map(|i| format!(r#" xmlns:n{i}="{MATERIALS}""#))
+            .collect();
+        let required: String = (0..count).map(|i| format!("n{i} ")).collect();
+        let started = std::time::Instant::now();
+        read(&format!(
+            r#"<model unit="meter"{declared} requiredextensions="{required}"/>"#
+        ))
+        .unwrap();
+        let spread: String = (0..count)
+            .map(|i| format!(r#" xmlns:q{i}="{PRODUCTION}""#))
+            .collect();
+        let items = r#"<item objectid="1" q39999:path="/3D/a.model"/>"#.repeat(2_000);
+        let part = read(&format!(
+            r#"<model unit="meter"{spread}><build>{items}</build></model>"#
+        ))
+        .unwrap();
+        assert_eq!(part.items.len(), 2_000);
+        assert_eq!(part.items[0].path.as_deref(), Some("/3D/a.model"));
+        let seconds = started.elapsed().as_secs_f64();
+        assert!(seconds < 4.0, "took {seconds:.1} s for 40,000 prefixes");
+    }
+
+    #[test]
+    fn xml_of_endless_tiny_events_is_stopped() {
+        // A package of a few hundred kilobytes can inflate to gigabytes of `<a/>`: memory
+        // stays small, but reading them takes minutes. The events are counted.
+        let xml = "<model><a/><a/><a/></model>";
+        let mut budget = Budget {
+            events: MAX_EVENTS - 5,
+            ..Budget::default()
+        };
+        let error = message(read_part(xml.as_bytes(), &mut budget).unwrap_err());
+        assert!(error.contains("too many for openSTL"), "{error}");
+        assert!(read_part(xml.as_bytes(), &mut Budget::default()).is_ok());
     }
 
     #[test]

@@ -271,7 +271,10 @@ def main():
     # every pair of normals of planes and axes of curved faces, the smaller of the sine of
     # the angle between them and the cosine of it (pairs at any other angle, 1e-4 or more
     # from both, are not meant to be anything).
+    # The axes of free-form walls (surfaces of extrusion) are left as fitted, on purpose (the
+    # converter does not align them: `regular.rs`), so they are judged apart, at 1e-6.
     directions = []
+    extrusions = []
     for face in shapes:
         surface = BRepAdaptor_Surface(face)
         kind = surface.GetType()
@@ -285,26 +288,44 @@ def main():
             d = surface.Torus().Axis().Direction()
         elif kind == GeomAbs_SurfaceOfExtrusion:
             d = surface.Direction()
+            extrusions.append((d.X(), d.Y(), d.Z()))
+            continue
         else:
             continue
         directions.append((d.X(), d.Y(), d.Z()))
     directions = list({tuple(round(x, 13) for x in d): d for d in directions}.values())
+    extrusions = list({tuple(round(x, 13) for x in d): d for d in extrusions}.values())
+
+    def departure(a, b):
+        dot = abs(sum(x * y for x, y in zip(a, b)))
+        # The cross product itself: sqrt(1 - dot^2) cannot see below 1.5e-8.
+        cross = math.sqrt(
+            (a[1] * b[2] - a[2] * b[1]) ** 2
+            + (a[2] * b[0] - a[0] * b[2]) ** 2
+            + (a[0] * b[1] - a[1] * b[0]) ** 2
+        )
+        return min(cross, dot)
+
     worst_relation = 0.0
     for i, a in enumerate(directions):
         for b in directions[i + 1 :]:
-            dot = abs(sum(x * y for x, y in zip(a, b)))
-            # The cross product itself: sqrt(1 - dot^2) cannot see below 1.5e-8.
-            cross = math.sqrt(
-                (a[1] * b[2] - a[2] * b[1]) ** 2
-                + (a[2] * b[0] - a[0] * b[2]) ** 2
-                + (a[0] * b[1] - a[1] * b[0]) ** 2
-            )
-            off = min(cross, dot)
+            off = departure(a, b)
             if off < 1e-4:
                 worst_relation = max(worst_relation, off)
     print(f"  directions: {len(directions)}; worst departure from parallel or perpendicular {worst_relation:.2e}")
+    worst_extrusion = 0.0
+    for a in extrusions:
+        for b in directions + extrusions:
+            if a is not b:
+                off = departure(a, b)
+                if off < 1e-4:
+                    worst_extrusion = max(worst_extrusion, off)
+    if extrusions:
+        print(f"  free-form wall axes: {len(extrusions)}; worst departure {worst_extrusion:.2e} (left as fitted)")
     if args.aligned:
         check("aligned", worst_relation < 1e-11, f"{worst_relation:.2e}")
+        if extrusions:
+            check("free-form axes", worst_extrusion < 1e-6, f"{worst_extrusion:.2e}")
 
     box = Bnd_Box()
     BRepBndLib.AddOptimal_s(shape, box, False, False)

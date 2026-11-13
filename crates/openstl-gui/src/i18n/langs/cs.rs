@@ -130,6 +130,7 @@ translations! {
     WarnFlippedTriangles => "Oprava: trojúhelníky otočené tak, aby směřovaly ven: {0}.",
     WarnFilledHoles => "Oprava: uzavřené otvory: {0}. Přidané trojúhelníky: {1}.",
     WarnSkippedObjects => "Vynechané objekty, které nejsou součástí modelu (podpěry, plochy, pomocné): {0}.",
+    WarnCountFromSize => "Počet trojúhelníků v hlavičce: {0}. Trojúhelníky v souboru, všechny přečteny: {1}.",
     Convert => "Převést",
     ConvertDisabled => "Tento model zatím nelze exportovat: viz panel vpravo.",
     Converting => "Probíhá převod...",

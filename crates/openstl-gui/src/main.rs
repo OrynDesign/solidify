@@ -30,10 +30,10 @@ mod preview;
 mod queue;
 mod queue_view;
 mod reveal;
-// Starts the window again with gentler settings on Linux and macOS; portable rules.
-#[cfg_attr(not(any(xdg, target_os = "macos")), allow(dead_code))]
+// Starts the window again with gentler settings on Linux, macOS and Windows; portable rules.
+#[cfg_attr(not(any(xdg, target_os = "macos", windows)), allow(dead_code))]
 mod retry;
-#[cfg(any(xdg, target_os = "macos"))]
+#[cfg(any(xdg, target_os = "macos", windows))]
 mod session;
 mod settings;
 mod theme;
@@ -50,12 +50,26 @@ fn initial_paths() -> Vec<std::path::PathBuf> {
         .collect()
 }
 
-#[cfg(not(any(xdg, target_os = "macos")))]
+/// Any other system: the window, and whatever it returns.
+#[cfg(not(any(xdg, target_os = "macos", windows)))]
 fn main() -> eframe::Result {
     // `openstl-gui model.stl` (also: dragging a file onto the .exe) pre-selects the input;
     // several files (dragging them all onto the .exe) or a folder open the queue.
     let initial = initial_paths();
     app::run(initial)
+}
+
+/// Windows: `openstl-gui model.stl` (also: dragging a file onto the .exe) pre-selects the
+/// input; several files (dragging them all onto the .exe) or a folder open the queue. The
+/// release build has no console, so a window that cannot be opened is started once again
+/// without multisampling and, if that fails too, said in a message box (see `retry.rs`).
+#[cfg(windows)]
+fn main() -> std::process::ExitCode {
+    let initial = initial_paths();
+    match session::run(initial) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(stopped) => session::fail_windows(stopped),
+    }
 }
 
 /// macOS: a document that Finder or the Dock hands over arrives as an Apple event, so
@@ -72,13 +86,15 @@ fn main() -> std::process::ExitCode {
 }
 
 /// Linux and the BSDs: the warnings of the libraries go to the console, and a window
-/// that cannot be opened is started again with gentler settings (see `retry.rs`).
+/// that cannot be opened is started again with gentler settings (see `retry.rs`); eframe
+/// panics, instead of returning an error, when no configuration of OpenGL fits, and
+/// `session::run` hands that panic over too.
 #[cfg(xdg)]
 fn main() -> std::process::ExitCode {
     dialogs::install_diagnostics();
     let initial = initial_paths();
-    match app::run(initial) {
+    match session::run(initial) {
         Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(error) => session::fail(&error),
+        Err(stopped) => session::fail(stopped),
     }
 }

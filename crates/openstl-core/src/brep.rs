@@ -500,9 +500,28 @@ fn circle_segment(
     };
     let centre: [f64; 3] = std::array::from_fn(|i| origin[i] + axis[i] * height);
 
-    // How far the circle is from the surfaces on its two sides.
-    for k in 0..16 {
-        let at = surface.ring_point(std::f64::consts::TAU * k as f64 / 16.0, height, radius);
+    // How far the circle is from the surfaces on its two sides: at the corners of the chain and
+    // midway between them, where the circle is an edge. Not all round it when the chain is an
+    // arc: past the axis of a torus whose minor radius is the larger (the corner of a part
+    // whose top edge is rounded by more than what is left of the corner) the circle goes on
+    // where the torus is folded over, and a distance from it there is nothing the face is off by.
+    let corner_angles: Vec<f64> = chain
+        .vertices
+        .iter()
+        .map(|&v| surface.angle(cx.positions[v as usize]))
+        .collect();
+    let mut sampled = corner_angles.clone();
+    for pair in corner_angles.windows(2) {
+        let mut step = pair[1] - pair[0];
+        if step > std::f64::consts::PI {
+            step -= std::f64::consts::TAU;
+        } else if step <= -std::f64::consts::PI {
+            step += std::f64::consts::TAU;
+        }
+        sampled.push(pair[0] + step / 2.0);
+    }
+    for angle in sampled {
+        let at = surface.ring_point(angle, height, radius);
         let mut off = surface.distance(at).abs();
         off = off.max(match &across {
             Across::Plane(plane) => plane.distance(at).abs(),
@@ -2463,6 +2482,33 @@ mod tests {
         );
         assert_eq!(genus(&brep), 0);
         assert_closed(&brep);
+    }
+
+    #[test]
+    fn a_top_edge_rounded_by_more_than_what_is_left_of_the_corner_has_no_deviation_to_speak_of() {
+        // The top edge rounded by 4 on a corner of 6: the torus at the corner has a major radius
+        // of 2 and a minor radius of 4 (a spindle: it folds over its axis). The circle where a
+        // strip meets it is the whole meridian of the torus, and the half of it past the axis is
+        // no part of the face; the distance of those points from the torus is not what the face
+        // is off by, and the file declares four times the deviation as its uncertainty.
+        let brep = brep_with_cylinders(&slab_with_top_edge(
+            (40.0, 30.0, 10.0),
+            6.0,
+            4.0,
+            true,
+            (12, 12),
+        ));
+        assert_eq!(
+            (
+                brep.faces.len(),
+                brep.planar_faces,
+                brep.cylindrical_faces,
+                brep.toroidal_faces
+            ),
+            (18, 6, 8, 4)
+        );
+        assert_closed(&brep);
+        assert!(brep.deviation < 1e-4, "{}", brep.deviation);
     }
 
     #[test]

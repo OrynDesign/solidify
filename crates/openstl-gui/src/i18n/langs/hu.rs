@@ -130,6 +130,7 @@ translations! {
     WarnFlippedTriangles => "Javítás: kifelé nézővé megfordított háromszögek: {0}.",
     WarnFilledHoles => "Javítás: bezárt lyukak: {0}. Hozzáadott háromszögek: {1}.",
     WarnSkippedObjects => "A modellhez nem tartozó objektumok (támaszok, felületek, segédobjektumok) kihagyva: {0}.",
+    WarnCountFromSize => "A háromszögek száma a fejlécben: {0}. Háromszögek a fájlban, mind beolvasva: {1}.",
     Convert => "Konvertálás",
     ConvertDisabled => "Ez a modell még nem exportálható: lásd a jobb oldali panelt.",
     Converting => "Konvertálás folyamatban...",

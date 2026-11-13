@@ -1,15 +1,20 @@
-//! Finding the curved surfaces of a model: cylinders, and the cones, tori and
-//! spheres that run round circles.
+//! Finding the curved surfaces of a model: cylinders, the cones, tori and
+//! spheres that run round circles, and free-form walls.
 //!
 //! The regions that [`crate::planar`] found are the flat faces and the facets of
-//! the curved ones. The cylinders are looked for first ([`crate::cylinder`]), then
-//! the bands round the circles at their ends and at the edges of flat faces
-//! ([`crate::bands`]). Each of these is only a *candidate* until it is known what
-//! lies across its circles: a circle is the edge of exactly two faces, so a
-//! cylinder that ends against a ring of facets is a face only if that ring is a
-//! face too. [`resolve`] keeps the candidates whose neighbours are flat or kept, and
-//! the rest go back to being flat regions. The wall of a hole drilled across a cylinder
-//! has no ring to start from: it is looked for beyond the rim of the cylinder it cuts
+//! the curved ones. The free-form walls that start from the outline of a flat face
+//! are looked for first ([`crate::extrusion`]: an ellipse has a few cylinders that fit
+//! it where its curvature is stationary, and they would cut its wall into pieces),
+//! then the cylinders ([`crate::cylinder`]), then the strips of facets of free-form
+//! walls that are left, then the bands round the circles at the ends of the cylinders
+//! and at the edges of flat faces ([`crate::bands`]). When the facets of some cylinder
+//! have slivers of another surface merged into their regions, the slivers are taken out
+//! and everything is looked for once more. Each of these is only a *candidate* until it
+//! is known what lies across its circles: a circle is the edge of exactly two faces, so a
+//! cylinder that ends against a ring of facets is a face only if that ring is a face too.
+//! [`resolve`] keeps the candidates whose neighbours are flat or kept, and the rest go
+//! back to being flat regions. The wall of a hole drilled across a cylinder has no ring
+//! to start from: it is looked for beyond the rim of the cylinder it cuts
 //! ([`crate::crossing`]).
 
 use crate::Mesh;

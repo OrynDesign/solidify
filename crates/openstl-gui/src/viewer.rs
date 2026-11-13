@@ -82,6 +82,16 @@ impl Problem {
     }
 }
 
+/// How much of what a driver says about a shader is shown. A log can be a page (the first
+/// lines hold the error), and it is drawn in a small card or in the middle of the preview.
+const LOG_CHARS: usize = 300;
+
+/// `what` and what the driver said about it, cut to [`LOG_CHARS`] (the start and the end of a
+/// long log, joined by dots) and without the line ends that logs finish with.
+pub(crate) fn shader_problem(what: &str, log: &str) -> String {
+    format!("{what}: {}", crate::app::shorten(log.trim(), LOG_CHARS))
+}
+
 /// OpenGL reports its failures as text (`glow` returns `Result<_, String>`).
 impl From<String> for Problem {
     fn from(detail: String) -> Self {
@@ -232,7 +242,10 @@ unsafe fn build_program(
                 gl.delete_shader(shader);
                 shaders.iter().for_each(|s| gl.delete_shader(*s));
                 gl.delete_program(program);
-                return Err(Problem::OpenGl(format!("shader compilation failed: {log}")));
+                return Err(Problem::OpenGl(shader_problem(
+                    "shader compilation failed",
+                    &log,
+                )));
             }
             gl.attach_shader(program, shader);
             shaders.push(shader);
@@ -247,7 +260,10 @@ unsafe fn build_program(
         }
         if !linked {
             gl.delete_program(program);
-            return Err(Problem::OpenGl(format!("shader linking failed: {log}")));
+            return Err(Problem::OpenGl(shader_problem(
+                "shader linking failed",
+                &log,
+            )));
         }
         Ok(program)
     }
@@ -507,6 +523,33 @@ fn fit_into(proj: &mut [f32; 16], rect: Rect, free: Rect) {
 mod tests {
     use super::*;
     use eframe::egui::{pos2, vec2};
+
+    #[test]
+    fn what_a_driver_says_about_a_shader_is_cut_to_a_few_lines() {
+        // Mesa's way of writing an error, two hundred times.
+        let page = "0:12(3): error: `x' undeclared\n".repeat(200);
+        let text = shader_problem("shader compilation failed", &page);
+        assert!(
+            text.starts_with("shader compilation failed: 0:12(3): error: `x' undeclared"),
+            "{text}"
+        );
+        assert!(text.contains("..."), "the middle is left out: {text}");
+        assert!(
+            text.chars().count() < 350,
+            "{} characters",
+            text.chars().count()
+        );
+        // A short log stays whole, without the line end it finishes with.
+        assert_eq!(
+            shader_problem("shader linking failed", "link error\n"),
+            "shader linking failed: link error"
+        );
+        // And a log that says nothing says nothing after the colon.
+        assert_eq!(
+            shader_problem("shader linking failed", "\n"),
+            "shader linking failed: "
+        );
+    }
 
     /// The x of a point in normalised device coordinates after `proj`.
     fn ndc_x(proj: &[f32; 16], point: [f32; 3]) -> f32 {

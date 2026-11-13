@@ -3,6 +3,203 @@
 Entries are grouped by milestone or by piece of work, newest first. See the
 [roadmap](roadmap.md#roadmap) for what is planned.
 
+## Review of 2026-11-13 - what a second team checked and changed
+
+A second team checked the work of the day: every function, its integration on Windows, Linux and macOS, and what
+the documents claim. Five reviewers each had an area; their fixes are below, by area, with the branch and the merge that
+brought them into `sw-dev` (the commit messages hold the detail). What was run, and what was not, is said in each
+entry and in the documents they changed.
+
+### The window and the Linux scripts (`linux-dev`, merged as `28693ec` and `57a97f4`)
+
+Round 1:
+
+- **File > Open Recent was still enabled while a queue ran.** Choosing a model there dropped the queue and its cancel
+  flag, but the batch thread went on writing the rest of the files, which nothing showed and nothing could cancel; the
+  recent models are now greyed while a queue runs and open through `accept_many`, which leaves a running queue alone.
+- **A model given by a relative path** (`openstl-gui part.stl`) was remembered as `part.stl` and, from another folder,
+  found nothing or another file; it is now stored by its whole path.
+- **The result card ran over the file card** when a repair added several notes and the path was long (15 of the 17
+  languages at 860 x 560); the notes now scroll inside a card that is taller than the panel can spare.
+- **Show in folder on Windows** gives Explorer backslashes (it selects nothing for a path with forward slashes); not
+  tried on a Windows PC.
+- `package-linux.sh --check-only` accepted a missing file ("needs glibc 0 at most", exit 0) and took an option written
+  after the files for files; a file that is missing or is not an ELF file is now refused. `install-linux-user.sh` wrote a
+  broken `Exec=` line for a folder name with an ampersand or a bar; it is right now, and a name with a double quote, a
+  backtick, a dollar sign or a backslash is refused. `scripts/test_linux_scripts.sh` has 16 checks on dummy files.
+
+Round 2:
+
+- **A window that could not be opened was silent on Windows** (no console, no message box, no second try). It now
+  starts once more without multisampling (`OPENSTL_GL=1`, a new process) and, if that fails or the cause is not OpenGL,
+  says why in an English message box. `eframe` 0.35 panics, and does not return an error, when `glutin` lists no OpenGL
+  configuration (WGL and EGL; GLX and CGL return an error): the panic is now caught on Linux and Windows and treated as
+  an OpenGL failure (Linux restarts; any other panic ends the program as before). macOS is not wired. **Never run on
+  Windows**; the panic of a real driver was not seen.
+- **Closing the window during a conversion or a queue** ended the process in the middle of a write and left its
+  temporary file (visible on Windows). It now tells a queue to start no new file, waits at most 3 seconds, and removes the
+  temporary files of the writes that did not end (`openstl_core::remove_unfinished_temporary_files`). **This corrects the
+  sentence of an earlier commit of the documents ("closing the window is not guarded").**
+- Import, Open Recent, the drop card, Cmd+O and a dropped file are greyed or ignored while a conversion (not only a
+  queue) is writing: they replaced the model and lost the answer of the conversion.
+- PC mode on Linux: the GTK theme decides when the portal and `color-scheme` have no preference (a name with "dark" in
+  it is dark); MATE, Cinnamon and XFCE are not covered.
+- A driver's message about a shader is cut to 300 characters in the legend and in the preview.
+- `scripts/check_shaders.py`: both OpenGL programs compile, link and draw on Mesa with no display (52 checks); it
+  skips without `libEGL.so.1`.
+
+Checked again for these entries, by someone who did not write them: the diffs read, the window's tests (168 now, all
+passing), `scripts/test_linux_scripts.sh` and `scripts/check_shaders.py` run (16 of 16 and 52 of 52), `--check-only` run
+on the old and the new script (the old accepts a missing file with exit 0, the new refuses it) and the old installer run
+with an ampersand in the folder name (a broken `Exec=` line, rejected by `desktop-file-validate`). Not run: anything
+on Windows or on a screen.
+
+### The conversion (`m5-dev`, merged as `e3530be`)
+
+- `BSpline::closest` never searched the side before the seam of a closed curve, so a point on the curve came back up
+  to half a sample away; this changed the B-splines of the oval, squircle, tab and dee (same faces, other control
+  points).
+- The deviation of a circle is measured along the arc it is, not all round it: for a torus whose minor radius is
+  larger than its major one the far half of the circle made `Brep::deviation` 4 to 6 mm and the file declare 16 mm of
+  uncertainty for a plate of 60 mm, and a random part came out as an invalid solid in OpenCASCADE.
+- Three stale texts: the order of the search in `shapes.rs`, the oval in `scripts/make_parts.py` and the
+  `FILE_DESCRIPTION` of every STEP file ("planar faces" only).
+- Found and **not fixed** (see [Not recognised yet](roadmap.md#not-recognised-yet-and-what-can-go-wrong)): the mitre of
+  two equal fillets, parts far from the origin, no check of the finished solid, the spindle torus, overlapping holes; and
+  that the *Deviation* line is the move of a corner node and not the distance to the result (see [Usage](usage.md#command-line)).
+- "84 of 88 identical" in the entry of M5 step 3 was wrong: 72 are.
+
+### Readers, repair and digits (`port-dev` and `mesh-dev`, merged as `b3e5596` and `38b8258`)
+
+- STL: an ASCII file with a bare CR line end is read; a text file saved as UTF-16 is refused by name; an ASCII file
+  with a very long first line is no longer taken for binary; a binary file whose header count is 0 or smaller than
+  the data is read by its size, with a notice (one new text, in the 17 languages, machine-made).
+- 3MF: the namespaces of the model are read in linear time (40,000 `xmlns:` took 19 s), and a package whose XML is
+  endless tiny events is stopped after 250 million of them.
+- Repair: a stray triangle is taken out instead of being closed with its own twin (a flat shell that made the whole
+  model refused), and the repair is idempotent; the pieces inside a turned piece face the way their depth asks, so a
+  hollow part with every normal reversed is refused for its cavity and no longer exported as two overlapping solids with
+  the volume of both (9000 for 7000).
+- Digits of text files: the second look is kept only when what it builds is at most 80% of the faces and no vertex lies
+  farther than its tolerance (it made curved meshes worse: a 360-sided prism with three digits was 402 faces and
+  0.14 mm of deviation instead of 270 and 2e-6), at about 29% more time on a text file with few digits.
+- Found and not fixed: assemblies in one STL (bodies that touch) are refused as non-manifold; a gap above the weld
+  tolerance gives two solids; open islands of more than one triangle refuse the model; 3MF attributes are not unescaped;
+  OBJ and PLY are read as `f32`; three nesting patterns still export overlapping solids; no real file from a slicer, a
+  CAD program or a scanner was tried.
+
+### The command line, the batch and the reports (`batch-dev` and `inspect-dev`, merged as `ea202f5` and `bdece35`)
+
+- The command line no longer panics on a closed pipe (`openstl ... | head`), reports a write error of the standard
+  output (`> /dev/full` was exit 0), shows the help after `convert` and `info`, names the file in an error of reading,
+  writes the summary through a temporary file, refuses an `--out-dir` or `--report-dir` that is a file and a `--report` in a
+  missing folder before the work, and starts the table of `--quiet` with the table.
+- Every temporary file of a write has a name of its own (`.<start of the name>.<process>-<number>.openstl-tmp`): two
+  instances writing one output used to fail (12 of 12), and names of 238 to 250 bytes failed with "os error 36". A name
+  that no file system takes fails before the work with a sentence that says its length. The first write of a process into
+  a folder removes such files that are more than 24 hours old.
+- A batch says per model when `--unit` was not used because the file declares another unit.
+- The 99th percentile of the deviation of a report never exceeds the maximum (it could, by 1e-8).
+- The `--help` text says what the converter recognises today.
+- Found and not fixed: `--unit=mm` and `--` are not accepted, no-clobber is check-then-rename, the memory estimate
+  follows the size of the file, control characters in names print raw, the deviation is measured to unbounded surfaces.
+
+### macOS packaging (`macos-dev`, merged as `d0f53f2`)
+
+- `package-macos.sh`: the default universal build stopped at its own check of the libraries with "links to
+  .../work/openstl: only the system's libraries are allowed". `otool -L` prints a header line for each architecture of
+  a universal program ("file (architecture arm64):"); the check skipped only the first and took the second for a
+  library. It now reads the lines that start with a tab. Found by running the script from its first line to its last
+  with stand-ins for `lipo`, `otool`, `codesign`, `ditto` and `shasum` (the real tools were not run: there is no Mac).
+- `make_macos_bundle.py --check` (and `package-macos.sh --check-bundle`) called a bundle whose
+  `CFBundleDocumentTypes` is an empty list well formed.
+- `package-macos.sh --help` read its comment with a brace right after `p`, which BSD sed (macOS) is not expected to
+  accept (read from its grammar, not run); no braces now, the output is the same.
+- `package-macos.sh` made the folder of the package first and left it when a run stopped half way (a library that is
+  not the system's, a missing tool, a failed signature), and the next try said "exists already: remove it first". It
+  now removes the folder it made when it exits without having finished, and never one that was there before.
+- `scripts/test_package_macos.py` (6 tests) and `scripts/test_make_macos_bundle.py` (5): run on any system with bash and
+  Python; the first one fails without the first and the last fix above.
+
+### The documents
+
+The entry for M5 step 3, and the oval is 4 faces, not 14, everywhere; the macOS study says what `winit` 0.30.13 does with
+the Apple events and why a cold start from Finder rests on the first install of the handler only, has a table of what
+was verified on a Mac function by function, and puts the hand tests in the order that a failure makes useless; the
+status has a check for M5 step 3 and says that no wall that goes all round has been opened in Fusion. After the second
+round: what is not recognised yet, in plain words ([roadmap](roadmap.md#not-recognised-yet-and-what-can-go-wrong)); what the
+*Deviation* line measures; the readers, the repair and the table of the digits; the command line, the batch and the face
+report; the start-up failures and closing the window; the test counts (744 at `57a97f4`); and the hand tests that the
+maintainer can run on the Windows PC.
+
+## M5, step 3 - the recognition on real meshes
+
+The parts of `scripts/make_parts.py` meshed the way a real exporter meshes them (finer, or coarser, or written with
+few digits) came out as tens of thousands of flat triangles or as pieces: a box with rounded edges at an angular
+deflection of 0.05 was 32,377 faces, a coarse `combo` 69 instead of 29, the oval plate 14 instead of 4. Six
+commits of `m5-dev`, merged as `7fcadf8`. Explanation: [Slivers, short corners and the order of the
+search](how-it-works.md#slivers-short-corners-and-the-order-of-the-search).
+
+**Changed** (all in `openstl-core`)
+
+- **The slivers of a sphere** (`cylinder.rs`, `shapes.rs`). A finely meshed sphere puts a row of nodes a few
+  hundredths of a millimetre from the circle where it meets a fillet. A sliver between that row and the circle is
+  flat to within the tolerance of the long facet beside it, and the region of that facet took it in now and then
+  (one facet in sixty at 0.05). The facet was then no quad, the strip of the cylinder broke there, and because a
+  cylinder is kept only with the sphere that ends it, and the sphere only with the cylinders round it, the whole
+  box came out flat. A group that is a cylinder but for such facets now says which triangles to take out of which
+  regions (`Trim`); `shapes::find` frees them in a copy of the regions, searches **once** more and keeps the copy
+  only if the surfaces then cover more triangles. A model with no such facets is not touched. (The message of
+  `c4a1ea6` says "up to four times"; `ed849d1` made it one.)
+- **The bands of a corner with six facets** (`bands.rs`). The cone of a chamfer or the torus of a rounded edge that
+  runs round the corner of a plate is a band of as many facets as the corner has, and at a quick export (a linear
+  deflection of 0.2 mm on a radius of 6 mm) that is six. A march that starts from a circle that is known already
+  takes six (`MIN_BAND_UNITS`); eight stays where `crossing.rs` looks for the wall of a hole across a cylinder.
+- **Free-form walls before cylinders** (`extrusion.rs`, `cylinder.rs`, `shapes.rs`). An ellipse has places, where
+  its curvature is stationary, that a cylinder fits to the noise of the numbers once the mesh is fine; they were found
+  first and the wall was left in pieces. `shapes::search` now marches the walls that start from the outline of a flat
+  face first (circles are left to the cylinders at once, as before) and the cylinder search skips what they took.
+  To take walls meshed the way OpenCASCADE meshes a B-spline outline at 0.05 (nodes at 290 heights, triangles that
+  lean up to eleven degrees and run across thirty degrees of the curve) four limits moved: the normal of a triangle
+  may lean from being at right angles to the axis by a sine of 0.4, 23 degrees (`LEAN`, was 0.17), a chord of a facet may sag 6.5% of its length and one of a triangle on its own 15%,
+  the curve is made through corners no closer than a tenth of the spacing of the nodes of the edge (`gap`) and an
+  edge more than four times longer than those beside it is a straight wall (`LONG_EDGE`, was six).
+- `testutil.rs` and `step/writer.rs`: `pin_with_staggered_dome`, `ragged_plate`, a slab with six-facet corners, and
+  tests for what a trim must leave alone; each fails without the rule it is for.
+
+**Checked.** By the reviewers, with the build of `sw-dev` at `7fcadf8` against the build before it (faces before and
+after): `rounded_box` at 0.05 32,377 to 26 (6 planes, 12 cylinders, 8 spheres), `domed` at 0.05 31,807 to 29, the
+rounded box with six digits 9,062 to 26, the coarse `combo` 69 to 29, the oval 14 to 4 (2 planes, 2 free-form walls:
+the faces of the original part), the oval turned 59 to 4, the oval with six digits 17 to 4; the oval at a medium
+tessellation was 4 and still is. OpenCASCADE reads the oval as a valid solid with the box, the surfaces (2 planes,
+2 surfaces of extrusion) and a volume and area that differ from the mesh's by 1.8e-4 and 1.3e-4, as in the earlier
+checks of the oval (the chords of the mesh cut the curve). `cargo test --workspace` at `7fcadf8`: 687 passed, 3 ignored. Reported when it was merged
+and not repeated: 44 parts in both modes in OpenCASCADE, all valid; the volume against the true solid of the fine tessellations (oval -1.5e-6, squircle
+-4.0e-6, tab +3.3e-6, dee -6.8e-6); a corpus of 9 parts in 7 variants (5 better, 58 unchanged); the cost, 1 to 4%
+of instructions (+4.1% on a sphere of 2 million triangles); 17 mutation checks, 14 of which fail a test as wanted.
+
+**Corrected by the review.** The worker reported that 84 of the 88 conversions (44 parts in two modes) were
+identical to the build before; **72 were, and 16 differ**: the oval, the squircle, the tab and the dee, plain and
+turned, in both modes (the oval has 4 faces instead of 14 and 59; the other three have the same faces and other control
+points of their B-splines). The review ran the 22 plain parts in the aligned mode against the build before: 18 are
+byte for byte the same after `DATA;` and those four differ (tried). The B-splines of these four also changed with
+the fix of the nearest-point search of a closed curve (`55ba0a4`: a point on the curve just before the seam came back up
+to half a sample away), made by the review. Their volumes against the true solid are within 1e-6 (reported).
+
+**Not yet**
+
+- **Not opened in Fusion**, and none of the maintainer's own files tried. The oval that was opened there before had 14
+  faces.
+- A file rounded to five significant digits (`%.4e`) still comes out in many faces (reported: bracket 48, `slanted`
+  142, `tee` 628, `combo` 6,553, `domed` 6,942, `rounded_box` 6,980), and a mesh with Gaussian noise (27 of the 63
+  variants of the corpus) still fails, by design.
+- A sliver is trimmed only when it is the occasional one: if every facet of a cylinder has one (a regular mesh) nothing
+  is trimmed. Two facets of two triangles in the wall of the turned oval written as text, 4e-4 to 8e-4 off the curve,
+  stay flat (reported: the oval turned and written as text is 6 faces, not 4).
+- Three of the 17 mutation checks pass without a test failing: "the facet that is left is at least two triangles" and
+  "the facet that is left is one piece" (both defensive), and the `gap` of the corners of the curve, which only a
+  real mesh shows (the oval at an angular deflection of 0.05 is 3,984 faces without it).
+
 ## M5, step 2 - free-form walls found from the outline of a flat face
 
 A wall that is a B-spline surface is meshed by some exporters (OpenCASCADE does) with nodes at different heights

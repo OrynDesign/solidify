@@ -698,6 +698,65 @@ fn the_unit_is_declared_else_chosen_else_millimetres() {
 }
 
 #[test]
+fn a_unit_that_was_asked_for_and_not_used_is_said_for_that_model() {
+    // A file keeps the unit it declares, and the table and the summary say that `--unit` was
+    // not used for it (they showed only the unit of the result).
+    let dir = Dir::new();
+    let declaring = dir.file("in.3mf", &threemf_cube("inch"));
+    let silent = dir.file("plain.stl", &stl_cube());
+    let asked = |unit: Option<LengthUnit>| Options {
+        unit,
+        overwrite: true,
+        ..defaults()
+    };
+    let convert = |file: &Path, unit: Option<LengthUnit>| {
+        let result = convert_file(file, &file.with_extension("step"), &asked(unit));
+        assert_eq!(result.verdict(), Verdict::Converted, "{}", result.reason());
+        result
+    };
+    let said = "--unit mm ignored: the file declares inches";
+
+    let result = convert(&declaring, Some(LengthUnit::Millimetre));
+    assert_eq!(result.unit, Some((LengthUnit::Inch, UnitSource::Declared)));
+    assert_eq!(result.ignored_unit, Some(LengthUnit::Millimetre));
+    assert_eq!(result.unit_notice().as_deref(), Some(said));
+    assert_eq!(result.notices(), [said]);
+    assert!(
+        fs::read_to_string(dir.at("in.step"))
+            .unwrap()
+            .contains("INCH")
+    );
+    let json = to_json(std::slice::from_ref(&result));
+    assert!(json.contains(&format!(r#""notes": "{said}""#)), "{json}");
+    let csv = to_csv(std::slice::from_ref(&result));
+    assert!(csv.trim_end().ends_with(&format!(",{said}")), "{csv}");
+
+    // The notices of the repair keep their place before it.
+    let mut with_repair = result.clone();
+    with_repair.warnings.push(Warning::FlippedTriangles(2));
+    assert_eq!(
+        with_repair.notices(),
+        [
+            "repair: 2 triangles turned around to face outwards".to_string(),
+            said.to_string()
+        ]
+    );
+
+    // Said only when what was asked for was not used.
+    for (file, unit) in [
+        (&declaring, Some(LengthUnit::Inch)),    // the same unit
+        (&declaring, None),                      // none asked for
+        (&silent, Some(LengthUnit::Millimetre)), // used: the file declares none
+        (&silent, None),
+    ] {
+        let result = convert(file, unit);
+        assert_eq!(result.ignored_unit, None);
+        assert_eq!(result.unit_notice(), None);
+        assert!(result.notices().is_empty(), "{:?}", result.notices());
+    }
+}
+
+#[test]
 fn a_damaged_model_is_repaired_with_its_notices_unless_told_not_to() {
     let dir = Dir::new();
     let (_, triangles) = damaged_cubes().remove(0);
@@ -1445,6 +1504,39 @@ fn the_json_report_of_a_job_is_the_one_of_the_analysis_of_the_model() {
         fs::read_to_string(dir.at("cube.report.json")).unwrap(),
         expected
     );
+}
+
+#[test]
+fn a_report_whose_name_is_too_long_stops_the_job_before_anything_is_written() {
+    // 240 characters: the result (`.step`, 245) and its report (`.report.json`, 252) have
+    // names that a file system takes; at 245 the result does (250) and the report does not
+    // (257). The result was written and then the report failed.
+    let dir = Dir::new();
+    let stem = "m".repeat(245);
+    let model = dir.file(&format!("{stem}.stl"), &stl_cube());
+    let job = Job {
+        input: model,
+        output: dir.at(&format!("{stem}.step")),
+        report: Some(dir.at(&format!("{stem}.report.json"))),
+    };
+    let result = convert_job(&job, &defaults());
+    assert_eq!(result.verdict(), Verdict::Failed);
+    let reason = result.reason();
+    assert!(
+        reason.contains("257") && reason.contains("255") && !reason.contains("os error"),
+        "{reason}"
+    );
+    assert!(
+        !dir.at(&format!("{stem}.step")).exists(),
+        "no result without its report"
+    );
+    // Without the report the same model is converted.
+    let job = Job {
+        report: None,
+        ..job
+    };
+    let result = convert_job(&job, &defaults());
+    assert_eq!(result.verdict(), Verdict::Converted, "{}", result.reason());
 }
 
 #[test]

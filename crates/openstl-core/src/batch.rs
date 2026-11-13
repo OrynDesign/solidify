@@ -656,6 +656,10 @@ pub struct FileResult {
     pub format: Option<InputFormat>,
     /// The unit of the result and who said so, once it was decided.
     pub unit: Option<(LengthUnit, UnitSource)>,
+    /// The unit that was asked for and not used: in a batch a file keeps the unit it
+    /// declares (a 3MF in inches with `--unit mm` is written in inches). See
+    /// [`FileResult::unit_notice`].
+    pub ignored_unit: Option<LengthUnit>,
     /// Triangles of the model as read (before a repair).
     pub triangles: usize,
     /// What the reader, the repair and the export had to say.
@@ -680,6 +684,7 @@ impl FileResult {
             status,
             format: None,
             unit: None,
+            ignored_unit: None,
             triangles: 0,
             warnings: Vec::new(),
             report: None,
@@ -705,6 +710,29 @@ impl FileResult {
             ),
         };
         FileResult::new(&problem.argument, Path::new(""), Status::Failed(error))
+    }
+
+    /// The sentence that says that the unit that was asked for was not used, in English, for
+    /// the notices of a table and the summary: `--unit mm ignored: the file declares inches`.
+    /// None when the unit asked for was used, or none was asked for.
+    pub fn unit_notice(&self) -> Option<String> {
+        let ignored = self.ignored_unit?;
+        let (declared, _) = self.unit?;
+        Some(format!(
+            "--unit {} ignored: the file declares {}",
+            ignored.symbol(),
+            declared.name()
+        ))
+    }
+
+    /// What there is to say about this model besides how it ended: what the reader, the
+    /// repair and the export said, and then the unit notice.
+    pub fn notices(&self) -> Vec<String> {
+        self.warnings
+            .iter()
+            .map(ToString::to_string)
+            .chain(self.unit_notice())
+            .collect()
     }
 
     /// Whether the model was understood and refused, as opposed to not read.
@@ -766,6 +794,14 @@ pub fn convert_job(job: &Job, options: &Options) -> FileResult {
 
 fn convert_into(result: &mut FileResult, job: &Job, options: &Options) -> Status {
     let (input, output) = (&job.input, &job.output);
+    // The name of the face report is longer than the one of the result (`.report.json`,
+    // against `.step`): with a model of 245 characters the result can be written and the
+    // report cannot, and the result would be there without it. Nothing is written then.
+    for path in std::iter::once(output).chain(&job.report) {
+        if let Err(error) = crate::convert::check_file_name(path) {
+            return Status::Failed(error);
+        }
+    }
     if !options.overwrite {
         let existing = std::iter::once(output)
             .chain(&job.report)
@@ -790,7 +826,11 @@ fn convert_into(result: &mut FileResult, job: &Job, options: &Options) -> Status
         None => model,
     };
     let (unit, source) = match (model.declared_unit, options.unit) {
-        (Some(declared), _) => (declared, UnitSource::Declared),
+        (Some(declared), chosen) => {
+            // The file keeps its unit; if another one was asked for, the result says so.
+            result.ignored_unit = chosen.filter(|chosen| *chosen != declared);
+            (declared, UnitSource::Declared)
+        }
         (None, Some(chosen)) => (chosen, UnitSource::Chosen),
         (None, None) => (LengthUnit::default(), UnitSource::Default),
     };
@@ -1108,15 +1148,21 @@ fn cells(result: &FileResult) -> Vec<Cell> {
         report.map_or(Cell::Empty, |r| Cell::Number(r.mean_deviation)),
         report.map_or(Cell::Empty, |r| Cell::Count(r.bytes as usize)),
         Cell::Number(result.seconds),
-        Cell::Text(
-            result
-                .warnings
-                .iter()
-                .map(|w| w.to_string())
-                .collect::<Vec<_>>()
-                .join("; "),
-        ),
+        Cell::Text(result.notices().join("; ")),
     ]
+}
+
+/// Writes a summary (the text of [`to_json`] or [`to_csv`]) to `path`, with the folders it
+/// needs, through a temporary file that is renamed when it is complete: the file is whole
+/// or it is not there (a full disk used to leave it cut). One that exists is replaced.
+///
+/// # Errors
+/// The folder or the file could not be made or written.
+pub fn write_summary(path: &Path, text: &str) -> Result<(), Error> {
+    if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(folder).map_err(|e| Error::io(folder, e))?;
+    }
+    crate::convert::write_atomically(path, |writer| io::Write::write_all(writer, text.as_bytes()))
 }
 
 /// The summary as JSON: `{"files": [{"file": ..., "result": ...}, ...], "totals": {...}}`.

@@ -593,7 +593,8 @@ fn write_header<W: Write>(w: &mut W, options: &StepOptions) -> io::Result<()> {
     write!(
         w,
         "ISO-10303-21;\nHEADER;\n\
-         FILE_DESCRIPTION(('Solid made of planar faces, converted from a triangle mesh'),'2;1');\n\
+         FILE_DESCRIPTION(('Solid converted from a triangle mesh: planar faces and the',\n  \
+         'cylinders, cones, tori, spheres and free-form walls found in it'),'2;1');\n\
          FILE_NAME({},{},\n  ('openSTL'),(''),{},{},'');\n\
          FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\n\
          ENDSEC;\nDATA;\n",
@@ -775,6 +776,22 @@ mod tests {
         );
         assert!(text.contains(&format!("'openSTL {}'", env!("CARGO_PKG_VERSION"))));
         assert!(text.ends_with("ENDSEC;\nEND-ISO-10303-21;\n"));
+    }
+
+    #[test]
+    fn the_header_does_not_say_that_the_solid_is_made_of_planar_faces_only() {
+        // The file may hold cylinders, cones, tori, spheres, free-form walls and B-spline edges.
+        let (text, _) = write(&unit_cube(), &fixed_time());
+        let header = text.split_once("DATA;").expect("a data section").0;
+        assert!(
+            header.contains("FILE_DESCRIPTION(('Solid converted from a triangle mesh"),
+            "{header}"
+        );
+        assert!(
+            header.contains("cylinders, cones, tori, spheres and free-form walls"),
+            "{header}"
+        );
+        assert!(!header.contains("made of planar faces"), "{header}");
     }
 
     #[test]

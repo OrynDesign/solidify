@@ -14,7 +14,8 @@
 //! 4. **Orientation.** Neighbouring triangles are made to agree on which side is
 //!    outside.
 //! 5. **Holes.** Every hole is closed with triangles between its own corners: no
-//!    vertex is added, so no dimension changes.
+//!    vertex is added, so no dimension changes. A stray triangle that floats free is a
+//!    hole of its own, and is taken out together with the triangle that closed it.
 //! 6. **Pieces.** A closed piece that faces inwards, and that is not inside another
 //!    one, is turned around. (Cavities stay as they are: they need another kind
 //!    of solid.)
@@ -155,6 +156,14 @@ pub fn repair_mesh(mesh: &Mesh) -> (Mesh, Repairs) {
     remove_duplicates(&mut tris, &mut repairs);
     orient(&mut tris);
     fill_holes(vertices, &mut tris, &mut repairs);
+    // A stray triangle that was closed with its own twin goes, and its sides no longer stand
+    // in the way of a hole it touched, which is then closed in turn.
+    for _ in 0..3 {
+        if !cancel_closed_islands(&mut tris, &mut repairs) {
+            break;
+        }
+        fill_holes(vertices, &mut tris, &mut repairs);
+    }
     orient_shells(vertices, &mut tris);
 
     repairs.flipped_triangles = tris.iter().filter(|t| t.flipped && !t.added).count();
@@ -496,6 +505,28 @@ fn remove_duplicates(tris: &mut Vec<Tri>, repairs: &mut Repairs) {
     });
 }
 
+/// Takes out the stray triangles that `fill_holes` closed with their own twin, and says
+/// whether it took out any.
+///
+/// A triangle that floats free has three open sides, so the loop it makes is a hole of three
+/// corners, and the triangle that closes it is the same triangle turned the other way: a
+/// closed shell with no volume, which the export refuses. Such a pair is a wall of no
+/// thickness, which [`remove_duplicates`] takes out, and the hole is not counted as closed.
+fn cancel_closed_islands(tris: &mut Vec<Tri>, repairs: &mut Repairs) -> bool {
+    if repairs.added_triangles == 0 {
+        return false;
+    }
+    let added = |tris: &[Tri]| tris.iter().filter(|t| t.added).count();
+    let before = added(tris);
+    let mut removed = Repairs::default();
+    remove_duplicates(tris, &mut removed);
+    let gone = before - added(tris);
+    repairs.removed_duplicates += removed.removed_duplicates - gone;
+    repairs.added_triangles -= gone;
+    repairs.filled_holes = repairs.filled_holes.saturating_sub(gone);
+    removed.removed_duplicates > 0
+}
+
 /// Makes neighbouring triangles agree on which side is outside, piece by piece,
 /// turning the smaller half of each piece.
 fn orient(tris: &mut [Tri]) {
@@ -724,8 +755,16 @@ fn in_triangle(p: [f64; 3], [a, b, c]: [[f64; 3]; 3], normal: [f64; 3]) -> bool 
 }
 
 /// Turns around the closed pieces that face inwards, unless they are inside
-/// another piece (a cavity). Does nothing when no closed piece faces outwards:
-/// a whole model that faces inwards is turned around by the export itself.
+/// another piece (a cavity), and what a piece that was turned holds. Does nothing when
+/// no closed piece faces outwards: a whole model that faces inwards is turned around by
+/// the export itself.
+///
+/// A piece that is turned was inside out, and so may be what is inside it: a hollow part
+/// with every normal reversed has its outer wall facing inwards and its cavity facing
+/// outwards. Turning the wall alone made the cavity a solid inside a solid, with the
+/// volume of both added and no word said; every piece in the wall faces the way its depth
+/// asks (outwards at an even depth, inwards at an odd one, counted from the wall), which
+/// makes the part what it was, a hollow one that the export refuses like any other.
 fn orient_shells(vertices: &[[f32; 3]], tris: &mut [Tri]) {
     let uses = edge_uses(tris);
     let mut pieces = DisjointSets::new(tris.len());
@@ -765,6 +804,8 @@ fn orient_shells(vertices: &[[f32; 3]], tris: &mut [Tri]) {
     let size = norm(sub(max, min));
     let corners = |tri: &Tri| tri.corners.map(|c| sub(point(vertices, c), origin));
 
+    // The closed pieces that enclose a volume, and which way each faces.
+    let mut faces_out: Vec<Option<bool>> = vec![None; shells.len()];
     let mut inward = Vec::new();
     let mut outward = 0;
     for (shell, (_, members)) in shells.iter().enumerate() {
@@ -782,6 +823,7 @@ fn orient_shells(vertices: &[[f32; 3]], tris: &mut [Tri]) {
         if volume.abs() <= FLAT_VOLUME * size.powi(3) {
             continue;
         }
+        faces_out[shell] = Some(volume > 0.0);
         if volume > 0.0 {
             outward += 1;
         } else {
@@ -792,20 +834,73 @@ fn orient_shells(vertices: &[[f32; 3]], tris: &mut [Tri]) {
         return;
     }
 
-    for shell in inward {
-        let members = &shells[shell].1;
-        let start = point(vertices, tris[members[0]].corners[0]);
-        let mut crossings = 0;
-        for (other, (_, others)) in shells.iter().enumerate() {
-            if other == shell {
-                continue;
+    // How many times the ray from `start` crosses the triangles of `shell`: odd when
+    // `start` is inside it.
+    let crossings = |start: [f64; 3], shell: usize| -> usize {
+        shells[shell]
+            .1
+            .iter()
+            .filter(|&&t| ray_hits(start, tris[t].corners.map(|c| point(vertices, c)), size))
+            .count()
+    };
+    let start_of = |shell: usize| point(vertices, tris[shells[shell].1[0]].corners[0]);
+
+    // A piece that faces inwards and is inside no other (or inside two) is no cavity.
+    let mut turn = vec![false; shells.len()];
+    for &shell in &inward {
+        let start = start_of(shell);
+        let total: usize = (0..shells.len())
+            .filter(|&other| other != shell)
+            .map(|other| crossings(start, other))
+            .sum();
+        turn[shell] = total.is_multiple_of(2);
+    }
+
+    // What a turned piece holds faces the way its depth in it asks.
+    let turned: Vec<usize> = (0..shells.len()).filter(|&s| turn[s]).collect();
+    if !turned.is_empty() {
+        let bounds: Vec<([f64; 3], [f64; 3])> = shells
+            .iter()
+            .map(|(_, members)| {
+                let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+                for &t in members {
+                    for corner in tris[t].corners {
+                        let p = point(vertices, corner);
+                        for axis in 0..3 {
+                            low[axis] = low[axis].min(p[axis]);
+                            high[axis] = high[axis].max(p[axis]);
+                        }
+                    }
+                }
+                (low, high)
+            })
+            .collect();
+        // Whether the piece `inner` lies inside the piece `outer`.
+        let lies_in = |inner: usize, outer: usize| -> bool {
+            let start = start_of(inner);
+            let (low, high) = bounds[outer];
+            (0..3).all(|axis| low[axis] <= start[axis] && start[axis] <= high[axis])
+                && crossings(start, outer) % 2 == 1
+        };
+        for &wall in &turned {
+            let held: Vec<usize> = (0..shells.len())
+                .filter(|&x| x != wall && faces_out[x].is_some() && lies_in(x, wall))
+                .collect();
+            for &x in &held {
+                // The pieces that face inwards were dealt with above.
+                if faces_out[x] != Some(true) {
+                    continue;
+                }
+                let depth = held.iter().filter(|&&y| y != x && lies_in(x, y)).count();
+                if depth.is_multiple_of(2) {
+                    turn[x] = true;
+                }
             }
-            crossings += others
-                .iter()
-                .filter(|&&t| ray_hits(start, tris[t].corners.map(|c| point(vertices, c)), size))
-                .count();
         }
-        if crossings % 2 == 0 {
+    }
+
+    for (shell, (_, members)) in shells.iter().enumerate() {
+        if turn[shell] {
             for &t in members {
                 tris[t].turn();
             }
@@ -862,7 +957,7 @@ fn compact(vertices: &[[f32; 3]], tris: &[Tri]) -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::solid::prepare;
+    use crate::solid::{Blocker, prepare};
     use crate::testutil::{Tri as Triangle, cube, model_of, polygon, prism, unit_cube, uv_sphere};
 
     fn volume_of(model: &LoadedModel) -> f64 {
@@ -1140,6 +1235,73 @@ mod tests {
     }
 
     #[test]
+    fn a_hollow_part_that_is_inside_out_is_turned_whole_not_left_as_two_solids() {
+        // Every normal reversed: the outer wall faces inwards and the cavity outwards.
+        // Turning only the wall made a solid inside a solid (volume 9000 for a hollow
+        // box of 7000, and no word said); the part the right way round is refused for
+        // its cavity, and so is this one now.
+        let mut broken = cube([0.0; 3], 20.0, true);
+        broken.extend(cube([5.0; 3], 10.0, false));
+        let done = repair(&model_of(&broken)).expect("the wall is turned");
+        assert!((volume_of(&done.model) - 7000.0).abs() < 1e-6);
+        assert_eq!(done.repairs.flipped_triangles, 24);
+        assert_eq!(
+            blockers(&done.model),
+            vec![Blocker::InwardShells {
+                inward: 1,
+                total: 2
+            }]
+        );
+        // with a ball in the cavity, turned like the rest (the wall, the cavity, the ball)
+        broken.extend(cube([8.0; 3], 4.0, true));
+        let done = repair(&model_of(&broken)).expect("everything is turned");
+        assert!((volume_of(&done.model) - 7064.0).abs() < 1e-6);
+        assert_eq!(done.repairs.flipped_triangles, 36);
+        assert_eq!(
+            blockers(&done.model),
+            vec![Blocker::InwardShells {
+                inward: 1,
+                total: 3
+            }]
+        );
+    }
+
+    #[test]
+    fn a_solid_inside_a_solid_is_left_alone_and_a_correct_hollow_part_with_a_loose_piece_too() {
+        // Two solids that overlap (the inner one is no cavity: nothing was turned).
+        let mut overlap = cube([0.0; 3], 20.0, false);
+        overlap.extend(cube([5.0; 3], 10.0, false));
+        let (_, repairs) = repair_mesh(&model_of(&overlap).mesh);
+        assert!(repairs.is_empty(), "{repairs:?}");
+        // A hollow part the right way round, and a piece beside it that is inside out: only
+        // that piece is turned, the cavity stays.
+        let mut part = cube([0.0; 3], 20.0, false);
+        part.extend(cube([5.0; 3], 10.0, true));
+        part.extend(cube([40.0, 0.0, 0.0], 10.0, true));
+        let done = repair(&model_of(&part)).expect("the loose piece is turned");
+        assert_eq!(done.repairs.flipped_triangles, 12);
+        assert!((volume_of(&done.model) - 8000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_stray_triangle_is_taken_out_not_closed_into_a_flat_pair() {
+        // A triangle that floats free, beside a cube: its three sides are open, so the hole
+        // it makes is the triangle itself, and "closing" it with a triangle on the same
+        // corners turned the other way made a closed shell of no volume, which the export
+        // refuses. The pair is a wall of no thickness: both go.
+        let mut loose = unit_cube();
+        loose.push([[3.0, 0.0, 0.0], [4.0, 0.0, 0.0], [3.0, 1.0, 0.0]]);
+        let done = repaired(&loose);
+        assert_eq!(done.model.mesh.triangle_count(), 12);
+        assert!((volume_of(&done.model) - 1.0).abs() < 1e-9);
+        assert_eq!(
+            (done.repairs.filled_holes, done.repairs.added_triangles),
+            (0, 0)
+        );
+        assert_eq!(done.repairs.removed_duplicates, 1);
+    }
+
+    #[test]
     fn what_cannot_be_repaired_is_reported_not_hidden() {
         // an edge shared by three triangles: a fin sticking out of a cube
         let mut finned = unit_cube();
@@ -1172,5 +1334,61 @@ mod tests {
             ]
         );
         assert!(Repairs::default().is_empty() && Repairs::default().warnings().is_empty());
+    }
+
+    /// A small deterministic generator for the damage below (xorshift).
+    struct Dice(u64);
+
+    impl Dice {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn repairing_what_was_repaired_changes_nothing_more() {
+        let parts: Vec<(&str, Vec<Triangle>, usize)> = vec![
+            ("cube", unit_cube(), 1100),
+            ("sphere", uv_sphere(8, 12, 10.0), 300),
+            (
+                "prism",
+                prism(&polygon(20, 5.0, [0.0, 0.0], 0.0), 0.0, 10.0),
+                300,
+            ),
+        ];
+        let mut dice = Dice(0xD1B5_4A32_D192_ED03);
+        let mut rounds = 0;
+        for (name, part, count) in &parts {
+            for round in 0..*count {
+                let mut broken = part.clone();
+                for _ in 0..=dice.below(4) {
+                    let at = dice.below(broken.len());
+                    match dice.below(5) {
+                        0 | 1 => {
+                            broken.remove(at);
+                        }
+                        2 => broken[at].swap(1, 2),
+                        3 => broken.push(broken[at]),
+                        // a crack: one triangle moved a hair
+                        _ => {
+                            for corner in &mut broken[at] {
+                                corner[dice.below(3)] += 1.0e-6;
+                            }
+                        }
+                    }
+                }
+                let (once, first) = repair_mesh(&model_of(&broken).mesh);
+                let (twice, second) = repair_mesh(&once);
+                assert!(
+                    second.is_empty() && twice == once,
+                    "{name} round {round}: a second repair did {second:?} after {first:?}"
+                );
+                rounds += 1;
+            }
+        }
+        assert_eq!(rounds, 1700);
     }
 }

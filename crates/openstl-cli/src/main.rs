@@ -9,6 +9,38 @@
 //! openstl info model.stl --report faces.csv       the same without converting
 //! ```
 
+// What the program prints goes through these, not `println!`: that panics when the
+// other end of a pipe has gone (`openstl ... | head -1`, exit code 101 and a backtrace
+// hint). A line that cannot be written is dropped and the work goes on, so a batch that
+// was started is finished, its summary file is written and the exit code is the one of
+// the work. A reader that went away is no error; anything else (a full disk behind
+// `> file`) is remembered and said at the end, with exit code 1 (see `main`). They must
+// come before `mod batch;`: that module uses them.
+macro_rules! out {
+    ($($arg:tt)+) => {{
+        use std::io::Write as _;
+        $crate::wrote(write!(std::io::stdout().lock(), $($arg)+));
+    }};
+}
+
+macro_rules! outln {
+    () => {{
+        use std::io::Write as _;
+        $crate::wrote(writeln!(std::io::stdout().lock()));
+    }};
+    ($($arg:tt)+) => {{
+        use std::io::Write as _;
+        $crate::wrote(writeln!(std::io::stdout().lock(), $($arg)+));
+    }};
+}
+
+macro_rules! errln {
+    ($($arg:tt)+) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)+);
+    }};
+}
+
 mod batch;
 
 use std::ffi::OsString;
@@ -57,6 +89,19 @@ struct Convert {
     batch: batch::Settings,
 }
 
+/// The first error of writing to standard output that was not a reader that went away.
+static OUTPUT_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// What `out!` and `outln!` do with the result of a write: nothing for a closed pipe, and
+/// the first other error is kept.
+fn wrote(result: std::io::Result<()>) {
+    if let Err(error) = result
+        && error.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        let _ = OUTPUT_ERROR.set(error.to_string());
+    }
+}
+
 /// Why the program stopped.
 enum Failure {
     /// The command line is wrong (exit code 2).
@@ -68,20 +113,34 @@ enum Failure {
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let result = parse(args).map_err(Failure::Usage).and_then(run);
-    match result {
+    let code = match result {
         Ok(code) => code,
         Err(Failure::Usage(message)) => {
-            eprintln!("error: {message}\n\nTry `openstl --help`.");
+            errln!("error: {message}\n\nTry `openstl --help`.");
             ExitCode::from(2)
         }
         Err(Failure::Runtime(message)) => {
-            eprintln!("error: {message}");
+            errln!("error: {message}");
             ExitCode::FAILURE
         }
+    };
+    // What was printed must have reached whoever reads it: a table that went to a full
+    // disk is not a success.
+    if let Some(error) = OUTPUT_ERROR.get() {
+        errln!("error: cannot write to standard output: {error}");
+        return ExitCode::FAILURE;
     }
+    code
 }
 
 fn parse(args: Vec<OsString>) -> Result<Command, String> {
+    // `convert --help`, `info -h` and `model.stl --help` show the help too, not an error.
+    if args
+        .iter()
+        .any(|arg| matches!(arg.to_str(), Some("-h" | "--help")))
+    {
+        return Ok(Command::Help);
+    }
     let mut args = args.into_iter();
     let Some(first) = args.next() else {
         return Ok(Command::Help);
@@ -253,11 +312,11 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
 fn run(command: Command) -> Result<ExitCode, Failure> {
     match command {
         Command::Help => {
-            print!("{}", help());
+            out!("{}", help());
             Ok(ExitCode::SUCCESS)
         }
         Command::Version => {
-            println!("openstl {}", env!("CARGO_PKG_VERSION"));
+            outln!("openstl {}", env!("CARGO_PKG_VERSION"));
             Ok(ExitCode::SUCCESS)
         }
         Command::Info(options) => run_info(options)
@@ -268,7 +327,7 @@ fn run(command: Command) -> Result<ExitCode, Failure> {
 }
 
 fn run_info(options: Convert) -> Result<(), String> {
-    let model = openstl_core::load(&options.inputs[0]).map_err(|e| e.to_string())?;
+    let model = load(&options.inputs[0])?;
     print_report(&model);
     let Some(report) = &options.report else {
         return Ok(());
@@ -283,7 +342,7 @@ fn run_info(options: Convert) -> Result<(), String> {
         overwrite: options.overwrite,
     };
     analysis.write_report(report, &export).map_err(explain)?;
-    println!("{}", report_line(&analysis, report));
+    outln!("{}", report_line(&analysis, report));
     Ok(())
 }
 
@@ -294,7 +353,7 @@ fn repaired(model: LoadedModel, options: &Convert, announce: bool) -> LoadedMode
         Some(done) => {
             if announce {
                 for note in done.repairs.warnings() {
-                    eprintln!("warning: {note}");
+                    errln!("warning: {note}");
                 }
             }
             done.model
@@ -320,7 +379,7 @@ fn face_mode(options: &Convert) -> FaceMode {
 fn choose_unit(chosen: Option<LengthUnit>, declared: Option<LengthUnit>) -> (LengthUnit, Origin) {
     match (chosen, declared) {
         (Some(chosen), Some(declared)) if chosen != declared => {
-            eprintln!(
+            errln!(
                 "warning: --unit {chosen} overrides the unit the file declares ({})",
                 declared.name()
             );
@@ -359,10 +418,21 @@ fn check_report_path(
             report.display()
         ));
     }
+    openstl_core::convert::check_file_name(report).map_err(|e| e.to_string())?;
     if !options.overwrite && report.exists() {
         return Err(format!(
             "{} already exists; use --overwrite to replace it or choose another name for `--report`",
             report.display()
+        ));
+    }
+    // The folder is not made for a single report (nor for `-o`): say so before the work,
+    // not after the STEP file was written.
+    if let Some(folder) = report.parent().filter(|p| !p.as_os_str().is_empty())
+        && !folder.is_dir()
+    {
+        return Err(format!(
+            "the folder {} of the report does not exist; make it or choose another name for `--report`",
+            folder.display()
         ));
     }
     Ok(())
@@ -435,10 +505,10 @@ fn run_convert(convert: Convert) -> Result<ExitCode, Failure> {
 
 fn run_single(convert: Convert) -> Result<(), String> {
     let input = convert.inputs[0].clone();
-    let model = openstl_core::load(&input).map_err(|e| e.to_string())?;
-    println!("{}", summary_line(&model));
+    let model = load(&input)?;
+    outln!("{}", summary_line(&model));
     for warning in &model.warnings {
-        eprintln!("warning: {warning}");
+        errln!("warning: {warning}");
     }
     // A model that is not a closed solid is repaired first, unless told not to.
     let model = repaired(model, &convert, true);
@@ -472,7 +542,7 @@ fn run_single(convert: Convert) -> Result<(), String> {
         }
     };
     for warning in &report.warnings {
-        eprintln!("warning: {warning}");
+        errln!("warning: {warning}");
     }
     let kinds = [
         (report.planar_faces, "planar"),
@@ -492,7 +562,7 @@ fn run_single(convert: Convert) -> Result<(), String> {
     } else {
         format!("{} faces ({})", report.faces, named.join(", "))
     };
-    println!(
+    outln!(
         "Wrote {}: {} solid(s), {faces}, {} edges, {} vertices, {}",
         report.output.display(),
         report.solids,
@@ -500,17 +570,17 @@ fn run_single(convert: Convert) -> Result<(), String> {
         report.vertices,
         human_size(report.bytes)
     );
-    println!(
+    outln!(
         "Deviation: {} {unit} at most, {} {unit} on average (distance from the vertices of the {format} to the result).",
         format_distance(report.max_deviation),
         format_distance(report.mean_deviation),
         unit = unit.symbol(),
         format = model.format,
     );
-    println!("Units: {} ({}).", unit.name(), origin.explanation());
+    outln!("Units: {} ({}).", unit.name(), origin.explanation());
     if let (Some(path), Some(analysis)) = (&convert.report, &analysis) {
         analysis.write_report(path, &options).map_err(explain)?;
-        println!("{}", report_line(analysis, path));
+        outln!("{}", report_line(analysis, path));
     }
     Ok(())
 }
@@ -533,6 +603,15 @@ impl Origin {
             Origin::Default => "the file declares no unit; use --unit to change it",
         }
     }
+}
+
+/// Reads a model; an error that does not say which file it is about (a truncated STL, a
+/// 3MF with two objects...) is given the name of the file, as the one of an I/O error has.
+fn load(path: &std::path::Path) -> Result<LoadedModel, String> {
+    openstl_core::load(path).map_err(|error| match error {
+        Error::Io { .. } => error.to_string(),
+        other => format!("{}: {other}", path.display()),
+    })
 }
 
 /// The error message, with what to do about it where there is something to do.
@@ -565,48 +644,48 @@ fn print_report(model: &LoadedModel) {
         Some(kind) => format!("{} {}", kind.name(), model.format),
         None => model.format.to_string(),
     };
-    println!("File          : {} ({kind})", model.path.display());
-    println!("{}", model.report);
+    outln!("File          : {} ({kind})", model.path.display());
+    outln!("{}", model.report);
     match model.declared_unit {
-        Some(unit) => println!("Unit          : {} (declared by the file)", unit.name()),
-        None => println!("Unit          : not declared by the file"),
+        Some(unit) => outln!("Unit          : {} (declared by the file)", unit.name()),
+        None => outln!("Unit          : not declared by the file"),
     }
     for warning in &model.warnings {
-        println!("Warning       : {warning}");
+        outln!("Warning       : {warning}");
     }
     let problems = model.report.problems();
     if problems.is_empty() {
-        println!("\nVerdict: valid closed solid.");
+        outln!("\nVerdict: valid closed solid.");
     } else {
-        println!("\nProblems found:");
+        outln!("\nProblems found:");
         for problem in problems {
-            println!("  - {problem}");
+            outln!("  - {problem}");
         }
     }
     let blockers = export_blockers(model);
     if blockers.is_empty() {
-        println!("STEP export: possible.");
+        outln!("STEP export: possible.");
         return;
     }
-    println!("STEP export: not possible as it is:");
+    outln!("STEP export: not possible as it is:");
     for blocker in blockers {
-        println!("  - {blocker}");
+        outln!("  - {blocker}");
     }
     // What `convert` would do about it (it repairs unless told not to).
     match repair(model) {
-        None => println!("Repair: nothing that can be done automatically."),
+        None => outln!("Repair: nothing that can be done automatically."),
         Some(done) => {
-            println!("Repair (done by `convert`, `--no-repair` turns it off):");
+            outln!("Repair (done by `convert`, `--no-repair` turns it off):");
             for note in done.repairs.warnings() {
-                println!("  - {note}");
+                outln!("  - {note}");
             }
             let left = export_blockers(&done.model);
             if left.is_empty() {
-                println!("  Afterwards the STEP export is possible.");
+                outln!("  Afterwards the STEP export is possible.");
             } else {
-                println!("  Still not possible afterwards:");
+                outln!("  Still not possible afterwards:");
                 for blocker in left {
-                    println!("  - {blocker}");
+                    outln!("  - {blocker}");
                 }
             }
         }
@@ -683,7 +762,9 @@ fn help() -> String {
          \n\
          SUPPORTED FORMATS:\n\
          \x20   input : {inputs}\n\
-         \x20   output: {outputs} (a solid: flat regions and cylinders become faces, the rest stays triangles)\n\
+         \x20   output: {outputs} (a solid: flat faces, cylinders, cones, tori, spheres and free-form\n\
+         \x20           walls are real faces, with B-spline edges where a cylinder is cut by another\n\
+         \x20           cylinder or by a tilted plane; only what no surface explains stays triangles)\n\
          \n\
          A model that is not a closed surface is repaired first when that can be done (cracks\n\
          welded, repeated triangles removed, triangles turned to agree, holes closed with triangles\n\
@@ -726,6 +807,19 @@ mod tests {
         assert_eq!(parse(args(&[])), Ok(Command::Help));
         assert_eq!(parse(args(&["--help"])), Ok(Command::Help));
         assert_eq!(parse(args(&["-V"])), Ok(Command::Version));
+    }
+
+    #[test]
+    fn help_is_shown_wherever_it_is_asked_for() {
+        for list in [
+            &["convert", "--help"][..],
+            &["convert", "a.stl", "-h"],
+            &["info", "--help"],
+            &["info", "a.stl", "-h"],
+            &["a.stl", "--help"],
+        ] {
+            assert_eq!(parse(args(list)), Ok(Command::Help), "{list:?}");
+        }
     }
 
     #[test]

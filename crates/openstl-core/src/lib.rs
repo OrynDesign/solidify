@@ -43,6 +43,7 @@ mod testutil;
 
 pub use convert::{
     ExportOptions, ExportReport, FaceMode, LoadedModel, export, export_with, load, load_as,
+    remove_unfinished_temporary_files,
 };
 pub use error::{Error, Result};
 pub use format::{InputFormat, OutputFormat, format_distance, human_size};

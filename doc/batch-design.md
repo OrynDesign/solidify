@@ -129,15 +129,21 @@ Repair notices and other warnings are listed below the table, per file.
 **Exit code**: 0 when every file was converted; 1 when any was refused, damaged, missing, or
 not converted because its result exists (as a single conversion does in that case); 2 for a
 wrong command line. Nothing can be done about Ctrl-C without a dependency: the process ends.
-A result is written to a temporary file and renamed when complete, so a `.step` is never half
-written (a temporary file may stay behind when the process is killed in the middle).
+A result, a report and the summary are written to a temporary file and renamed when complete, so a `.step` is
+never half written. The temporary name is `.<the first 24 characters of the name>.<process>-<number>.openstl-tmp` (two
+writers of one name no longer share one: with the old `.<name>.openstl-tmp` the second deleted the first's file); a
+file left by a process that was killed in the middle stays until the first write of another process into that folder
+removes, once, the regular files of exactly that form that are more than 24 hours old. Names are checked before the work
+against the 255 bytes (255 UTF-16 units on Windows) that a file system takes: a model of up to 250 characters converts,
+243 with `--report-dir` (the report adds 12), and a longer one fails with a sentence that says how long its name is.
 
 ## 5. Parallelism and memory
 
 The machine may be shared: by default `min(4, cores/2)` workers, never one per core.
 Each worker takes the next file in the order of the list and converts it with one thread.
 **Memory** is bounded by a budget of 2 GiB of *estimated* peak use: a file is estimated at
-8 bytes per byte of file for STL, OBJ and PLY, 40 per byte for the zipped 3MF, plus 32 MiB.
+8 bytes per byte of file for STL, OBJ and PLY, 40 per byte for the zipped 3MF, plus 32 MiB (it follows the size of the
+file and not the triangles: a binary PLY is 47% under-estimated, an ASCII STL 3.6 times over-estimated; not fixed).
 A worker starts the next file only if the sum of the files running fits the budget, or if
 nothing else runs (a model bigger than the budget is converted alone, as in a single
 conversion). The estimates are rough and say so; the numbers are in `batch.rs`. Measured
@@ -185,7 +191,8 @@ subfolders: drop those folders too; a folder with none says so).
 * **While it runs**: rows turn to *converting...* and then to their result; the bar and *Done:
   n of N* follow; *Cancel* stops after the files being converted (the rest says *cancelled*; a
   file in the middle of its conversion is never cut). Drops are ignored, and Import, Close
-  model and Exit are greyed in the File menu, as while a single conversion writes a file.
+  model, Exit and the models of Open Recent are greyed in the File menu (the recent models since the review of
+  2026-11-13), as while a single conversion writes a file.
 * **At the end**: a line *Converted: a. Refused: b. Not converted: c.* (*not converted*: the
   result exists, or cancelled), *Show in folder* (the first result written) and *Close*. The
   summary does not close itself. A new drop replaces the queue.
@@ -241,7 +248,8 @@ with and without `--report-dir`).
 6. Choose a unit; tick *Replace results that exist*. *Convert all*: rows turn to the spinner,
    then to *Done. Faces: n. Deviation...*, *Refused: ...* or *Not converted: ... already
    exists*; the bar and *Done: n of N* advance; the window stays responsive (move it, resize it).
-7. While it runs: dropping files does nothing; File > Import, Close model and Exit are greyed.
+7. While it runs: dropping files does nothing; File > Import, Close model, Exit and the models of Open Recent are
+   greyed.
 8. *Cancel* in the middle: *Cancelling...*, the files under way finish, the rest say
    *cancelled*; no half-written `.step` file.
 9. At the end: *Converted: a. Refused: b. Not converted: c.*; *Show in folder* (*Reveal in

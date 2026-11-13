@@ -61,25 +61,42 @@ impl Solid {
             }
             regions
         };
-        let mut regions = if merge_planes {
-            let mut best = recognise(planar::tolerance(&self.mesh));
-            // The numbers of a text file written with few digits are not flat to the
-            // precision of an `f32`: the surfaces are looked for again with a tolerance
-            // that follows the digits, and that is kept when it finds clearly fewer faces.
-            if let Some(rounded) = planar::rounded_tolerance(&self.mesh) {
-                let coarse = recognise(rounded);
-                if (coarse.faces() as f64) <= planar::MIN_GAIN * best.faces() as f64 {
-                    best = coarse;
-                }
+        let finish = |mut regions: Regions| {
+            if merge_planes && align {
+                regular::align(&self.mesh, &mut regions);
             }
-            best
-        } else {
-            Regions::none(self.mesh.triangles.len())
+            brep::build(&self.mesh, &self.topology, regions)
         };
-        if merge_planes && align {
-            regular::align(&self.mesh, &mut regions);
+        if !merge_planes {
+            return finish(Regions::none(self.mesh.triangles.len()));
         }
-        brep::build(&self.mesh, &self.topology, regions)
+        let exact = recognise(planar::tolerance(&self.mesh));
+        // The numbers of a text file written with few digits are not flat to the precision of
+        // an `f32`: the surfaces are looked for again with a tolerance that follows the
+        // digits, if that finds clearly fewer regions.
+        let rounded = planar::rounded_tolerance(&self.mesh).and_then(|tolerance| {
+            let coarse = recognise(tolerance);
+            ((coarse.faces() as f64) <= planar::MIN_GAIN * exact.faces() as f64)
+                .then_some((coarse, tolerance))
+        });
+        let Some((coarse, tolerance)) = rounded else {
+            return finish(exact);
+        };
+        // ...and it is kept only if what is built from it is clearly fewer faces and none
+        // of the vertices is farther from them than the tolerance allows: the regions of a
+        // fine curved mesh, or of a file rounded more coarsely than the cap, count fewer
+        // and still build into more faces, or into faces that are far from the mesh.
+        match (finish(exact), finish(coarse)) {
+            (Ok(exact), Ok(coarse))
+                if (coarse.faces.len() as f64) <= planar::MIN_GAIN * exact.faces.len() as f64
+                    && coarse.max_distance <= tolerance =>
+            {
+                Ok(coarse)
+            }
+            (Ok(exact), _) => Ok(exact),
+            (Err(_), Ok(coarse)) => Ok(coarse),
+            (Err(error), Err(_)) => Err(error),
+        }
     }
 }
 
@@ -318,6 +335,48 @@ fn shell_volumes(mesh: &Mesh, topology: &Topology) -> Vec<ShellVolume> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The faces and the largest deviation that a text file with `digits` significant digits
+    /// comes to, and what the same numbers come to when nobody has counted the digits (that is
+    /// what a binary file of them gets).
+    fn faces_with_and_without_the_digits(
+        triangles: &[crate::testutil::Tri],
+        digits: usize,
+    ) -> ((usize, f64), (usize, f64)) {
+        use crate::convert::load_as;
+        use crate::testutil::{TempFile, rounded_ascii_stl};
+        let text = rounded_ascii_stl(triangles, digits);
+        let file = TempFile::new("part.stl", text.as_bytes());
+        let mut model = load_as(file.path(), crate::InputFormat::Stl).unwrap();
+        assert!(model.mesh.resolution > 0.0, "the digits were counted");
+        let with = prepare(&model).unwrap().brep(true, true, true).unwrap();
+        model.mesh.resolution = 0.0;
+        let without = prepare(&model).unwrap().brep(true, true, true).unwrap();
+        (
+            (with.faces.len(), with.max_distance),
+            (without.faces.len(), without.max_distance),
+        )
+    }
+
+    #[test]
+    fn the_digits_of_a_text_file_never_make_the_result_worse() {
+        use crate::testutil::{polygon, prism, uv_sphere};
+        // A round prism of 360 sides written with three significant digits: the coarser
+        // tolerance finds fewer regions, but what is built from them is more faces than
+        // the exact tolerance gives (402 against 270) and moves the vertices by 0.14.
+        let round = prism(&polygon(360, 5.0, [0.0, 0.0], 0.0), 0.0, 10.0);
+        let (with, without) = faces_with_and_without_the_digits(&round, 3);
+        assert!(with.0 <= without.0, "{with:?} against {without:?}");
+        // A fine sphere has no flat face to find: merging the facets of 3 degrees into
+        // polygons halves the faces and moves the vertices by 40 times the exact
+        // tolerance, far more than the rounding of the numbers: nothing is gained.
+        let sphere = uv_sphere(40, 60, 10.0);
+        let (with, without) = faces_with_and_without_the_digits(&sphere, 5);
+        assert!(
+            with.1 <= 3.0 * without.1.max(1.0e-4),
+            "{with:?} against {without:?}"
+        );
+    }
 
     #[test]
     fn a_text_file_written_with_few_digits_still_comes_to_its_six_faces() {

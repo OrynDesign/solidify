@@ -108,6 +108,25 @@ mean_deviation, concave, radius, major, minor, half_angle, length, axis_x..z, po
 offset` (a column that does not apply to the kind is empty; for a plane the axis columns are
 its normal).
 
+**What the numbers of a report are** (each tried on the bracket, the domed pin and a cube with the current build):
+
+- `area` and `bounds` of a face are those of **its triangles**, not of the STEP face: the facets of a cylinder cut
+  inside it. Per face the area differs from OpenCASCADE's area of the STEP face by up to 4e-4 on the bracket (about 1% on
+  tiny faces of a `--planar` file, as reported by the reviewer); added up over all the faces it is the area of the
+  mesh (to 1e-9, as reported), and 9e-6 from OpenCASCADE's on the bracket and 1.2e-4 on the domed pin.
+- `model.triangles` leaves out the degenerate triangles that were dropped: the domed pin has 13,954 in the report and
+  13,963 in the file (the `Read` line of the command line says 13,963).
+- `totals.faces` counts the recognised faces **and** the triangles that no face took; `faces` lists the recognised
+  faces only. `totals.kinds.leftover.faces` counts triangles, while `totals.patches` counts the patches (groups of
+  such triangles that touch). With `--triangles` nothing is recognised: `faces` is empty, `totals.faces` is the number
+  of triangles (3,568 for the bracket) and there is one patch per connected group (1 for the bracket, 2 for the pin of
+  two solids).
+- `deviation` is the number of the *Deviation* line, see [the *Deviation* line](usage.md#command-line): measured to the
+  surfaces as if unbounded, not to the B-spline edges, and the 99th percentile never exceeds the maximum (it could by
+  1e-8 before).
+- The STEP header holds the file name and the time, so two conversions of one model differ in `FILE_NAME`: they are
+  byte for byte equal only after `DATA;`.
+
 ## The API (core)
 
 Module `openstl_core::inspect`, no new dependency. Core stays as it was: the report is written
@@ -119,7 +138,8 @@ analyse(&LoadedModel, FaceMode) -> Result<Analysis>
 Analysis::mesh()               the mesh the faces are of (turned round or cleaned by `prepare`)
 Analysis::faces() / patches()  recognised faces in the order of the STEP file / leftover patches
 Analysis::owner(t)             Owner::Face(i) | Owner::Patch(j) of triangle t
-Analysis::vertex_deviations()  distance of every vertex of mesh() from the result (f32)
+Analysis::vertex_deviations()  deviation of every vertex of mesh() (f32): the move of a corner node, else the
+                               distance from the surfaces of its faces (not always the distance from the result)
 Analysis::deviation()          max, mean, 95th and 99th percentile
 Analysis::totals()             counts, triangles and area by kind
 Analysis::export(output, ..)   writes the STEP file from these same faces

@@ -31,8 +31,8 @@ corner), chamfered_plate (the same with a chamfer: planes along the edges, a qua
 of a cone at each corner) and rounded_box (a box with every edge rounded: twelve
 cylinders and eight spheres), combo (a plate with rounded corners and a chamfered
 top edge, a boss with a rounded base and four countersunk holes: every kind
-of surface at once) and oval (an oval plate with an oval hole: walls swept by a curve that is no circle;
-the facets of an ellipse are partly cylinders and partly free-form walls).
+of surface at once) and oval (an oval plate with an oval hole: walls swept by a curve that is no circle:
+4 faces, two planes and two free-form walls, as in the original).
 The curves where two surfaces meet that are neither circles nor lines: tee (a pipe with a
 branch fused onto its side and a hole across it along y, which crosses the seam of the pipe),
 blind (a pin with a hole drilled from the side that stops in the pin: a cylinder with one end

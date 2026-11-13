@@ -17,11 +17,12 @@ Part of the [openSTL documentation](../README.md#documentation).
 | **Cones, tori and spheres (M3.2, M3.3)**: chamfers, countersinks, rounded rims, fillets round circular edges, rounded corners, boxes with every edge rounded and domes as conical, toroidal and spherical faces bounded by circles, arcs and tangent lines | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on seven parts (a chamfered boss and a countersunk bore: 12 faces instead of 1,535; a boss with a rounded base and rim: 12 instead of 12,355; a dome; a plate with a rounded or chamfered top edge: 18 each; a box with every edge rounded: 26 faces instead of 9,062; a plate with every feature at once: 29) and by an independent reader of the files that integrates the volume; opened in Fusion by the maintainer with the sample parts: imported correctly |
 | **Alignment (M4)**: parallel planes, axes parallel or perpendicular to the faces and to each other, axes on one line and equal radii made exact, never further than the noise of the numbers | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on 14 parts, plain and turned about a skew axis and moved: the same faces and surfaces, valid solids, the worst departure from parallel or perpendicular from `1e-7` to `1e-12`; opened in Fusion by the maintainer with the models he tried |
 | **Chamfers that meet at a miter, arcs and zigzag bores (M3.4)**: a cone that ends against a flat face along any straight edge, the arcs of flat faces as the start of the search, cylinders written as strips of zigzag triangles | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on a clip with 0.2 mm chamfers all round and two C-shaped bores (2,092 triangles): 60 faces instead of 1,130, a valid solid whose volume is 1.2e-4 from the mesh's; the bore of a tall part meshed in strips of different kinds (zigzag triangles at the ends, flat facets between them) is one cylinder between two cones; opened in Fusion by the maintainer with the models he tried |
-| **Free-form walls (M5.1)**: the walls of an outline that is a smooth curve but no circle, as a B-spline swept along a line, with B-spline edges | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on an oval plate with an oval hole (a valid solid whose volume is the true one of the ellipses to 2e-6) and by an independent reader that follows the curves and integrates the walls; all the earlier parts unchanged; opened in Fusion by the maintainer with the models he tried |
+| **Free-form walls (M5.1)**: the walls of an outline that is a smooth curve but no circle, as a B-spline swept along a line, with B-spline edges | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on an oval plate with an oval hole (4 faces since M5 step 3, 14 before; a valid solid whose volume is the true one of the ellipses to 2e-6) and by an independent reader that follows the curves and integrates the walls; all the earlier parts unchanged; opened in Fusion by the maintainer with the models he tried |
 | **Miters as curves (M5.2)**: where a plane cuts a cone (the miter of two chamfers) the edge is the conic itself, a B-spline, not a chord of it | **Working, in the command line and in the window (on by default).** On the clip the uncertainty the file declares goes from 4.3e-3 mm to 6.8e-5 mm, and it is still a valid solid in OpenCASCADE; opened in Fusion by the maintainer with the models he tried |
 | **Saddle curves of cylinders (M5 step 1)**: a cylinder that ends where another cylinder (not parallel) or a tilted plane cuts it, a hole drilled across a shaft, a branch on a pipe, a pin cut at an angle, stays a cylinder, and the curve is a closed B-spline edge (only closed curves; a cone, a sphere or a torus across a cylinder, open and overlapping cuts stay flat triangles) | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on the parts `shaft` (749 faces before, 10 now), `tee` (1,103 to 6), `blind` (600 to 5), `slanted` (422 to 4) and `drilled` (1,311 to 5) of `scripts/make_parts.py`, and on the 14 earlier parts and the oval; **not yet opened in Fusion, and none of the maintainer's own files tried** |
 | **Free-form walls from the outline of a flat face (M5 step 2)**: a wall that is a B-spline surface meshed with staggered nodes (facets that lean up to a degree: a squircle plate, a D, a tab with a curved end) is found by marching from the outline of a flat face and written with the profile of the wall as the edges of the face | **Working, in the command line and in the window (on by default).** Checked with OpenCASCADE on 44 parts in both modes (the volume of the walls from a fine tessellation); the edges are the profile of the wall (a deviation of nil); the nearest-point search of a B-spline is several times faster; **not yet opened in Fusion** |
-| **Text files with few digits**: an ASCII STL, an OBJ or a PLY written with six significant digits or four decimals is recognised with a tolerance that follows the digits (`precision.rs`, `Mesh::resolution`), kept when it gives at most 80% of the faces of the tolerance of an `f32`; binary files and files with seven digits or more are unchanged | **Working.** Checked with OpenCASCADE on `%g` and `%.4f` files of the bracket, the combo and the shaft (17, 29 and 10 faces, as their binary twins) and of the squircle and the tab, and on seven parts damaged in every way; **no file from a real program tried**; a file rounded more coarsely than a thousandth of the size of the model (the cap of the tolerance) stays flat triangles; a scan with noise is out of scope |
+| **Recognition on real meshes (M5 step 3)**: the slivers of a sphere that a fillet's facet takes in no longer break the cylinders round it, the bands of a corner meshed with six facets are found, and the free-form walls of an outline are looked for before the cylinders (an oval plate is 4 faces, as the original part) | **Working, in the command line and in the window (on by default).** Faces before and after, counted by the reviewers: a box with rounded edges meshed finely 32,377 to 26, a domed pin 31,807 to 29, the same box written with six digits 9,062 to 26, a coarse `combo` 69 to 29, the oval 14 to 4 (59 to 4 turned); the other 42 of the 44 parts unchanged (reported); **not yet opened in Fusion**; files rounded to five digits and meshes with noise still fail |
+| **Text files with few digits**: an ASCII STL, an OBJ or a PLY written with six significant digits or four decimals is recognised with a tolerance that follows the digits (`precision.rs`, `Mesh::resolution`), kept when what it builds is at most 80% of the faces of the tolerance of an `f32` and no vertex lies farther than that tolerance (both are built: about 29% more time on a 204,000-triangle text file, nothing on a binary one); binary files and files with seven digits or more are unchanged | **Working.** Checked with OpenCASCADE on `%g` and `%.4f` files of the bracket, the combo and the shaft (17, 29 and 10 faces, as their binary twins) and of the squircle and the tab, and on seven parts damaged in every way; **no file from a real program tried**; it works from six significant digits or four decimals (17, 29, 10 and 26 faces for the bracket, the combo, the shaft and the rounded box), below that only the axis-aligned parts come out right (five digits: 48, 10,482, 10 and 9,042 faces); a file rounded more coarsely than a thousandth of the size of the model (the cap of the tolerance) stays flat triangles; a scan with noise is out of scope |
 | **Inspection of the result**: a deviation map and a shape map in the 3D view with a legend, the list of the faces with the highlight of the selected one, and `--report FILE` (JSON or CSV, format version 1) on `convert` and `info`; what is shown is what is written (one analysis) | **Working in the command line** (tested: the same counts and deviation as the export, the report parsed back by a strict reader). **The maps, the legend, the highlight and the faces list were never seen on a screen** (laid out in memory in 17 languages; a second OpenGL shader never run). Design: [inspect-design.md](inspect-design.md) |
 | **Batch conversion**: several files, folders and patterns in the command line, and a queue in the window; every model on its own (unit, repair, result), a table and exit codes, `--summary`, `--report-dir` | **Working in the command line, on Linux.** Checked with OpenCASCADE on a mixed folder of about twenty models in four formats, and 15 end-to-end tests. **The queue of the window was never run on a screen**; patterns typed in `cmd.exe` and PowerShell, case-insensitive disks and the hidden attribute of Windows were not tried. Design: [batch-design.md](batch-design.md) |
 | **Deviation report (M4)**: the largest and the mean distance between the vertices of the STL and the result | **Working**: a line of the command line and of the result card of the window |
@@ -31,7 +32,7 @@ Part of the [openSTL documentation](../README.md#documentation).
 | Window in 17 languages, switched at once from Settings > Language (English by default) | Working; tried on Windows 11. The translations are machine-made and have not been reviewed by native speakers |
 | Windows | Supported target: the MSVC build is made and used on Windows 11 (window and command line) |
 | Linux | Command line builds, passes its tests and runs. The window builds, lints and passes its portable tests (no display needed); **it has never been run with a display**. A script packs a tarball and has never been run to the end ([Linux study](linux-port-study.md)) |
-| macOS | The window compiles and lints for Apple silicon and Intel; **it has never been run on a Mac**. A script makes the bundle and the zip and has never been run ([macOS study](macos-port-study.md)) |
+| macOS | The window compiles and lints for Apple silicon and Intel; **it has never been run on a Mac**. A script makes the bundle and the zip: it was run to its end only with stand-ins for Apple's tools, never on a Mac ([macOS study](macos-port-study.md)) |
 
 Speed (one thread): on the development server reading and checking a binary STL
 with 2 million triangles (95 MB) takes about 0.7 s. Converting, measured on a
@@ -53,7 +54,63 @@ Known limits of the input: STL, OBJ and PLY files carry **no units** (3MF does),
 reported without one; free-form surfaces that are no extrusion are stored as flat triangles, so
 they are only approximated; a text file rounded to few digits is recognised only down to a
 thousandth of the size of the model, and a mesh with noise (a scan) has no exact surface to
-recover.
+recover; every input is read as `f32` (an OBJ or a PLY with 500000.123 gives 500000.13), so a part far from the origin
+has a coarse grid; several objects in one 3MF or OBJ are refused (a slicer's plate is one such file); a hollow part
+(a cavity) is refused; and a repaired model can still be wrong in the ways listed under "What it does not repair" in
+[How it works](how-it-works.md#how-a-mesh-is-repaired) (a gap wider than the weld tolerance gives two solids, an
+island of open triangles refuses the model).
+
+## Not recognised yet, and what can go wrong
+
+Found by the review of 2026-11-13, which converted parts the way a real exporter meshes them. **Tried** means that it was
+run again with the current build for this page (the reviewer's own numbers, where different, are given); **reported**
+means that only the reviewer ran it. These are gaps of the recognition: the file is still a valid solid (made of flat
+triangles where nothing was found), except where the third item says otherwise.
+
+1. **The mitre where two equal fillets meet is not recognised.** A block whose top edges are rounded (most blocks
+   a CAD user draws) comes out as flat triangles. A box 50 x 60 x 10 with its four top edges rounded, radius 3, is
+   **178 faces, all flat, instead of 10** (tried); two adjacent edges give 156 instead of 8 and three edges 199 (tried).
+   One edge, two opposite edges, the vertical edges and chamfers on any edges are recognised (tried: 7, 8, 10 and 10
+   faces). Reported: 6 of 6 random parts with a rounded top edge and sharp vertical edges came out as 176 to 5,976
+   faces. The probable cause is that the saddle-curve code takes closed loops only, and the mitre of two fillets is an
+   open conic arc between two cylinders that ends on planes (reported). A CAD user meets it first: it is every block with
+   a rounded top edge.
+2. **A part far from the origin can collapse into thousands of flat faces, erratically.** The recognition has to
+   tell flat from not flat with a tolerance that grows with the largest coordinate. The rounded box (40 x 30 x 20,
+   radius 4) is 26 faces where it is, moved by 600 and moved by 2,000 (tried, all three axes), and **8,204 flat faces**
+   moved by 1,000 (tried). The reviewer's own shifts gave 26 up to 600, 8,372 at 650, 26 at 2,000 to 3,000 and 8,125
+   and 6,166 at 1,000 and 5,000; the pin with a dome fails from 600 (300 before step 3; reported). Probable cause (read,
+   not proven): slivers merge into every facet. Nothing in the program moves a part: if a model is far from the origin,
+   try it again moved near the origin (not tried on a real part). A mesh 1e6 mm from the origin is refused, and one at
+   1e5 mm is valid (reported).
+3. **A noisy file can give an INVALID solid, because nothing checks the finished solid before it is written.** A text
+   file with six digits that is also far from the origin can have a false free-form wall found in it: the bracket
+   written as `%g` text and moved by (1000, -1300, 400) is 226 faces, 35 of them free-form, instead of 17 (tried: its
+   solid is valid in OpenCASCADE). The reviewer's own file of this kind (253 faces, corner radii of 3.82 to 3.93 for 4.0,
+   one flat face with six wires) was an **invalid solid in OpenCASCADE** (reported, not repeated). It can happen in the
+   default mode and in `--shapes`; `--planar` and `--triangles` stay valid (reported). Of random six-digit text parts only 9 of 40
+   came out exact at the default tessellation (22 of 40 at a medium one) against 26 of 40 as binary files (reported).
+   There is no check of the B-rep (loops that cross, a radius against its neighbours, an uncertainty against the shortest
+   edge) and no fall back to the flat faces; if a file does not open, convert it again with `--planar` (reported to stay
+   valid).
+4. **A torus whose minor radius is larger than its major radius** (a spindle: the corner of a part whose top edge is
+   rounded by more than what is left of its rounded corner, corner 6 and top edge 4 for example) is written as a
+   `TOROIDAL_SURFACE`, where AP214 has a `DEGENERATE_TOROIDAL_SURFACE` for it. OpenCASCADE accepts the file; **Fusion:
+   unknown** (the reviewer of the conversion kept a file, `rc6-rt4.step`, to try there). Reported, not repeated.
+5. **Two overlapping through holes lose both walls.** A plate 60 x 40 x 10 with two holes of radius 5 whose centres are
+   8 mm apart is **206 flat faces instead of 8** (tried). Reported: a hole whose countersink breaks out of the edge of
+   the plate is 583 faces instead of 15, and a pointed cone on a disc stays 48 triangles although a drill point is found.
+6. **Very different sizes in one file.** A slab 1e6 wide with a 10 mm cube loses the cube silently (reported: only "18
+   triangles with no area were removed" is said, exit code 0; at 1e5 it is refused). The smallest uncertainty written
+   in a file is 1e-7 in its unit, so a part of about 1e-6 units is an invalid solid in OpenCASCADE. Reported.
+7. **Not done at all:** the corner where three fillets meet when it is not a sphere (a random part with four such patches
+   was 2,446 faces, reported), fillets of variable radius, cavities (a hollow part is refused), several objects in one
+   3MF or OBJ (refused), snapping to angles other than 0 and 90 degrees, equal distances between faces, NURBS patches
+   for organic shapes.
+
+What stays true: where nothing is found the triangles stay as flat faces, and the *Loose* column of a batch,
+`--report` and the Shapes view of the window say how much was not recognised; the one silent loss known is the one of
+item 6.
 
 ## Roadmap
 
@@ -75,6 +132,7 @@ recover.
 | **3MF, OBJ, PLY** | Read 3MF, OBJ and PLY models as input formats, the three the maintainer chose in this order (one object per file for 3MF and OBJ; the unit a 3MF declares) | Done, in the command line and the window; checked with OpenCASCADE with files made by the project's scripts only, none from a real program yet |
 | **Linux and macOS** | The window on Linux (X11 and Wayland) and on macOS, with a tarball and a zip | Built, linted and tested through the portable parts; **never run on a desktop or a Mac**, the packages never made: the hand tests are in the [Linux](linux-port-study.md) and [macOS](macos-port-study.md) studies |
 | **M5, step 2** | Free-form walls whose facets lean (a B-spline surface meshed with staggered nodes) found from the outline of a flat face, with the profile of the wall as the edges | Done, in the command line and the window; checked with OpenCASCADE on 44 parts, not tried in Fusion |
+| **M5, step 3** | The recognition on real meshes: the slivers of a sphere, the bands of a corner with six facets, the free-form walls before the cylinders (the oval is 4 faces, a box with rounded edges meshed finely is 26 and not 32,377) | Done, in the command line and the window; checked with OpenCASCADE, not tried in Fusion |
 | **Digits of text files** | Recognise the surfaces of a text file written with few digits (six significant digits, four decimals) with a tolerance that follows them, and close any combination of damage | Done; checked with OpenCASCADE with files made by the project's scripts, none from a real program yet |
 | **Inspect** | Check the result in the tool: a deviation map, a shape map, a list of faces, `--report` | Done in the command line; **the window part was never seen on a screen** |
 | **Batch** | Convert several files, folders and patterns in one command and in a queue in the window | Done in the command line; **the queue was never seen on a screen** |
@@ -87,6 +145,43 @@ formats ([the study of formats](input-formats-study.md) lists the candidates) an
 formats. The input formats the maintainer chose, 3MF, OBJ and PLY, are all done; STEP stays the only
 output.
 
+### To try by hand on the Windows PC
+
+The Windows levels of the [status](status.md) stay at 60% ("tests pass") until these are done: the tests last recorded
+on the PC are the 179 of M2, and there are 744 now, and the new functions were never run there. In this order:
+
+1. **`cargo test --workspace`** (about two minutes): all 744 tests must pass. It is the first thing to run: it says
+   whether the Windows-only code and the shared code agree.
+2. Start the new `openstl-gui.exe` by a double click; then over a remote desktop session if there is one (the new
+   start-up failure: a second start without multisampling, then an English message box that says why; before this it
+   ended without a word).
+3. Convert a model that needs a repair and read the result card (the notes scroll when the panel is short).
+4. *Deviation* then *Shapes* on a model of about 200,000 triangles, a click on faces in the list, another model, *Close
+   model*.
+5. A queue: three files, a folder and a STEP file; choose the folder, *Convert all*, *Cancel*, *Show in folder*; while it
+   runs Import and Open Recent are greyed, and **closing the window** during a conversion ends it within about three
+   seconds and leaves no `.<name>.openstl-tmp` file next to the model.
+6. Several files chosen at once in **File > Import**; `openstl-gui.exe C:/Models/part.stl`, then *Show in folder* (Explorer
+   must select the file: the path is given with backslashes now).
+7. 125% and 150% scaling at the smallest window (860 x 560); PC mode against the Windows theme.
+8. The command line: `openstl.exe` on a folder (`-r`, `--only`, `--out-dir`, `--summary`, `--report-dir`) and `--report`,
+   which were never run there.
+9. In Fusion: the files of the newer functions (saddle curves, free-form walls from outlines, the oval as 4 faces, a repaired
+   model, a text file with few digits, a 3MF, an OBJ and a PLY), and the file with a spindle torus that the reviewer of the
+   conversion kept (`rc6-rt4.step`: written as `TOROIDAL_SURFACE` with the minor radius larger than the major one).
+
+Before any release the packages must carry the notices of the third-party code (see below).
+
+### Before any release: third-party notices
+
+The macOS zip and the Linux tarball carry `LICENSE` and a short `README.txt`, and **no third-party notices** (the Windows
+`.exe` has no packaging script yet). The binaries contain code and fonts under other licences, and those licences ask for their text to travel with the binary: the SIL
+Open Font License of the embedded fonts (`crates/openstl-gui/assets/fonts/OFL-OpenSans.txt` and `OFL.txt`), the notices of
+the fonts of `egui` (Ubuntu Light under the Ubuntu Font Licence, Hack under MIT and the Bitstream Vera licence, Noto Emoji
+under the OFL, emoji-icon-font under MIT) and the notices of the crates linked into the program (MIT, Apache-2.0, BSD,
+Zlib, ISC, Unicode, BSL-1.0: about 125 crates in the window for Windows, 150 for macOS and 170 for Linux; one,
+`self_cell`, is Apache-2.0 or GPL-2.0 and is used under Apache-2.0). A `THIRD-PARTY-NOTICES.txt` in every archive is the
+way; nothing of this is done yet, and no release has been made.
 ## How close to a native CAD file?
 
 The goal is a STEP file that behaves in your CAD as if it had come out of the
@@ -103,7 +198,8 @@ original one, with the dimensions preserved. What each stage delivers:
 | **M5.1** | The walls of an outline that is a smooth curve become single faces on a B-spline swept along a line | The curve through the corners of the mesh: closer to the true outline than the mesh itself |
 | **M5.2** | The miter of two chamfers is the conic where the plane cuts the cone, a B-spline edge, not a chord | The curve lies on both surfaces: within the tolerance of the mesh |
 | **M5 step 1** | A cylinder that another cylinder or a tilted plane cuts keeps its faces, and the curve (a saddle, an ellipse) is a closed B-spline edge shared by the two faces | The curve is moved onto both surfaces; how far it is from them goes into the uncertainty the file declares |
-| **M5 step 2** (today) | A wall that is a B-spline surface meshed with staggered nodes becomes a free-form face too, found from the outline of a flat face, and its edges are the profile of the wall | The edge is the profile of the wall: they agree to the last digit; the corners of the mesh lie on it |
+| **M5 step 2** | A wall that is a B-spline surface meshed with staggered nodes becomes a free-form face too, found from the outline of a flat face, and its edges are the profile of the wall | The edge is the profile of the wall: they agree to the last digit; the corners of the mesh lie on it |
+| **M5 step 3** (today) | The same surfaces from meshes that a real exporter writes: finer or coarser, with the slivers of a sphere in them, or an ellipse as a wall and not as arcs of cylinders | As before: nothing new is written, it is found where it was lost |
 | **M5**, the rest | Free-form surfaces as NURBS patches | Approximate, within a stated tolerance |
 
 Why exact dimensions are realistic: a mesh exported from a CAD system has its

@@ -130,6 +130,7 @@ translations! {
     WarnFlippedTriangles => "Naprawa: trójkąty odwrócone tak, by patrzyły na zewnątrz: {0}.",
     WarnFilledHoles => "Naprawa: zamknięte otwory: {0}. Dodane trójkąty: {1}.",
     WarnSkippedObjects => "Pominięte obiekty niebędące częścią modelu (podpory, powierzchnie, pomocnicze): {0}.",
+    WarnCountFromSize => "Liczba trójkątów w nagłówku: {0}. Trójkąty w pliku, wszystkie wczytane: {1}.",
     Convert => "Konwertuj",
     ConvertDisabled => "Tego modelu nie można jeszcze wyeksportować: zobacz panel po prawej.",
     Converting => "Konwertowanie...",

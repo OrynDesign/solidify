@@ -38,7 +38,8 @@ linted but has never been run on a desktop: see
    file. It starts next to the model with the model's name (and later in the folder
    you used last), and Windows asks before an existing file is replaced. The result
    (saved, or why not, and how many faces are flat ones made of several triangles)
-   appears above the button. **File > Show in folder** then opens the folder with the
+   appears above the button; its notes (one for everything a repair did, and the path) scroll inside the card when
+   the panel is too short for them. **File > Show in folder** then opens the folder with the
    STEP file selected.
 6. To look at the result before opening it in your CAD, use the selector at the top left of the
    3D view (**Model**, **Deviation**, **Shapes**) and the **Faces** list of the inspector:
@@ -47,6 +48,14 @@ linted but has never been run on a desktop: see
 The format selectors are on the drop card and in the inspector: the input offers STL, 3MF,
 OBJ and PLY (the file dialog opens on the one shown and offers the others as filters, and the
 extension of a dropped file decides what it is), the output only STEP.
+
+**If the window does not open** (Windows). A remote desktop or a virtual machine whose OpenGL is 1.1 has no pixel
+format with the depth buffer and the 4x multisampling that the window asks for. The release build has no console,
+and it used to end without a word. It now starts itself once more, as a new process, without multisampling
+(`OPENSTL_GL=1`), and if that fails too, or the cause is not OpenGL, an English message box says what happened in the
+words of the library and what to try (OpenGL 3.3, the PC itself instead of a remote desktop, the driver of the
+graphics card; `openstl.exe` needs none of it). **Never run on Windows**: the second process, the message box and
+the failure of a real driver were tested only as rules, with the answers chosen by the tests.
 
 ### Menus and settings
 
@@ -85,20 +94,38 @@ A few details:
 - **Open Recent** lists the models that were opened, newest first (a model that is
   opened again moves to the top). A model whose file has since been moved or deleted
   stays in the list, greyed, so the list does not change under the hand; **Clear
-  menu** empties it.
+  menu** empties it. A model is remembered by its **whole path**: one given on the command line as
+  `part.stl` is stored with the current folder in front of it (no link is followed), so that it is found
+  again when the program is started from another folder. While a conversion or a queue is writing, the models are
+  greyed too (see **Close model** below).
 - **Show in folder** opens the file manager with the file selected: Explorer on
-  Windows (`explorer /select,`); on macOS the entry is called **Reveal in Finder**
+  Windows (`explorer /select,`, with backslashes: a path that came with forward slashes on the command line is turned
+  into one, because Explorer is known to select nothing for it; not tried on a real PC); on macOS the entry is called **Reveal in Finder**
   (`open -R`); on Linux the file manager is asked through D-Bus
   (`org.freedesktop.FileManager1.ShowItems`, by `dbus-send`), and when that fails the
   folder is opened with `xdg-open`. The arguments of the commands are checked by tests;
   only the one of Windows has been run on a real system.
 - **Close model** also stops reading a model that is still being read. While a STEP
-  file is being written **Export**, **Close model** and **Exit** are greyed, so that
-  no half-written file is left behind.
+  file is being written (one conversion, or a queue) **Import**, the models of **Open Recent**, **Export**,
+  **Close model** and **Exit** are greyed, the click on the drop card and Cmd+O open no dialog and a dropped
+  file is ignored: taking another model then would drop the model, and the answer of the conversion with it,
+  while the file is still being written. A result is written under a temporary name and renamed when it is
+  complete, so it is never half written. **Closing the window anyway** (its close button, or Cmd+W or Cmd+Q on a
+  Mac) tells a queue to start no new file, gives the files under way, and a single conversion, **at most 3
+  seconds** to finish, and then removes the temporary files of the writes that did not end, so that nothing stays
+  next to the model. Read in the code and tested with stand-ins and with a real conversion of a sphere of 80,000
+  triangles in a process of its own; the close button of a real window, Cmd+Q (it reaches the same code through
+  `applicationWillTerminate:` in `winit` and `LoopExiting` in `eframe`, by reading) and, on Windows, the removal of a
+  file that a worker still holds open were not tried.
 - The window is **dark** until you choose otherwise. **PC mode** makes it follow the
   light or dark setting of the computer, also when that changes while the program
   runs. (On Linux the program asks the desktop every three seconds through `dbus-send`,
-  `gdbus` or `gsettings`; on Windows and macOS the window system says.)
+  `gdbus` or `gsettings`; on Windows and macOS the window system says. When the portal, or the `color-scheme` setting,
+  answers "no preference" the look is not simply light: the name of the GTK theme (`gsettings get
+  org.gnome.desktop.interface gtk-theme`) decides, and a name with "dark" in it, such as `Adwaita-dark` or
+  `Breeze-Dark`, gives a dark window. Desktops that keep their GTK theme under other keys, MATE, Cinnamon and XFCE,
+  are not covered and stay light. The rule is tested with the answers chosen by the tests; no desktop but the
+  server's was tried.)
 - **Reset settings...** asks first. If you agree, the settings file is deleted and
   the window goes back at once to dark, English, shapes recognised and aligned and
   an empty recent list.
@@ -208,15 +235,24 @@ Deviation: 1.9e-6 mm at most, 3.8e-7 mm on average (distance from the vertices o
 Units: millimetres (the file declares no unit; use --unit to change it).
 ```
 
-The **Deviation** line is how far the result is from the STL: for every vertex of the
-STL, the distance to the corner it became or to the faces it is a corner of, the largest
-and the mean (the window shows it on the result card, in the unit you chose). It is
-the rounding of the numbers when the model is made of CAD faces (the 3.7e-6 above is
-what an `f32` coordinate of 20 can be off by), and larger when the STL is rough:
-a mesh from a scan has no exact planes or cylinders, and this is how far the ones
-openSTL fitted are from it. Only the vertices are measured. The flat triangles of a
-tessellated cylinder cut inside its true surface between their corners, and that gap
-belongs to the mesh: the file has the cylinder itself.
+The **Deviation** line says how far the vertices of the STL had to be moved: for every vertex of the
+STL that became a corner of the result, how far it was moved to that corner, and for any other vertex the distance to
+the faces it is a corner of; the largest and the mean (the window shows it on the result card, in the unit you
+chose). It is the rounding of the numbers when the model is made of CAD faces and axis-aligned (the 3.7e-6 above is
+what an `f32` coordinate of 20 can be off by), and larger when the STL is rough: a mesh from a scan has no exact
+planes or cylinders, and this is how far the ones openSTL fitted are from it. Only the vertices are measured. The flat
+triangles of a tessellated cylinder cut inside its true surface between their corners, and that gap belongs to the
+mesh: the file has the cylinder itself.
+
+**It is not the distance between the STL and the result**, whatever the line in brackets says. A corner may be
+moved along the faces it lies in, which costs nothing in distance but counts here: on a part turned about a skew axis
+the line says **5 to 57 times more** than OpenCASCADE measures from the same vertices to the file (the `offset` part
+turned: 0.0128 mm against 2.2e-4 mm; the turned bracket 2.4e-5 against 4.7e-6), and where a cylinder is cut by another
+cylinder or by a tilted plane (the saddle B-spline edges) it can say **0.3 to 0.5 times less** (the `slanted` part:
+1.2e-6 mm against 3.3e-6 mm). For an axis-aligned part the two agree (the `offset` part: 5.8e-5 mm both). The
+**uncertainty that the STEP file declares** is another number: four times the largest distance of a corner or of an
+edge from the surfaces it bounds (never less than 1e-7 in the unit of the file), and a CAD that uses it as its
+tolerance (OpenCASCADE does) follows that one.
 
 Example report:
 
@@ -231,7 +267,6 @@ Volume        : 4.188752
 Shells        : 1
 Watertight    : yes
 Orientation   : consistent
-
 Unit          : not declared by the file
 
 Verdict: valid closed solid.
@@ -269,7 +304,7 @@ Wrote box_open.step: 1 solid(s), 6 faces (6 planar), 12 edges, 8 vertices, 5.7 K
 Deviation: 0 mm at most, 0 mm on average (distance from the vertices of the STL to the result).
 Units: millimetres (the file declares no unit; use --unit to change it).
 
-$ openstl convert box_open.stl --no-repair
+$ openstl convert box_open.stl --no-repair -o refused.step
 Read box_open.stl: 10 triangles, 1 issue(s), see `openstl info`
 error: this model cannot be exported as a solid yet:
   - 4 boundary edges: the surface has holes and does not enclose a volume
@@ -285,13 +320,19 @@ Wrote box.step: 1 solid(s), 6 faces (6 planar), 12 edges, 8 vertices, 5.8 KB
 Deviation: 0 in at most, 0 in on average (distance from the vertices of the 3MF to the result).
 Units: inches (declared by the file; use --unit to change it).
 
-$ openstl convert box.3mf --unit mm
+$ openstl convert box.3mf --unit mm -o box_mm.step
 warning: --unit mm overrides the unit the file declares (inches)
 ...
 Units: millimetres (chosen with --unit).
 ```
 
-Exit codes: `0` success, `1` the command failed, `2` wrong usage.
+Exit codes: `0` success, `1` the command failed, `2` wrong usage. A closed pipe (`openstl info model.stl | head -1`)
+ends quietly instead of panicking, and a write error of the standard output (`> /dev/full`) is reported with exit
+code 1; `--help` and `-h` work after `convert` and `info` too; an error of reading names the file; the options and
+the paths that cannot work are refused **before** the conversion (`--out-dir` or `--report-dir` that names a
+file, a `--report` in a folder that does not exist, a file name that no file system takes). **Not accepted**
+(known, minor): `--unit=mm` (write `--unit mm`), `--` (a file whose name starts with a dash), and the shorthand
+`openstl --unit mm model.stl` with an option before the file (the shorthand takes the file first).
 
 ## Input formats
 
@@ -320,7 +361,12 @@ same for all of them. The numbers are never scaled.
   displacement, volumetric data, encryption), parts in different units, and anything that is not
   a valid package. Units: micron, millimetre, centimetre, metre, inch and foot. The reader is
   written for hostile files: every size and offset is checked, an entry may not inflate beyond
-  what the directory says (nor beyond 4 GiB), checksums are verified and a DOCTYPE is refused.
+  what the directory says (nor beyond 4 GiB), checksums are verified and a DOCTYPE is refused; the events of the XML
+  (a tag, a text, a comment) are counted over all the parts and a package stops at **250 million** of them ("more than
+  250000000 tags, texts and comments: too many for openSTL": a 1 MB package that inflates to 1 GiB of `<a/>` is refused
+  after about 25 s in a release build, where it used to be read to the end), and the namespaces of the model are read
+  in linear time (40,000 `xmlns:` declarations took 19 s in a debug build). **Not done:** the attributes of the XML are
+  not unescaped, so `id="&#49;"` is refused ("`&#49;` is not an index").
 - **OBJ.** Only `v` (a vertex; a weight or an `r g b` colour after it is read past), `f` (a
   face of three or more corners, written `v`, `v/vt`, `v//vn` or `v/vt/vn`; a negative index
   counts back from the last vertex so far; a statement may go on over several lines with a
@@ -332,7 +378,9 @@ same for all of them. The numbers are never scaled.
   a file with faces in more than one object (`o`; what comes before the first `o` counts as one,
   groups `g` are not objects), a vertex index of 0 or beyond what is defined, a number that is
   not finite, a face with fewer than three or more than 1000 corners (each with its line number),
-  and a file with zero bytes in its first 4 KiB (a compiled `.obj`).
+  and a file with zero bytes in its first 4 KiB (a compiled `.obj`). The numbers are read as `f32`, like the
+  rest of openSTL (a PLY `double` too): a coordinate of 500000.123 is written to the STEP file as 500000.13, a grid
+  of about 0.03 at that size, so a part far from the origin loses what `f32` cannot hold.
 - **PLY.** The header says the `format` (ASCII, binary little-endian or binary big-endian), the
   elements and their properties, in the eight number types and their `int8` to `float64` names (lines
   may end in LF, CR LF or a bare CR). The `x`, `y` and `z` of the `vertex` element (any number type; a
@@ -345,8 +393,18 @@ same for all of them. The numbers are never scaled.
   every mistake is reported where it is, as a line in a text file or a byte offset in a binary one (a
   bad number, a vertex that does not exist, a face with fewer than three or more than 1000 corners, a
   file that ends in the middle of a face).
-- **STL.** Binary and ASCII; a binary file is known by its size even when its header starts with
-  `solid`.
+- **STL.** Binary and ASCII. A binary file is known by its size even when its header starts with `solid`, and an
+  ASCII file by `facet` or `endsolid` in the first line and the 4,096 bytes after it, so a solid with a very long name
+  is still ASCII (it used to be refused as a truncated binary file whose count was made of the letters of the name).
+  The lines of an ASCII file may end in LF, CR LF or a bare CR. **A text file saved as UTF-16 is refused by name**
+  ("the file is text saved as UTF-16, which openSTL does not read: save it again as ASCII or UTF-8"). **A binary file
+  whose header says 0 triangles, or fewer than the file holds** (a writer that streams the triangles does not know
+  their number when it writes the header) is read by its size when the bytes after the declared triangles are whole
+  triangles and not only zeros, and a notice says so: "the header declares 0 triangles but the file holds 12: all 12
+  were read" (one new text, in the 17 languages, machine-made). Bytes that are not a whole triangle are still ignored
+  with their notice, and a file that is only zeros after its header is still refused as having no triangles. The
+  rule is a heuristic: a trailer of exactly a whole number of triangles of non-zero bytes would be read as triangles,
+  with the notice.
 
 A text file (ASCII STL, OBJ, PLY) written with few digits is read with a tolerance that follows
 them: see [Text files with few digits](#text-files-with-few-digits).
@@ -398,13 +456,31 @@ openstl models/                            the shorthand takes folders and sever
   regard to case. A result that exists is left alone (that model is reported `exists`) unless
   `--overwrite`; names that start with a dot (the `._part.stl` that macOS leaves in archives) are
   skipped, and a model reached twice is converted once.
-- **Unit.** The unit the file declares (3MF), else `--unit`, else millimetres.
+- **Unit.** The unit the file declares (3MF), else `--unit`, else millimetres. When a file declares a unit and
+  `--unit` says another, the declared one wins and the batch **says so for that model**: `--unit mm ignored: the file
+  declares inches`, under the table in the *Notices* (`  box.3mf: --unit mm ignored: the file declares inches`) and
+  in the `notes` column of the `--summary` file (JSON and CSV; several notes of one model are joined with "; "). The
+  window does not say it (a new text in 17 languages would be needed).
 - **Exit code.** `0` when every model was converted; `1` when any was refused, damaged, missing or
   not converted because its result exists; `2` for a wrong command line (`-o` or `--report` with
   several models, for instance).
 - **Memory.** The workers start the next model only if the estimated peak use of those running
   (8 bytes per byte of an STL, OBJ or PLY, 40 for a zipped 3MF, 13 and 65 with `--report-dir`, plus
-  32 MiB each) fits a budget of 2 GiB; a model larger than that is converted alone.
+  32 MiB each) fits a budget of 2 GiB; a model larger than that is converted alone. The estimate follows the size
+  of the file, not the number of triangles, so it is wrong in both directions (measured by the reviewer: a binary PLY is
+  47% under-estimated, an ASCII STL 3.6 times over-estimated); known, not fixed.
+- **Writing.** A result, a report and a summary are written under a temporary name next to the final one and
+  renamed when complete, so a file that is there is never half written. The temporary name is
+  `.<the first 24 characters of the name>.<process>-<number>.openstl-tmp` (hidden on Linux and macOS, visible on
+  Windows), so two runs that write one name never touch each other's file. A run that is killed leaves its file; the
+  first write of a process into a folder removes the files of exactly that form, regular files (not a folder, not a
+  link), that are **more than 24 hours old** (the ones of a run in progress are not). A name that a file system does not
+  take fails **before any work** with a sentence: "the file name is 256 bytes long and a file system takes at most
+  255: a shorter name is needed" (Windows counts UTF-16 units, Linux and macOS bytes). A model whose name has up to 250
+  characters converts; with `--report-dir` the name of the report adds 12, so 243 (tried: 250 and 243 convert, 251
+  and 244 are refused). Known, minor: the check that a result does not exist and the rename are two steps, so a file
+  created in between is replaced without `--overwrite`; control characters in a name are printed raw in the table and
+  the notices; a name that is not valid UTF-8 shows as U+FFFD in the summary and the report.
 
 A batch of five files, one of them refused, one repaired and one a text file written with six
 significant digits (see [below](#text-files-with-few-digits)); the file `notes.txt` is not a model
@@ -446,7 +522,8 @@ model, or in a folder), the unit of the files that declare none (a file that dec
 it) and whether to replace results that exist; **Convert all** runs the queue with a progress bar and
 **Cancel** lets the files under way finish. At the end a summary (*Converted: a. Refused: b. Not
 converted: c.*), **Show in folder** and **Close**. While a queue runs, dropping files does nothing and
-Import, Close model and Exit are greyed. On Linux the desktop entry passes every file (`%F`), so a file
+Import, Close model, Exit and the models of Open Recent are greyed (opening one would drop a queue whose files go on
+being written). On Linux the desktop entry passes every file (`%F`), so a file
 manager's *Open with* can give it several.
 
 **Never seen on a screen.** The queue is tested with real files and laid out in memory in the 17
@@ -469,7 +546,9 @@ the report from that same analysis, so the numbers are the ones of the file. The
 **In the window**, a selector at the top left of the 3D view has three entries, with a legend under it:
 
 - **Model**: the preview as it always was.
-- **Deviation**: every corner of every triangle coloured by how far its vertex is from the result, from
+- **Deviation**: every corner of every triangle coloured by the deviation of its vertex (the number of the
+  *Deviation* line, which is how far the vertex was moved or is from its faces, and not always the distance from the
+  result: see [Command line](#command-line)), from
   blue (none) through cyan, green and yellow to red; the scale runs from 0 to the 99th percentile of the
   vertices, never less than a hundred-thousandth of the size of the model, so a part as exact as its
   numbers allow is blue all over and the legend says how small the scale is. The legend gives the scale
@@ -484,7 +563,7 @@ The **Faces** section of the inspector (shown while a map is on) lists what ever
 kind. First come the triangles that no face took, grouped into patches of triangles that touch (or a line
 that says that every triangle belongs to a recognised face). A row is a face with its main number (the area
 of a flat face, R of a cylinder or a sphere, the half angle of a cone, R and r of a torus, the length of a
-free-form wall) and the largest distance of its vertices from the result. Click a row to select the face: all
+free-form wall) and the largest deviation of its vertices. Click a row to select the face: all
 its numbers show under it (radius, length, axis, concave or not, area, triangles, largest and mean
 deviation) and in the 3D view the face is drawn bright over the rest, dimmed; a second click clears it.
 Nothing is picked with the mouse in the view. A group shows at most 200 rows (the largest faces while the
@@ -518,11 +597,34 @@ radius, axis and length of a cylinder; half angle of a cone; the two radii of a 
 free-form wall), and one entry per patch of triangles no face took. The CSV has one row per face and per patch
 with a fixed header. The full format is in [the design note](inspect-design.md#the-format-version-1).
 
+**What the numbers of a report are** (each tried on the bracket, the domed pin and a cube with the current build):
+
+- `area` and `bounds` of a face are those of **its triangles**, not of the STEP face: the facets of a cylinder cut
+  inside it. Per face the area differs from OpenCASCADE's area of the STEP face by up to 4e-4 on the bracket (about 1% on
+  tiny faces of a `--planar` file, as reported by the reviewer); added up over all the faces it is the area of the
+  mesh (to 1e-9, as reported), and 9e-6 from OpenCASCADE's on the bracket and 1.2e-4 on the domed pin.
+- `model.triangles` leaves out the degenerate triangles that were dropped: the domed pin has 13,954 in the report and
+  13,963 in the file (the `Read` line of the command line says 13,963).
+- `totals.faces` counts the recognised faces **and** the triangles that no face took; `faces` lists the recognised
+  faces only. `totals.kinds.leftover.faces` counts triangles, while `totals.patches` counts the patches (groups of
+  such triangles that touch). With `--triangles` nothing is recognised: `faces` is empty, `totals.faces` is the number
+  of triangles (3,568 for the bracket) and there is one patch per connected group (1 for the bracket, 2 for the pin of
+  two solids).
+- `deviation` is the number of the *Deviation* line, see [Command line](usage.md#command-line): measured to the
+  surfaces as if unbounded, not to the B-spline edges, and the 99th percentile never exceeds the maximum (it could by
+  1e-8 before).
+- The STEP header holds the file name and the time, so two conversions of one model differ in `FILE_NAME`: they are
+  byte for byte equal only after `DATA;`.
+
 **Never seen on a screen.** The maps, the legend, the highlight of a face (a second OpenGL shader, kept apart
 so that a failure leaves *Model* working) and the faces list were tested as data and laid out in memory in the
 17 languages, but no window was run on any system. The report and the analysis are tested (counts and deviation
 equal the export for eleven parts in four modes, every triangle has an owner, the report parsed back by a
 strict reader) and were measured on a sphere of about 200,000 triangles: 1.4 s and 66 MB for the analysis.
+If a driver refuses one of the two OpenGL programs, the preview (or the legend of the maps) says why in the driver's
+words, **cut to 300 characters** (the start and the end of a longer text, joined by dots: the first lines hold the
+error), so that a page of log does not run off the stage. Both programs compile, link and draw on Mesa's software
+renderer (`scripts/check_shaders.py`, no display: 52 checks); no real GPU or driver was tried.
 
 ## Text files with few digits
 
@@ -535,14 +637,31 @@ flat triangles instead of its 17 faces.
 
 The digits are in the file, so the readers count them (`precision.rs`) and the mesh carries the step the
 numbers were rounded to. The solid is then recognised twice, once with the tolerance of an `f32` and once with
-one that follows the step (twice the step, never more than a thousandth of the size of the model), and the
-second is kept when it comes to at most 80% of the faces of the first, so a design drawn on a grid keeps the
-finer tolerance. Binary files, and text files with seven digits or more, are not touched. How it works is in
+one that follows the step (twice the step, never more than a thousandth of the size of the model). Both are
+built, and the second is kept only when what it builds is **at most 80% of the faces of the first and no vertex lies
+farther from its faces than that tolerance** (it is judged on the faces built, not on the number of regions found,
+which gave worse results than none on some meshes), so a design drawn on a grid keeps the finer tolerance and a mesh
+that the coarse tolerance would spoil is built as if the digits were not known. Binary files, and text files with seven digits or more, are not touched. How it works is in
 [How text files with few digits are read](how-it-works.md#how-text-files-with-few-digits-are-read).
 
 Example (the tilted bracket of `scripts/make_parts.py`, 3,568 triangles, as a binary STL and as an ASCII STL
 written with `%g`): both give the same 17 faces, 7 planar and 10 cylindrical; the deviation reported is
 2.4e-5 mm at most for the binary file and 7.7e-4 mm for the text one, which is the rounding of its numbers.
+
+**Where it stops.** Faces of the four parts below, written from their binary STL with different formats and converted
+with the current build (the reference is the binary file):
+
+| Written with | bracket | combo | shaft | rounded_box |
+|---|---|---|---|---|
+| a binary file, 7 or more significant digits, 5 or more decimals | 17 | 29 | 10 | 26 |
+| **6 significant digits (`%g`) or 4 decimals (`%.4f`)**: the case the logic is for | 17 | 29 | 10 | 26 |
+| 5 significant digits (`%.4e`) | 48 | 10,482 | 10 | 9,042 |
+| 4 significant digits (`%.3e`) | 157 | 8,825 | 706 | 8,825 |
+| 3 decimals (`%.3f`) | 17 | 10,505 | 720 | 9,014 |
+
+It works from six significant digits or four decimals; below that only the axis-aligned bracket and shaft come out
+right, and the rest is as many flat faces as without the digits. A text file with few digits costs about 29% more time on a 204,000-triangle file (both looks are
+built; measured by the reviewer, not repeated), and a binary file costs nothing.
 
 **Limits.** A file rounded more coarsely than the cap (a step above half of a thousandth of the size of the
 model) stays flat triangles; a mesh with noise, such as a scan, has no exact surface to recover and is out of
@@ -627,7 +746,10 @@ run time, so none is needed to build it):
   program starts itself again with gentler settings, up to five starts: no multisampling
   (`OPENSTL_GL=1`), native Wayland when the window had been sent to XWayland, and Mesa's software renderer (`OPENSTL_GL=2`, which
   sets `LIBGL_ALWAYS_SOFTWARE=1`); the same variables can be set by hand. After that the console
-  says what is missing.
+  says what is missing. `eframe` 0.35 does not return an error when no OpenGL configuration is listed on EGL
+  (native Wayland) or on WGL (Windows): it panics. The window now catches that panic and treats it as an OpenGL
+  failure, with the same restarts; any other panic ends the program as before (exit code 101). Read in `eframe` and
+  `glutin`, with the panic of a stand-in for the library tested; the panic of a real driver was not seen.
 - The dialogs run on a thread of their own, so a desktop that pings the window does not offer to
   kill it. Without a portal and without `zenity` there is no dialog: the window says so in a
   note, and Convert writes the STEP file next to the model (never over an existing file).

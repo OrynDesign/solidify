@@ -49,7 +49,7 @@ To pack a tarball:
 ```text
 scripts/package-linux.sh                       # build, check, pack -> dist/linux/openstl-<version>-linux-<arch>.tar.gz (+ .sha256)
 scripts/package-linux.sh --no-build            # pack what is already built
-scripts/package-linux.sh --check-only BINARY...   only the two checks, on files
+scripts/package-linux.sh --check-only BINARY...   only the two checks, on files (a file that is missing or not an ELF file is refused; options go before the files)
 ```
 
 - **Build it on an old machine.** A program needs the glibc of the machine that built it (and any
@@ -62,7 +62,8 @@ scripts/package-linux.sh --check-only BINARY...   only the two checks, on files
   static build; the command line could be one (not tried).
 - **What is in it:** `bin/openstl`, `bin/openstl-gui`, `share/applications/openstl.desktop`, the
   logo as the scalable icon and 64, 128 and 256 pixel PNGs (cut out of `openstl.ico` with
-  Python 3), `LICENSE`, a `README.txt` with what the desktop has to provide and `install.sh`, which
+  Python 3), `LICENSE` (no third-party notices yet: see the [roadmap](roadmap.md#before-any-release-third-party-notices)),
+  a `README.txt` with what the desktop has to provide and `install.sh`, which
   adds the entry and the icons under `~/.local/share` for the current user (the `Exec` line holds
   the whole path of the program, so do not move the folder afterwards; the line passes `%F`, so a file
   manager's *Open with* can give the window several files) and `./install.sh --remove`
@@ -70,8 +71,12 @@ scripts/package-linux.sh --check-only BINARY...   only the two checks, on files
 - **Needs:** bash, `cargo` (unless `--no-build`), `objdump` and `readelf`, `tar`, `gzip`,
   `sha256sum`, and Python 3 for the PNG icons (without it the icon is the SVG only).
 - **Not done:** the script was checked in part (`bash -n`, `--help`, the checks on a debug test
-  binary, the extraction of the icons, `install.sh` with and without `--remove` on dummy files) and
-  **has never been run to the end**: no package has been made. The sizes and the glibc version
+  binary, the extraction of the icons, `install.sh` with and without `--remove` on dummy files) and, since the
+  review of 2026-11-13, by `scripts/test_linux_scripts.sh` (16 checks on dummy files in a temporary folder: `--check-only`
+  refuses a missing or non-ELF file, accepts a program that needs only glibc and refuses it below the limit;
+  `install.sh` works in a folder whose name has a space, an ampersand, a bar or a percent sign and refuses one with a
+  double quote, a backtick, a dollar sign or a backslash). It **has never been run to the end**: no package has
+  been made. The sizes and the glibc version
   quoted in the study are those of a debug test binary, not of a release build.
 
 ## macOS
@@ -89,7 +94,8 @@ python3 scripts/make_icns.py              # rebuilds the icon from the logo (nee
 - **What it makes:** `openstl-<version>-macos-<arch>.zip` (and its `.sha256`) holding
   `openSTL.app` (the window; `Contents/MacOS/openSTL`, `Info.plist`, `PkgInfo` and the icon
   `openstl.icns`), `bin/openstl` (the command line, outside the bundle because the two names differ
-  only in case), `LICENSE` and a `README.txt`. It builds both targets with
+  only in case), `LICENSE` (no third-party notices yet: see the [roadmap](roadmap.md#before-any-release-third-party-notices))
+  and a `README.txt`. It builds both targets with
   `MACOSX_DEPLOYMENT_TARGET=11.0`, joins them with `lipo`, refuses a program that links to
   anything but the system's libraries, makes the bundle with `scripts/make_macos_bundle.py`
   (standard library only; `--check` reads a bundle back), signs it **ad hoc** (`codesign --sign -`)
@@ -105,20 +111,23 @@ python3 scripts/make_icns.py              # rebuilds the icon from the logo (nee
   `crates/openstl-gui/assets/macos/Info.plist.in` (a test names the formats that are missing).
 - **Not done:** a Mac is needed (the SDK, `lipo`, `codesign` and `ditto` run nowhere else). The
   window compiles and lints for both targets on Linux (clippy, no linker); the script was checked
-  with `bash -n`, `--help` and its refusals and the bundle with a stand-in program, and **has
-  never been run to the end**. The details, the hand tests and the risks are in the
-  [macOS study](macos-port-study.md).
+  with `bash -n`, `--help` and its refusals, the bundle with a stand-in program, and the whole script,
+  from its first line to its last, with stand-ins for Apple's tools that print what the real ones print
+  (`python3 scripts/test_package_macos.py`: that found a bug in the default universal build, fixed). It
+  **has never been run with the real tools**, and not under the bash 3.2 and the BSD tools of macOS.
+  The details, the hand tests and the risks are in the [macOS study](macos-port-study.md).
 
 ## Tools in `scripts/`
 
 | Script | What it does | Needs |
 |---|---|---|
 | `setup-windows.cmd`, `setup-windows.ps1` | Set up a Windows machine (below) | Windows, `winget` |
-| `package-linux.sh`, `install-linux-user.sh` | The Linux tarball and its user-level installer | see Linux |
-| `package-macos.sh`, `make_macos_bundle.py`, `make_icns.py` | The macOS zip, the bundle and the icon | see macOS |
+| `package-linux.sh`, `install-linux-user.sh`, `test_linux_scripts.sh` | The Linux tarball, its user-level installer and the tests of both on dummy files | see Linux; the test needs bash and `readelf` |
+| `package-macos.sh`, `make_macos_bundle.py`, `make_icns.py`, `test_package_macos.py`, `test_make_macos_bundle.py` | The macOS zip, the bundle and the icon, and their tests (the packaging script runs with stand-ins for Apple's tools, on any system with bash) | see macOS; the tests need only Python 3 and bash |
+| `check_shaders.py` | Compiles, links and draws the two OpenGL programs of the window on Mesa with no display (an offscreen EGL context, a software renderer; the plain preview and the colour maps; every uniform and attribute the Rust code asks for; four kinds of pixel against what the Rust says): 52 checks. It says SKIPPED and exits 0 where there is no `libEGL.so.1` (2 with `--require`). It cannot say how a real GPU or driver behaves | Linux with Mesa's EGL, Python 3.6 or later |
 | `make_status.py`, `readme_images.py`, `test_make_status.py` | Build the Status section of the README, `doc/status.md` and the pictures from `doc/status.json` and the palette of the window; `--check` fails when they are out of date; `python -m unittest discover -s scripts` | Python 3.6 or later, standard library only |
 | `make_wordmark.py` (writes `wordmark.json`) | The outlines of the words and digits of the README pictures, from the window's fonts | `fonttools`; only when a word changes |
-| `make_parts.py`, `verify_step.py` | CAD-like test parts (among them the ones with crossing holes and with free-form walls), and the check of a STEP file against its STL in OpenCASCADE (the volume of free-form walls from a fine tessellation) | `cadquery-ocp` (and `numpy`) |
+| `make_parts.py`, `verify_step.py` | CAD-like test parts (among them the ones with crossing holes and with free-form walls), and the check of a STEP file against its STL in OpenCASCADE (the volume of free-form walls from a fine tessellation; `--aligned` holds planes, cylinders, cones and tori to 1e-11 and judges the axes of free-form walls, which are left as fitted, apart, at 1e-6) | `cadquery-ocp` (and `numpy`) |
 | `make_3mf.py`, `make_obj.py`, `make_ply.py` | Write an STL as a 3MF, an OBJ or a PLY in many variants, to try the readers | Python 3 and `numpy` |
 | `make_batch.py` | Builds a mixed folder of models in the four input formats (damaged, refused, text files with few digits, free-form walls), converts it in one batch and checks the results with OpenCASCADE; `python make_batch.py WORKDIR [--openstl PATH]` | `cadquery-ocp`, `numpy`, a built `openstl` |
 | `make_icons.py`, `make_latin_fonts.py`, `make_cjk_fonts.py`, `check_fonts.py` | The icons and fonts of the window and the check that every text can be drawn | Pillow, `fonttools` |

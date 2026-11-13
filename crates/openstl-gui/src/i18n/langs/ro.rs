@@ -130,6 +130,7 @@ translations! {
     WarnFlippedTriangles => "Reparare: triunghiuri întoarse ca să fie orientate spre exterior: {0}.",
     WarnFilledHoles => "Reparare: găuri închise: {0}. Triunghiuri adăugate: {1}.",
     WarnSkippedObjects => "Obiecte care nu fac parte din model (suporturi, suprafețe, ajutătoare) omise: {0}.",
+    WarnCountFromSize => "Numărul de triunghiuri din antet: {0}. Triunghiuri în fișier, toate citite: {1}.",
     Convert => "Convertește",
     ConvertDisabled => "Acest model nu poate fi încă exportat: vezi panoul din dreapta.",
     Converting => "Se convertește...",

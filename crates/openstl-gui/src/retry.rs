@@ -22,10 +22,21 @@
 //! The rules are data in, data out so that they are tested on every system; the
 //! `exec` itself is in `session.rs`. On macOS only the first step applies
 //! ([`plan_mac`]).
+//!
+//! Windows has the same one step ([`plan_windows`]), started as a new process, since it
+//! has no `exec`; when that fails too, or there is nothing to try, the release build has
+//! no console to say so on, and a message box does ([`windows_message`]).
+//!
+//! eframe does not always return an error when OpenGL cannot be had: when `glutin` lists
+//! no configuration for the window (no pixel format with the depth buffer and the
+//! multisampling asked for, on `WGL` and `EGL`) its picker `expect`s one and panics.
+//! `session.rs` catches that panic and [`classify_panic`] puts it among the OpenGL
+//! failures, so that the steps above are tried for it too.
 
 use std::ffi::OsString;
 
 use crate::backend::{self, Backend};
+use crate::settings::Os;
 
 /// The variable that holds the step of the table above.
 pub const GL_LEVEL: &str = "OPENSTL_GL";
@@ -117,39 +128,111 @@ pub fn plan(failure: Failure, var: impl Fn(&str) -> Option<OsString>) -> Option<
 /// samples).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn plan_mac(failure: Failure, var: impl Fn(&str) -> Option<OsString>) -> Option<Retry> {
+    plan_without_multisampling(failure, var)
+}
+
+/// Windows: the same as on a Mac. A remote desktop session or a virtual machine may
+/// have no pixel format with samples; one without OpenGL 3.3 at all cannot be helped,
+/// and the message box says so.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn plan_windows(failure: Failure, var: impl Fn(&str) -> Option<OsString>) -> Option<Retry> {
+    plan_without_multisampling(failure, var)
+}
+
+/// The one step of the systems that have one window system and no Mesa: after an OpenGL
+/// failure at the first step, the window without multisampling.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn plan_without_multisampling(
+    failure: Failure,
+    var: impl Fn(&str) -> Option<OsString>,
+) -> Option<Retry> {
     (failure == Failure::OpenGl && gl_level(&var) == 0).then(|| Retry {
         env: vec![(GL_LEVEL, "1".to_string())],
     })
 }
 
-/// What to tell on the console when there is no way to start again.
-pub fn advice(failure: Failure) -> &'static str {
-    if cfg!(target_os = "macos") {
-        return match failure {
-            Failure::Display => {
-                "openstl-gui could not open a window. It has to be started in a login session \
-                 (not over plain ssh)."
-            }
-            Failure::OpenGl => {
-                "openstl-gui could not get an OpenGL context. It needs OpenGL 3.2 or later, \
-                 which every Mac of the last ten years has; a virtual machine without 3D \
-                 acceleration may only offer OpenGL 2.1 and cannot show the window."
-            }
-            Failure::Other => "openstl-gui stopped because of an error.",
-        };
+/// What a panic that was caught while the window was opened means. eframe 0.35 panics,
+/// instead of returning an error, when `glutin` lists no configuration for the window
+/// ("failed to find a matching configuration for creating glutin config"): that is an
+/// OpenGL failure, whatever it is called. Any other panic is a bug.
+#[cfg_attr(not(any(xdg, windows)), allow(dead_code))]
+pub fn classify_panic(message: &str) -> Failure {
+    let message = message.to_ascii_lowercase();
+    if message.contains("matching configuration") || message.contains("glutin") {
+        Failure::OpenGl
+    } else {
+        Failure::Other
     }
-    match failure {
-        Failure::Display => {
+}
+
+/// What to tell on the console when there is no way to start again (Windows has no
+/// console in the release build and says it in a message box: [`windows_message`]).
+#[cfg_attr(windows, allow(dead_code))]
+pub fn advice(failure: Failure) -> &'static str {
+    advice_for(Os::current(), failure)
+}
+
+/// [`advice`] for the system `os`, so that every system's words are tested on any.
+pub fn advice_for(os: Os, failure: Failure) -> &'static str {
+    match (os, failure) {
+        (Os::Mac, Failure::Display) => {
+            "openstl-gui could not open a window. It has to be started in a login session \
+             (not over plain ssh)."
+        }
+        (Os::Mac, Failure::OpenGl) => {
+            "openstl-gui could not get an OpenGL context. It needs OpenGL 3.2 or later, \
+             which every Mac of the last ten years has; a virtual machine without 3D \
+             acceleration may only offer OpenGL 2.1 and cannot show the window."
+        }
+        (Os::Windows, Failure::Display) => {
+            "openstl-gui could not open a window. It has to be started in a desktop session \
+             (not as a service or from a scheduled task that has no desktop)."
+        }
+        (Os::Windows, Failure::OpenGl) => {
+            "openstl-gui could not get an OpenGL context. It needs a graphics driver with \
+             OpenGL 3.3. A remote desktop session or a virtual machine without 3D acceleration \
+             only offers OpenGL 1.1 and cannot show the window: start the program on the PC \
+             itself, or update the driver of the graphics card (from its maker, not only \
+             through Windows Update). The command-line tool openstl.exe needs none of this."
+        }
+        (Os::Other, Failure::Display) => {
             "openstl-gui needs a graphical session (X11 or Wayland) and could not reach one. \
              On a server without a display use the `openstl` command-line tool."
         }
-        Failure::OpenGl => {
+        (Os::Other, Failure::OpenGl) => {
             "openstl-gui could not get an OpenGL context. It needs a graphics driver with \
              OpenGL 3.3 (Mesa will do: libEGL and libGL must be installed); on a remote or \
              virtual desktop try LIBGL_ALWAYS_SOFTWARE=1."
         }
-        Failure::Other => "openstl-gui stopped because of an error.",
+        (_, Failure::Other) => "openstl-gui stopped because of an error.",
     }
+}
+
+/// How much of what the system said goes into the message box: a driver can write a page.
+const MESSAGE_DETAIL_CHARS: usize = 400;
+
+/// The text of the message box that a Windows release build (it has no console) shows when
+/// the window cannot be opened and nothing more is tried: what happened, in the words of the
+/// library, and [`advice_for`] Windows. `tried_again` says that the window had been tried
+/// without multisampling already. A failure that is no problem of the window or of OpenGL
+/// (a bug, at any time) does not say that the window could not be opened.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn windows_message(failure: Failure, detail: &str, tried_again: bool) -> String {
+    let headline = match failure {
+        Failure::Other => "openSTL stopped because of an error.",
+        Failure::OpenGl | Failure::Display => "openSTL could not open its window.",
+    };
+    let mut text = format!(
+        "{headline}\n\n{}\n\n{}",
+        crate::app::shorten(detail.trim(), MESSAGE_DETAIL_CHARS),
+        advice_for(Os::Windows, failure)
+    );
+    if tried_again && failure == Failure::OpenGl {
+        text.push_str(
+            "\n\nIt was started again without antialiasing (OPENSTL_GL=1) and that failed too.",
+        );
+    }
+    text
 }
 
 #[cfg(test)]
@@ -266,5 +349,87 @@ mod tests {
         for failure in [Failure::OpenGl, Failure::Display, Failure::Other] {
             assert!(advice(failure).starts_with("openstl-gui"));
         }
+    }
+
+    #[test]
+    fn windows_tries_once_without_multisampling_and_then_gives_up() {
+        let first = plan_windows(Failure::OpenGl, env(&[])).unwrap();
+        assert_eq!(first.env, [(GL_LEVEL, "1".to_string())]);
+        // The new process has the step in its environment: no second restart, no loop.
+        assert_eq!(plan_windows(Failure::OpenGl, env(&[(GL_LEVEL, "1")])), None);
+        assert_eq!(plan_windows(Failure::OpenGl, env(&[(GL_LEVEL, "2")])), None);
+        // Nothing else helps a window that is not an OpenGL problem.
+        assert_eq!(plan_windows(Failure::Display, env(&[])), None);
+        assert_eq!(plan_windows(Failure::Other, env(&[])), None);
+        // And the window that is tried again asks for no samples.
+        assert_eq!(multisampling(gl_level(&env(&[(GL_LEVEL, "1")]))), 0);
+    }
+
+    #[test]
+    fn the_panic_of_eframe_about_a_configuration_is_an_opengl_failure() {
+        // The words of eframe 0.35 (glow_integration.rs), when glutin lists no config.
+        let eframe = "failed to find a matching configuration for creating glutin config";
+        assert_eq!(classify_panic(eframe), Failure::OpenGl);
+        assert_eq!(classify_panic("Glutin: BadConfig"), Failure::OpenGl);
+        // A bug is not an OpenGL problem, and is not made to look like one.
+        assert_eq!(classify_panic("index out of bounds"), Failure::Other);
+        assert_eq!(
+            classify_panic("called `Option::unwrap()` on a `None`"),
+            Failure::Other
+        );
+        assert_eq!(classify_panic(""), Failure::Other);
+        // So a window that panicked this way is started again, like one that returned an error.
+        let retry = plan_windows(classify_panic(eframe), env(&[])).unwrap();
+        assert_eq!(retry.env, [(GL_LEVEL, "1".to_string())]);
+        assert!(plan(classify_panic(eframe), env(&[("DISPLAY", ":0")])).is_some());
+    }
+
+    #[test]
+    fn the_words_for_each_system_name_what_it_needs() {
+        for os in [Os::Windows, Os::Mac, Os::Other] {
+            for failure in [Failure::OpenGl, Failure::Display, Failure::Other] {
+                assert!(advice_for(os, failure).starts_with("openstl-gui"), "{os:?}");
+            }
+        }
+        assert!(advice_for(Os::Windows, Failure::OpenGl).contains("OpenGL 3.3"));
+        assert!(advice_for(Os::Windows, Failure::OpenGl).contains("remote desktop"));
+        assert!(advice_for(Os::Windows, Failure::OpenGl).contains("openstl.exe"));
+        // The other systems keep their own words (X11 and Mesa mean nothing on Windows).
+        assert!(advice_for(Os::Other, Failure::OpenGl).contains("LIBGL_ALWAYS_SOFTWARE"));
+        assert!(!advice_for(Os::Windows, Failure::OpenGl).contains("Mesa"));
+        assert!(advice_for(Os::Mac, Failure::OpenGl).contains("OpenGL 3.2"));
+        assert!(advice_for(Os::Other, Failure::Display).contains("X11 or Wayland"));
+        assert!(!advice_for(Os::Windows, Failure::Display).contains("X11"));
+    }
+
+    #[test]
+    fn the_message_box_says_what_happened_and_what_to_try() {
+        let detail = "Glutin error: BadConfig";
+        let text = windows_message(Failure::OpenGl, detail, false);
+        assert!(text.starts_with("openSTL could not open its window.\n\n"));
+        assert!(text.contains(detail), "{text}");
+        assert!(text.contains("OpenGL 3.3") && text.contains("remote desktop"));
+        assert!(!text.contains("OPENSTL_GL"));
+        // After the restart without antialiasing, it says that this was tried.
+        let text = windows_message(Failure::OpenGl, detail, true);
+        assert!(text.contains("without antialiasing"), "{text}");
+        // Not for a failure that has nothing to do with OpenGL, which is no failure to open
+        // the window either (a bug can come at any time).
+        let other = windows_message(Failure::Other, "index 7 is out of bounds", true);
+        assert!(!other.contains("antialiasing"));
+        assert!(
+            other.starts_with("openSTL stopped because of an error.\n\n"),
+            "{other}"
+        );
+        assert!(other.contains("index 7 is out of bounds"));
+        // A driver that writes a page does not make a page of the box.
+        let page = "a long line of a driver\n".repeat(500);
+        let text = windows_message(Failure::OpenGl, &page, false);
+        assert!(
+            text.chars().count() < 1_200,
+            "{} characters",
+            text.chars().count()
+        );
+        assert!(text.contains("a long line of a driver"));
     }
 }

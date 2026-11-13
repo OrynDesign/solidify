@@ -130,6 +130,7 @@ translations! {
     WarnFlippedTriangles => "Riparazione: triangoli rovesciati per farli guardare all'esterno: {0}.",
     WarnFilledHoles => "Riparazione: buchi chiusi: {0}. Triangoli aggiunti: {1}.",
     WarnSkippedObjects => "Oggetti che non fanno parte del modello (supporti, superfici, ausiliari) esclusi: {0}.",
+    WarnCountFromSize => "Numero di triangoli nell'intestazione: {0}. Triangoli nel file, tutti letti: {1}.",
     Convert => "Converti",
     ConvertDisabled => "Questo modello non può ancora essere esportato: vedi il pannello a destra.",
     Converting => "Conversione in corso...",

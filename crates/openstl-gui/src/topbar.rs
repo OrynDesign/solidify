@@ -86,12 +86,16 @@ impl App {
 
         // A queue that is running is writing files, as a conversion is.
         let queue_running = self.queue.as_ref().is_some_and(Queue::is_running);
+        let converting = matches!(self.convert, ConvertState::Running(_));
+        // What is being written is not given up for another model: Import and the recent
+        // models wait, as Close model and Exit do.
+        let writing = self.is_writing();
 
         // Open Recent: the file names, with the whole path as a tooltip. A file that
         // is gone stays in the list, greyed and disabled, so that the list does not
         // change under the hand. While a queue runs they are all greyed: opening one
         // would drop the queue, whose workers would go on writing files that nothing
-        // shows or can cancel.
+        // shows or can cancel (and one that converts a model would lose its answer).
         let mut recent: Vec<Entry<MenuAction>> = Vec::new();
         let paths = self.recent.clone();
         for (i, path) in paths.iter().enumerate() {
@@ -101,7 +105,7 @@ impl App {
                     shorten(&file_name(path), RECENT_NAME_CHARS),
                     MenuAction::OpenRecent(i),
                 )
-                .enabled(exists && !queue_running)
+                .enabled(exists && !writing)
                 .hint(path.display().to_string()),
             );
         }
@@ -117,7 +121,6 @@ impl App {
             ));
         }
 
-        let converting = matches!(self.convert, ConvertState::Running(_));
         let loaded = matches!(self.load, LoadState::Loaded(_));
         let can_export = loaded && self.blockers.is_empty() && !converting;
         let can_reveal = self.reveal_target(now).is_some();
@@ -135,8 +138,7 @@ impl App {
             Menu {
                 title: lang.t(Msg::MenuFile),
                 entries: vec![
-                    Entry::action(lang.t(Msg::MenuImport), MenuAction::Import)
-                        .enabled(!queue_running),
+                    Entry::action(lang.t(Msg::MenuImport), MenuAction::Import).enabled(!writing),
                     Entry::submenu(lang.t(Msg::MenuRecent), recent),
                     Entry::Separator,
                     Entry::action(export_label, MenuAction::Export).enabled(can_export),

@@ -130,6 +130,7 @@ translations! {
     WarnFlippedTriangles => "Reparatur: Dreiecke umgedreht, damit sie nach außen zeigen: {0}.",
     WarnFilledHoles => "Reparatur: Löcher geschlossen: {0}. Dreiecke hinzugefügt: {1}.",
     WarnSkippedObjects => "Objekte, die nicht zum Modell gehören (Stützen, Flächen, Hilfsobjekte), wurden ausgelassen: {0}.",
+    WarnCountFromSize => "Anzahl der Dreiecke im Kopf der Datei: {0}. Dreiecke in der Datei, alle gelesen: {1}.",
     Convert => "Konvertieren",
     ConvertDisabled => "Dieses Modell kann noch nicht exportiert werden: siehe das Feld rechts.",
     Converting => "Konvertierung läuft...",

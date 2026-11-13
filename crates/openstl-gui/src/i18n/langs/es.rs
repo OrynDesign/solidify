@@ -130,6 +130,7 @@ translations! {
     WarnFlippedTriangles => "Reparación: triángulos invertidos para que miren hacia el exterior: {0}.",
     WarnFilledHoles => "Reparación: agujeros cerrados: {0}. Triángulos añadidos: {1}.",
     WarnSkippedObjects => "Objetos que no forman parte del modelo (soportes, superficies, auxiliares) omitidos: {0}.",
+    WarnCountFromSize => "Número de triángulos en la cabecera: {0}. Triángulos en el archivo, todos leídos: {1}.",
     Convert => "Convertir",
     ConvertDisabled => "Este modelo todavía no se puede exportar: consulta el panel de la derecha.",
     Converting => "Convirtiendo...",

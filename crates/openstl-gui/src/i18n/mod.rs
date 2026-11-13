@@ -160,6 +160,9 @@ impl Lang {
                 self.tf(Msg::WarnFilledHoles, &[holes, triangles])
             }
             Warning::SkippedObjects(n) => self.tf(Msg::WarnSkippedObjects, &[n]),
+            Warning::TriangleCountFromSize { declared, found } => {
+                self.tf(Msg::WarnCountFromSize, &[declared, found])
+            }
         }
     }
 
@@ -387,6 +390,16 @@ mod tests {
                 assert!(text.contains("1234"), "{lang:?}: {text}");
                 assert!(!text.contains(['{', '}']), "{lang:?}: {text}");
             }
+
+            let streamed = lang.warning(&Warning::TriangleCountFromSize {
+                declared: 7,
+                found: 1234,
+            });
+            assert!(
+                streamed.contains('7') && streamed.contains("1234"),
+                "{streamed}"
+            );
+            assert!(!streamed.contains(['{', '}']), "{streamed}");
 
             let holes = lang.warning(&Warning::FilledHoles {
                 holes: 7,

@@ -15,6 +15,7 @@ use eframe::{egui_glow, glow};
 use glow::HasContext as _;
 
 use crate::inspect::{Buffers, MapData, RAMP, Which};
+use crate::viewer::shader_problem;
 
 /// How far everything but the selected face is faded towards the colour of the stage.
 const DIMMED: f32 = 0.72;
@@ -259,7 +260,7 @@ unsafe fn build_program(
                 gl.delete_shader(shader);
                 shaders.iter().for_each(|s| gl.delete_shader(*s));
                 gl.delete_program(program);
-                return Err(format!("shader compilation failed: {log}"));
+                return Err(shader_problem("shader compilation failed", &log));
             }
             gl.attach_shader(program, shader);
             shaders.push(shader);
@@ -275,7 +276,7 @@ unsafe fn build_program(
         }
         if !linked {
             gl.delete_program(program);
-            return Err(format!("shader linking failed: {log}"));
+            return Err(shader_problem("shader linking failed", &log));
         }
         Ok(program)
     }

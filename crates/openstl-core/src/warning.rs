@@ -10,6 +10,15 @@ use std::fmt;
 pub enum Warning {
     /// A binary STL had this many bytes after its last triangle; they were ignored.
     TrailingBytes(usize),
+    /// The count of triangles in the header of a binary STL was smaller than what the file
+    /// holds (a writer that streams the triangles leaves 0 there): the size of the file
+    /// was believed, and every whole triangle in it was read.
+    TriangleCountFromSize {
+        /// The count in the header.
+        declared: usize,
+        /// The triangles the file holds, all of which were read.
+        found: usize,
+    },
     /// Every normal pointed inwards, so the model was turned inside out for the export.
     TurnedInsideOut,
     /// This many triangles that had collapsed to a line were left out of the export.
@@ -42,6 +51,10 @@ impl fmt::Display for Warning {
             Warning::TrailingBytes(n) => {
                 write!(f, "ignored {n} trailing bytes after the last triangle")
             }
+            Warning::TriangleCountFromSize { declared, found } => write!(
+                f,
+                "the header declares {declared} triangles but the file holds {found}: all {found} were read"
+            ),
             Warning::TurnedInsideOut => f.write_str(
                 "every normal pointed inwards: the model was turned inside out so the solid \
                  faces outwards",
@@ -90,6 +103,14 @@ mod tests {
             "3 triangles that had collapsed to a line were left out"
         );
         assert!(Warning::TurnedInsideOut.to_string().contains("inside out"));
+        assert_eq!(
+            Warning::TriangleCountFromSize {
+                declared: 0,
+                found: 12
+            }
+            .to_string(),
+            "the header declares 0 triangles but the file holds 12: all 12 were read"
+        );
         assert!(
             Warning::SkippedObjects(2)
                 .to_string()

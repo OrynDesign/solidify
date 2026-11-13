@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use openstl_core::LengthUnit;
@@ -330,6 +331,21 @@ impl Queue {
         }
     }
 
+    /// Stops the batch because the window is being closed: no new file is started, and the
+    /// ones under way get until `deadline` to finish (a file is never cut in the middle: it
+    /// is written under a temporary name and moved into place at the end). What the ones that
+    /// did not finish have left is for the caller to remove (`App::stop_work`).
+    pub(crate) fn stop(&mut self, deadline: Instant) {
+        self.cancel();
+        while self.is_running() {
+            self.poll();
+            if !self.is_running() || Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Takes in what the workers have sent. Returns whether something changed.
     pub(crate) fn poll(&mut self) -> bool {
         let Phase::Running(run) = &mut self.phase else {
@@ -432,9 +448,9 @@ impl App {
     /// Uses what was dropped, picked or handed over by the system: one file is the
     /// model to convert, as it always was; several files, or a folder, are a queue
     /// (a folder that holds one model is that model, a folder that holds none says
-    /// so). A queue that is running is not interrupted.
+    /// so). A queue that is running, or a conversion, is not interrupted.
     pub(crate) fn accept_many(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
-        if self.queue.as_ref().is_some_and(Queue::is_running) {
+        if self.is_writing() {
             return;
         }
         if let [path] = paths.as_slice()
@@ -533,7 +549,6 @@ impl App {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
-    use std::time::{Duration, Instant};
 
     /// A folder in the temporary directory, removed when dropped.
     struct Dir(PathBuf);
@@ -872,6 +887,72 @@ mod tests {
         assert!(!queue.cancelling());
         // Whatever came of the one file, it ended (converted or cancelled).
         assert_eq!(queue.counts().ended, 1);
+    }
+
+    /// A queue whose run has not ended and says nothing: `a.stl` is under way, `b.stl` not
+    /// started. The sender is the workers.
+    fn running_without_workers(dir: &Dir) -> (Queue, mpsc::Sender<Update>) {
+        let mut queue = Queue::new(rows(&[
+            dir.file("a.stl", &stl_cube()),
+            dir.file("b.stl", &stl_cube()),
+        ]));
+        queue.items[0].state = State::Converting;
+        let (workers, events) = mpsc::channel();
+        queue.phase = Phase::Running(Run {
+            events,
+            cancel: Arc::new(AtomicBool::new(false)),
+            rows: vec![0, 1],
+        });
+        (queue, workers)
+    }
+
+    #[test]
+    fn a_queue_that_is_stopped_is_told_so_and_the_files_under_way_get_a_moment() {
+        let dir = Dir::new();
+        let (mut queue, _workers) = running_without_workers(&dir);
+        let started = Instant::now();
+        queue.stop(started + Duration::from_millis(150));
+        let took = started.elapsed();
+        assert!(queue.cancelling(), "no new file is started");
+        assert!(
+            took >= Duration::from_millis(140),
+            "the file under way had its moment: {took:?}"
+        );
+        assert!(took < Duration::from_secs(10), "and no more: {took:?}");
+        // It goes on running, for the caller to end the process: nothing is made up about
+        // the rows that did not end.
+        assert!(queue.is_running());
+        assert!(matches!(queue.items[0].state, State::Converting));
+        assert!(matches!(queue.items[1].state, State::Waiting));
+    }
+
+    #[test]
+    fn a_queue_that_ends_within_the_moment_is_not_waited_for_longer_and_loses_nothing() {
+        let dir = Dir::new();
+        let (mut queue, workers) = running_without_workers(&dir);
+        let result = dir.file("a.step", b"a result that is complete");
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            let _ = workers.send(Update::Over);
+        });
+        let started = Instant::now();
+        queue.stop(started + Duration::from_secs(20));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "it did not wait for the end of the moment"
+        );
+        assert!(queue.is_finished());
+        assert!(result.exists());
+    }
+
+    #[test]
+    fn stopping_a_queue_that_is_not_running_does_nothing() {
+        let dir = Dir::new();
+        let mut queue = Queue::new(rows(&[dir.file("a.stl", &stl_cube())]));
+        let started = Instant::now();
+        queue.stop(started + Duration::from_secs(20));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(queue.is_ready() && !queue.cancelling());
     }
 
     #[test]

@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, IconData, Margin, Sense, pos2};
 use openstl_core::{
@@ -47,6 +48,9 @@ use crate::widgets::{self, palette};
 /// How long a look at which files exist stays valid, in seconds (the menus ask
 /// every frame; the disk is asked this often).
 const EXISTENCE_SECONDS: f64 = 2.0;
+/// How long closing the window waits for a conversion or a queue that is writing, at most
+/// (see [`App::stop_work`]).
+const EXIT_WAIT: Duration = Duration::from_secs(3);
 /// The icon of the window (the small drawing of the logo, 64 x 64 raw RGBA).
 const WINDOW_ICON: &[u8] = include_bytes!("../assets/icons/window-64.rgba");
 const WINDOW_ICON_SIZE: u32 = 64;
@@ -92,7 +96,7 @@ pub fn run(initial: Vec<PathBuf>) -> eframe::Result {
         .with_drag_and_drop(true);
     #[cfg(xdg)]
     let viewport = viewport.with_app_id(APP_ID);
-    #[cfg_attr(not(any(xdg, target_os = "macos")), allow(unused_mut))]
+    #[cfg_attr(not(any(xdg, target_os = "macos", windows)), allow(unused_mut))]
     let mut options = eframe::NativeOptions {
         viewport,
         // The 3D preview needs a depth buffer; multisampling smooths its edges.
@@ -106,6 +110,9 @@ pub fn run(initial: Vec<PathBuf>) -> eframe::Result {
     // macOS: less multisampling after a failure.
     #[cfg(target_os = "macos")]
     crate::session::configure_mac(&mut options);
+    // Windows: the same.
+    #[cfg(windows)]
+    crate::session::configure_windows(&mut options);
     eframe::run_native(
         "openSTL",
         options,
@@ -201,6 +208,13 @@ pub(crate) struct App {
     pub(crate) queue: Option<Queue>,
     /// Folder of the last file saved, where the next save dialog starts.
     pub(crate) last_save_dir: Option<PathBuf>,
+    /// How long closing the window waits for what is being written (a field so that the
+    /// tests do not wait three seconds).
+    pub(crate) exit_wait: Duration,
+    /// What removes the temporary files of the writes that did not end, when the window is
+    /// closed: the library's own, which works on every write of the process. The tests have a
+    /// stand-in, because their conversions run side by side and the real one would cut them.
+    pub(crate) remove_unfinished: Box<dyn Fn() -> usize>,
     pub(crate) load: LoadState,
     /// Why the loaded model cannot be exported yet; empty when it can.
     pub(crate) blockers: Vec<Blocker>,
@@ -239,6 +253,8 @@ impl Default for App {
             input: None,
             queue: None,
             last_save_dir: None,
+            exit_wait: EXIT_WAIT,
+            remove_unfinished: Box::new(openstl_core::remove_unfinished_temporary_files),
             load: LoadState::Idle,
             blockers: Vec::new(),
             convert: ConvertState::Idle,
@@ -301,8 +317,8 @@ impl App {
     /// The file dialog that chooses a model. It opens on the files of the input format
     /// the selector shows; the other supported formats are the filters after it.
     pub(crate) fn pick_file(&mut self, ctx: &egui::Context) {
-        // Not while a queue is running: its answer would be ignored (Import is greyed).
-        if self.dialog.is_some() || self.queue.as_ref().is_some_and(Queue::is_running) {
+        // Not while something is being written: its answer would be ignored (Import is greyed).
+        if self.dialog.is_some() || self.is_writing() {
             return;
         }
         let mut dialog = rfd::FileDialog::new().set_title(self.lang.t(Msg::ChooseModelTitle));
@@ -449,9 +465,7 @@ impl App {
     /// cancelled this way (its result is simply dropped); it is not offered while a
     /// conversion is writing a file.
     pub(crate) fn close_model(&mut self) {
-        if matches!(self.convert, ConvertState::Running(_))
-            || self.queue.as_ref().is_some_and(Queue::is_running)
-        {
+        if self.is_writing() {
             return;
         }
         self.queue = None;
@@ -460,6 +474,37 @@ impl App {
         self.convert = ConvertState::Idle;
         self.blockers.clear();
         self.input = None;
+    }
+
+    /// Whether a conversion or a queue is writing files. What is being written is not given up
+    /// for another model (Import, Open Recent and dropped files wait, as Close model and Exit
+    /// do): the model would go, the answer of the conversion with it, and the file would be
+    /// written all the same with nothing to show for it.
+    pub(crate) fn is_writing(&self) -> bool {
+        matches!(self.convert, ConvertState::Running(_))
+            || self.queue.as_ref().is_some_and(Queue::is_running)
+    }
+
+    /// The window is being closed while a conversion or a queue may be writing. A queue is
+    /// told to start no new file, and the files under way get [`App::exit_wait`] to finish (a
+    /// file is never cut in the middle: it is written under a temporary name and moved into
+    /// place at the end). A single conversion cannot be told anything, so it is waited for the
+    /// same time. Then the library is asked to remove the temporary files of the writes that
+    /// did not end (`remove_unfinished_temporary_files`: it notes them, since their names
+    /// cannot be guessed from here): the program ends now, and a half-written file must not stay
+    /// beside the model (it is hidden on Linux and macOS, and shows on Windows). A write that
+    /// is cut off this way fails when it comes to move its file into place and leaves nothing;
+    /// one that ended has left nothing noted.
+    pub(crate) fn stop_work(&mut self) {
+        let deadline = Instant::now() + self.exit_wait;
+        if let Some(queue) = &mut self.queue {
+            queue.stop(deadline);
+        }
+        if let ConvertState::Running(rx) = &self.convert {
+            // Its answer, if it comes in time, is of no use: the window is closing.
+            let _ = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        }
+        (self.remove_unfinished)();
     }
 
     /// What File > Show in folder reveals: the STEP saved by the last successful
@@ -692,6 +737,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.stop_work();
         if let Some(gl) = gl {
             self.viewer.destroy(gl);
         }
@@ -1873,10 +1919,11 @@ pub(crate) mod tests {
         assert_eq!(enabled(&mut app), [true, true, true, true, false]);
         app.blockers.clear();
 
-        // While a file is being written: no export, no closing, no leaving.
+        // While a file is being written: no import (the model would go, and the answer with
+        // it), no export, no closing, no leaving.
         let (_keep_open, rx) = mpsc::channel();
         app.convert = ConvertState::Running(rx);
-        assert_eq!(enabled(&mut app), [true, false, false, true, false]);
+        assert_eq!(enabled(&mut app), [false, false, false, true, false]);
         app.convert = ConvertState::Idle;
 
         // While a model is being read: it can be closed (that cancels it).
@@ -2285,6 +2332,286 @@ pub(crate) mod tests {
         app.close_model();
         assert!(matches!(app.load, LoadState::Loaded(_)));
         assert!(matches!(app.convert, ConvertState::Running(_)));
+    }
+
+    /// Stands for `openstl_core::remove_unfinished_temporary_files` in the tests that close the
+    /// window: the real one removes the temporary files of EVERY write of the process, and the
+    /// tests run side by side (it would cut the conversions of the others). The stand-in removes
+    /// `leftovers` and counts how many times it was asked.
+    fn stand_in(
+        leftovers: Vec<PathBuf>,
+    ) -> (Box<dyn Fn() -> usize>, Arc<std::sync::atomic::AtomicUsize>) {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&asked);
+        let remove = move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            leftovers
+                .iter()
+                .filter(|path| std::fs::remove_file(path).is_ok())
+                .count()
+        };
+        (Box::new(remove), asked)
+    }
+
+    #[test]
+    fn closing_the_window_gives_a_conversion_a_moment_and_then_has_what_it_left_removed() {
+        let dir = scratch_dir("exit_waits");
+        // What a write that is under way has made.
+        let partial = dir.join(".part.step.1-0.openstl-tmp");
+        std::fs::write(&partial, b"half a STEP file").unwrap();
+        let (remove, asked) = stand_in(vec![partial.clone()]);
+        // The conversion never answers.
+        let (_worker, rx) = mpsc::channel();
+        let mut app = App {
+            convert: ConvertState::Running(rx),
+            exit_wait: Duration::from_millis(200),
+            remove_unfinished: remove,
+            ..App::default()
+        };
+        let started = Instant::now();
+        eframe::App::on_exit(&mut app, None);
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(190), "it waited: {took:?}");
+        assert!(took < Duration::from_secs(10), "and no longer: {took:?}");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(!partial.exists(), "the half-written file is gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_the_window_does_not_cut_a_conversion_that_ends_in_the_moment() {
+        let dir = scratch_dir("exit_finishes");
+        let output = dir.join("part.step");
+        let partial = dir.join(".part.step.1-0.openstl-tmp");
+        std::fs::write(&partial, b"all of a STEP file").unwrap();
+        // The cleanup would remove the temporary file if it came before the end of the write:
+        // the write would then fail when it moves the file into place.
+        let (remove, asked) = stand_in(vec![partial.clone()]);
+        let (worker, rx) = mpsc::channel();
+        let (moved_from, moved_to, report) = (partial.clone(), output.clone(), long_report());
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            // The end of a write: the file moves into place, then the answer is sent.
+            std::fs::rename(&moved_from, &moved_to).unwrap();
+            let _ = worker.send(Ok(report));
+        });
+        let mut app = App {
+            convert: ConvertState::Running(rx),
+            exit_wait: Duration::from_secs(20),
+            remove_unfinished: remove,
+            ..App::default()
+        };
+        let started = Instant::now();
+        eframe::App::on_exit(&mut app, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "it did not wait the whole moment"
+        );
+        assert_eq!(
+            std::fs::read(&output).unwrap(),
+            b"all of a STEP file",
+            "the result is in place and whole"
+        );
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_the_window_tells_a_running_queue_to_stop() {
+        use crate::queue::Force;
+        let mut queue = Queue::new(Vec::new());
+        queue.force(Force::Running { cancelling: false });
+        let (remove, asked) = stand_in(Vec::new());
+        let mut app = App {
+            queue: Some(queue),
+            exit_wait: Duration::from_millis(100),
+            remove_unfinished: remove,
+            ..App::default()
+        };
+        assert!(!app.queue.as_ref().unwrap().cancelling());
+        let started = Instant::now();
+        eframe::App::on_exit(&mut app, None);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(started.elapsed() >= Duration::from_millis(90));
+        assert!(app.queue.as_ref().unwrap().cancelling());
+    }
+
+    /// The variable that tells a test that is run alone (see [`alone`]) where to work.
+    const ALONE: &str = "OPENSTL_GUI_TEST_ALONE";
+
+    /// Runs the ignored test `name` of this program in a process of its own, with `dir` for it
+    /// to work in. What it does (closing the window, with the real cleanup of the library)
+    /// cuts every write of its process, and the other tests run side by side in this one.
+    fn alone(name: &str, dir: &Path) {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--ignored", "--test-threads=1"])
+            .env(ALONE, dir)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{name} failed in a process of its own:\n{}\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    /// A binary STL of a sphere of radius 10 in `stacks` x `slices` quads (two triangles each,
+    /// one at the poles): a model that takes a while to recognise.
+    fn write_sphere(dir: &Path, name: &str, stacks: usize, slices: usize) -> PathBuf {
+        use std::f64::consts::{PI, TAU};
+        let vertex = |i: usize, j: usize| -> [f32; 3] {
+            if i == 0 {
+                return [0.0, 0.0, 10.0];
+            }
+            if i == stacks {
+                return [0.0, 0.0, -10.0];
+            }
+            let (theta, phi) = (
+                PI * i as f64 / stacks as f64,
+                TAU * (j % slices) as f64 / slices as f64,
+            );
+            [
+                (10.0 * theta.sin() * phi.cos()) as f32,
+                (10.0 * theta.sin() * phi.sin()) as f32,
+                (10.0 * theta.cos()) as f32,
+            ]
+        };
+        let mut triangles: Vec<[[f32; 3]; 3]> = Vec::new();
+        for i in 0..stacks {
+            for j in 0..slices {
+                let (a, b, c, d) = (
+                    vertex(i, j),
+                    vertex(i + 1, j),
+                    vertex(i + 1, j + 1),
+                    vertex(i, j + 1),
+                );
+                if i > 0 {
+                    triangles.push([a, d, c]);
+                }
+                if i + 1 < stacks {
+                    triangles.push([a, c, b]);
+                }
+            }
+        }
+        let mut bytes = vec![0u8; 80];
+        bytes.extend_from_slice(&(triangles.len() as u32).to_le_bytes());
+        for triangle in &triangles {
+            bytes.extend_from_slice(&[0u8; 12]);
+            for coordinate in triangle.iter().flatten() {
+                bytes.extend_from_slice(&coordinate.to_le_bytes());
+            }
+            bytes.extend_from_slice(&[0u8; 2]);
+        }
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn closing_the_window_in_the_middle_of_a_real_conversion_leaves_no_temporary_file() {
+        let dir = scratch_dir("exit_real");
+        alone(
+            "app::tests::the_conversion_that_the_closing_of_the_window_cuts_off",
+            &dir,
+        );
+        // Nothing of the conversion is left: not its temporary file, and no result.
+        let left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "sphere.stl")
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Half of the test above, in the process of its own that [`alone`] makes for it: starts the
+    /// conversion of a sphere of 80,000 triangles, waits until the write is under way (its
+    /// temporary file is there), and closes the window with the library's real cleanup.
+    #[test]
+    #[ignore = "run by closing_the_window_in_the_middle_of_a_real_conversion_leaves_no_temporary_file, in a process of its own"]
+    fn the_conversion_that_the_closing_of_the_window_cuts_off() {
+        let Some(dir) = std::env::var_os(ALONE).map(PathBuf::from) else {
+            return;
+        };
+        let model = openstl_core::load(&write_sphere(&dir, "sphere.stl", 160, 250)).unwrap();
+        let ctx = context(Theme::Dark, Cjk::Chinese);
+        let mut app = App {
+            blockers: export_blockers(&model),
+            exit_wait: Duration::from_millis(20),
+            ..App::default()
+        };
+        app.load = LoadState::Loaded(Arc::new(model));
+        let output = dir.join("sphere.step");
+        app.start_convert(&ctx, output.clone(), true);
+
+        let hidden = || -> Vec<String> {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name.contains("openstl-tmp"))
+                .collect()
+        };
+        let started = Instant::now();
+        while hidden().is_empty() {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the conversion never began to write"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(matches!(app.convert, ConvertState::Running(_)));
+        eframe::App::on_exit(&mut app, None);
+        assert_eq!(hidden(), Vec::<String>::new(), "the temporary file is gone");
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn a_conversion_that_is_running_is_not_given_up_for_another_model() {
+        let dir = scratch_dir("busy_convert");
+        let other = write_cube(&dir, "other.stl");
+        let size = Vec2::new(1100.0, 720.0);
+        let ctx = context(Theme::Dark, Cjk::Chinese);
+        let mut app = with_model(Lang::English);
+        app.recent = vec![other.clone()];
+        let enabled = |app: &mut App, path: &[&str], label: &str| {
+            let rows = app.menu_rows(0.0, path);
+            rows.iter().find(|r| r.label == label).unwrap().enabled
+        };
+        assert!(enabled(&mut app, &["File"], "Import..."));
+        assert!(enabled(&mut app, &["File", "Open Recent"], "other.stl"));
+
+        // The conversion is under way (it never answers here).
+        let (_worker, rx) = mpsc::channel();
+        app.convert = ConvertState::Running(rx);
+        assert!(!enabled(&mut app, &["File"], "Import..."));
+        assert!(!enabled(&mut app, &["File", "Open Recent"], "other.stl"));
+        // The file card and the shortcut of a Mac do not open the dialog either.
+        app.pick_file(&ctx);
+        assert!(app.dialog.is_none());
+        // A dropped file is not taken: the model, and the conversion with it, stay.
+        let drop = |input: &mut egui::RawInput| {
+            input.dropped_files.push(egui::DroppedFile {
+                path: Some(other.clone()),
+                ..Default::default()
+            });
+        };
+        frame_with(&ctx, &mut app, size, 0.0, drop);
+        frame(&ctx, &mut app, size, 0.1);
+        assert!(app.input.is_none(), "the dropped file was not taken");
+        assert!(matches!(app.convert, ConvertState::Running(_)));
+        assert!(matches!(app.load, LoadState::Loaded(_)));
+        // Opening a recent model, as the menu does, is left alone the same way.
+        app.accept_many(&ctx, vec![other.clone()]);
+        assert!(app.input.is_none());
+
+        // Once it has ended everything is back.
+        app.convert = ConvertState::Idle;
+        assert!(enabled(&mut app, &["File"], "Import..."));
+        assert!(enabled(&mut app, &["File", "Open Recent"], "other.stl"));
+        frame_with(&ctx, &mut app, size, 1.0, drop);
+        assert_eq!(app.input.as_deref(), Some(other.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

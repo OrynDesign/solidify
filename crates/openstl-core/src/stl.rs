@@ -101,13 +101,33 @@ fn detect(bytes: &[u8], warnings: &mut Vec<Warning>) -> Result<Detected> {
         return Ok(Detected::Ascii);
     }
 
-    // 3. Binary header followed by more data than declared (some tools pad the file).
+    // 3. Binary header followed by more data than declared.
     if let Some(count) = declared {
         match expected_len(count) {
             Some(len) if len < bytes.len() => {
-                warnings.push(Warning::TrailingBytes(bytes.len() - len));
+                let extra = bytes.len() - len;
+                let held = (bytes.len() - BODY_START) / TRIANGLE_LEN;
+                // Whole triangles after the declared ones: the writer did not know the count
+                // when it wrote the header (one that streams the triangles leaves 0 there), and
+                // the size of the file says how many there are. Zeros are the padding that some
+                // tools add, not triangles.
+                let data = bytes[len..].iter().any(|&b| b != 0);
+                if held > count && data && (count == 0 || extra.is_multiple_of(TRIANGLE_LEN)) {
+                    warnings.push(Warning::TriangleCountFromSize {
+                        declared: count,
+                        found: held,
+                    });
+                    let rest = (bytes.len() - BODY_START) % TRIANGLE_LEN;
+                    if rest > 0 {
+                        warnings.push(Warning::TrailingBytes(rest));
+                    }
+                    return Ok(Detected::Binary(held));
+                }
+                // Some tools pad the file.
+                warnings.push(Warning::TrailingBytes(extra));
                 return Ok(Detected::Binary(count));
             }
+            Some(_) if is_utf16_text(bytes) => return Err(utf16()),
             Some(len) => {
                 let held = (bytes.len() - BODY_START) / TRIANGLE_LEN;
                 return Err(invalid(format!(
@@ -120,18 +140,46 @@ fn detect(bytes: &[u8], warnings: &mut Vec<Warning>) -> Result<Detected> {
         }
     }
 
+    if is_utf16_text(bytes) {
+        return Err(utf16());
+    }
     Err(invalid("not recognised as binary or ASCII STL"))
 }
 
-/// True when the data starts with `solid` and contains a `facet`/`endsolid` keyword.
+/// Whether the data starts with the byte order mark of UTF-16 text, which Windows editors
+/// call "Unicode" and PowerShell 5 writes when it redirects to a file. Every second byte
+/// of such a file is zero, so it matches neither of the two kinds of STL, and the size
+/// check would call it "truncated" for the number it makes of four letters of text.
+fn is_utf16_text(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF])
+}
+
+fn utf16() -> Error {
+    invalid(
+        "the file is text saved as UTF-16, which openSTL does not read: \
+         save it again as ASCII or UTF-8",
+    )
+}
+
+/// True when the data starts with `solid` and contains a `facet`/`endsolid` keyword, in
+/// its first `SNIFF_LEN` bytes or in the `SNIFF_LEN` that follow its first line (the name
+/// of the solid may be of any length).
 fn looks_like_ascii(bytes: &[u8]) -> bool {
     let text = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
     let text = text.trim_ascii_start();
     if text.len() < 5 || !text[..5].eq_ignore_ascii_case(b"solid") {
         return false;
     }
-    let head = &text[..text.len().min(SNIFF_LEN)];
-    contains_ignore_case(head, b"facet") || contains_ignore_case(head, b"endsolid")
+    let first_line = text
+        .iter()
+        .position(|&b| b == b'\n' || b == b'\r')
+        .unwrap_or(text.len());
+    [
+        &text[..text.len().min(SNIFF_LEN)],
+        &text[first_line..text.len().min(first_line + SNIFF_LEN)],
+    ]
+    .iter()
+    .any(|head| contains_ignore_case(head, b"facet") || contains_ignore_case(head, b"endsolid"))
 }
 
 fn contains_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
@@ -174,8 +222,11 @@ fn parse_ascii(bytes: &[u8]) -> Result<Mesh> {
     let mut corners = [[0f32; 3]; 3];
     let mut filled = 0;
     let mut digits = Digits::default();
+    // Lines end with `\n` (`\r\n` too: the `\r` is white space). Old Macintosh files end
+    // them with a bare `\r`, as the OBJ and PLY readers also accept.
+    let separator = if text.contains('\n') { '\n' } else { '\r' };
 
-    for (line_index, line) in text.lines().enumerate() {
+    for (line_index, line) in text.split(separator).enumerate() {
         let line_no = line_index + 1;
         let mut words = line.split_ascii_whitespace();
         match words.next() {
@@ -270,9 +321,104 @@ mod tests {
     }
 
     #[test]
+    fn ascii_with_bare_carriage_returns_as_line_ends_is_read() {
+        // The line end of the classic Mac OS: the OBJ and PLY readers take it, so does this.
+        let text = ascii_stl("mac", &unit_cube()).replace('\n', "\r");
+        assert!(!text.contains('\n'));
+        let parsed = parse(text.as_bytes()).unwrap();
+        assert_eq!(parsed.kind, StlKind::Ascii);
+        assert_eq!(parsed.mesh.triangle_count(), 12);
+        // ...and a vertex that is wrong is still reported on its own line.
+        let broken = text.replacen("vertex", "vertex x", 1);
+        let msg = parse(broken.as_bytes()).unwrap_err().to_string();
+        assert!(msg.contains("line 4") && msg.contains("`x`"), "{msg}");
+    }
+
+    #[test]
     fn ascii_with_utf8_bom_is_accepted() {
         let mut bytes = UTF8_BOM.to_vec();
         bytes.extend_from_slice(ascii_stl("bom", &unit_cube()).as_bytes());
+        assert_eq!(parse(&bytes).unwrap().mesh.triangle_count(), 12);
+    }
+
+    /// A binary STL with the count in its header replaced.
+    fn with_count(count: u32, tail: &[u8]) -> Vec<u8> {
+        let mut bytes = binary_stl("", &unit_cube());
+        bytes[HEADER_LEN..BODY_START].copy_from_slice(&count.to_le_bytes());
+        bytes.extend_from_slice(tail);
+        bytes
+    }
+
+    #[test]
+    fn a_count_of_zero_or_too_small_is_replaced_by_what_the_size_says() {
+        // A writer that streams the triangles does not know their number when it writes the
+        // header and leaves 0 (or a number that is out of date): the size of the file says it.
+        for declared in [0, 6, 11] {
+            let parsed = parse(&with_count(declared, &[])).unwrap();
+            assert_eq!(parsed.kind, StlKind::Binary);
+            assert_eq!(parsed.mesh.triangle_count(), 12, "declared {declared}");
+            assert_eq!(
+                parsed.warnings,
+                [Warning::TriangleCountFromSize {
+                    declared: declared as usize,
+                    found: 12
+                }]
+            );
+        }
+        // Bytes that are not a whole triangle after them are still ignored, and said.
+        let parsed = parse(&with_count(0, &[1; 7])).unwrap();
+        assert_eq!(parsed.mesh.triangle_count(), 12);
+        assert_eq!(parsed.warnings.len(), 2);
+        assert!(parsed.warnings.contains(&Warning::TrailingBytes(7)));
+        // Zeros after the triangles are padding, not triangles, when the count is not 0.
+        let parsed = parse(&with_count(12, &[0; 100]));
+        assert_eq!(parsed.unwrap().warnings, [Warning::TrailingBytes(100)]);
+        let mut padded = binary_stl("", &unit_cube());
+        padded.extend_from_slice(&[0; 100]);
+        let parsed = parse(&padded).unwrap();
+        assert_eq!(parsed.mesh.triangle_count(), 12);
+        assert_eq!(parsed.warnings, [Warning::TrailingBytes(100)]);
+        // Nothing to read after a count of 0, or only zeros, stays what it was.
+        assert!(parse(&with_count(0, &[])[..BODY_START]).is_err());
+        let zeros = parse(&[0; BODY_START + 500]).unwrap_err().to_string();
+        assert!(zeros.contains("no triangles"), "{zeros}");
+    }
+
+    #[test]
+    fn a_name_of_any_length_does_not_make_an_ascii_file_a_binary_one() {
+        // The keywords were looked for in the first 4,096 bytes only; a first line longer than
+        // that sent the file to the size check, which called it "truncated".
+        let long = "N".repeat(5000);
+        let parsed = parse(ascii_stl(&long, &unit_cube()).as_bytes()).unwrap();
+        assert_eq!(parsed.kind, StlKind::Ascii);
+        assert_eq!(parsed.mesh.triangle_count(), 12);
+        // ...and with a carriage return only as line end.
+        let text = ascii_stl(&long, &unit_cube()).replace('\n', "\r");
+        assert_eq!(parse(text.as_bytes()).unwrap().mesh.triangle_count(), 12);
+    }
+
+    #[test]
+    fn text_saved_as_utf16_is_named_as_such() {
+        // What Windows editors call "Unicode", and what PowerShell 5 writes with `>`.
+        let text = ascii_stl("cube", &unit_cube());
+        for (bom, little_endian) in [([0xFF, 0xFE], true), ([0xFE, 0xFF], false)] {
+            let mut bytes = bom.to_vec();
+            for unit in text.encode_utf16() {
+                bytes.extend(if little_endian {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+            let msg = parse(&bytes).unwrap_err().to_string();
+            assert!(msg.contains("UTF-16"), "{msg}");
+            assert!(!msg.contains("truncated"), "{msg}");
+        }
+        // A binary file that merely starts with those two bytes is still binary.
+        let mut header = vec![0xFF, 0xFE];
+        header.extend_from_slice(b" a binary file");
+        let mut bytes = binary_stl("", &unit_cube());
+        bytes[..header.len()].copy_from_slice(&header);
         assert_eq!(parse(&bytes).unwrap().mesh.triangle_count(), 12);
     }
 

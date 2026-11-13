@@ -4,10 +4,12 @@
 //! [`export`] the loaded model to a CAD format. Loading is separate so a UI can
 //! show the validation report before the user decides to convert.
 
-use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, SystemTime};
 
 use crate::obj;
 use crate::ply;
@@ -247,9 +249,60 @@ fn export_step(
     Ok(report_of(&stats, output, warnings))
 }
 
-/// Refuses an output that is the model's own file, or that exists when it must not be
-/// replaced.
+/// The most a file name can be on the systems openSTL writes to: 255 bytes on Linux and
+/// macOS (ext4, xfs, APFS...), 255 UTF-16 units on Windows (NTFS).
+const NAME_LIMIT: usize = 255;
+
+/// The length of a file name as the limit counts it, and what it is counted in.
+fn name_length(name: &std::ffi::OsStr) -> (usize, &'static str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        (name.as_bytes().len(), "bytes")
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        (name.encode_wide().count(), "UTF-16 units")
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        (name.to_string_lossy().len(), "bytes")
+    }
+}
+
+/// Refuses a name that a file system would not take, saying how long it is. The system
+/// says only `File name too long (os error 36)`, and the name of a result is the one of the
+/// model with `.step` (or `-stl.step`, or `.report.json`) added: a model of 251 characters
+/// is fine, its result is not.
+///
+/// # Errors
+/// [`Error::Io`] when the last part of `path` is longer than 255 bytes (255 UTF-16 units on
+/// Windows).
+pub fn check_file_name(path: &Path) -> Result<()> {
+    let Some(name) = path.file_name() else {
+        return Ok(());
+    };
+    let (length, unit) = name_length(name);
+    if length <= NAME_LIMIT {
+        return Ok(());
+    }
+    Err(Error::io(
+        path,
+        io::Error::new(
+            io::ErrorKind::InvalidFilename,
+            format!(
+                "the file name is {length} {unit} long and a file system takes at most \
+                 {NAME_LIMIT}: a shorter name is needed"
+            ),
+        ),
+    ))
+}
+
+/// Refuses an output that is the model's own file, that has a name no file system takes, or
+/// that exists when it must not be replaced.
 pub(crate) fn check_output(model: &Path, output: &Path, options: &ExportOptions) -> Result<()> {
+    check_file_name(output)?;
     if is_same_file(model, output) {
         return Err(Error::OutputIsInput(output.to_path_buf()));
     }
@@ -340,9 +393,180 @@ fn is_same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// How long a temporary file must have been left alone before another run takes it for the
+/// leftover of a run that was killed.
+const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Whether `name` is the name of a temporary file of this program, as [`write_atomically`]
+/// makes it: `.<start of the name>.<process>-<number>.openstl-tmp`.
+fn is_temporary_name(name: &str) -> bool {
+    let Some(rest) = name
+        .strip_prefix('.')
+        .and_then(|rest| rest.strip_suffix(".openstl-tmp"))
+    else {
+        return false;
+    };
+    let Some((start, numbers)) = rest.rsplit_once('.') else {
+        return false;
+    };
+    let Some((process, number)) = numbers.split_once('-') else {
+        return false;
+    };
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    !start.is_empty() && digits(process) && digits(number)
+}
+
+/// Removes from `directory` the temporary files that a run that was killed left behind: the
+/// regular files (not a folder, not a link) whose name is exactly the one of ours
+/// ([`is_temporary_name`]) and that nobody has written to for 24 hours (a conversion that is
+/// running writes its file within minutes). Nothing else is touched, and nothing that is
+/// not provably ours; a file that cannot be removed stays and no error is reported.
+fn remove_stale_temporaries(directory: &Path) {
+    let Ok(listing) = fs::read_dir(directory) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in listing.flatten() {
+        let ours = entry.file_name().to_str().is_some_and(is_temporary_name);
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        // `DirEntry::metadata` does not follow a link: a link is not a regular file.
+        let old = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > STALE_AFTER);
+        if ours && metadata.file_type().is_file() && old {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// [`remove_stale_temporaries`], the first time a process writes into `directory` (a batch
+/// writes thousands of files into one folder: once is enough).
+fn sweep_once(directory: &Path) {
+    static SWEPT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    let first = {
+        let mut swept = SWEPT.lock().unwrap_or_else(|e| e.into_inner());
+        let first = !swept.iter().any(|done| done == directory);
+        if first {
+            swept.push(directory.to_path_buf());
+        }
+        first
+    };
+    if first {
+        remove_stale_temporaries(directory);
+    }
+}
+
+/// The temporary files of the writes that are going on: what a program that is being closed
+/// has to clean up, since their names (`.<start>.<process>-<number>.openstl-tmp`) cannot be
+/// guessed from outside. See [`remove_unfinished_temporary_files`].
+struct InFlight {
+    files: Mutex<Vec<PathBuf>>,
+}
+
+/// The writes of this process.
+static IN_FLIGHT: InFlight = InFlight::new();
+
+impl InFlight {
+    const fn new() -> Self {
+        InFlight {
+            files: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<PathBuf>> {
+        self.files.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Notes a temporary file for as long as the guard lives.
+    fn note(&self, path: PathBuf) -> Noted<'_> {
+        self.lock().push(path.clone());
+        Noted {
+            registry: self,
+            path,
+            done: false,
+        }
+    }
+
+    /// Removes the files that are noted and still there, forgets them all, and says how many
+    /// it removed.
+    fn remove_all(&self) -> usize {
+        let paths = std::mem::take(&mut *self.lock());
+        paths
+            .iter()
+            .filter(|path| fs::remove_file(path).is_ok())
+            .count()
+    }
+}
+
+/// A temporary file that is noted while its write goes on. However the write ends (the end,
+/// an error, even a panic) the guard forgets the file and, unless the file was moved into
+/// place (`done`), removes it.
+struct Noted<'a> {
+    registry: &'a InFlight,
+    path: PathBuf,
+    done: bool,
+}
+
+impl Noted<'_> {
+    /// The file was moved into place: there is nothing left to remove.
+    fn done(&mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for Noted<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = fs::remove_file(&self.path);
+        }
+        let mut files = self.registry.lock();
+        if let Some(at) = files.iter().position(|path| *path == self.path) {
+            files.swap_remove(at);
+        }
+    }
+}
+
+/// Removes the temporary files of the writes that are going on in this process, and forgets
+/// them: what a program that is closed in the middle of a conversion (a queue of the window)
+/// would leave behind, since the names of the temporary files cannot be guessed from
+/// outside. Best effort: the files that are already gone, or that cannot be removed, are not
+/// counted. A write that is cut off this way fails when it comes to move its file into place
+/// (`No such file`) and leaves nothing.
+///
+/// Returns how many files it removed.
+pub fn remove_unfinished_temporary_files() -> usize {
+    IN_FLIGHT.remove_all()
+}
+
 /// Runs `write` on a temporary file next to `path`, then moves it into place.
 /// If anything fails the temporary file is removed and `path` is untouched.
+///
+/// The temporary file has a name of its own (the process and a counter are in it), so
+/// two writers of one path, in two threads or in two programs, never touch each other's
+/// file: each rename puts a complete file in place and the later one wins. With one
+/// name for all of them the second writer deleted the file of the first, the first
+/// renamed the half-written file of the second into place and the second then failed
+/// with "No such file". The name is also short whatever the length of the file name: a
+/// file name of 250 bytes is valid, `.` + the name + a suffix is not. A run that is
+/// killed leaves its temporary file behind (hidden on Unix), ending in `.openstl-tmp`; the
+/// first write of a process into a folder removes the ones that are a day old (see
+/// [`remove_stale_temporaries`]).
 pub(crate) fn write_atomically<T>(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<fs::File>) -> io::Result<T>,
+) -> Result<T> {
+    write_atomically_in(&IN_FLIGHT, path, write)
+}
+
+/// [`write_atomically`] noting its temporary file in `in_flight` (the tests have registries
+/// of their own: a call that removes the files of every write of the process would cut
+/// the writes of the tests that run at the same time).
+fn write_atomically_in<T>(
+    in_flight: &InFlight,
     path: &Path,
     write: impl FnOnce(&mut BufWriter<fs::File>) -> io::Result<T>,
 ) -> Result<T> {
@@ -356,12 +580,21 @@ pub(crate) fn write_atomically<T>(
             io::Error::new(io::ErrorKind::InvalidInput, "no file name"),
         )
     })?;
-    let mut temporary_name = OsString::from(".");
-    temporary_name.push(file_name);
-    temporary_name.push(".openstl-tmp");
-    let temporary = directory.join(temporary_name);
+    sweep_once(directory);
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let start: String = file_name.to_string_lossy().chars().take(24).collect();
+    let temporary = directory.join(format!(
+        ".{start}.{}-{}.openstl-tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
 
-    let _ = fs::remove_file(&temporary); // left over from an interrupted run
+    // Noted while the write goes on, and removed with it if it does not end well. It is
+    // declared before the writer, so the file is closed before it is removed (Windows).
+    let mut noted = in_flight.note(temporary.clone());
+    // The name is ours alone, so a file that has it is left over from a killed run that
+    // had the same process number.
+    let _ = fs::remove_file(&temporary);
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -371,8 +604,8 @@ pub(crate) fn write_atomically<T>(
     let result = write(&mut writer).and_then(|value| writer.flush().map(|()| value));
     drop(writer); // close the file before renaming it (required on Windows)
     let outcome = result.and_then(|value| fs::rename(&temporary, path).map(|()| value));
-    if outcome.is_err() {
-        let _ = fs::remove_file(&temporary);
+    if outcome.is_ok() {
+        noted.done();
     }
     outcome.map_err(|e| Error::io(path, e))
 }
@@ -657,6 +890,222 @@ mod tests {
             export_blockers(&model).is_empty(),
             "fixable, so not a blocker"
         );
+    }
+
+    #[test]
+    fn two_writers_of_one_file_never_touch_each_others_temporary_file() {
+        use std::sync::atomic::AtomicUsize;
+        use std::time::Duration;
+
+        // Two programs converting one model into one place at the same time: the second
+        // used to delete the temporary file of the first, the first then renamed the
+        // half-written file of the second into place and the second failed.
+        let folder = TempFile::new("keep.txt", b"");
+        let path = folder.path().with_file_name("out.step");
+        let (one, other) = (vec![b'A'; 3 << 20], vec![b'B'; 3 << 20]);
+        let inside = AtomicUsize::new(0);
+        let write = |content: &[u8]| {
+            write_atomically(&path, |writer| {
+                inside.fetch_add(1, Ordering::SeqCst);
+                // Both are in, with their temporary files made, before either writes.
+                for _ in 0..2000 {
+                    if inside.load(Ordering::SeqCst) >= 2 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                writer.write_all(content)
+            })
+        };
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| write(&one));
+            let second = scope.spawn(|| write(&other));
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert!(first.is_ok(), "{first:?}");
+        assert!(second.is_ok(), "{second:?}");
+        let data = fs::read(&path).unwrap();
+        assert!(data == one || data == other, "a mixed or short file");
+        assert_eq!(directory_listing(&path), ["keep.txt", "out.step"]);
+    }
+
+    #[test]
+    fn the_temporary_files_of_killed_runs_are_swept_when_a_day_old_and_nothing_else() {
+        let folder = TempFile::new("keep.txt", b"");
+        let directory = folder.path().parent().unwrap().to_path_buf();
+        let aged = |name: &str, hours: u64| {
+            let path = directory.join(name);
+            fs::write(&path, b"left over").unwrap();
+            let time = SystemTime::now() - Duration::from_secs(hours * 3600);
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        };
+        // What goes: exactly our name, a regular file, two days old (the start of the name
+        // may have dots, and the process may be any number).
+        aged(".part.step.4242-7.openstl-tmp", 48);
+        aged(".a.b.c.step.1-0.openstl-tmp", 25);
+        // What stays: too young, and everything that is not exactly our name, old as it is.
+        aged(".young.step.4242-8.openstl-tmp", 1);
+        aged(".other.step.4242-9.openstl-temp", 48); // another suffix
+        aged("part.step.4242-7.openstl-tmp", 48); // no dot in front
+        aged(".part.step.openstl-tmp", 48); // no process and number
+        aged(".part.step.x-y.openstl-tmp", 48); // not numbers
+        aged(".part.step.4242-.openstl-tmp", 48);
+        aged("notes.txt", 48);
+        // A folder with such a name is not touched either, however old.
+        let folder_like = directory.join(".dir.step.4242-1.openstl-tmp");
+        fs::create_dir(&folder_like).unwrap();
+        fs::write(folder_like.join("inside.txt"), b"x").unwrap();
+
+        write_atomically(&directory.join("out.step"), |writer| {
+            writer.write_all(b"data")
+        })
+        .unwrap();
+
+        assert_eq!(
+            directory_listing(&directory.join("out.step")),
+            [
+                ".dir.step.4242-1.openstl-tmp",
+                ".other.step.4242-9.openstl-temp",
+                ".part.step.4242-.openstl-tmp",
+                ".part.step.openstl-tmp",
+                ".part.step.x-y.openstl-tmp",
+                ".young.step.4242-8.openstl-tmp",
+                "keep.txt",
+                "notes.txt",
+                "out.step",
+                "part.step.4242-7.openstl-tmp",
+            ]
+        );
+        assert!(folder_like.join("inside.txt").exists());
+        assert!(!directory.join(".part.step.4242-7.openstl-tmp").exists());
+    }
+
+    #[test]
+    fn a_write_that_ends_leaves_nothing_noted_and_no_file_however_it_ends() {
+        let registry = InFlight::new();
+        let folder = TempFile::new("keep.txt", b"");
+        let path = folder.path().with_file_name("out.step");
+
+        write_atomically_in(&registry, &path, |writer| writer.write_all(b"data")).unwrap();
+        assert!(registry.lock().is_empty(), "a write that completed");
+
+        let failed = write_atomically_in(&registry, &path, |writer| -> io::Result<()> {
+            writer.write_all(b"half")?;
+            Err(io::Error::other("cut"))
+        });
+        assert!(failed.is_err());
+        assert!(registry.lock().is_empty(), "a write that failed");
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            write_atomically_in(&registry, &path, |writer| -> io::Result<()> {
+                writer.write_all(b"half").unwrap();
+                panic!("cut")
+            })
+        }));
+        assert!(panicked.is_err());
+        assert!(registry.lock().is_empty(), "a write that panicked");
+        assert_eq!(registry.remove_all(), 0);
+
+        // Only the result is there: a write that failed or panicked left no temporary file.
+        assert_eq!(directory_listing(&path), ["keep.txt", "out.step"]);
+        assert_eq!(fs::read(&path).unwrap(), b"data");
+    }
+
+    #[cfg(unix)] // Windows gives a file that is open back to its owner only when it is closed
+    #[test]
+    fn the_temporary_file_of_a_write_in_flight_can_be_removed_from_outside() {
+        use std::sync::mpsc;
+
+        let registry = InFlight::new();
+        let folder = TempFile::new("keep.txt", b"");
+        let path = folder.path().with_file_name("out.step");
+        let (inside_tx, inside_rx) = mpsc::channel::<()>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let outcome = std::thread::scope(|scope| {
+            let (registry, path) = (&registry, &path);
+            let writer = scope.spawn(move || {
+                write_atomically_in(registry, path, |writer| {
+                    writer.write_all(b"the first half")?;
+                    inside_tx.send(()).unwrap();
+                    go_rx.recv().unwrap(); // blocked until the test has done its part
+                    writer.write_all(b" and the second")
+                })
+            });
+            inside_rx.recv().unwrap();
+
+            // The write is in flight: its temporary file is there and is the one noted.
+            let listing = directory_listing(path);
+            assert_eq!(listing.len(), 2, "{listing:?}");
+            assert!(listing.iter().any(|name| name.ends_with(".openstl-tmp")));
+            assert_eq!(registry.lock().len(), 1);
+
+            // Removed from outside: counted, gone, forgotten.
+            assert_eq!(registry.remove_all(), 1);
+            assert_eq!(directory_listing(path), ["keep.txt"]);
+            assert!(registry.lock().is_empty());
+            assert_eq!(registry.remove_all(), 0);
+
+            go_tx.send(()).unwrap();
+            writer.join().unwrap()
+        });
+        // The write that was cut off fails when it comes to move its file, and leaves nothing.
+        assert!(outcome.is_err(), "{outcome:?}");
+        assert!(!path.exists());
+        assert_eq!(directory_listing(&path), ["keep.txt"]);
+        assert!(registry.lock().is_empty());
+    }
+
+    #[test]
+    fn a_long_file_name_can_be_written() {
+        // 250 bytes is a valid name on the usual file systems; `.` + the name + a suffix
+        // for the temporary file is not.
+        let folder = TempFile::new("keep.txt", b"");
+        let path = folder
+            .path()
+            .with_file_name(format!("{}.step", "a".repeat(245)));
+        if fs::write(&path, b"").is_err() {
+            return; // a file system with shorter names: nothing to learn here
+        }
+        fs::remove_file(&path).unwrap();
+        write_atomically(&path, |writer| writer.write_all(b"data")).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"data");
+        assert_eq!(directory_listing(&path).len(), 2, "no temporary file left");
+    }
+
+    #[test]
+    fn a_name_that_no_file_system_takes_is_refused_with_its_length() {
+        let longest = "a".repeat(255 - ".step".len()) + ".step";
+        assert!(check_file_name(&Path::new("folder").join(&longest)).is_ok());
+        let too_long = "a".repeat(256 - ".step".len()) + ".step";
+        let message = check_file_name(&Path::new("folder").join(&too_long))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("256") && message.contains("255") && !message.contains("os error"),
+            "{message}"
+        );
+        // Only the name counts, not the folder it is in.
+        assert!(check_file_name(&Path::new(&"d".repeat(300)).join("ok.step")).is_ok());
+        assert!(check_file_name(Path::new("..")).is_ok());
+
+        // An export to such a name is refused before anything is read or written.
+        let (file, model) = cube_model("name.stl", &unit_cube());
+        let output = file.path().with_file_name(too_long);
+        let error = export(
+            &model,
+            OutputFormat::Step,
+            &output,
+            &ExportOptions::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, Error::Io { .. }), "{error}");
+        assert!(error.to_string().contains("256"), "{error}");
+        assert_eq!(directory_listing(file.path()), ["name.stl"]);
     }
 
     #[test]

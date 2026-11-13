@@ -130,6 +130,7 @@ translations! {
     WarnFlippedTriangles => "Reparatie: driehoeken omgedraaid zodat ze naar buiten wijzen: {0}.",
     WarnFilledHoles => "Reparatie: gaten gesloten: {0}. Driehoeken toegevoegd: {1}.",
     WarnSkippedObjects => "Objecten die geen deel van het model zijn (steunen, oppervlakken, hulpobjecten) zijn weggelaten: {0}.",
+    WarnCountFromSize => "Aantal driehoeken in de kop: {0}. Driehoeken in het bestand, alle gelezen: {1}.",
     Convert => "Converteren",
     ConvertDisabled => "Dit model kan nog niet worden geëxporteerd: zie het paneel rechts.",
     Converting => "Bezig met converteren...",

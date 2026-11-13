@@ -51,8 +51,9 @@ and these are added:
   own worktree (`.claude/worktrees/<branch>`, excluded from Git), and changes nothing in the main
   checkout or in another worker's worktree. Only the lead touches `sw-dev`.
 - **Before a branch is merged** it is rebased onto the latest `sw-dev` (its commits are local) and
-  verified there: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, the two
-  Windows targets for the window, `cargo test --workspace`; for documentation, `python
+  verified there: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy -p
+  openstl-gui --all-targets --target <T> -- -D warnings` for the two Windows and the two macOS targets (`x86_64-pc-windows-msvc`,
+  `x86_64-pc-windows-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`), `cargo test --workspace`; for documentation, `python
   scripts/make_status.py --check` and a check of the links of the pages.
 - **The merge** is always `git merge --no-ff <branch>` on `sw-dev`, by the lead, after the maintainer
   has approved, with a message that says what the branch brings and what was verified (and what not).

@@ -16,7 +16,7 @@ registry.
 ## Summary
 
 - The command line builds and runs on Linux. **The window compiles, lints and passes
-  its 67 tests on `x86_64-unknown-linux-gnu`**, with no system development package at
+  its 67 tests on `x86_64-unknown-linux-gnu`** (168 at `57a97f4`), with no system development package at
   all: the libraries of X11, Wayland, OpenGL and D-Bus are opened when the program
   runs, and the test binary links only to glibc (needs glibc 2.28 at most). The two
   Windows targets and `aarch64-apple-darwin` check and lint clean, and their
@@ -101,7 +101,7 @@ Results, all on this server:
 |---|---|
 | `fmt --check`, `clippy --workspace --all-targets -D warnings` (Linux) | clean |
 | `clippy -p openstl-gui --all-targets -D warnings`, `x86_64-pc-windows-msvc`, `x86_64-pc-windows-gnu`, `aarch64-apple-darwin` | clean (no linker; macOS compile only) |
-| `cargo test --workspace` on Linux, without `DISPLAY` | 329 passed, 1 ignored (core 218, view 19, cli 15 and 10, gui 67) |
+| `cargo test --workspace` on Linux, without `DISPLAY` | 329 passed, 1 ignored (core 218, view 19, cli 15 and 10, gui 67); at `57a97f4`, by the lead's gate: 744 passed, 4 ignored (core 460 and one integration test, view 15, cli 26 and 74, gui 168) |
 | `scripts/check_fonts.py` (17 languages) | every text can be drawn (the CJK subsets were rebuilt) |
 | Test binary: `readelf -d` | `NEEDED`: `libdl`, `libgcc_s`, `libpthread`, `libm`, `libc`, `ld-linux`; nothing else |
 | Test binary: `objdump -T` | highest glibc symbol version `GLIBC_2.28` |
@@ -188,8 +188,20 @@ What follows is from those sources and from general knowledge, **not tried**:
   second event loop in the same process, so the program cannot simply retry without
   MSAA; it would have to be a start-up option or an environment variable.
 
+**A panic of `eframe` (read in the sources of `eframe` 0.35.0 and `glutin` 0.32.3; the review of 2026-11-13 made it
+a restart).** When `glutin` lists no configuration at all, `eframe`'s picker does
+`config_iterator.next().expect("failed to find a matching configuration ...")` (`glow_integration.rs`) and the program
+**panics** instead of returning `NoGlutinConfigs`. `glutin` reports "nothing matches" as an error on GLX (X11:
+`glXChooseFBConfig` finds nothing, `BadConfig`) but as an empty list on EGL (native Wayland, and X11 when GLX cannot be
+had) and on WGL (Windows). Until the review the restart below saw only the first: on native Wayland the process ended
+with the panic message (exit code 101) and no restart, and on Windows nothing showed at all. `session::run` now catches
+the panic and `retry::classify_panic` takes "matching configuration" (or "glutin") in its message for an OpenGL failure,
+so the same restarts apply; any other panic is raised again as before. The tests use a stand-in that panics the way the
+iterator does; **the panic of a real driver, which needs a stack that lists no configuration, was never seen**. CGL
+(macOS) returns an error, so the macOS restart never needed it (macOS is not wired to the catch).
+
 **Done (commit `gui: open on X11 under Wayland...`).** If the window cannot be opened
-(`NoGlutinConfigs`, a glutin or OpenGL error: no multisampled visual, no 3.3 core
+(`NoGlutinConfigs`, a glutin or OpenGL error, or the panic above: no multisampled visual, no 3.3 core
 context, no driver) the program starts itself again with `exec`, since `winit` cannot
 create its event loop twice: first without multisampling (`OPENSTL_GL=1`), then, if the
 window had been sent to XWayland on the program's own initiative, on native Wayland
@@ -316,6 +328,18 @@ recommendation if PC mode matters on Linux.
 and asks again every three seconds while PC mode is on; the first question is asked
 before the first frame. The parsers are tested with output copied from this server. No
 new dependency.
+
+**Done in the review (commit `gui: let the GTK theme say dark when the desktop has no preference`).** The portal's 0
+("no preference") and the `'default'` of `color-scheme` used to count as light, and the GTK theme was asked only when
+nothing else answered, so a desktop that never set its color scheme but has a dark GTK theme (`Adwaita-dark`,
+`Breeze-Dark`, `Materia-dark-compact`) got a light window. The parsers now say "no preference" apart from light, and
+`decide` runs over the sources: an answer that says dark or light ends the asking, "no preference" lets the next source
+speak (the portal, then `color-scheme`, then `gsettings get org.gnome.desktop.interface gtk-theme`), and a name with
+"dark" in it counts as dark. When every answer was no preference the look is light, as before. **Not covered:** MATE
+(`org.mate.interface`), Cinnamon (`org.cinnamon.desktop.interface`) and XFCE (xfconf) keep the theme under other keys
+and stay light. The rule is data in, data out (four tests choose the answers and look at which programs were run);
+on the server (portal 0, no `color-scheme`, `'Adwaita'`) the result is the same light as before, and no other desktop was
+tried.
 
 ### 3.9 Window decorations, icon and application id on Wayland
 
@@ -506,7 +530,9 @@ $XDG_CURRENT_DESKTOP`, the graphics driver (`glxinfo -B` or `eglinfo -B`), and a
 9. PC mode: Settings > Theme > PC mode, then change the desktop between light and dark
    (GNOME: Settings > Appearance; KDE: Global Theme). The window and its title bar follow
    within about three seconds. Dark mode and Light mode stay as chosen whatever the
-   desktop says. Start the program with PC mode saved and a light desktop: no dark flash.
+   desktop says. Start the program with PC mode saved and a light desktop: no dark flash. A desktop that never set
+   its color scheme but has a dark GTK theme (`Adwaita-dark`, `Breeze-Dark`) gives a dark window; MATE, Cinnamon and XFCE
+   keep the theme under other keys and stay light (3.8).
 10. `install.sh` (in the tarball): "openSTL" appears in the menu of the desktop (log out and
     in if it does not) with its icon; start it from the menu: the dock or panel shows the
     icon and groups the window under it; in the file manager "Open with openSTL" on an STL
@@ -577,7 +603,11 @@ three new texts in the 16 languages other than English (machine-made).
   manager (`dbus-send` was seen to fail cleanly once; it did not select anything), the Adwaita
   frame, XWayland.
 - `scripts/package-linux.sh` was not run to the end and no package exists: its checks, the PNG
-  extraction and `install.sh` were run on a test binary and dummy files.
+  extraction and `install.sh` were run on a test binary and dummy files, and since the review of 2026-11-13
+  `scripts/test_linux_scripts.sh` runs 16 checks on dummy files in a temporary folder (`--check-only` refuses a file that
+  is missing or is not an ELF file, and an option written after the files; `install.sh` works in a folder whose name has a
+  space, an ampersand, a bar or a percent sign and refuses one with a double quote, a backtick, a dollar sign or a
+  backslash).
 - A **release** build: the glibc version and the library list are those of the debug test
   binary. No `aarch64` Linux, no `x86_64-apple-darwin`, no musl target, no `gtk3` or `gtk4`
   build of `rfd`.

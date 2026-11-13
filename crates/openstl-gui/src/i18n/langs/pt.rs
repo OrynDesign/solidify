@@ -130,6 +130,7 @@ translations! {
     WarnFlippedTriangles => "Reparação: triângulos invertidos para ficarem voltados para fora: {0}.",
     WarnFilledHoles => "Reparação: buracos fechados: {0}. Triângulos adicionados: {1}.",
     WarnSkippedObjects => "Objetos que não fazem parte do modelo (suportes, superfícies, auxiliares) omitidos: {0}.",
+    WarnCountFromSize => "Número de triângulos no cabeçalho: {0}. Triângulos no ficheiro, todos lidos: {1}.",
     Convert => "Converter",
     ConvertDisabled => "Este modelo ainda não pode ser exportado: veja o painel à direita.",
     Converting => "A converter...",

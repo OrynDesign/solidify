@@ -5,7 +5,6 @@
 //! and the totals at the end (see `doc/batch-design.md`).
 
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -113,6 +112,22 @@ pub fn run(inputs: &[PathBuf], settings: &Settings, options: &Options) -> Result
         ));
     }
 
+    // A folder for the results that is a file would fail every model, after it was read.
+    for (option, folder) in [
+        ("--out-dir", &settings.out_dir),
+        ("--report-dir", &settings.report_dir),
+    ] {
+        if let Some(folder) = folder
+            && folder.exists()
+            && !folder.is_dir()
+        {
+            return Err(format!(
+                "`{option}` names {}, which is a file, not a folder",
+                folder.display()
+            ));
+        }
+    }
+
     let selection = Selection {
         recursive: settings.recursive,
         formats: settings.only.clone(),
@@ -147,10 +162,8 @@ pub fn run(inputs: &[PathBuf], settings: &Settings, options: &Options) -> Result
 
     let total = entries.len();
     let done = AtomicUsize::new(0);
-    let say = |line: &str| {
-        // Not `println!`: a closed pipe must not take a worker down.
-        let _ = writeln!(std::io::stdout().lock(), "{line}");
-    };
+    // `outln!`, not `println!`: a closed pipe must not take a worker down.
+    let say = |line: &str| outln!("{line}");
     if !settings.quiet {
         for entry in &entries {
             if let Entry::Problem(problem) = entry {
@@ -196,17 +209,20 @@ pub fn run(inputs: &[PathBuf], settings: &Settings, options: &Options) -> Result
         })
         .collect();
 
-    println!();
-    print!("{}", table(&results));
+    if !settings.quiet {
+        // What was printed while it ran is set apart from the table.
+        outln!();
+    }
+    out!("{}", table(&results));
     let notices = notices(&results);
     if !notices.is_empty() {
-        println!("\nNotices:");
-        print!("{notices}");
+        outln!("\nNotices:");
+        out!("{notices}");
     }
     let sum = batch::totals(&results);
-    println!("\n{}", totals_line(&sum));
+    outln!("\n{}", totals_line(&sum));
     if let Some(dir) = &settings.report_dir {
-        println!("{}", reports_line(&results, dir));
+        outln!("{}", reports_line(&results, dir));
     }
 
     if let Some(file) = &settings.summary {
@@ -214,14 +230,9 @@ pub fn run(inputs: &[PathBuf], settings: &Settings, options: &Options) -> Result
             Some(SummaryKind::Csv) => batch::to_csv(&results),
             _ => batch::to_json(&results),
         };
-        let written = file
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(file, text));
-        match written {
-            Ok(()) => println!("Summary written to {}.", file.display()),
-            Err(error) => return Err(format!("{}: {error}", file.display())),
+        match batch::write_summary(file, &text) {
+            Ok(()) => outln!("Summary written to {}.", file.display()),
+            Err(error) => return Err(error.to_string()),
         }
     }
     Ok(if sum.all_converted() {
@@ -251,12 +262,13 @@ fn progress(result: &FileResult) -> String {
     }
 }
 
-/// The notices of every model that has any, one per line, under the name of the model.
+/// The notices of every model that has any, one per line, under the name of the model: what
+/// was repaired, and that a unit that was asked for was not used.
 fn notices(results: &[FileResult]) -> String {
     let mut out = String::new();
     for result in results {
-        for warning in &result.warnings {
-            let _ = writeln!(out, "  {}: {warning}", result.input.display());
+        for notice in result.notices() {
+            let _ = writeln!(out, "  {}: {notice}", result.input.display());
         }
     }
     out

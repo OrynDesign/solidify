@@ -19,14 +19,14 @@ Versions studied (the ones in `Cargo.lock`, read from the Cargo registry): `efra
 
 - The window already **compiles and lints for `aarch64-apple-darwin` and
   `x86_64-apple-darwin`** (clippy with `-D warnings`, no linker, nothing run), both before
-  and after this round. Its tests, 88 of them in the window with the new ones, run on Linux and test
-  the macOS pieces that are plain data (the inbox of documents, the check of a bundle
-  path, the icon file, `Info.plist`).
+  and after this round (checked again by the review of 2026-11-13 on `7fcadf8`, both targets clean). Its tests
+  (168 in the window now, six of them in `macos.rs`) run on Linux and test the macOS pieces that are plain data (the
+  inbox of documents, the check of a bundle path, the icon file, `Info.plist`).
 - What macOS needs that the window lacked, and what was built (all unrun): the documents
   that Finder, the Dock and `open` hand over (as Apple events, which `winit` 0.30 ignores),
   a Dock icon that is not replaced by a 64-pixel one, the Cmd shortcuts, one retry
   without multisampling when OpenGL cannot be had, an application bundle (`Info.plist`,
-  an `.icns` icon, a document type for each input format: STL, 3MF and OBJ), and a script that builds both architectures,
+  an `.icns` icon, a document type for each input format: STL, 3MF, OBJ and PLY), and a script that builds both architectures,
   makes the bundle, signs it ad hoc and zips it (the zip is the deliverable).
 - **No new crate.** Three crates that `eframe`, `winit` and `rfd` already pull in become
   direct dependencies for macOS only; the dependency graphs did not change (Windows 126
@@ -66,7 +66,7 @@ Versions studied (the ones in `Cargo.lock`, read from the Cargo registry): `efra
 | Window feature | On a Mac |
 |---|---|
 | Drop a model on the window, hover highlight | `winit` receives dropped files on macOS (`performDragOperation:`, `NSFilenamesPboardType`) and the hover (`draggingEntered:`). Same code as Windows |
-| Drop a model (STL, 3MF, OBJ) on the program's icon, "Open With", double-click one | On Windows the path is argument 1. On a Mac it is an **Apple event** (`odoc`), not an argument: handled by `macos.rs` this round (3.4). `openstl-gui model.stl` from a terminal still works through the argument |
+| Drop a model (STL, 3MF, OBJ, PLY) on the program's icon, "Open With", double-click one | On Windows the path is argument 1. On a Mac it is an **Apple event** (`odoc`), not an argument: handled by `macos.rs` this round (3.4). `openstl-gui model.stl` from a terminal still works through the argument |
 | Click the drop card, File > Import, Open Recent | Yes (`NSOpenPanel` through `rfd`). **Cmd+O** also imports |
 | Convert: save dialog, suggested name, folder, extension, overwrite question | `NSSavePanel` through `rfd`; it adds the extension of the chosen type and asks about replacing a file itself. The window's own check for a name without extension stays as a second line |
 | Result card, units, surfaces, 17 languages, CJK fonts | Yes: nothing of it depends on the system |
@@ -78,6 +78,36 @@ Versions studied (the ones in `Cargo.lock`, read from the Cargo registry): `efra
 | Title bar, close, minimise, zoom, full screen | The system's. **Cmd+W** closes, **Cmd+M** minimises |
 | Window icon | Dock and Finder show the icon of the bundle |
 | Keyboard shortcuts | None on Windows; the three above are the Mac's own conventions |
+
+### 1.3 What was verified, function by function (review of 2026-11-13)
+
+Same words as the Windows and Linux table of the review: **run** = executed on the Linux server with an observable
+result; **lint+tests** = compiled and clippy-clean for `aarch64-apple-darwin` and `x86_64-apple-darwin` (no linker),
+and the portable unit tests that exercise the logic ran on Linux (the window is laid out in memory); **read only** =
+read in the sources of the versions in `Cargo.lock` and with the documentation of the platform in mind; **not
+verified** = needs a Mac. Nothing of the window has been seen on a Mac.
+
+| Function | On a Mac | Evidence and what stays open |
+|---|---|---|
+| The window starts and opens, draws the 3D view | not verified | clippy clean for both targets; the shaders (`#version 140`) compiled on Mesa only, never under Apple's GLSL 1.40; glutin asks for a 4.1 core context (read) |
+| Documents from Finder, the Dock, `open -a` (`macos.rs`) | **not verified, the riskiest** | compiled; the inbox is tested; the handler was read against `objc2` 0.6.5 and `winit` 0.30.13: a document that arrives once the window is up works if AppKit keeps our handler; **a cold start depends on AppKit internals that reading cannot settle** (3.4) |
+| Drop on the window | not verified | `winit`'s drop code read; same code as Windows |
+| File > Import, Cmd+O, Open Recent, several files to the queue | lint+tests | flow tested with injected answers; `NSOpenPanel` through `rfd` 0.18 read (filters joined as extensions) |
+| Convert and its save dialog | lint+tests | injected answers; `NSSavePanel` read: `setAllowedContentTypes` from the extension, the added `.step` is a hand test |
+| Reset settings (`NSAlert`) | lint+tests | injected answer |
+| Dialogs run inline in the frame (nested modal loop in `winit`) | read only | `winit` 0.30.13 ignores redraws and queues events while its handler is in use (3.3) |
+| Cmd+O, Cmd+W, Cmd+M | read only | `mac_shortcuts` and egui's `Modifiers::COMMAND`; Cmd+Q, Cmd+H, About come from `winit`'s application menu (read) |
+| Closing during a conversion or a queue (Cmd+W, the red button, Cmd+Q) | read only | `App::on_exit` stops a queue, waits at most 3 s and removes the temporary files of the writes that did not end; Cmd+W and the button reach it through the close request, Cmd+Q through `applicationWillTerminate:` and `LoopExiting` (`eframe`'s `exiting` says so for Cmd+Q); Import, Open Recent and Cmd+O are greyed or ignored while writing (tests on Linux) |
+| Show in folder, called "Reveal in Finder" (`open -R`) | read only | the command is tested as data; the 17 words are tested to say Finder (or 访达) |
+| Settings in `~/Library/Application Support/openSTL` | lint+tests | the path is tested as data; never written on a Mac |
+| PC mode, dark and light | read only | `winit` observes `effectiveAppearance` and sends `ThemeChanged`; `egui-winit` maps it; `SetTheme(SystemDefault)` becomes `set_theme(None)` |
+| Retina scale, trackpad (pinch, two-finger scroll) | read only | `winit` gives the scale factor; the camera maths has 15 tests; the gestures are not tried |
+| Retry without multisampling, and a window that cannot be opened | lint+tests | the rule is tested as data (`retry::plan_mac`); `exec` after AppKit started is not tried; the console advice shows only from a terminal or in Console.app; macOS is not wired to the panic catch that Linux and Windows have (`glutin`'s CGL returns an error, read) and has no message box |
+| 17 languages, the fonts | lint+tests | embedded fonts, nothing read from the system |
+| `Info.plist` and the icon | **run** | `Info.plist` parses (`plistlib`), has every key, one type per format with its extensions (6 tests in `macos.rs`, 11 in `scripts/test_*macos*.py`); `make_icns.py --check`: 11 elements, all PNG of the right size; a bundle made from a stand-in program passed `--check-bundle`, and 15 kinds of damage were each refused except an empty list of types (fixed) |
+| `scripts/package-macos.sh` | run with stand-ins | run from its first line to its last for one architecture and for the universal build with stand-ins for Apple's tools (two bugs found and fixed, section 2, last rows); never with `lipo`, `otool`, `codesign` and `ditto`, and not under bash 3.2 and the BSD tools |
+| Gatekeeper and the steps of the `README.txt` (Open Anyway, `xattr`) | read only | general knowledge for macOS 13 to 15; the Control-click way is gone in macOS 15 |
+| `x86_64-apple-darwin`, Rosetta | lint+tests | clippy only |
 
 ## 2. What was done on this branch
 
@@ -107,12 +137,12 @@ Results, all on the Linux server:
 |---|---|
 | `clippy -p openstl-gui --all-targets -D warnings` for `aarch64-apple-darwin` and `x86_64-apple-darwin` (the second target was added to the scratch toolchain) | clean (no link, nothing run) |
 | The same for Linux, `x86_64-pc-windows-msvc` and `-gnu` | clean |
-| `cargo test --workspace` on Linux, on the branch rebased onto `sw-dev` 92dc5f5 (mesh repair, M5 step 1, 3MF and OBJ) | 472 passed, 1 ignored (core 326, view 32, cli 15 and 11, window 88: the new ones are in `macos.rs`, `retry.rs`, `reveal.rs` and `app.rs`) |
+| `cargo test --workspace` on Linux, on the branch rebased onto `sw-dev` 92dc5f5 (mesh repair, M5 step 1, 3MF and OBJ) | 472 passed, 1 ignored (core 326, view 32, cli 15 and 11, window 88: the new ones are in `macos.rs`, `retry.rs`, `reveal.rs` and `app.rs`); at `57a97f4`, by the lead's gate: 744 passed, 4 ignored (core 460 and one integration test, cli 26 and 74, window 168, view 15) |
 | A deliberate type error in `macos.rs` | the compiler reports it for `aarch64-apple-darwin`: the Apple code is really compiled |
-| Crates in the dependency tree (`cargo tree`, names and versions) | Windows 126, Linux 172, macOS 151 (both Mac targets): unchanged |
+| Crates in the dependency tree (`cargo tree`, names and versions) | Windows 126, Linux 172, macOS 151 (both Mac targets): unchanged (the review counted 128, 172 and 153 with the three crates of the project) |
 | `scripts/make_icns.py` and `--check` | 350 KiB, 11 elements, all PNG of the right size; `rsvg-convert` 2.42 drew the logo (the 512 pixel image was looked at) |
 | `scripts/make_macos_bundle.py` with a stand-in program, and `--check` | the plist parses and has every key; the check fails when the icon or the program is missing; it refuses to overwrite a bundle |
-| `scripts/package-macos.sh` | `bash -n`, `--help`, its refusals (a wrong `--arch`, not a Mac). **Never run to the end** |
+| `scripts/package-macos.sh` | `bash -n`, `--help`, its refusals (a wrong `--arch`, not a Mac). **Never run to the end with the real tools.** The review ran it from its first line to its last on Linux, with stand-ins for `uname`, `lipo`, `otool`, `codesign`, `ditto` and `shasum` that print what the real ones print (`scripts/test_package_macos.py`): the default universal build stopped at its own check of the libraries (`otool -L` prints a header line for each architecture, which the check took for a library; fixed), a run that stopped half way left its folder and the next run refused to start (fixed), the one-architecture build and the bundle checks passed |
 
 ## 3. What a Mac needs
 
@@ -148,12 +178,18 @@ Linux build). Facts from its sources:
   "best resolution" surface, so a Retina screen gets all its pixels.
 - A Mac with **no format that has samples** (a virtual machine without 3D acceleration is
   the case to think of) gets no window: every profile is tried with the same samples.
-  Hence the retry of commit 3: `exec` again with `OPENSTL_GL=1`, which asks for none. A
+  Hence the retry of commit 3: `exec` again with `OPENSTL_GL=1`, which asks for none. `glutin`'s CGL back end
+  reports "no pixel format" as an error (`ok_or(ErrorKind::BadConfig)`), so `eframe` returns `NoGlutinConfigs` and
+  `session::fail_mac` sees it; the EGL and WGL back ends return an empty list instead and `eframe` 0.35 panics
+  (read in `glutin` 0.32.3 and `eframe` 0.35.0: see "Portability on Windows" in the architecture document). Linux and
+  Windows catch that panic since the review of 2026-11-13 (`session::run`); macOS is **not wired** to it (its `main` is
+  unchanged), which holds only if CGL behaves as the error it is in the source. A
   machine that only offers OpenGL 2.1 opens a window whose preview says it needs OpenGL
   3.1, as on any system.
 - Not seen: whether Apple's GLSL 1.40 compiler accepts everything in the shaders of
-  `viewer.rs` (they have run on Windows drivers only). If it does not, the preview says "OpenGL error:"
-  and the compiler's message (section 6).
+  `viewer.rs` (they have run on Windows drivers only, and since the review on Mesa's software renderer: `scripts/check_shaders.py`
+  compiles, links and draws both programs, 52 checks, but Mesa is lenient where Apple's compiler may not be). If it does
+  not, the preview says "OpenGL error:" and the compiler's message, cut to 300 characters (section 6).
 
 ### 3.3 Dialogs
 
@@ -166,11 +202,19 @@ runs a dialog asked from another thread on the main thread by itself, and **the 
 runs them inline**, as Windows does, so the thread of Linux is not used. The window gives
 the Open and Save filters both cases of an extension (`stl`, `STL`): harmless here, a
 `UTType` lookup ignores the case. The Open dialog is given one filter per input format
-(`drop::dialog_filter_list`: STL, 3MF, OBJ, the selected one first); `rfd`'s macOS
+(`drop::dialog_filter_list`: STL, 3MF, OBJ, PLY, the selected one first); `rfd`'s macOS
 back end does not make a menu of them as the dialogs of Windows and GTK do, it joins
 the extensions of all the filters in one list of allowed file types
 (`setAllowedFileTypes`, deprecated since macOS 12 and still working), so the Open panel
-lists every supported model at once, which is what the window wants.
+lists every supported model at once, which is what the window wants. The Save panel is different
+(read in `rfd` 0.18.0, `file_dialog/panel_ffi.rs`): with one filter, as the window has, it calls
+`setAllowedContentTypes` with a `UTType` made from each extension (`typeWithFilenameExtension`, which gives a
+dynamic type for an extension that no installed program declares), and with several filters it adds a "Format:"
+pop-up. Whether the panel then adds `.step` to a name without extension is a hand test (6 A, item 4).
+Dialogs run inline inside the window's frame, which is a nested modal loop inside `winit`'s event handler: `winit`
+0.30.13 guards that (it ignores a redraw and queues the other events while the handler is in use; only
+`Resized` and `ScaleFactorChanged` are delivered at once, and the user cannot resize a window behind a modal
+panel), so no panic is expected; read, not run.
 
 The first time a program reads a file in Desktop, Documents or Downloads the system may
 ask the user (privacy prompts, "TCC"). A file chosen in a panel or dropped from Finder
@@ -196,23 +240,50 @@ do in the code; it is worth knowing when a first run asks something.
   `msg_send!`s, because their typed wrappers need the crate `objc2-core-services`, which
   would be a new crate.
 - **The uncertain point:** for a program *started* by a document, the event is delivered
-  during the launch. Whether AppKit has installed its own handler before or after ours,
-  and so whether the first file arrives, depends on AppKit internals that were not
-  verifiable here; the second install is the net under it. For a program that is
-  already running the handler is certain to be in place. If the first file does not
-  arrive from a cold start, the remedy is a delegate method added to `winit`'s delegate
-  class with the Objective-C runtime (hackier), or `winit` 0.31 (needs a newer Rust and
-  `eframe`). `OPENSTL_NO_OPEN_EVENTS=1` turns the handler off if it ever misbehaves.
+  during the launch, and **before** `applicationDidFinishLaunching:` (this is what Apple's documentation of
+  `application:openFile:` says, from memory: none of the sources read here says it). The
+  review read `winit` 0.30.13 to see what that means here: `EventLoop::new` makes the application
+  object and sets `winit`'s delegate, `run` starts `-[NSApplication run]`, and the window (and so
+  `macos::attach`, the second install) is made inside `applicationDidFinishLaunching:`
+  (`dispatch_init_events`). So **for a cold start only the first install counts**, the one in
+  `main` before `winit` exists; the second one is the net for the documents that arrive once the
+  window is up (a file dropped on the Dock icon, `open -a`), not for the first one. Whether AppKit
+  puts its own handler for `odoc` back during `-[NSApplication run]` (`finishLaunching`), after
+  ours, could not be settled by reading: it is AppKit's own code. If it does, a double-click
+  on a model in Finder opens the window with nothing in it (and AppKit may show its own
+  "cannot open" alert), while everything that arrives later works. Apple's header says what the
+  supported road is: `application:openURLs:` of the delegate "will be called for any URLs your
+  application is asked to open", including the document types of `Info.plist` that have no
+  `NSDocument` class, and when it is implemented `application:openFiles:` and `openFile:` are not
+  called. `winit`'s delegate implements only `applicationDidFinishLaunching:` and
+  `applicationWillTerminate:`. The remedies, if the first file does not arrive, from the cheapest: install the
+  handler once more from an observer of `NSApplicationWillFinishLaunchingNotification` (posted during the launch,
+  before the launch events are sent: Apple's recommended place for such a handler, from memory; +45/-16 lines
+  and the `NSNotification` feature of `objc2-foundation`, compiled for both targets by the review, never run; it
+  is **saved, not merged, on the local branch `macos-cold-start-dev`, commit `fbce4aa`** (based on `15d775d`: take
+  the commit with `git cherry-pick fbce4aa` only if a Finder double-click on a closed openSTL fails), the method
+  `application:openURLs:` added to `winit`'s
+  delegate class with the Objective-C runtime (hackier), or `winit` 0.31 (needs a newer Rust and `eframe`).
+  `OPENSTL_NO_OPEN_EVENTS=1` turns the handler off if it ever misbehaves.
 - The bundle declares **one document type for each input format**: STL (the extension and
-  Apple's own type `public.standard-tesselated-geometry-format`), 3MF and OBJ (the
+  Apple's own type `public.standard-tesselated-geometry-format`), 3MF, OBJ and PLY (the
   extension alone: no system type is relied on, and a wrong type identifier would make
   Launch Services ignore the extension), role Viewer, rank Alternate, so Finder offers
   openSTL in "Open With" and does not take the files over from other programs. A test
   goes through `InputFormat::ALL` with a `match` that has no wildcard: a new format (PLY)
   does not compile until it is named, and then its type has to be in `Info.plist.in`
-  with exactly its extensions. What the system hands over goes through the same
+  with exactly its extensions (PLY was added that way, and the test passes). What the system hands over goes through the same
   `accept` as a dropped file (`App::accept_opened`): a `.3mf` or `.obj` becomes the
   model in any case, an unsupported file gets the note that names the formats read.
+- **Types, from memory (not checked on a Mac).** Apple declares `public.standard-tesselated-geometry-format` for STL
+  (one "l" in "tesselated" is how Apple spells it), and, I believe, `public.geometry-definition-format` for OBJ and
+  `public.polygon-file-format` for PLY; it declares none for 3MF. A bundle may list any identifier in
+  `LSItemContentTypes`: one that nothing declares is no error and matches no file, and a type of the program's own
+  would have to be declared in `UTImportedTypeDeclarations`. An entry that has `LSItemContentTypes` is matched by it and
+  its extensions are ignored, which is why the three newer formats are declared by extension only. If Finder
+  does not offer openSTL in "Open With" for a `.obj` or a `.ply` (hand test 10), the next try is those two system
+  identifiers in `LSItemContentTypes`; the same goes for an `.stl` that another program declared with a type of its
+  own.
 
 ### 3.5 Menu bar and shortcuts
 
@@ -286,7 +357,7 @@ openSTL.app/
   `CFBundleIconFile` `openstl`, short and full version from `Cargo.toml`,
   `LSMinimumSystemVersion` 11.0, `NSHighResolutionCapable`, `NSPrincipalClass`
   `NSApplication`, `NSSupportsAutomaticGraphicsSwitching` (the integrated GPU is enough),
-  category graphics, the copyright line, and a document type for each input format (STL, 3MF, OBJ).
+  category graphics, the copyright line, and a document type for each input format (STL, 3MF, OBJ, PLY).
 - The command line is **not** in the bundle: `openSTL` and `openstl` differ only in case,
   and a case-insensitive APFS volume would make them one file. It goes next to the
   bundle, in `bin/`, in the archive.
@@ -409,7 +480,7 @@ a reason not to count on a screenshot test there.
 
 | Risk | Likelihood | Effect | What reduces it |
 |---|---|---|---|
-| Finder does not hand the first document to a program started by it | Medium: depends on the order inside AppKit | Double-click opens the window empty; Dock drops onto a running program work | Section 6 item 10; the delegate method added through the runtime, or `winit` 0.31 |
+| Finder does not hand the first document to a program started by it | Medium: depends on the order inside AppKit | Double-click opens the window empty; Dock drops onto a running program work | Section 6 item 10; the saved patch (`macos-cold-start-dev`, `fbce4aa`), the delegate method added through the runtime, or `winit` 0.31 |
 | The Apple event code crashes at launch | Low (it compiles, uses the types the runtime wants) | The program does not start | `OPENSTL_NO_OPEN_EVENTS=1`; delete `macos.rs`'s `cocoa` module |
 | Apple's GLSL 1.40 rejects a shader | Low to medium | The preview says "OpenGL error" with the message | Read the message; the shaders are in `viewer.rs` |
 | No window in a virtual machine without 3D | Medium there | The retry opens it without multisampling; a Mac with only OpenGL 2.1 shows no preview | Real Macs have 4.1 |
@@ -422,11 +493,11 @@ a reason not to count on a screenshot test there.
 | Step | State |
 |---|---|
 | Compile and lint for both Mac targets | **Done** |
-| Bundle, icon, `Info.plist`, document types (STL, 3MF, OBJ) | **Done** (checked as data), never opened in Finder; PLY will be added by the one who adds PLY (the test says so) |
+| Bundle, icon, `Info.plist`, document types (STL, 3MF, OBJ, PLY) | **Done** (checked as data: the tests of `macos.rs` and `scripts/test_make_macos_bundle.py`), never opened in Finder |
 | Documents from Finder, the Dock and `open` | **Written, never run** (3.4) |
 | Dock icon, Cmd shortcuts | **Written, never run** |
 | Retry without multisampling | **Written, never run**; the rule is tested |
-| Packaging script | **Written, never run to the end** |
+| Packaging script | **Written, run to the end only with stand-ins for Apple's tools** (two bugs found and fixed that way), never with the real ones |
 | First look on a Mac, then Intel | **Open**: section 6 |
 | Developer ID, notarisation | **Not planned** (the tool is free: ad hoc signature only; the switches stay in the script for others) |
 | CI on a macOS runner | **Not used, not planned**; a sketch is kept as an idea (3.14) |
@@ -436,21 +507,38 @@ a reason not to count on a screenshot test there.
 
 Needs: a Mac (Apple silicon, then an Intel one or `arch -x86_64`), Xcode's Command Line
 Tools (`xcode-select --install`), Rust through `rustup` (the repository pins 1.92.0),
-a few models (STL, 3MF and OBJ), one named `PART.STL` in capitals. Send back, for each failure: the macOS
+a few models (STL, 3MF, OBJ and PLY), one named `PART.STL` in capitals. Send back, for each failure: the macOS
 version and the chip, the console output (run from Terminal), the crash report of
 Console.app, and a screenshot.
 
+**In what order** (the review's advice: what a failure makes useless goes first)
+
+1. A, items 1 and 2: the tests and `cargo run -p openstl-gui`: does the window open and draw a model? Everything
+   else depends on it (OpenGL under Apple's GLSL, the pixel format).
+2. B, item 9: `scripts/package-macos.sh`. It has only been run with stand-ins; the first run on a Mac is where
+   what is left in it shows, and every later test uses its zip.
+3. B, item 10, in three steps: double-click `openSTL.app` (does it start at all, with the handler installed, and with
+   `OPENSTL_NO_OPEN_EVENTS=1`); drop a model on the Dock icon of the running app; then the one that decides the
+   cold start: quit it and double-click a `.stl` (do the same for a `.ply`). If only the cold start fails, the cause
+   is the order inside AppKit (3.4) and the first remedy to try is the saved patch (branch `macos-cold-start-dev`,
+   commit `fbce4aa`), then the delegate method of `winit`. The handler prints nothing, so
+   what tells is whether the model loads; the messages of the program itself (a restart, an OpenGL error) are in files
+   if it is started with `open -n -a /path/openSTL.app --stderr /tmp/openstl.err model.stl` (the `--stderr` option of
+   `open` is from memory), and an alert of AppKit would show on the screen.
+4. A, items 4 and 6: the Open and Save panels (does `.step` get added, is `PART.STL` listed) and PC mode.
+5. The rest of A (trackpad, shortcuts, settings), then B 11 to 13 (Intel, Gatekeeper, signature), then C.
+
 **A. From source, in Terminal**
 
-1. `cargo test --workspace` passes (472 tests here; the window's tests draw in memory
+1. `cargo test --workspace` passes (744 tests at `57a97f4`; the window's tests draw in memory
    and need no display).
 2. `cargo run -p openstl-gui` (or `target/release/openstl-gui`): the window opens and the
    preview draws a model with flat shading and smooth edges; a Retina screen is sharp.
    The menu bar says "openSTL" with About, Services, Hide and Quit; **Cmd+Q** quits.
 3. Drop `PART.STL` from Finder onto the window: the card lights up while it hovers, then the
-   model loads. Do the same with a `.3mf` and an `.obj` (the unit of a 3MF is taken from
+   model loads. Do the same with a `.3mf`, an `.obj` and a `.ply` (the unit of a 3MF is taken from
    the file). Drop a folder, then a `.step`: a note each.
-4. **Cmd+O** and File > Import open an Open panel that lists STL, 3MF and OBJ files at once;
+4. **Cmd+O** and File > Import open an Open panel that lists STL, 3MF, OBJ and PLY files at once;
    `PART.STL` and `part.stl` are both selectable; Cancel does nothing. Convert opens a Save panel with the suggested name; a
    name without extension gets `.step`; choosing an existing file asks and then replaces
    it. File > **Reveal in Finder** (the entry's name on a Mac) opens Finder with the file selected.
@@ -462,7 +550,9 @@ Console.app, and a screenshot.
    Auto at dusk if there is time.
 7. Trackpad: two fingers scroll to zoom, a pinch zooms, a two-finger click and Shift+drag
    pan, double-click fits. Move the window to an external non-Retina display and back: it
-   stays sharp. **Cmd+W** closes, **Cmd+M** minimises, **Cmd+H** hides.
+   stays sharp. **Cmd+W** closes, **Cmd+M** minimises, **Cmd+H** hides. Start a conversion of a big model (or a
+   queue) and press Cmd+W, then again with Cmd+Q: the window goes within about three seconds and no hidden
+   `.<name>.openstl-tmp` file stays next to the model (`ls -a`).
 8. In a terminal: `OPENSTL_GL=1 ... openstl-gui` (no antialiasing) works.
 
 **B. The package** (`scripts/package-macos.sh`, no signing account needed)
@@ -471,14 +561,14 @@ Console.app, and a screenshot.
    the two programs and `minos 11.0`, accepts them (nothing linked but system libraries),
    makes `openSTL.app` and `dist/macos/openstl-<version>-macos-universal.zip` with its
    `.sha256`. `scripts/package-macos.sh --check-bundle dist/macos/<folder>/openSTL.app`
-   says the bundle is well formed and that it opens STL, 3MF and OBJ models. The About panel (menu "About openSTL") shows the
+   says the bundle is well formed and that it opens STL, 3MF, OBJ and PLY models. The About panel (menu "About openSTL") shows the
    logo and the version.
 10. Open the bundle: the Dock icon is the sharp logo (not a 64-pixel blur) and Finder shows
-    it. **Documents** (the uncertain part): with the app running, drag an STL, a 3MF and
-    an OBJ onto its Dock icon; `open -a /path/openSTL.app model.stl` (and `.3mf`, `.obj`);
+    it. **Documents** (the uncertain part): with the app running, drag an STL, a 3MF, an
+    OBJ and a PLY onto its Dock icon; `open -a /path/openSTL.app model.stl` (and `.3mf`, `.obj`, `.ply`);
     with the app **not running**, double-click a model after "Open With > Other >
     openSTL" (choose "Always Open With" if offered), and drag one onto the icon in
-    Finder. Finder should offer openSTL for all three kinds. In each case the model
+    Finder. Finder should offer openSTL for all four kinds. In each case the model
     should load (a file of another kind gets the note). Report which work. `OPENSTL_NO_OPEN_EVENTS=1` in front of `openSTL.app/Contents/MacOS/openSTL`
     starts it without the handler: if the window opens only then, the handler crashes.
 11. `arch -x86_64 openSTL.app/Contents/MacOS/openSTL` (Rosetta) works; on an Intel Mac the

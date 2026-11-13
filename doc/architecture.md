@@ -19,6 +19,8 @@ scripts/                setup-windows.ps1 (+ .cmd wrapper)
                         package-macos.sh, make_macos_bundle.py (the macOS zip and openSTL.app)
                         make_status.py, readme_images.py, make_wordmark.py + wordmark.json,
                         test_make_status.py (the README status, its pictures and doc/status.md)
+                        test_package_macos.py, test_make_macos_bundle.py (the macOS packaging, with
+                        stand-ins for the tools of a Mac)
 crates/
   openstl-core/         library; two small dependencies, both for 3MF only (miniz_oxide, quick-xml)
     format.rs             InputFormat (STL, 3MF, OBJ, PLY) / OutputFormat (mirror the GUI selectors)
@@ -40,15 +42,18 @@ crates/
     solid.rs              what can become a solid: checks, fixes, refusals (Blocker)
     planar.rs             planar regions: coplanar triangles found by region growing (M2)
     curved.rs             the curved surfaces as one type: cylinder, cone, torus, sphere, extrusion
-    cylinder.rs           rings and strips of planar facets that are one cylinder (M3.1), and the
-                          cuts where another surface ends it (M5 step 1)
+    cylinder.rs           rings and strips of planar facets that are one cylinder (M3.1), the
+                          cuts where another surface ends it (M5 step 1), and the slivers of a
+                          sphere to take out of a facet (M5 step 3)
     crossing.rs           the wall of a hole drilled across a cylinder, fitted from the triangles
                           across the cuts (M5 step 1)
     bands.rs              cones, tori and spheres found by marching from a known circle (M3.2)
     spline.rs             B-spline curves: free-form edges and the profile of a free-form wall
     extrusion.rs          free-form walls: a smooth curve swept along an axis (M5.1), found from chains
                           of facets or by marching from the outline of a flat face (M5 step 2)
-    shapes.rs             which candidates (cylinders and bands) are kept, and which merge
+    shapes.rs             the order of the search (walls from outlines, cylinders, chains of facets,
+                          bands, walls across a cylinder), which candidates are kept, which merge,
+                          and the second search with the slivers freed (M5 step 3)
     regular.rs            alignment: parallel, perpendicular, coaxial, equal radii (M4)
     brep.rs               faces from regions: edges, loops with holes, exact corners (M2),
                           circles and curved faces with their seams (M3.1, M3.2), miters and
@@ -57,6 +62,8 @@ crates/
     step/writer.rs        the STEP writer for any such solid (streamed)
     step/testkit.rs       independent STEP reader used by the tests (planes, curved surfaces,
                           circles, B-splines, volumes)
+    testutil.rs           (tests only) the builders of the test meshes: cubes, spheres, prisms, plates with holes,
+                          solids of revolution, walls meshed in the ways of real exporters, `turned`, STL writers
     convert.rs            load() and export(): the entry points of CLI and GUI
     inspect.rs            analyse(): the faces the exporter makes with their numbers, the face of every
                           triangle, the deviation of every vertex, and the report (JSON and CSV)
@@ -263,11 +270,16 @@ design decisions:
 - **Two looks at the same solid.** `Solid::brep` recognises the surfaces with the tolerance of an `f32` and,
   when `planar::rounded_tolerance` gives a coarser one (twice the step, `RESOLUTION_MARGIN`; never more than a
   thousandth of the size of the model, `MAX_FRACTION_OF_SIZE`; only if it exceeds 1.5 times the finer), again
-  with that. The second result is kept when it comes to at most 80% of the faces of the first
-  (`MIN_GAIN`), so a design drawn on a grid, whose numbers are only round, keeps the finer tolerance.
+  with that. Both are built (`finish(exact)`, `finish(coarse)`), and the second is kept only when its faces are
+  at most 80% of the first's (`MIN_GAIN`) **and** its largest vertex distance is within the tolerance it was found
+  with (`Brep::max_distance`): the first test, made on the regions, let a coarse tolerance spoil curved meshes. A
+  design drawn on a grid, whose numbers are only round, keeps the finer tolerance. A test pins that the digits
+  never make the result worse (a 360-sided prism with three digits, a sphere with five).
 - **The analysis follows.** `inspect::analyse` calls the same function, so the faces on screen, in the report and
   in the file are the same ones (a test pins it with a tilted cube written with 5 and with 9 significant digits).
-- **Cost.** The second look is a second pass over the model only when the numbers were rounded.
+- **Cost.** The second look is a second build of the model only when the numbers were rounded and the regions
+  found with the coarse tolerance are at most 80% of the first's: about 29% more time on a 204,000-triangle text
+  file with few digits (measured by the reviewer), nothing on a binary file.
 - **Not done.** Noise: a scan has no exact surface to recover, and the tolerance is capped, so a file rounded
   more coarsely than that stays flat. **Checked** with files made by the project's scripts (`make_batch.py`
   writes the bracket and the combo with six significant digits and the shaft with four decimals as text files
@@ -370,13 +382,25 @@ Decisions:
   repeated triangle, exact once and a hair off once, closes the edges of its neighbours with its exact twin and
   hides the corners of the loose copy: before this, any combination with both repeated triangles and cracks
   stayed open), then repeated triangles, the orientation, the holes and, last, the pieces that face inwards
-  (a cavity is an inward piece inside an outward one, and stays).
+  (a cavity is an inward piece inside an outward one, and stays). A hole of three corners is a floating triangle:
+  `fill_holes` used to close it with its own twin (a flat shell of no volume, and the model refused), so
+  `repair_mesh` takes out the pairs that the fill made (`cancel_closed_islands`) and closes the holes again, at most
+  three times, and the triangle is counted among the repeated ones. `orient_shells` turns an inside-out piece and
+  gives the pieces inside it the facing their depth asks (even outwards, odd inwards, by ray crossings with the
+  bounding box of the wall as a first test), so a hollow part with every normal reversed is refused for its cavity
+  and not exported as two solids with the volume of both.
 - **The tolerance is relative:** the larger of `1e-5` of the diagonal of the bounding box
   (`WELD_RATIO`) and `1e-6` of the largest coordinate (`WELD_COORDINATE_RATIO`, because `f32`
   coordinates far from the origin are coarser). A hole has at most 256 corners (`MAX_HOLE`) and
   needles are merged in at most eight rounds.
 - **It is deterministic.** The hash tables of the standard library start from a random seed, so a test
   repairs a sphere damaged in every way 31 times and requires the same mesh each time.
+- **It is idempotent.** `repairing_what_was_repaired_changes_nothing_more` damages a cube, a sphere and a prism in
+  1,700 random ways and repairs the result again (36,000 more rounds with three other seeds were run once).
+- **Limits found by the review** (not fixed, tried): a gap above the weld tolerance gives two closed solids and the
+  notice does not say so; an open island of more than one triangle is closed into a flat shell and refuses the model;
+  of the eight inversions of wall, cavity and ball three still export overlapping solids; 3MF attributes are not
+  unescaped (`id="&#49;"` is refused); OBJ and PLY coordinates are read as `f32` (500000.123 becomes 500000.13).
 - **API.** `repair_mesh(&Mesh) -> (Mesh, Repairs)` for a mesh, `repair(&LoadedModel) -> Option<Repaired>`
   for a model: the model it returns is built field by field, carries `declared_unit` over, keeps the
   warnings of the reader first and adds the notices of the repair (five `Warning` variants:
@@ -455,9 +479,12 @@ seams of the faces on either side of it meet.
   deviation of a vertex from the planes of its faces is larger: a vertex shared by
   four or more faces cannot lie exactly on all their planes when the coordinates
   carry `f32` noise, so the file then declares four times the largest deviation
-  instead of a promise it cannot keep. (That is the distance of the corners from the
-  surfaces they bound, written into the file; the deviation of M4.1 below is the
-  distance of every vertex of the STL from the result, and is only reported.)
+  instead of a promise it cannot keep. (That is four times the largest distance of a corner or of an edge from
+  the surfaces it bounds, `Brep::deviation`, written into the file; the deviation of M4.1 below is **another
+  number**: the move of every corner node and the distance of every other vertex from the surfaces of its faces,
+  which is only reported. A circle that is an arc of a torus whose minor radius is larger than its major one is
+  measured along that arc only: all round it the far half, past the axis, made the file declare 16 mm for a plate
+  of 60 mm and an invalid solid in OpenCASCADE.)
 - STEP is strict: reals always carry a decimal point (`25.`), the exponent is a
   capital `E` (`1.E-7`), text escapes quotes, backslashes and non-ASCII characters.
 
@@ -482,7 +509,14 @@ model that faces inwards and refuses the rest.
 
 **Writing.** The file is written to a temporary name next to the destination and
 renamed when complete, so a failure never leaves a half-written file; an existing
-output is replaced only on request; the input file is never overwritten.
+output is replaced only on request; the input file is never overwritten. The temporary name
+is `.<the first 24 characters of the name>.<process>-<number>.openstl-tmp` (`write_atomically`), so writers of one
+name never share a file; the first write of a process into a folder removes the files of exactly that form, regular
+files more than 24 hours old, that a killed run left (`remove_stale_temporaries`, once per folder per process); the
+temporary files of the writes in flight are noted in a registry, and
+`openstl_core::remove_unfinished_temporary_files() -> usize` (public) removes them, which is what the window does
+when it is closed. `check_file_name` refuses before any work a name of more than 255 bytes (255 UTF-16 units on
+Windows) with the sentence of the command line.
 Measured on one thread: 200,000 triangles written one face each in 0.85 s using
 28 MB of memory, producing 147 MB (about 740 bytes per triangle); see
 [Measured](#measured) for the merged output of M2.
@@ -577,7 +611,8 @@ and the report ([Inspecting the result](#inspecting-the-result)); the window on 
   ```text
   File      Import...                    the file dialog of the drop card
             Open Recent >  <file names>  last 8, newest first; tooltip = whole path;
-                           ----------    a missing file is greyed; empty: "No recent files"
+                           ----------    a missing file is greyed (all are, while a queue runs);
+                                         empty: "No recent files"
                            Clear menu
             ----------
             Export as STEP...            as the Convert button, disabled when it is
@@ -597,12 +632,18 @@ and the report ([Inspecting the result](#inspecting-the-result)); the window on 
 
   *Close model* and *Exit* are the one place where state and menu meet: a model
   being read can be closed (the worker's answer is simply dropped), but a conversion
-  in progress is writing a file, so *Export*, *Close model* and *Exit* are disabled
-  until it ends (leaving then could leave a temporary file behind). *Open Recent*
-  loads like *Import...* (`App::accept`); whether the files still exist is asked of
+  in progress is writing a file, so `App::is_writing` (a conversion or a queue is writing) greys *Import*, the
+  models of *Open Recent*, *Export*, *Close model* and *Exit*, `pick_file` opens no dialog and `accept_many` (a drop, a
+  recent model, the files that a system hands over) leaves the model alone: another model would drop the answer of the
+  conversion while its file is still written. Closing the window anyway (the close button, Cmd+W, Cmd+Q) goes through
+  `App::on_exit` and `stop_work`: a queue is told to start no new file (`Queue::stop`), the files under way and a single
+  conversion get at most 3 seconds (`EXIT_WAIT`), then `openstl_core::remove_unfinished_temporary_files` removes the
+  temporary files of the writes that did not end. *Open Recent*
+  loads like a drop (`App::accept_many`); a model is stored by its whole path (`settings::absolute`); whether the files still exist is asked of
   the disk at most every two seconds (`Existence`), not every frame. *Show in
   folder* (`reveal.rs`) runs `explorer /select,"<path>"` on Windows (the argument is
-  passed whole with `raw_arg`, because Explorer does its own quoting), `open -R
+  passed whole with `raw_arg`, because Explorer does its own quoting, and the path is written with backslashes,
+  because Explorer selects nothing for one with forward slashes), `open -R
   <path>` on macOS and `xdg-open <folder>` elsewhere, with only the standard
   library; the commands are built by a pure function that the tests check for the
   three systems, but none has been run on a real machine.
@@ -742,7 +783,7 @@ reserved font name; licence `assets/fonts/OFL-OpenSans.txt`), a humanist sans th
 looks like Segoe UI and, unlike it, exists as the same files on every platform. It
 is embedded as two subsets, Regular and SemiBold (titles, the main button), cut
 from the variable font of Google Fonts by `scripts/make_latin_fonts.py` to the
-characters of the 17 languages, printable ASCII and Latin-1 (330 characters, 25.7
+characters of the 17 languages, printable ASCII and Latin-1 (333 characters, 26
 KB each, kerning kept, hinting dropped). It was chosen against Noto Sans, Source
 Sans 3, Inter and Selawik: Selawik has no Greek or Cyrillic in its release, Source
 Sans 3 is small and has a reserved font name (a subset would have to be renamed),
@@ -755,7 +796,8 @@ egui's Ubuntu Light stays behind it as the fallback for a letter the subset lack
 Chinese and Japanese have nothing in those, and a complete CJK font is 10-20 MB,
 against the aim of a light program. So the window also embeds Noto Sans SC and
 Noto Sans JP (SIL OFL 1.1) cut down to the characters of the Chinese and Japanese
-tables and the two language names: 253 and 242 characters, 61 KB and 64 KB, fixed
+tables and the two language names: 345 and 316 characters, 83 KB and 71 KB (they were 253 and 242, 61 KB and 64 KB,
+before the queue and the inspection added their texts), fixed
 at the Regular weight (`scripts/make_cjk_fonts.py` subsets the variable fonts
 first and then instances `wght=400`).
 
@@ -838,6 +880,21 @@ there. If the window does not open at all, `multisampling` in
   acceleration may only offer OpenGL 1.1 and fail to open the window. If that
   shows up, options are the `wgpu` backend of eframe (DirectX 12 incl. software
   fallback) or a native Win32 window. The CLI is unaffected.
+- **A start-up failure says why, and is tried once more** (since the review of 2026-11-13). The release
+  `openstl-gui.exe` has no console (`windows_subsystem = "windows"`), and a window that could not be opened used to end
+  without a word. When `glutin` lists no OpenGL configuration (no pixel format with the depth buffer and the
+  multisampling asked for: a remote desktop, a virtual machine) `eframe` 0.35 does not return an error: its
+  configuration picker does `config_iterator.next().expect("failed to find a matching configuration ...")`
+  (`glow_integration.rs`) and panics. `glutin` 0.32.3 returns an empty list on WGL and on EGL and an error on GLX and
+  CGL. `session::run` now catches that panic (Linux and Windows; macOS is not wired: its `main` is unchanged, which
+  holds if CGL reports no pixel format as the error it is in `glutin`, as read), `retry::classify_panic` takes
+  the message for an OpenGL failure, and the rules of `retry.rs` apply to it. On Windows `retry::plan_windows` asks
+  for one more start without multisampling (`OPENSTL_GL=1`, a new process that the first one waits for and ends like:
+  `session::fail_windows`; Windows has no `exec`) and, when that fails too or the cause is not OpenGL, an English
+  `rfd` message box (`retry::windows_message`) gives the words of the library and what to try. Windows asks for the
+  multisampling that `OPENSTL_GL` says, as Linux and macOS do. **Never run on Windows**: the second process, the box and
+  the panic of a real driver are tested as data in, data out (`plan_windows`, `classify_panic`, `advice_for`,
+  `windows_message`, `session::catch` with an error and with a panic).
 
 ## The window on Linux and macOS
 
@@ -862,7 +919,10 @@ Linux and the BSDs (`session.rs` starts the window, the rest is rules that are t
   visual, no OpenGL 3.3 core context, no driver, no X11). `winit` cannot create its event loop twice in a
   process, so the program starts itself again with `exec` and gentler settings: no multisampling
   (`OPENSTL_GL=1`), native Wayland when the window had gone to XWayland, then Mesa's software renderer
-  (`OPENSTL_GL=2`, `LIBGL_ALWAYS_SOFTWARE=1`); at most five starts.
+  (`OPENSTL_GL=2`, `LIBGL_ALWAYS_SOFTWARE=1`); at most five starts. `session::run` hands back a panic of `eframe`
+  as `Startup::Panic`: "no configuration" is an error on GLX (X11) but a panic on EGL (native Wayland), and
+  `retry::classify_panic` makes it an OpenGL failure like the error; a panic that is not about OpenGL is raised again
+  (the same message and exit status 101 as before). See "Portability on Windows".
 - **`dialogs.rs`**: `rfd` blocks until a dialog closes, which on Linux makes a desktop offer to kill the
   window, so dialogs run on a thread of their own and the window polls for the answer (a light veil,
   drops ignored meanwhile). `rfd` cannot tell "cancelled" from "there is no dialog", so a logger notices the
@@ -882,9 +942,12 @@ macOS (`macos.rs`, shared `session.rs` and `retry.rs`):
 - **Documents.** Finder, "Open With", the Dock and `open -a` hand a file over as an Apple event, which
   `winit` 0.30 ignores. `macos::cocoa` defines a small Objective-C class (`objc2`) that
   `NSAppleEventManager` calls, reads the file list into an inbox, and the window takes the inbox at every
-  frame like dropped files. It is installed before the window and again when the window exists;
+  frame like dropped files. It is installed before the window (`macos::start`, the install that counts for a
+  document that starts the program: the document is sent before `applicationDidFinishLaunching:`, where the
+  window is made) and again when the window exists (the one that counts for a document that comes later);
   `OPENSTL_NO_OPEN_EVENTS=1` keeps it out. **This is the least certain part**: written from the AppKit
-  documentation and the sources of `objc2` and `winit`, never run.
+  documentation and the sources of `objc2` and `winit`, never run; whether AppKit puts its own handler back
+  after ours at launch is not known ([macOS study](macos-port-study.md#34-files-into-the-program-drop-finder-the-dock-open)).
 - The Dock icon is not replaced by the 64-pixel one eframe sets (inside an `.app` the window is given no
   icon: `inside_app_bundle` is a path check); Cmd+O, Cmd+W and Cmd+M are `App::mac_shortcuts`; the entry
   "Show in folder" is "Reveal in Finder" (`reveal::menu_label`, a text in each language); a Mac with no
@@ -899,7 +962,7 @@ macOS (`macos.rs`, shared `session.rs` and `retry.rs`):
 
 Not run, in short: the window on any desktop or Mac, the dialogs with a real portal, OpenGL on any real or
 software driver, the restarts, "Show in folder" with a file manager, the Adwaita frame, XWayland, the Apple
-events, `package-linux.sh` and `package-macos.sh` to the end, a release build of either, and every
+events, `package-linux.sh` and `package-macos.sh` to the end with the real tools (the macOS one was run with stand-ins), a release build of either, and every
 translation of the new notes (machine-made, never read by a native speaker).
 
 ## Measured
@@ -1361,7 +1424,14 @@ how far the planes and cylinders that were fitted are from it. The largest figur
 often a corner where a fillet runs off a face tangentially: it is determined only along
 the tangent, so it can slide up to eight tolerances (2.5e-4 on a turned plate with a
 rounded top edge whose mean is 1.3e-6, 1.3e-2 on the block 4,500 mm from the origin):
-the report shows it, and the mean says how the rest of the model is.
+the report shows it, and the mean says how the rest of the model is. **What it is not** (measured by the
+review against the distance from every vertex to the written shape in OpenCASCADE): a node is measured to the corner
+it was moved to, and a corner may slide along the faces it lies in, so on a part turned about a skew axis the number
+is 5 to 57 times the distance (the `offset` part turned 0.0128 mm against 2.2e-4, the turned bracket 2.4e-5 against
+4.7e-6), and where saddle B-spline edges exist (a cylinder cut by another cylinder) it is 0.3 to 0.5 times the distance
+(`slanted` 1.2e-6 against 3.3e-6), because the surfaces are measured as if unbounded and not the B-spline edges. For an
+axis-aligned part the two agree. The line printed by the command line, "distance from the vertices of the STL to the
+result", is therefore only approximately what it says.
 
 **M4.2 - the alignment.** After `shapes::find`, `regular::align` goes over the planes
 and curved surfaces that are still faces (a facet that a cylinder took over is not).
@@ -1505,8 +1575,8 @@ volume of the two ellipses to 2e-4 (the test), and OpenCASCADE reads it as a val
 the true one to 2e-6, where the mesh's is 2e-4 low. Converted from the STL of OpenCASCADE the
 ellipse is partly taken by the cylinders (where the curvature is nearly constant over three
 facets), so the plate has 6 cylinders and 6 free-form walls that meet along lines, all within
-the tolerance (14 faces, 36 edges). All 14 parts, plain and turned, with and without alignment, are what
-they were; a polygon (hexagon) is no wall, a spike in an outline keeps its two facets flat and
+the tolerance (14 faces, 36 edges; **since M5 step 3 the oval is 4 faces**, see below). All 14 parts, plain and
+turned, with and without alignment, are what they were; a polygon (hexagon) is no wall, a spike in an outline keeps its two facets flat and
 the rest is a wall, and a circle stays a cylinder.
 
 **Limits (M5.1; M5 step 2 below finds these walls).** A wall that the exporter meshed with staggered nodes (OpenCASCADE does it for a wall
@@ -1627,7 +1697,7 @@ the design:
    more than 20 degrees, not along a straight wall: three corners on a line, or an edge many times longer than
    those either side). `march` goes from a run over the facets and flat regions whose corners, seen along the axis
    of the face, are on the curve through the run's corners, leaves out those that lean too much (the normal of a
-   triangle of such a wall leans at most ten degrees from being at right angles to the axis) or whose chord leaves
+   triangle of such a wall leans at most ten degrees from being at right angles to the axis; 23 since M5 step 3) or whose chord leaves
    the curve, and makes a wall of every connected piece: the spline through all its corners (thinned within a
    quarter of the tolerance), every corner within 1.5 tolerances or left out and the rest looked at again (a
    corner may be 64 tolerances from the first curve, which has only as many points as the edge was cut in), two
@@ -1635,8 +1705,8 @@ the design:
    one curve and each is a face.
 2. **`cylinder.rs`, `bands.rs`, `shapes.rs`.** `Edges::Outline` keeps only the lines along the axis as the sides of
    such a wall; `bands::boundary_loops` (the loops of a flat face that `circle_seeds` walked) is shared;
-   `shapes::find` runs these walls before the strips of facets (which leave facets taken behind when they die) and
-   no longer gives up with fewer than three flat regions.
+   `shapes::find` runs these walls before the strips of facets (which leave facets taken behind when they die; since
+   M5 step 3 also before the cylinders) and no longer gives up with fewer than three flat regions.
 3. **`brep.rs`.** `profile_segment` writes the edge as the profile of the wall (its control points taken onto the
    plane of the face by an affine map, which maps the curve), from one end of an open profile to the other (the ends
    are the corners of the chain, within 8 tolerances of the profile's) and, for a wall that goes all round, from a
@@ -1662,10 +1732,55 @@ up to 1e-2 for those faces (a squircle plate failed its volume check with a corr
 the squircle, the tab and the dee in a batch. **Not opened in Fusion.** **Limits:** the march starts from a flat
 face, so a wall that ends against none is not found.
 
+### M5, step 3 - the recognition on real meshes (done)
+
+The same parts, meshed as a real exporter does (finer, coarser, or written with few digits), came out as tens of
+thousands of flat triangles or in pieces. Six commits of `m5-dev` (merged as `7fcadf8`); the explanation is in
+[Slivers, short corners and the order of the search](how-it-works.md#slivers-short-corners-and-the-order-of-the-search),
+the numbers in the [changelog](changelog.md#m5-step-3---the-recognition-on-real-meshes). The design:
+
+1. **The order of `shapes::search`.** `extrusion::outline_walls` first (a wall that starts from the outline of a flat
+   face; circles are left to the cylinders), then `cylinder::candidates_and_trims` over the units that are not taken,
+   then `extrusion::candidates` (chains of facets), `bands::candidates`, `crossing::complete`, `resolve` and
+   `merge_cylinders`. The walls go before the cylinders because a cylinder fits an ellipse where its curvature is
+   stationary and cuts the wall in pieces.
+2. **Trims.** A cylinder group that is one but for a few facets reports a `cylinder::Trim`: the triangles to take out of
+   the regions that took them (a neighbour whose corners are off the cylinder: `slivers`; a member whose edge at the end
+   slants: `boundary_with` and `slivers_of`, accepted only when the triangles are small beside the rest of their
+   region). `shapes::find` frees them in a copy of the regions, runs `search` once more and keeps the copy only if the
+   surfaces cover more triangles; with no trim nothing changes.
+3. **Bands with six facets.** `bands.rs` has `MIN_BAND_UNITS` = 6 for a march that starts from a known circle; `MIN_UNITS`
+   = 8 stays for `crossing.rs`.
+4. **Limits of `extrusion.rs` that moved** (to take walls meshed at an angular deflection of 0.05): `LEAN` (the sine of the lean of a triangle's normal from being at right angles to the axis: 10 to 23 degrees) 0.17 to 0.4,
+   `WALL_CHORD_SAG` 6.5% and `LOOSE_CHORD_SAG` 15% of the chord (measured on the curve between its ends), the curve made
+   through corners no closer than a tenth of the spacing of the nodes of the edge (`gap`), `LONG_EDGE` six to four.
+5. **Tests.** `testutil.rs`: `pin_with_staggered_dome`, `ragged_plate`, a slab with six-facet corners; `step/writer.rs`:
+   the pin, the dome and the bottom are three faces, a rounded box far from the origin is 26 faces, an oval plate and its
+   hole at 200 and 160 nodes are four faces, the facets that a trim must leave alone. Each test fails without the rule it
+   is for, except the `gap` (a real mesh shows it: the oval at 0.05 is 3,984 faces without it).
+
+**Checked.** Faces before and after on the repro files of the lead, by the reviewers: 32,377 to 26, 31,807 to 29, 9,062
+to 26, 69 to 29, 14 to 4 (the oval; 59 to 4 turned), 17 to 4 (the oval with six digits); OpenCASCADE reads the oval as a
+valid solid. 687 tests passed at `7fcadf8`. Reported and not repeated: 44 parts in both modes in OpenCASCADE, all valid; instruction counts +1.0% to +4.1%; 14 of 17 mutation checks fail a test.
+**Corrected by the review:** the worker said that 84 of the 88 conversions were identical to the build before; 72 were,
+16 differ (the oval, squircle, tab and dee, plain and turned, both modes: the oval 14 faces to 4, the others the same faces
+with other B-spline control points, also because of the fix of the nearest-point search of a closed curve, `55ba0a4`);
+18 of the 22 plain parts are the same after `DATA;` (tried).
+**Limits.** A regular mesh in which every facet of a cylinder has a sliver is not trimmed; files rounded to five
+significant digits and meshes with noise still fail; **not opened in Fusion**.
+
 ### M5, the rest
 
 What is left of M5: the curves that other surfaces make where they meet (a cone, a sphere or a torus across
 a cylinder, open and overlapping cases) and NURBS patches for what remains free-form. See the limits above.
+The review of 2026-11-13 added to the list, in this order of value for the aim of the project: **the mitre of two
+equal fillets** (open conic arcs between two cylinders, or a cylinder and a cone, that end on planes: a block with its
+top edges rounded is 178 flat faces instead of 10), **a check of the finished B-rep before it is written** (loops that
+cross, a radius against its neighbours, an uncertainty below the shortest edge, with a fall back to `--planar`: today a
+noisy file can give an invalid solid in the default and `--shapes` modes), the **distance from the origin** (the
+recognition collapses erratically from a few hundred mm), overlapping holes and keyholes, the corners where three
+fillets meet that are not spheres, and the spindle torus written as a `DEGENERATE_TOROIDAL_SURFACE` after a test in
+Fusion. The list with the numbers is in [Not recognised yet](roadmap.md#not-recognised-yet-and-what-can-go-wrong).
 
 Out of scope: reconstructing the original feature tree. STEP carries geometry,
 not history, even when it comes from the original CAD.
@@ -1707,10 +1822,12 @@ machine.
 
 ## Testing
 
-`cargo test --workspace` runs the tests: 472 passed on Linux, with no display, when `sw-dev` was at
-92dc5f5 (core 326, view 32, CLI 15 and 11, window 88), and at the merge of the batch conversion core 419, CLI 25
-and 66, window 143 (the free-form walls of M5 step 2 came after, so the count is higher now); the status script
-has 67 of its own (`python -m unittest discover -s scripts`):
+`cargo test --workspace` runs the tests: **744 passed and 4 ignored** on Linux, with no display, when `sw-dev` was at
+`57a97f4` (core 460 and one integration test, CLI 26 and 74, window 168, view 15; the lead's integration gate of 2026-11-13: 687
+at `7fcadf8`, 691 at `28693ec`). The scripts have 78 tests (`python -m unittest discover -s scripts`: 67 of the
+status script and 11 of the macOS packaging, `test_package_macos.py` and `test_make_macos_bundle.py`, which run the
+packaging script with stand-ins for the tools of a Mac), `scripts/test_linux_scripts.sh` has 16 checks and
+`scripts/check_shaders.py` 52 (Mesa, no display):
 
 - New with the inspection, the batch, the digits and M5 step 2: the analysis (23 tests: counts and deviation
   equal the `ExportReport` of `export_with` for eleven parts in all four modes, every triangle has an owner and

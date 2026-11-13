@@ -195,6 +195,20 @@ fn help_and_version_succeed() {
 }
 
 #[test]
+fn convert_and_info_show_the_help_too() {
+    for args in [&["convert", "--help"][..], &["info", "-h"]] {
+        let out = openstl(args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        assert!(text(&out.stdout).contains("USAGE:"), "{args:?}");
+    }
+}
+
+#[test]
 fn wrong_usage_exits_with_code_two() {
     let out = openstl(&["--bogus"]);
     assert_eq!(out.status.code(), Some(2));
@@ -708,6 +722,19 @@ fn the_help_lists_the_input_formats_and_the_new_units() {
     let stdout = text(&out.stdout);
     assert!(stdout.contains("input : STL, 3MF, OBJ, PLY"), "{stdout}");
     assert!(stdout.contains("um, mm, cm, m, in, ft"), "{stdout}");
+    // Every kind of face that the file can hold is named, not only the first two.
+    let outputs = stdout.split("output: STEP").nth(1).unwrap();
+    for kind in [
+        "cylinders",
+        "cones",
+        "tori",
+        "spheres",
+        "free-form",
+        "B-spline",
+    ] {
+        assert!(outputs.contains(kind), "{kind}: {outputs}");
+    }
+    assert!(outputs.contains("only what no surface explains stays triangles"));
 }
 
 /// Writes an OBJ of a cube of edge 2 (eight vertices, six quads, written with the
@@ -1737,8 +1764,17 @@ fn each_file_keeps_the_unit_it_declares_and_the_others_get_the_one_asked_for() {
     let out = openstl(&["convert", s(&dir), "--unit", "cm", "--summary", s(&summary)]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
-    assert!(row(&stdout, "inches.3mf").contains(" in "), "{stdout}");
-    assert!(row(&stdout, "plain.stl").contains(" cm "), "{stdout}");
+    // The row of the table (the notice of a model, under the table, names it too).
+    let table_row = |name: &str| {
+        stdout
+            .lines()
+            .find(|line| {
+                !line.starts_with('[') && line.contains(name) && line.contains("converted")
+            })
+            .unwrap_or_else(|| panic!("no row for {name} in\n{stdout}"))
+    };
+    assert!(table_row("inches.3mf").contains(" in "), "{stdout}");
+    assert!(table_row("plain.stl").contains(" cm "), "{stdout}");
     let json = std::fs::read_to_string(&summary).unwrap();
     assert!(
         json.contains(r#""unit": "in", "unit_source": "declared""#),
@@ -1753,6 +1789,21 @@ fn each_file_keeps_the_unit_it_declares_and_the_others_get_the_one_asked_for() {
     assert!(step.contains("INCH"));
     let step = std::fs::read_to_string(dir.join("plain-stl.step")).unwrap();
     assert!(step.contains(".CENTI."), "{step}");
+    // The file that kept its unit is told so, under the table and in the summary; the
+    // others, which got the unit that was asked for, are not.
+    let said = "--unit cm ignored: the file declares inches";
+    let notice = stdout
+        .lines()
+        .skip_while(|line| *line != "Notices:")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no notices in\n{stdout}"));
+    assert!(
+        notice.contains("inches.3mf") && notice.ends_with(said),
+        "{notice}"
+    );
+    assert_eq!(stdout.matches("ignored").count(), 1, "{stdout}");
+    assert!(json.contains(&format!(r#""notes": "{said}""#)), "{json}");
+    assert_eq!(json.matches("ignored").count(), 1, "{json}");
     // No `--unit`: millimetres, said by nobody.
     let out = openstl(&[
         "convert",
@@ -1762,6 +1813,21 @@ fn each_file_keeps_the_unit_it_declares_and_the_others_get_the_one_asked_for() {
     ]);
     assert!(out.status.success());
     assert!(text(&out.stdout).contains(" mm "), "{}", text(&out.stdout));
+    // The same unit that the file declares is nothing to tell either.
+    let out = openstl(&[
+        "convert",
+        s(&dir.join("inches.3mf")),
+        "--unit",
+        "in",
+        "--overwrite",
+        "-q",
+    ]);
+    assert!(out.status.success());
+    assert!(
+        !text(&out.stdout).contains("ignored"),
+        "{}",
+        text(&out.stdout)
+    );
 }
 
 #[test]
@@ -1835,6 +1901,8 @@ fn quiet_leaves_the_table_and_hides_the_line_per_model() {
         "{stdout}"
     );
     assert!(stdout.contains("Batch: 2 files: 2 converted."));
+    // Nothing comes before the table, not even an empty line.
+    assert!(stdout.starts_with("File "), "{stdout:?}");
     // A single file with an option of a batch is a batch of one.
     let out = openstl(&["convert", s(&dir.join("a.stl")), "-q", "--overwrite"]);
     assert!(out.status.success());
@@ -2302,4 +2370,244 @@ fn text_files_with_few_digits_are_converted_in_a_batch_as_they_are_alone() {
         let alone = std::fs::read_to_string(dir.join("alone.json")).unwrap();
         assert_eq!(batch, alone, "{name}");
     }
+}
+
+// --- A closed pipe -----------------------------------------------------------------------
+
+/// Runs `openstl` in `folder` with the reading end of its standard output already closed, as
+/// in `openstl ... | head -1` once `head` has gone, and returns what it did.
+fn openstl_with_closed_stdout(folder: &std::path::Path, args: &[&str]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_openstl"))
+        .current_dir(folder)
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The reader goes away at once, long before the program has a table to print.
+    drop(child.stdout.take());
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn a_closed_pipe_does_not_panic_and_does_not_stop_the_work() {
+    let dir = batch_dir("closed-pipe");
+    put(&dir, "a.stl", &write_cube("closed-pipe-a.stl"));
+    put(&dir, "b.stl", &write_tetrahedron("closed-pipe-b.stl"));
+
+    // A batch: its models are converted, its summary is written, the exit code is the
+    // one of the work.
+    let out = openstl_with_closed_stdout(&dir, &["convert", ".", "--summary", "s.json"]);
+    let stderr = text(&out.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(dir.join("a.step").exists() && dir.join("b.step").exists());
+    let summary = std::fs::read_to_string(dir.join("s.json")).unwrap();
+    assert!(summary.contains("\"converted\": 2"), "{summary}");
+
+    // A single conversion, and the commands that only print.
+    for args in [
+        &["convert", "a.stl", "--overwrite"][..],
+        &["info", "a.stl"],
+        &["--help"],
+        &["--version"],
+    ] {
+        let out = openstl_with_closed_stdout(&dir, args);
+        let stderr = text(&out.stderr);
+        assert!(!stderr.contains("panicked"), "{args:?}: {stderr}");
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn an_error_of_reading_a_file_names_the_file() {
+    // A truncated STL, a file with no triangles, an extension that is not a model: the
+    // message used to be only "invalid STL file: ...", with nothing to say which file.
+    let truncated = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("names-truncated.stl");
+    std::fs::write(&truncated, vec![0u8; 100]).unwrap();
+    let wrong = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("names-wrong.dxf");
+    std::fs::write(&wrong, b"x").unwrap();
+    for (command, file) in [
+        ("convert", &truncated),
+        ("info", &truncated),
+        ("convert", &wrong),
+    ] {
+        let out = openstl(&[command, file.to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = text(&out.stderr);
+        assert!(
+            stderr.starts_with(&format!("error: {}: ", file.display())),
+            "{command}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_report_in_a_folder_that_is_missing_is_refused_before_the_work() {
+    let dir = batch_dir("report-folder");
+    put(&dir, "m.stl", &write_cube("report-folder.stl"));
+    let out = openstl_in(&dir, &["convert", "m.stl", "--report", "nowhere/f.json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("nowhere") && stderr.contains("does not exist"),
+        "{stderr}"
+    );
+    // It used to write the STEP file and then fail with `No such file or directory`.
+    assert!(!dir.join("m.step").exists());
+    // The same with `info`, which writes nothing else.
+    let out = openstl_in(&dir, &["info", "m.stl", "--report", "nowhere/f.json"]);
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn a_results_folder_that_is_a_file_is_one_error_not_one_per_model() {
+    let dir = batch_dir("folder-is-a-file");
+    put(&dir, "in/a.stl", &write_cube("folder-is-a-file-a.stl"));
+    put(&dir, "in/b.stl", &write_cube("folder-is-a-file-b.stl"));
+    std::fs::write(dir.join("afile"), b"x").unwrap();
+    for option in ["--out-dir", "--report-dir"] {
+        let out = openstl_in(&dir, &["convert", "in", option, "afile"]);
+        assert_eq!(out.status.code(), Some(1), "{option}");
+        let stderr = text(&out.stderr);
+        assert!(
+            stderr.contains(option) && stderr.contains("is a file"),
+            "{option}: {stderr}"
+        );
+        assert!(!text(&out.stdout).contains("failed"), "{option}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_summary_that_cannot_be_written_whole_is_not_left_cut() {
+    // With a limit on the size of a file the summary of eight models is longer than the
+    // limit: `std::fs::write` left it cut at the limit. The signal that ends a process that
+    // passes the limit is ignored, as a full disk would not send it.
+    let dir = batch_dir("summary-cut");
+    for i in 0..8 {
+        put(
+            &dir,
+            &format!("m{i}.stl"),
+            &write_cube(&format!("summary-cut-{i}.stl")),
+        );
+    }
+    let script = "trap '' XFSZ; ulimit -f 1; exec \"$0\" convert . --summary s.json -q";
+    let out = Command::new("sh")
+        .current_dir(&dir)
+        .args(["-c", script, env!("CARGO_BIN_EXE_openstl")])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    // Whole or not there, and no temporary file.
+    if let Ok(summary) = std::fs::read_to_string(dir.join("s.json")) {
+        assert!(
+            summary.trim_end().ends_with('}'),
+            "a cut summary: {summary}"
+        );
+    }
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names.iter().all(|n| !n.contains("openstl-tmp")),
+        "{names:?}"
+    );
+}
+
+// --- Long names --------------------------------------------------------------------------
+
+/// A file name can be 255 bytes. The name of the result is the one of the model with `.step`
+/// (or `-stl.step`, or `.report.json`) added, and the temporary file that it is written to
+/// first had `.` and a suffix added to it as well: a model of 238 characters or more
+/// failed with `File name too long (os error 36)`.
+#[cfg(unix)]
+#[test]
+fn a_long_model_name_is_converted_and_a_result_that_cannot_have_a_name_says_so() {
+    let dir = batch_dir("long-names");
+    let cube = write_cube("long-names-cube.stl");
+
+    // 240 characters: the model, its result and its report all have names of their own.
+    let long = "a".repeat(240);
+    put(&dir, &format!("{long}.stl"), &cube);
+    let out = openstl_in(&dir, &["convert", &format!("{long}.stl")]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(dir.join(format!("{long}.step")).exists());
+    let out = openstl_in(
+        &dir,
+        &[
+            "convert",
+            &format!("{long}.stl"),
+            "--overwrite",
+            "--report",
+            "r.json",
+        ],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let out = openstl_in(
+        &dir,
+        &["convert", ".", "--overwrite", "--report-dir", "rep", "-q"],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(dir.join(format!("rep/{long}.report.json")).exists());
+
+    // 251 characters: the model has a name (255 bytes with `.stl`), its result does not
+    // (256 with `.step`). One clear sentence, not `os error 36`.
+    let longer = "b".repeat(251);
+    put(&dir, &format!("{longer}.stl"), &cube);
+    let out = openstl_in(&dir, &["convert", &format!("{longer}.stl")]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("256") && stderr.contains("255") && !stderr.contains("os error"),
+        "{stderr}"
+    );
+    assert!(!dir.join(format!("{longer}.step")).exists());
+
+    // 245 characters: the result has a name (250) and the report of a batch does not (257):
+    // the model fails and no result is left without its report.
+    let middle = "c".repeat(245);
+    put(&dir, &format!("{middle}.stl"), &cube);
+    let out = openstl_in(
+        &dir,
+        &[
+            "convert",
+            &format!("{middle}.stl"),
+            "--report-dir",
+            "rep2",
+            "-q",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("257") && !stdout.contains("os error"),
+        "{stdout}"
+    );
+    assert!(!dir.join(format!("{middle}.step")).exists());
+}
+
+/// A reader that has gone away is no error, but a disk that is full behind `> file` is: the
+/// table that did not reach it must not be a success (the output used to be dropped without
+/// a word, exit code 0).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_write_error_of_standard_output_that_is_not_a_closed_pipe_is_said() {
+    let model = write_cube("full-stdout.stl");
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_openstl"))
+        .args(["info", model.to_str().unwrap()])
+        .stdout(full)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("cannot write to standard output"),
+        "{stderr}"
+    );
 }

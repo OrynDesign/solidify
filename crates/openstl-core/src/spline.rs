@@ -250,27 +250,44 @@ impl BSpline {
                 best = (i, d);
             }
         }
-        // Golden-section search between the neighbours of the best sample.
+        // Golden-section search between the neighbours of the best sample. At the seam of a closed
+        // curve the first and the last sample are one point, and the nearest point may lie on
+        // either side of it: both windows are searched.
         let step = 1.0 / samples as f64;
-        let mut low = ((best.0 as f64 - 1.0) * step).max(0.0);
-        let mut high = ((best.0 as f64 + 1.0) * step).min(1.0);
         let ratio = 0.618_033_988_749_894_9;
-        let (mut a, mut b) = (high - ratio * (high - low), low + ratio * (high - low));
-        let (mut fa, mut fb) = (distance(a), distance(b));
-        for _ in 0..48 {
-            if fa < fb {
-                high = b;
-                (b, fb) = (a, fa);
-                a = high - ratio * (high - low);
-                fa = distance(a);
+        let search = |low: f64, high: f64| -> f64 {
+            let (mut low, mut high) = (low, high);
+            let (mut a, mut b) = (high - ratio * (high - low), low + ratio * (high - low));
+            let (mut fa, mut fb) = (distance(a), distance(b));
+            for _ in 0..48 {
+                if fa < fb {
+                    high = b;
+                    (b, fb) = (a, fa);
+                    a = high - ratio * (high - low);
+                    fa = distance(a);
+                } else {
+                    low = a;
+                    (a, fa) = (b, fb);
+                    b = low + ratio * (high - low);
+                    fb = distance(b);
+                }
+            }
+            (low + high) / 2.0
+        };
+        let mut t = search(
+            ((best.0 as f64 - 1.0) * step).max(0.0),
+            ((best.0 as f64 + 1.0) * step).min(1.0),
+        );
+        if (best.0 == 0 || best.0 == samples) && self.is_closed() {
+            let across = if best.0 == 0 {
+                search(1.0 - step, 1.0)
             } else {
-                low = a;
-                (a, fa) = (b, fb);
-                b = low + ratio * (high - low);
-                fb = distance(b);
+                search(0.0, step)
+            };
+            if distance(across) < distance(t) {
+                t = across;
             }
         }
-        let t = (low + high) / 2.0;
         (t, self.point(t))
     }
 
@@ -568,6 +585,26 @@ mod tests {
         let (t, c) = curve.closest([8.0 * 1.0f64.cos(), 8.0 * 1.0f64.sin(), 1.5]);
         assert!((t - 1.0 / 3.1).abs() < 1e-3, "{t}");
         assert!(distance(c, [5.0 * 1.0f64.cos(), 5.0 * 1.0f64.sin(), 1.5]) < 1e-4);
+    }
+
+    #[test]
+    fn the_closest_point_to_one_just_before_the_seam_of_a_closed_curve_is_found() {
+        use std::f64::consts::TAU;
+        // The curve starts and ends at angle 0: a point on it a fraction of a sample before the
+        // end is nearer to the end than to anything else, and the search must look on both sides
+        // of the seam.
+        let mut points = circle(60, 5.0, 0.0, TAU);
+        points[60] = points[0];
+        let curve = BSpline::interpolate(&points).expect("a closed curve");
+        assert!(curve.is_closed());
+        let step = TAU / (4.0 * 60.0);
+        for k in [0.1, 0.3, 0.7] {
+            for angle in [TAU - k * step, k * step] {
+                let on = [5.0 * angle.cos(), 5.0 * angle.sin(), 1.5];
+                let (_, c) = curve.closest(on);
+                assert!(distance(c, on) < 1e-4, "{angle}: {}", distance(c, on));
+            }
+        }
     }
 
     #[test]

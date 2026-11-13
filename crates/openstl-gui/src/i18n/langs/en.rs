@@ -130,6 +130,7 @@ translations! {
     WarnFlippedTriangles => "Repair: triangles turned around to face outwards: {0}.",
     WarnFilledHoles => "Repair: holes closed: {0}. Triangles added: {1}.",
     WarnSkippedObjects => "Objects that are not part of the model (supports, surfaces, helpers) were left out: {0}.",
+    WarnCountFromSize => "Triangle count in the header: {0}. Triangles in the file, all read: {1}.",
     Convert => "Convert",
     ConvertDisabled => "This model cannot be exported yet: see the panel on the right.",
     Converting => "Converting...",

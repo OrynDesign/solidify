@@ -744,11 +744,14 @@ fn totals_of(brep: &Brep, faces: &[Face], patches: &[Face], triangles: usize) ->
 
 fn deviation_of(brep: &Brep) -> Deviation {
     let mut values = brep.vertex_distance.clone();
-    let p95 = percentile(&mut values, 0.95);
-    let p99 = percentile(&mut values, 0.99);
+    let max = brep.max_distance;
+    // The distances are kept as `f32` and `max` is the `f64` they were rounded from: the
+    // worst vertex can come out a hair above it. The report says p95 <= p99 <= max.
+    let p95 = percentile(&mut values, 0.95).min(max);
+    let p99 = percentile(&mut values, 0.99).min(max);
     Deviation {
         vertices: values.len(),
-        max: brep.max_distance,
+        max,
         mean: brep.mean_distance,
         p95,
         p99,
@@ -1895,6 +1898,8 @@ mod tests {
                 "{name}"
             );
             assert!(d.p95 <= d.p99 && d.p99 <= f64::from(largest), "{name}");
+            // The format says p95 <= p99 <= max, to the last digit: a reader may rely on it.
+            assert!(d.p99 <= d.max, "{name}: p99 {} above max {}", d.p99, d.max);
             // Every vertex is a corner of some face, so the worst face has the worst vertex.
             let worst = analysis
                 .faces()
@@ -1906,9 +1911,11 @@ mod tests {
             // Nearest rank: at least 95% are not above p95, and fewer than that are below it.
             let n = values.len();
             let rank = (0.95 * n as f64).ceil() as usize;
+            // The percentiles are the vertices' distances kept to `max`, as they are written.
+            let kept = |v: f32| f64::from(v).min(d.max);
             let (le, lt) = (
-                values.iter().filter(|&&v| f64::from(v) <= d.p95).count(),
-                values.iter().filter(|&&v| f64::from(v) < d.p95).count(),
+                values.iter().filter(|&&v| kept(v) <= d.p95).count(),
+                values.iter().filter(|&&v| kept(v) < d.p95).count(),
             );
             assert!(le >= rank && lt < rank, "{name}: {le} {lt} {rank}");
         }

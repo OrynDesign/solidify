@@ -130,6 +130,7 @@ translations! {
     WarnFlippedTriangles => "Reparation: trianglar vända så att de vetter utåt: {0}.",
     WarnFilledHoles => "Reparation: hål stängda: {0}. Trianglar tillagda: {1}.",
     WarnSkippedObjects => "Objekt som inte ingår i modellen (stöd, ytor, hjälpobjekt) utelämnades: {0}.",
+    WarnCountFromSize => "Antal trianglar i huvudet: {0}. Trianglar i filen, alla lästa: {1}.",
     Convert => "Konvertera",
     ConvertDisabled => "Den här modellen kan ännu inte exporteras: se panelen till höger.",
     Converting => "Konverterar...",

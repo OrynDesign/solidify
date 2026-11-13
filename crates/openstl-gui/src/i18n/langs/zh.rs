@@ -130,6 +130,7 @@ translations! {
     WarnFlippedTriangles => "修复：已翻转使其朝外的三角形：{0}。",
     WarnFilledHoles => "修复：已封闭的孔洞：{0}。新增三角形：{1}。",
     WarnSkippedObjects => "已略过不属于模型的对象（支撑、曲面、辅助对象）：{0}。",
+    WarnCountFromSize => "文件声明的三角形数：{0}。文件中的三角形（已全部读取）：{1}。",
     Convert => "转换",
     ConvertDisabled => "此模型暂时还不能导出：请查看右侧面板。",
     Converting => "正在转换...",
