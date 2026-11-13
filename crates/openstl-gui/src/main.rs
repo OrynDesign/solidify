@@ -1,55 +1,54 @@
 //! `openstl-gui`: a minimal drag-and-drop converter window.
 //!
 //! Drop a model on the window (or onto the executable's icon) and press
-//! *Convert*. Only Windows is supported for now.
+//! *Convert*. Windows is the first target; the same code builds on Linux.
 
 // Release builds on Windows are a pure GUI program: no console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-// Used by the Windows window only; the logic itself is portable and tested everywhere.
-#[cfg_attr(not(windows), allow(dead_code))]
-mod drop;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod i18n;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod reveal;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod settings;
-
-#[cfg(windows)]
 mod app;
-#[cfg(windows)]
+// Decides the window system on Linux and the BSDs; portable, tested everywhere.
+#[cfg_attr(not(xdg), allow(dead_code))]
+mod backend;
+mod desktop_theme;
+mod dialogs;
+mod drop;
 mod fonts;
-#[cfg(windows)]
 mod hero;
-#[cfg(windows)]
+mod i18n;
 mod icons;
-#[cfg(windows)]
 mod inspector;
-#[cfg(windows)]
 mod menu;
-#[cfg(windows)]
 mod overlay;
-#[cfg(all(windows, test))]
+#[cfg(test)]
 mod preview;
-#[cfg(windows)]
+mod reveal;
+// Starts the window again with gentler settings on Linux; portable rules.
+#[cfg_attr(not(xdg), allow(dead_code))]
+mod retry;
+#[cfg(xdg)]
+mod session;
+mod settings;
 mod theme;
-#[cfg(windows)]
 mod topbar;
-#[cfg(windows)]
 mod viewer;
-#[cfg(windows)]
 mod widgets;
 
-#[cfg(windows)]
+#[cfg(not(xdg))]
 fn main() -> eframe::Result {
-    // `openstl-gui.exe model.stl` (also: dragging a file onto the .exe) pre-selects the input.
+    // `openstl-gui model.stl` (also: dragging a file onto the .exe) pre-selects the input.
     let initial = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     app::run(initial)
 }
 
-#[cfg(not(windows))]
+/// Linux and the BSDs: the warnings of the libraries go to the console, and a window
+/// that cannot be opened is started again with gentler settings (see `retry.rs`).
+#[cfg(xdg)]
 fn main() -> std::process::ExitCode {
-    eprintln!("openstl-gui currently supports Windows only; use the `openstl` command-line tool.");
-    std::process::ExitCode::FAILURE
+    dialogs::install_diagnostics();
+    let initial = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    match app::run(initial) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => session::fail(&error),
+    }
 }

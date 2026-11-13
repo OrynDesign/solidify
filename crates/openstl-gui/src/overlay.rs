@@ -11,7 +11,8 @@ use crate::app::App;
 use crate::i18n::Msg;
 use crate::icons::{self, Icon};
 use crate::theme::{
-    Palette, STAGE_MARGIN, TEXT_BODY, TEXT_SMALL, TOOLBAR_RADIUS, TOPBAR_HEIGHT, semibold,
+    CONTROL_HEIGHT, Palette, STAGE_MARGIN, TEXT_BODY, TEXT_SMALL, TOOLBAR_RADIUS, TOPBAR_HEIGHT,
+    semibold,
 };
 use crate::viewer::axis_name;
 use crate::widgets::{self, palette};
@@ -159,9 +160,21 @@ impl App {
                             let (slot, _) =
                                 ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
                             icons::draw(ui.painter(), Icon::Warning, slot, p.warn);
-                            ui.add(egui::Label::new(
-                                egui::RichText::new(text).size(TEXT_BODY).color(p.text),
-                            ));
+                            // A long note wraps in what is left of the row after the
+                            // close button (the notes about dialogs are long).
+                            let room = (ui.available_width()
+                                - CONTROL_HEIGHT
+                                - ui.spacing().item_spacing.x)
+                                .max(60.0);
+                            ui.scope(|ui| {
+                                ui.set_max_width(room);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(text).size(TEXT_BODY).color(p.text),
+                                    )
+                                    .wrap(),
+                                );
+                            });
                             if widgets::icon_button(ui, Icon::Close, "x").clicked() {
                                 close = true;
                             }
