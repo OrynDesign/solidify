@@ -11,6 +11,7 @@ scripts/                setup-windows.ps1 (+ .cmd wrapper); verify_step.py (Open
                         and make_parts.py (CAD-like test parts, seven); make_latin_fonts.py,
                         make_cjk_fonts.py and check_fonts.py (the fonts of the window);
                         make_icons.py (the icon from the logo)
+                        make_status.py (+ readme_images.py): the README status, its pictures and doc/status.md from doc/status.json
 crates/
   openstl-core/         library, no dependencies
     format.rs             InputFormat / OutputFormat (mirror the GUI selectors)

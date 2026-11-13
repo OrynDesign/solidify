@@ -1,0 +1,186 @@
+{
+  "_help": "The single source of the status block at the top of README.md and of the badges in doc/status/. Edit the facts here, run `python scripts/make_status.py`, commit the three together. `--check` fails when they are out of date. A level is named by its key from `scales` (at the end of this file); to add a file format, add one entry to `formats`; to list the surface kinds a format carries, give it `parts`, each with its own level. The percentage of an item is the `percent` of its level in `scales`: change that table, not the code, to use other steps.",
+
+  "as_of": "2026-11-13, after M5.2",
+
+  "formats": [
+    {
+      "name": "STL",
+      "direction": "in",
+      "detail": "binary and ASCII",
+      "level": "fusion",
+      "today": "Closed meshes only: holes, flipped triangles and inner cavities are refused (repair is not available yet). An STL has no unit, so you say which."
+    },
+    {
+      "name": "3MF",
+      "direction": "in",
+      "level": "planned",
+      "today": "On the roadmap as an input format: the first of three, none is implemented yet."
+    },
+    {
+      "name": "OBJ",
+      "direction": "in",
+      "level": "planned",
+      "today": "On the roadmap as an input format, after 3MF."
+    },
+    {
+      "name": "PLY",
+      "direction": "in",
+      "level": "planned",
+      "today": "On the roadmap as an input format, after OBJ."
+    },
+    {
+      "name": "STEP",
+      "direction": "out",
+      "detail": "AP214",
+      "level": "fusion",
+      "today": "A solid with real faces: planes, cylinders, cones, tori, spheres and free-form (B-spline) walls, in mm, cm, m or inches. Organic surfaces, and surfaces that meet along a curve that is no circle or line, stay as flat triangles.",
+      "parts": [
+        {
+          "name": "Planes",
+          "level": "fusion",
+          "today": "Flat areas are single faces with their holes, aligned as designed. Opened in Fusion by the maintainer with the models he tried."
+        },
+        {
+          "name": "Cylinders",
+          "level": "fusion",
+          "today": "Holes, bores, bosses and fillets, with round radii and axes. Opened in Fusion by the maintainer with the models he tried."
+        },
+        {
+          "name": "Cones, tori and spheres",
+          "level": "fusion",
+          "today": "Chamfers, countersinks, fillets, rounded corners and domes. Opened in Fusion by the maintainer with the models he tried."
+        },
+        {
+          "name": "Free-form walls (B-spline)",
+          "level": "fusion",
+          "today": "Outlines that are a smooth curve but no circle, as a B-spline swept along a line, and the miter of two chamfers as a B-spline edge. Opened in Fusion by the maintainer with the models he tried."
+        },
+        {
+          "name": "Curves where surfaces cross",
+          "level": "planned",
+          "today": "A hole drilled across a shaft, or a tilted plane cutting a cylinder, still stays as flat triangles."
+        },
+        {
+          "name": "Organic surfaces (NURBS)",
+          "level": "planned",
+          "today": "Organic surfaces stay as flat triangles."
+        }
+      ]
+    }
+  ],
+
+  "systems": [
+    {
+      "name": "Windows",
+      "cli": { "level": "verified", "note": "MSVC build on Windows 11: the maintainer has used `openstl.exe` by hand and it works." },
+      "window": { "level": "verified", "note": "MSVC build on Windows 11: every function works." }
+    },
+    {
+      "name": "Linux",
+      "cli": { "level": "tests", "note": "Built, run and tested on a server." },
+      "window": { "level": "compiles", "note": "Builds, and passes the compiler, the linter and its portable tests; never run with a display: the hand test is still to do." }
+    },
+    {
+      "name": "macOS",
+      "cli": { "level": "untried", "note": "Never built or run." },
+      "window": { "level": "untried", "note": "Never built or run." }
+    }
+  ],
+
+  "checks": [
+    {
+      "name": "Unit tests",
+      "state": "done",
+      "how": "`cargo test --workspace`, including an independent STEP reader that reads each file back and integrates the volume. They pass on Linux; on Windows 11 they passed when last recorded (M2)."
+    },
+    {
+      "name": "Independent STEP readers",
+      "state": "done",
+      "how": "OpenCASCADE (`scripts/verify_step.py`): a valid solid with the volume, area and box of the STL, on 14 CAD-like parts (plain and turned), an oval and two of the maintainer's own parts (a clip and a part of the same series). A strict Part 21 parser (`steputils`) for the syntax."
+    },
+    {
+      "name": "Autodesk Fusion",
+      "state": "done",
+      "how": "Opened by the maintainer: the STEP files of M1 to M5 import correctly (M4 and M5 with the models he tried)."
+    },
+    {
+      "name": "Window on Windows 11",
+      "state": "done",
+      "how": "Run by the maintainer on his own PC, with an MSVC build: all its functions work."
+    },
+    {
+      "name": "Command line on Windows 11",
+      "state": "done",
+      "how": "Used by the maintainer by hand on his own PC, with an MSVC build: `openstl.exe` works."
+    },
+    {
+      "name": "Command line on Linux",
+      "state": "done",
+      "how": "Built, run and tested on a Linux server. The window builds and passes its portable tests there, but has never been run with a display."
+    },
+    {
+      "name": "Window texts",
+      "state": "partly",
+      "how": "The window works in all 17 languages on Windows. The translations are machine-made and never reviewed by native speakers, and the look of the Chinese and Japanese fonts is not confirmed."
+    },
+    {
+      "name": "A PC with no Visual C++ Redistributable",
+      "state": "not-yet",
+      "how": "The static C runtime should let the `.exe` run on a clean PC; it was never tried on one."
+    },
+    {
+      "name": "A second CAD besides Fusion",
+      "state": "not-yet",
+      "how": "Only Fusion (and the OpenCASCADE reader) has opened the files."
+    }
+  ],
+
+  "scales": {
+    "format": {
+      "about": "Each file format, input or output, is at one of six levels, and its percentage is the one of its level. A level needs all the ones below it. The percentage says how far the format has been verified; what is still missing is in the Today column.",
+      "levels": [
+        { "key": "planned", "name": "planned", "percent": 0,
+          "means": "On the roadmap. No code yet." },
+        { "key": "basic", "name": "reads", "name_out": "writes", "percent": 20,
+          "means": "The code exists, the command line and the window use it and its unit tests pass. An input format is read and checked; an output format is written." },
+        { "key": "converts", "name": "converts", "percent": 40,
+          "means": "Whole conversions work: a real file goes in, a CAD solid with real faces comes out, and the tests read the result back with an independent reader." },
+        { "key": "occ", "name": "checked in OpenCASCADE", "percent": 60,
+          "means": "The STEP files made from it pass OpenCASCADE (`scripts/verify_step.py`): a valid solid with the volume, area and box of the input." },
+        { "key": "fusion", "name": "verified in Fusion", "percent": 80,
+          "means": "The maintainer opened the STEP files made from it in Autodesk Fusion and they imported correctly." },
+        { "key": "complete", "name": "complete", "percent": 100,
+          "means": "Nothing the format can carry is left out, and the files also open correctly in a second CAD program besides Fusion." }
+      ]
+    },
+    "system": {
+      "about": "Each system is at one of six levels, for the command line and for the window separately, and the percentage is the one of the level. A level needs all the ones below it.",
+      "levels": [
+        { "key": "untried", "name": "untried", "percent": 0,
+          "means": "Never built or run there, or it does not exist there yet." },
+        { "key": "compiles", "name": "compiles", "percent": 20,
+          "means": "It builds (or passes the compiler and the linter for that system) but nobody has run it there." },
+        { "key": "runs", "name": "runs", "percent": 40,
+          "means": "Someone ran it there: the command line converts a file; the window opens, shows a model and converts it." },
+        { "key": "tests", "name": "tests pass", "percent": 60,
+          "means": "Also its unit tests pass on that system." },
+        { "key": "verified", "name": "verified by hand", "percent": 80,
+          "means": "The maintainer used it there and every function works (for the window, each one tried by hand)." },
+        { "key": "released", "name": "released", "percent": 100,
+          "means": "A ready-to-run download for that system is published. There has been no release yet." }
+      ]
+    },
+    "check": {
+      "about": "Whether a check has been made, and what is still open. The tone is the colour of the dot: ok, warn or muted.",
+      "levels": [
+        { "key": "not-yet", "name": "not yet", "tone": "muted",
+          "means": "Not done, or never tried." },
+        { "key": "partly", "name": "partly", "tone": "warn",
+          "means": "Done in part; the entry says what is left." },
+        { "key": "done", "name": "done", "tone": "ok",
+          "means": "Done; the entry says how, where and by whom." }
+      ]
+    }
+  }
+}

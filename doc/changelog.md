@@ -1,7 +1,7 @@
 # Changelog
 
 Entries are grouped by milestone, newest first. See the
-[roadmap](../README.md#roadmap) for what is planned.
+[roadmap](roadmap.md#roadmap) for what is planned.
 
 ## M3.4, second round - bores meshed in strips of different kinds
 
