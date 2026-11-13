@@ -850,6 +850,16 @@ pub(crate) enum Edges {
     /// Chords that lie in a plane through the axis, along the profile: where a part
     /// of a ring (a quarter of a torus at a rounded corner) ends.
     Band,
+    /// As `Band`, and a cone may also end against a flat face along a straight edge
+    /// that is not along the profile: the miter where the chamfer of an arc meets the
+    /// chamfer of the straight wall that follows it at an angle (the intersection of
+    /// a cone and a plane is a conic, which the mesh has as a short chain of chords).
+    Cone,
+    /// As `Band`, and a flat face parallel to the axis may be across any edge, not only across
+    /// one along the profile: the wall of the slot that opens a bore, whose edge with a wall of
+    /// zigzag triangles runs a little slantwise because the rows of nodes are not at the same
+    /// angles on the two sides.
+    Strip,
     /// Anything: a patch of a sphere is bounded by arcs of circles that have no
     /// common axis.
     Free,
@@ -926,11 +936,16 @@ pub(crate) fn boundary(
                         return None; // neither a ring nor a tangent line
                     }
                 }
-                Edges::Band => {
+                Edges::Band | Edges::Cone | Edges::Strip => {
                     // A chord of the profile: both ends at one angle round the axis.
                     let turn = (azimuth(pa) - azimuth(pb)).abs();
                     let turn = turn.min(std::f64::consts::TAU - turn);
-                    if rho(pa).max(rho(pb)) * turn > gap {
+                    let along_profile = rho(pa).max(rho(pb)) * turn <= gap;
+                    // A cone may also end against a flat face along any straight edge.
+                    let flat =
+                        (cx.regions.region_of[other as usize] as usize) < cx.regions.planes.len();
+                    let beside_a_wall = edges == Edges::Strip && flat && c <= parallel;
+                    if !(along_profile || edges == Edges::Cone && flat || beside_a_wall) {
                         return None;
                     }
                     sides.push((other, middle));
@@ -986,7 +1001,7 @@ pub(crate) fn boundary(
 /// A full ring pins its centre and radius down to a fraction of the noise of the
 /// coordinates; an arc leaves the two correlated (the centre can slide along the
 /// bisector while the radius follows), so it is rounded with a wider margin.
-fn finish(mut cylinder: Cylinder, lowest: f64, tolerance: f64, ring: bool) -> Cylinder {
+pub(crate) fn finish(mut cylinder: Cylinder, lowest: f64, tolerance: f64, ring: bool) -> Cylinder {
     let eps = if ring {
         tolerance / 8.0
     } else {

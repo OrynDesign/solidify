@@ -996,8 +996,11 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
                                 Surface::Extruded { axis, profile, .. } => {
                                     nearest_on_profile(profile, *axis, *at).0
                                 }
-                                Surface::Revolved(_) => {
-                                    panic!("face #{face}: a B-spline on a surface of revolution")
+                                Surface::Revolved(rev) => {
+                                    // A curve where a surface of revolution meets another (the
+                                    // miter of two chamfers): its points are on it.
+                                    let (_, z, rho) = rev.frame.polar(*at);
+                                    rev.distance(rho, z).abs()
                                 }
                             };
                             assert!(

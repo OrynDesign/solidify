@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::validate::{cross, dot, sub};
 use crate::{InputFormat, LoadedModel, MeshBuilder, analyze};
 
 /// A triangle given by its three corners.
@@ -570,6 +571,362 @@ pub fn uv_sphere(stacks: usize, slices: usize, radius: f32) -> Vec<Tri> {
             if i != 0 {
                 triangles.push([a, c, d]);
             }
+        }
+    }
+    triangles
+}
+
+/// Points of a circle about the origin from `from` to `to` (radians), `steps + 1` of them.
+fn circle_points(radius: f64, from: f64, to: f64, steps: usize) -> Vec<(f64, f64)> {
+    (0..=steps)
+        .map(|k| {
+            let angle = from + (to - from) * k as f64 / steps as f64;
+            (radius * angle.cos(), radius * angle.sin())
+        })
+        .collect()
+}
+
+/// The triangles that join two rows of points of one arc, a lower one and an upper one
+/// (counter-clockwise, both from the same angle to the same angle, `(angle, point)`), the
+/// way a mesher that samples each row by itself does: neither row has a point where the
+/// other has one, so the pairs of triangles are not coplanar.
+fn zigzag_strip<P: Copy>(lower: &[(f64, P)], upper: &[(f64, P)]) -> Vec<[P; 3]> {
+    let (mut i, mut j) = (0, 0);
+    let mut strip = Vec::new();
+    while i + 1 < lower.len() || j + 1 < upper.len() {
+        let low_next = (i + 1 < lower.len()).then(|| lower[i + 1].0);
+        let up_next = (j + 1 < upper.len()).then(|| upper[j + 1].0);
+        let advance_lower = match (low_next, up_next) {
+            (Some(a), Some(b)) => a <= b,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if advance_lower {
+            strip.push([lower[i].1, lower[i + 1].1, upper[j].1]);
+            i += 1;
+        } else {
+            strip.push([lower[i].1, upper[j + 1].1, upper[j].1]);
+            j += 1;
+        }
+    }
+    strip
+}
+
+/// Turns every triangle of a convex solid so that it faces away from `inside`.
+fn face_outwards(triangles: &mut [Tri], inside: [f64; 3]) {
+    for t in triangles {
+        let [a, b, c] = t.map(|v| v.map(f64::from));
+        let n = cross(sub(b, a), sub(c, a));
+        let middle: [f64; 3] = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0);
+        if dot(n, sub(middle, inside)) < 0.0 {
+            t.swap(1, 2);
+        }
+    }
+}
+
+/// A circular sector (a slice of a disc: its two straight sides meet at the origin, its arc
+/// has `radius`) of `angle` radians, standing on z = 0 and `height` tall, the corners at its
+/// ends (where the arc meets a straight side at a right angle) and at the origin sharp.
+///
+/// With a `chamfer` the edge all round the top is cut by a 45 degree chamfer: a plane along
+/// each straight side, a cone along the arc, and where they meet a miter, which is the
+/// intersection of a cone and a plane and so is not along the profile of the cone. The facets
+/// of the cone zigzag between the row of points on the arc of the wall (`steps.0` parts) and
+/// the row on the arc of the rim (`steps.1`), which do not face each other.
+///
+/// With `zigzag` the wall along the arc is made of triangles that zigzag between rows of
+/// points at different angles too, as some exporters write a cylinder: no two of them are
+/// coplanar, so the facets are not flat regions.
+pub fn sector(
+    (radius, angle, height): (f64, f64, f64),
+    chamfer: f64,
+    steps: (usize, usize),
+    zigzag: bool,
+) -> Vec<Tri> {
+    let foot = height - chamfer;
+    let p3 = |p: (f64, f64), z: f64| -> [f32; 3] { [p.0 as f32, p.1 as f32, z as f32] };
+    let origin = (0.0, 0.0);
+    // The arc of the wall, with the angle of every point.
+    let wall: Vec<(f64, (f64, f64))> = circle_points(radius, 0.0, angle, steps.0)
+        .into_iter()
+        .enumerate()
+        .map(|(k, p)| (angle * k as f64 / steps.0 as f64, p))
+        .collect();
+    let (a, b) = (wall[0].1, wall[steps.0].1);
+    let mut triangles: Vec<Tri> = Vec::new();
+    let quad = |t: &mut Vec<Tri>, q: [[f32; 3]; 4]| {
+        t.push([q[0], q[1], q[2]]);
+        t.push([q[0], q[2], q[3]]);
+    };
+
+    // The floor, a fan from the origin.
+    for k in 0..steps.0 {
+        triangles.push([p3(origin, 0.0), p3(wall[k].1, 0.0), p3(wall[k + 1].1, 0.0)]);
+    }
+    // The wall along the arc.
+    if zigzag {
+        // Rows at z = 0, half way up and at the foot of the chamfer; the middle one has its
+        // points half a step off, and the same ends.
+        let middle: Vec<(f64, (f64, f64))> = (0..=steps.0 + 1)
+            .map(|k| {
+                let t = if k == 0 {
+                    0.0
+                } else if k == steps.0 + 1 {
+                    1.0
+                } else {
+                    (k as f64 - 0.5) / steps.0 as f64
+                };
+                (
+                    angle * t,
+                    (radius * (angle * t).cos(), radius * (angle * t).sin()),
+                )
+            })
+            .collect();
+        let rows = [(0.0, &wall), (foot / 2.0, &middle), (foot, &wall)];
+        for pair in rows.windows(2) {
+            let (low, high) = (pair[0], pair[1]);
+            let lower: Vec<_> = low.1.iter().map(|&(t, p)| (t, p3(p, low.0))).collect();
+            let upper: Vec<_> = high.1.iter().map(|&(t, p)| (t, p3(p, high.0))).collect();
+            triangles.extend(zigzag_strip(&lower, &upper));
+        }
+    } else {
+        for k in 0..steps.0 {
+            quad(
+                &mut triangles,
+                [
+                    p3(wall[k].1, 0.0),
+                    p3(wall[k + 1].1, 0.0),
+                    p3(wall[k + 1].1, foot),
+                    p3(wall[k].1, foot),
+                ],
+            );
+        }
+    }
+    // The two straight sides. In the zigzag wall the end of the arc has a point half way
+    // up, which the side has to have too.
+    for end in [a, b] {
+        let mut column = vec![(0.0, end)];
+        if zigzag {
+            column.push((foot / 2.0, end));
+        }
+        column.push((foot, end));
+        // a fan from the origin at the bottom
+        for pair in column.windows(2) {
+            triangles.push([
+                p3(origin, 0.0),
+                p3(pair[0].1, pair[0].0),
+                p3(pair[1].1, pair[1].0),
+            ]);
+        }
+        triangles.push([p3(origin, 0.0), p3(end, foot), p3(origin, foot)]);
+    }
+
+    if chamfer <= 0.0 {
+        for k in 0..steps.0 {
+            triangles.push([
+                p3(origin, height),
+                p3(wall[k].1, height),
+                p3(wall[k + 1].1, height),
+            ]);
+        }
+    } else {
+        // The rim: the arc of radius `radius - chamfer` between the points where the lines
+        // along the straight sides, `chamfer` in from them, meet it; the apex of the rim is
+        // where the two lines meet.
+        let inner = radius - chamfer;
+        let phi = (chamfer / inner).asin();
+        let rim: Vec<(f64, (f64, f64))> = circle_points(inner, phi, angle - phi, steps.1)
+            .into_iter()
+            .enumerate()
+            .map(|(k, p)| (phi + (angle - 2.0 * phi) * k as f64 / steps.1 as f64, p))
+            .collect();
+        let apex_distance = chamfer / (angle / 2.0).sin();
+        let apex = (
+            apex_distance * (angle / 2.0).cos(),
+            apex_distance * (angle / 2.0).sin(),
+        );
+        // The cone, between the wall at the foot and the rim.
+        let foot_row: Vec<_> = wall.iter().map(|&(t, p)| (t, p3(p, foot))).collect();
+        let rim_row: Vec<_> = rim.iter().map(|&(t, p)| (t, p3(p, height))).collect();
+        triangles.extend(zigzag_strip(&foot_row, &rim_row));
+        // The planes along the straight sides.
+        quad(
+            &mut triangles,
+            [
+                p3(origin, foot),
+                p3(a, foot),
+                p3(rim[0].1, height),
+                p3(apex, height),
+            ],
+        );
+        quad(
+            &mut triangles,
+            [
+                p3(b, foot),
+                p3(origin, foot),
+                p3(apex, height),
+                p3(rim[steps.1].1, height),
+            ],
+        );
+        // The top, a fan from the apex of the rim.
+        for k in 0..steps.1 {
+            triangles.push([
+                p3(apex, height),
+                p3(rim[k].1, height),
+                p3(rim[k + 1].1, height),
+            ]);
+        }
+    }
+    let inside = [
+        0.35 * radius * (angle / 2.0).cos(),
+        0.35 * radius * (angle / 2.0).sin(),
+        height / 2.0,
+    ];
+    face_outwards(&mut triangles, inside);
+    triangles
+}
+
+/// As [`holed_prism`], with the wall of the hole made of triangles that zigzag between
+/// rows of points at different angles (at `z0`, half way up and at `z1`), the way some
+/// exporters write a cylinder: no two of them are coplanar.
+pub fn zigzag_holed_prism(outer: &[[f32; 2]], inner: &[[f32; 2]], z0: f32, z1: f32) -> Vec<Tri> {
+    let n = inner.len();
+    // Everything of the plain prism that is not the wall of the hole.
+    let hole_wall = |t: &Tri| {
+        t.iter()
+            .all(|v| inner.iter().any(|p| p[0] == v[0] && p[1] == v[1]))
+            && t.iter().any(|v| v[2] == z0)
+            && t.iter().any(|v| v[2] == z1)
+    };
+    let mut triangles: Vec<Tri> = holed_prism(outer, inner, z0, z1)
+        .into_iter()
+        .filter(|t| !hole_wall(t))
+        .collect();
+    // The angle of every point of the hole, and the points half a step off for the middle.
+    let angle = |p: [f32; 2]| f64::from(p[1]).atan2(f64::from(p[0]));
+    let radius = f64::from(inner[0][0]).hypot(f64::from(inner[0][1]));
+    let at = |t: f64| -> [f32; 2] { [(radius * t.cos()) as f32, (radius * t.sin()) as f32] };
+    let step = std::f64::consts::TAU / n as f64;
+    let first = angle(inner[0]);
+    let ring: Vec<(f64, [f32; 3])> = (0..=n)
+        .map(|k| (k as f64 * step, [inner[k % n][0], inner[k % n][1], 0.0]))
+        .collect();
+    let middle: Vec<(f64, [f32; 3])> = (0..=n)
+        .map(|k| {
+            let t = (k as f64 - 0.5).max(0.0).min(n as f64) * step;
+            let [x, y] = at(first + t);
+            let [x, y] = if k == 0 || k == n {
+                inner[k % n]
+            } else {
+                [x, y]
+            };
+            (t, [x, y, 0.0])
+        })
+        .collect();
+    let level = |row: &[(f64, [f32; 3])], z: f32| -> Vec<(f64, [f32; 3])> {
+        row.iter().map(|&(t, p)| (t, [p[0], p[1], z])).collect()
+    };
+    let rows = [
+        level(&ring, z0),
+        level(&middle, (z0 + z1) / 2.0),
+        level(&ring, z1),
+    ];
+    for pair in rows.windows(2) {
+        for mut t in zigzag_strip(&pair[0], &pair[1]) {
+            // the wall of a hole faces the axis
+            let [a, b, c] = t.map(|v| v.map(f64::from));
+            let n = cross(sub(b, a), sub(c, a));
+            let middle = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, 0.0];
+            if dot(n, middle) > 0.0 {
+                t.swap(1, 2);
+            }
+            triangles.push(t);
+        }
+    }
+    triangles
+}
+
+/// As [`zigzag_holed_prism`] (the hole is a circle of `inner` about the origin), with the rim
+/// of the hole cut by a 45 degree `chamfer` at both ends and the wall in `bands` strips: a mesher
+/// that samples each row of points by itself writes the bore of a tall part with rows of points
+/// at heights that are not the ends of the hole. The rows at the two ends are at the angles of the
+/// circle and the rows between them half a step off, so the strips beside the chamfers zigzag
+/// (as do the chamfers), no two triangles being coplanar, and the strips between two inner rows
+/// are plain flat facets. One strip is all flat facets.
+pub fn chamfered_zigzag_holed_prism(
+    outer: &[[f32; 2]],
+    inner: &[[f32; 2]],
+    (z0, z1): (f32, f32),
+    chamfer: f32,
+    bands: usize,
+) -> Vec<Tri> {
+    let n = inner.len();
+    let radius = f64::from(inner[0][0]).hypot(f64::from(inner[0][1]));
+    // The rim: the circle where the chamfer meets the flat face.
+    let scale = ((radius + f64::from(chamfer)) / radius) as f32;
+    let rim: Vec<[f32; 2]> = inner.iter().map(|p| [p[0] * scale, p[1] * scale]).collect();
+    let hole_wall = |t: &Tri| {
+        t.iter()
+            .all(|v| rim.iter().any(|p| p[0] == v[0] && p[1] == v[1]))
+            && t.iter().any(|v| v[2] == z0)
+            && t.iter().any(|v| v[2] == z1)
+    };
+    let mut triangles: Vec<Tri> = holed_prism(outer, &rim, z0, z1)
+        .into_iter()
+        .filter(|t| !hole_wall(t))
+        .collect();
+    let step = std::f64::consts::TAU / n as f64;
+    let first = f64::from(inner[0][1]).atan2(f64::from(inner[0][0]));
+    // A row of points of the circle, and one half a step off (with the same ends).
+    let ring = |points: &[[f32; 2]], z: f32| -> Vec<(f64, [f32; 3])> {
+        (0..=n)
+            .map(|k| (k as f64 * step, [points[k % n][0], points[k % n][1], z]))
+            .collect()
+    };
+    let shifted = |z: f32| -> Vec<(f64, [f32; 3])> {
+        (0..=n)
+            .map(|k| {
+                let t = (k as f64 - 0.5).clamp(0.0, n as f64) * step;
+                let [x, y] = if k == 0 || k == n {
+                    inner[k % n]
+                } else {
+                    [
+                        (radius * (first + t).cos()) as f32,
+                        (radius * (first + t).sin()) as f32,
+                    ]
+                };
+                (t, [x, y, z])
+            })
+            .collect()
+    };
+    let (low, high) = (z0 + chamfer, z1 - chamfer);
+    let wall: Vec<Vec<(f64, [f32; 3])>> = (0..=bands)
+        .map(|j| {
+            let z = low + (high - low) * j as f32 / bands as f32;
+            if j == 0 || j == bands {
+                ring(inner, z)
+            } else {
+                shifted(z)
+            }
+        })
+        .collect();
+    let mut strips: Vec<Vec<[[f32; 3]; 3]>> = wall
+        .windows(2)
+        .map(|pair| zigzag_strip(&pair[0], &pair[1]))
+        .collect();
+    // The chamfers, from the first and the last row of the wall to the rim.
+    strips.push(zigzag_strip(&wall[0], &ring(&rim, z0)));
+    strips.push(zigzag_strip(&wall[bands], &ring(&rim, z1)));
+    for strip in strips {
+        for mut t in strip {
+            // everything in the hole faces the axis
+            let [a, b, c] = t.map(|v| v.map(f64::from));
+            let normal = cross(sub(b, a), sub(c, a));
+            let middle = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, 0.0];
+            if dot(normal, middle) > 0.0 {
+                t.swap(1, 2);
+            }
+            triangles.push(t);
         }
     }
     triangles

@@ -25,7 +25,8 @@ use std::sync::Arc;
 
 use crate::curved::{Curved, Extrusion};
 use crate::cylinder::{
-    AXIS_ANGLE, Context, Edges, Found, Link, Ring, STRICT, axis_of, boundary, start_direction,
+    AXIS_ANGLE, Context, Edges, Found, Link, ROUGH, Ring, STRICT, axis_of, boundary, fit_circle,
+    frame_of, start_direction,
 };
 use crate::spline::BSpline;
 use crate::validate::{cross, dot, norm, sub};
@@ -364,6 +365,13 @@ fn build(cx: &Context, axis: [f64; 3], scratch: &Scratch, tolerance: f64) -> Opt
     if !is_smooth(&points, closed, tolerance) {
         return None;
     }
+    // A chain on a circle about the axis is a cylinder. It is not left to this search: a
+    // B-spline is no better a surface for it, it would make the bore of a part three faces of
+    // two kinds where one strip of it is a wall and the rest zigzags (the other searches take
+    // the whole of it), and its edges would be curves where the circles of a cylinder are.
+    if on_a_circle(&points, axis, origin, tolerance) {
+        return None;
+    }
 
     // A wall: the curve through the corners, in the plane of the lower end.
     let lowest = found_ends.rings[0].height;
@@ -390,6 +398,34 @@ fn build(cx: &Context, axis: [f64; 3], scratch: &Scratch, tolerance: f64) -> Opt
         surface,
         rings,
         sides: Vec::new(),
+    })
+}
+
+/// Do the corners seen along `axis` lie on one circle, to within the rough tolerance of the
+/// searches for cylinders?
+fn on_a_circle(points: &[[f64; 3]], axis: [f64; 3], origin: [f64; 3], tolerance: f64) -> bool {
+    let (u, v) = frame_of(axis);
+    let flat: Vec<[f64; 2]> = points
+        .iter()
+        .map(|&p| {
+            let r = sub(p, origin);
+            [dot(r, u), dot(r, v)]
+        })
+        .collect();
+    let n = flat.len() as f64;
+    let mean = [
+        flat.iter().map(|q| q[0]).sum::<f64>() / n,
+        flat.iter().map(|q| q[1]).sum::<f64>() / n,
+    ];
+    let centred: Vec<[f64; 2]> = flat
+        .iter()
+        .map(|q| [q[0] - mean[0], q[1] - mean[1]])
+        .collect();
+    fit_circle(&centred).is_some_and(|(x, y, radius)| {
+        radius > 4.0 * tolerance
+            && centred
+                .iter()
+                .all(|q| ((q[0] - x).hypot(q[1] - y) - radius).abs() <= ROUGH * tolerance)
     })
 }
 
@@ -460,6 +496,14 @@ mod tests {
     use crate::topology::Topology;
 
     fn walls(triangles: &[Tri]) -> (crate::planar::Regions, Vec<Found>) {
+        walls_after(triangles, true)
+    }
+
+    /// The walls found with or without the search for cylinders having taken its facets first.
+    fn walls_after(
+        triangles: &[Tri],
+        cylinders_first: bool,
+    ) -> (crate::planar::Regions, Vec<Found>) {
         let mut builder = MeshBuilder::new();
         for t in triangles {
             builder.push_triangle(*t);
@@ -477,9 +521,11 @@ mod tests {
         );
         let planar = regions.planes.len();
         let mut taken = vec![false; planar];
-        for group in crate::cylinder::candidates(&cx, mesh.vertices.len()) {
-            for &m in &group.members {
-                taken[m as usize] = true;
+        if cylinders_first {
+            for group in crate::cylinder::candidates(&cx, mesh.vertices.len()) {
+                for &m in &group.members {
+                    taken[m as usize] = true;
+                }
             }
         }
         let found = candidates(&cx, &taken);
@@ -517,6 +563,19 @@ mod tests {
         // The hole faces its axis (the material is outside it), the rim looks away from it.
         let concave: Vec<bool> = found.iter().map(|f| f.surface.concave()).collect();
         assert_eq!(concave.iter().filter(|&&c| c).count(), 1, "{concave:?}");
+    }
+
+    #[test]
+    fn a_chain_on_a_circle_is_left_to_the_searches_for_cylinders() {
+        // Whoever finds the cylinder (the facets of a round hole are a smooth chain of chords
+        // too): this search does not make a B-spline of a circle, which would also take the
+        // strip of a bore that the march over its zigzag triangles has to take whole.
+        let triangles = prism(&polygon(48, 5.0, [0.0, 0.0], 0.0), 0.0, 6.0);
+        let (_, found) = walls_after(&triangles, false);
+        assert!(found.is_empty(), "{}", found.len());
+        // An oval is no circle, not even to the rough tolerance of a march.
+        let (_, oval) = walls_after(&oval_hole_plate(), false);
+        assert_eq!(oval.len(), 2);
     }
 
     #[test]

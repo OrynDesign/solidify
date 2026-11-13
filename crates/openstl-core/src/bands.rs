@@ -1,34 +1,40 @@
-//! Bands: cones, tori and spheres that run round a circle already known.
+//! Bands: cones, tori and spheres that run round a circle already known, and the
+//! cylinders whose facets are not flat regions.
 //!
 //! A chamfer, a rounded edge or a dome is a ring of facets between two circles
 //! that lie in planes perpendicular to one axis. Such a ring is found by
-//! *marching* from a circle that is already known, the edge of a flat face or the
-//! end of a cylinder: the circle gives the axis, and every corner of the facets
-//! across it is described by two numbers, its height along the axis and its
-//! distance from it. In those two numbers the surface is a curve, the *profile*:
-//! a straight line is a cone, a circle that does not touch the axis a torus, and
-//! a circle centred on the axis a sphere. The march adds facets while their corners
-//! stay on one such curve, so the profile is found from the corners, which lie on
-//! the true surface, and the numbers of the surface are exact to the precision of
-//! the stored coordinates.
+//! *marching* from a circle that is already known, an arc or the whole edge of a
+//! flat face or the end of a cylinder: the circle gives the axis, and every corner
+//! of the facets across it is described by two numbers, its height along the axis
+//! and its distance from it. In those two numbers the surface is a curve, the
+//! *profile*: a straight line is a cone, a circle that does not touch the axis a
+//! torus, and a circle centred on the axis a sphere. The march adds facets while
+//! their corners stay on one such curve, so the profile is found from the corners,
+//! which lie on the true surface, and the numbers of the surface are exact to the
+//! precision of the stored coordinates.
 //!
-//! The facets of a torus are coplanar in pairs and so already flat regions; those
-//! of a cone or a sphere are single triangles that belong to no region. The march
-//! works on *units*, which are regions and loose triangles alike.
+//! A line parallel to the axis is a cylinder. [`crate::cylinder`] finds those whose
+//! facets are flat regions (long thin quads); an exporter that writes a cylinder as a
+//! strip of triangles zigzagging between rings of points at different angles leaves
+//! nothing coplanar, and the march finds it instead. The facets of a torus are
+//! coplanar in pairs and so already flat regions; those of a cone or a sphere are single
+//! triangles that belong to no region. The march works on *units*, which are regions
+//! and loose triangles alike.
 //!
 //! A band is kept only when what lies across each of its circles is a flat face
 //! perpendicular to the axis or another curved surface that was found as well (see
-//! `shapes.rs`): a circle is the edge of exactly two faces.
+//! `shapes.rs`): a circle is the edge of exactly two faces. A cone may also end
+//! against a flat face along a straight edge: tangent to it, or at a miter where its
+//! chamfer meets the chamfer of a wall that turns away from it.
 //!
-//! What is not found: a band that is only part of a ring (a rounded corner of a
-//! plate), and a ring whose axis is not that of the circle it starts from.
+//! What is not found: a ring whose axis is not that of the circle it starts from.
 
 use std::collections::{HashMap, VecDeque};
 
 use crate::curved::{Cone, Curved, Sphere, Torus};
 use crate::cylinder::{
-    Context, Edges, Found, PLANE_ANGLE, ROUGH, STRICT, axis_of, boundary, design, fit_circle,
-    frame_of, start_direction,
+    Context, Cylinder, Edges, Found, PLANE_ANGLE, ROUGH, STRICT, axis_of, boundary, design, finish,
+    fit_circle, frame_of, start_direction,
 };
 use crate::planar::FREE;
 use crate::validate::{dot, norm, sub};
@@ -38,6 +44,12 @@ const MIN_UNITS: usize = 8;
 /// A circle of the boundary of a flat face has at least this many corners to start
 /// a band from (fewer is a polygon, which is as likely a design).
 const MIN_LOOP: usize = 8;
+/// An arc in the boundary of a flat face has at least this many corners, turns by at most
+/// this angle at each (the limit of a facet of a cylinder) and by this much in all (about
+/// fifteen degrees: a nearly straight run on a huge circle is no arc).
+const MIN_ARC_CORNERS: usize = MIN_LOOP;
+const MAX_ARC_TURN: f64 = std::f64::consts::FRAC_PI_6;
+const MIN_ARC_SWEEP: f64 = 0.261_799_387_799_149_4;
 /// A band has corners at least this many different angles round its axis (a column
 /// of facets has two), and two angles are different if they are this far apart.
 const MIN_COLUMNS: usize = 3;
@@ -285,7 +297,8 @@ fn seeds_of(units: &Units, found: &Found) -> Vec<Seed> {
         .collect()
 }
 
-/// The closed boundaries of the flat region `r` that are circles.
+/// The circles of the boundary of the flat region `r`: its closed loops that are circles,
+/// and the arcs of any other loop.
 fn circle_seeds(units: &Units, r: u32, taken: &[bool]) -> Vec<Seed> {
     let cx = units.cx;
     let region = &cx.regions.region_of;
@@ -343,27 +356,147 @@ fn circle_seeds(units: &Units, r: u32, taken: &[bool]) -> Vec<Seed> {
                 [dot(d, u), dot(d, v)]
             })
             .collect();
-        let Some((cx0, cy0, radius)) = fit_circle(&flat) else {
-            continue;
-        };
-        let worst = flat
-            .iter()
-            .map(|q| (((q[0] - cx0).powi(2) + (q[1] - cy0).powi(2)).sqrt() - radius).abs())
-            .fold(0.0, f64::max);
-        if worst > ROUGH * cx.tolerance || radius <= 4.0 * cx.tolerance {
-            continue;
-        }
-        across.sort_unstable();
-        across.dedup();
-        across.retain(|&a| a != r && !taken[a as usize]);
-        seeds.push(Seed {
-            axis: plane.normal,
-            origin: std::array::from_fn(|i| mean[i] + u[i] * cx0 + v[i] * cy0),
-            rho: radius,
-            starts: across,
+        let limit = ROUGH * cx.tolerance;
+        let whole = fit_circle(&flat).filter(|&(x, y, radius)| {
+            radius > 4.0 * cx.tolerance
+                && flat
+                    .iter()
+                    .all(|q| ((q[0] - x).hypot(q[1] - y) - radius).abs() <= limit)
         });
+        // The circle's centre in space, and the units across the edges that run along it.
+        let seed_of = |(x, y, radius): (f64, f64, f64), mut starts: Vec<u32>| {
+            starts.sort_unstable();
+            starts.dedup();
+            starts.retain(|&a| a != r && !taken[a as usize]);
+            Seed {
+                axis: plane.normal,
+                origin: std::array::from_fn(|i| mean[i] + u[i] * x + v[i] * y),
+                rho: radius,
+                starts,
+            }
+        };
+        match whole {
+            Some(circle) => seeds.push(seed_of(circle, across)),
+            // A flat face whose outline is not a circle may have arcs in it: the C-shaped bore
+            // of a clip, the rounded corner of a plate.
+            None => {
+                for run in circular_runs(&flat, limit) {
+                    let edges = (run.first..run.last).map(|k| across[(run.cut + k) % across.len()]);
+                    seeds.push(seed_of(run.circle, edges.collect()));
+                }
+            }
+        }
     }
     seeds
+}
+
+/// An arc of consecutive corners of a closed outline that lie on a circle.
+struct Run {
+    /// The outline is walked from corner `cut`: the arc runs from the `first`-th corner
+    /// after it to the `last`-th (the corner `n` is the corner `0` again).
+    cut: usize,
+    first: usize,
+    last: usize,
+    /// Centre and radius of the circle, in the coordinates of the points given.
+    circle: (f64, f64, f64),
+}
+
+/// The arcs of a closed outline (points in a plane): runs of at least `MIN_ARC_CORNERS`
+/// consecutive corners within `limit` of one circle, turning the same way by at most
+/// `MAX_ARC_TURN` at each corner and by `MIN_ARC_SWEEP` in all. A tessellated circle
+/// does that; a polygon, a free curve and a straight edge with a few extra corners do
+/// not. The outline is cut where it turns most (a real corner, never inside an arc) and
+/// the arcs are found greedily from there, so the work is linear in the corners.
+fn circular_runs(points: &[[f64; 2]], limit: f64) -> Vec<Run> {
+    let n = points.len();
+    let turn_at = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| -> f64 {
+        let (d, e) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+        (d[0] * e[1] - d[1] * e[0]).atan2(d[0] * e[0] + d[1] * e[1])
+    };
+    let cut = (0..n)
+        .max_by(|&i, &j| {
+            let sharp =
+                |k: usize| turn_at(points[(k + n - 1) % n], points[k], points[(k + 1) % n]).abs();
+            sharp(i).total_cmp(&sharp(j))
+        })
+        .unwrap_or(0);
+    let at = |k: usize| points[(cut + k) % n];
+    // The turn at corner `k`, between the one before it and the one after.
+    let turn = |k: usize| turn_at(at(k + n - 1), at(k), at(k + 1));
+    // The circle through corners `a..=b` if they all lie on it.
+    let fit = |a: usize, b: usize| {
+        let slice: Vec<[f64; 2]> = (a..=b).map(at).collect();
+        fit_circle(&slice).filter(|&(x, y, radius)| {
+            radius > limit / ROUGH
+                && slice
+                    .iter()
+                    .all(|q| ((q[0] - x).hypot(q[1] - y) - radius).abs() <= limit)
+        })
+    };
+    let mut runs = Vec::new();
+    let mut budget = 64 * n;
+    let mut first = 0;
+    while first + MIN_ARC_CORNERS <= n + 1 && budget > 0 {
+        // Grow from corner `first` while the next one is on the circle through the others.
+        let mut last = first;
+        let (mut circle, mut sign, mut refit_at) = (None, 0.0, 0);
+        while last < n {
+            let next = last + 1;
+            let size = next - first + 1;
+            if size >= 3 {
+                let t = turn(last);
+                if sign == 0.0 {
+                    sign = t.signum();
+                }
+                if t * sign <= 0.0 || t.abs() > MAX_ARC_TURN {
+                    break;
+                }
+                let on = |c: (f64, f64, f64)| {
+                    let q = at(next);
+                    ((q[0] - c.0).hypot(q[1] - c.1) - c.2).abs() <= limit
+                };
+                match circle {
+                    Some(c) if size > FIT_EVERY_UNIT && size < refit_at => {
+                        if !on(c) {
+                            break;
+                        }
+                    }
+                    // A circle through a few points is only as good as their noise lets it be,
+                    // so the circle is fitted again at every corner of a short run and then
+                    // whenever the run has doubled.
+                    _ => {
+                        let Some(c) = fit(first, next) else { break };
+                        (circle, refit_at) = (Some(c), 2 * size);
+                    }
+                }
+            }
+            last = next;
+        }
+        budget = budget.saturating_sub(last - first + 1);
+        // The circle through the whole run, which may leave out the last corners.
+        let mut found = None;
+        for end in (first + MIN_ARC_CORNERS - 1..=last).rev().take(4) {
+            if let Some(c) = fit(first, end) {
+                found = Some((end, c));
+                break;
+            }
+        }
+        match found {
+            Some((end, c))
+                if (first + 1..end).map(|k| turn(k).abs()).sum::<f64>() >= MIN_ARC_SWEEP =>
+            {
+                runs.push(Run {
+                    cut,
+                    first,
+                    last: end,
+                    circle: c,
+                });
+                first = end;
+            }
+            _ => first += 1,
+        }
+    }
+    runs
 }
 
 /// The profile coordinates of a point: distance from the axis and height.
@@ -380,12 +513,47 @@ fn to_profile(seed: &Seed, p: [f64; 3]) -> [f64; 2] {
 
 /// Marches from `seed` over the units across it while their corners stay on one
 /// profile, and turns what it reached into a surface if it is one.
+///
+/// A chamfer and the first strip of the wall beside it are three or four points of one
+/// profile, which any three points that are not on a line make a circle: the march takes
+/// them both, and ends with a circle of too few points to be a torus or a sphere. When it
+/// does, it is made again with straight profiles only, which takes the chamfer alone (the
+/// cone) and leaves the wall to the march from the far ring of the cone.
 fn march(
     units: &Units,
     seed: &Seed,
     taken: &[bool],
     walk: &mut Walk,
     explored: &mut [bool],
+) -> Option<Found> {
+    let mut short_circle: Option<Vec<u32>> = None;
+    let first = march_pass(units, seed, taken, walk, explored, false, &mut short_circle);
+    if first.is_some() {
+        return first;
+    }
+    let first_members = short_circle?;
+    walk.clear();
+    let found = march_pass(units, seed, taken, walk, explored, true, &mut None);
+    if found.is_some() {
+        // The units of the first pass that the cone does not have are free for the march
+        // from its far ring (the first pass had marked them as explored).
+        for m in first_members {
+            explored[m as usize] = false;
+        }
+    }
+    found
+}
+
+/// One march: with `lines_only` the profile must be a straight line, as a cone or a cylinder
+/// has; `short_circle` gets the units of a march that ended as a circle of too few points.
+fn march_pass(
+    units: &Units,
+    seed: &Seed,
+    taken: &[bool],
+    walk: &mut Walk,
+    explored: &mut [bool],
+    lines_only: bool,
+    short_circle: &mut Option<Vec<u32>>,
 ) -> Option<Found> {
     let cx = units.cx;
     let tolerance = cx.tolerance;
@@ -396,6 +564,14 @@ fn march(
     // curve they lie on: a few points are fitted again at every unit, many are only
     // checked against the curve and fitted again when their number has doubled, so
     // that a march costs what it walks over and not the square of it.
+    let fit = |points: &[[f64; 2]]| {
+        let profile = fit_profile(points, limit);
+        if lines_only {
+            profile.filter(|p| matches!(p, Profile::Line { .. }))
+        } else {
+            profile
+        }
+    };
     let cell = 2.0 * tolerance;
     let cell_of = |q: [f64; 2]| ((q[0] / cell).floor() as i64, (q[1] / cell).floor() as i64);
     let mut points: Vec<[f64; 2]> = vec![[seed.rho, 0.0]];
@@ -438,7 +614,7 @@ fn march(
                 _ => {
                     let mut trial = points.clone();
                     trial.extend_from_slice(&fresh);
-                    let fitted = fit_profile(&trial, limit);
+                    let fitted = fit(&trial);
                     if trial.len() >= FIT_EVERY_UNIT {
                         model = fitted;
                     }
@@ -453,7 +629,7 @@ fn march(
             }
             points.extend_from_slice(&fresh);
             if points.len() >= next_refit {
-                if let Some(better) = fit_profile(&points, limit) {
+                if let Some(better) = fit(&points) {
                     model = Some(better);
                 }
                 next_refit = 2 * points.len();
@@ -505,7 +681,7 @@ fn march(
             return None;
         }
     }
-    let profile = fit_profile(&points, limit)?;
+    let profile = fit(&points)?;
     // The axis of a torus or a sphere may point either way: take the canonical one.
     let a = axis_of(seed.axis).unwrap_or(seed.axis);
     let flip = if dot(a, seed.axis) < 0.0 { -1.0 } else { 1.0 };
@@ -515,6 +691,7 @@ fn march(
     let mut surface = match profile {
         Profile::Circle { centre, radius } => {
             if points.len() < MIN_CIRCLE_POINTS {
+                *short_circle = Some(members.clone());
                 return None;
             }
             let at: [f64; 3] = std::array::from_fn(|i| seed.origin[i] + flip * centre[1] * a[i]);
@@ -574,35 +751,49 @@ fn march(
                     (point, dir)
                 }
             };
-            // Distance from the axis against height: a cone if it is slanted.
+            // Distance from the axis against height: a cone if it is slanted, a cylinder if
+            // it is parallel to the axis (when its facets are not coplanar in pairs, so that
+            // `cylinder.rs` cannot see them: a strip of triangles zigzagging between two rings).
             let (d_rho, d_h) = (dir[0], dir[1]);
             let angle = d_rho.abs().atan2(d_h.abs());
-            if !(MIN_HALF_ANGLE..=MAX_HALF_ANGLE).contains(&angle) {
+            if angle < MIN_HALF_ANGLE {
+                if !small_facets(units, &members, seed, tolerance) {
+                    return None;
+                }
+                Curved::Cylinder(Cylinder {
+                    origin: seed.origin,
+                    axis: a,
+                    ref_dir: u,
+                    radius: point[0],
+                    concave: false,
+                })
+            } else if angle > MAX_HALF_ANGLE {
                 return None;
-            }
-            // Where the line meets the axis, and which way the cone widens.
-            let h_apex = point[1] - point[0] * d_h / d_rho;
-            let widens_up = d_rho / d_h > 0.0;
-            let axis = if widens_up {
-                seed.axis
             } else {
-                seed.axis.map(|x| -x)
-            };
-            let apex: [f64; 3] = std::array::from_fn(|i| seed.origin[i] + flip * h_apex * a[i]);
-            let ref_dir = start_direction(axis);
-            // The ring nearest to the apex describes the cone.
-            let near = points
-                .iter()
-                .map(|p| (p[1] - h_apex).abs())
-                .fold(f64::MAX, f64::min);
-            Curved::Cone(Cone {
-                apex,
-                axis,
-                ref_dir,
-                half_angle: angle,
-                base: near,
-                concave: false,
-            })
+                // Where the line meets the axis, and which way the cone widens.
+                let h_apex = point[1] - point[0] * d_h / d_rho;
+                let widens_up = d_rho / d_h > 0.0;
+                let axis = if widens_up {
+                    seed.axis
+                } else {
+                    seed.axis.map(|x| -x)
+                };
+                let apex: [f64; 3] = std::array::from_fn(|i| seed.origin[i] + flip * h_apex * a[i]);
+                let ref_dir = start_direction(axis);
+                // The ring nearest to the apex describes the cone.
+                let near = points
+                    .iter()
+                    .map(|p| (p[1] - h_apex).abs())
+                    .fold(f64::MAX, f64::min);
+                Curved::Cone(Cone {
+                    apex,
+                    axis,
+                    ref_dir,
+                    half_angle: angle,
+                    base: near,
+                    concave: false,
+                })
+            }
         }
     };
 
@@ -651,38 +842,86 @@ fn march(
         &|t| walk.in_group[units.of(t) as usize],
         surface.axis(),
         surface.origin(),
-        if sphere { Edges::Free } else { Edges::Band },
+        match surface {
+            Curved::Sphere(_) => Edges::Free,
+            Curved::Cone(_) => Edges::Cone,
+            Curved::Cylinder(_) => Edges::Strip,
+            _ => Edges::Band,
+        },
     )?;
-    let rings = ends.rings;
-    if !sphere && (rings.is_empty() || rings.len() > 2) {
+    let mut rings = ends.rings;
+    let cylinder = matches!(surface, Curved::Cylinder(_));
+    // A cylinder ends at exactly two heights, as `cylinder.rs` demands.
+    if cylinder && rings.len() != 2 || !sphere && (rings.is_empty() || rings.len() > 2) {
         return None;
     }
-    // A flat face tangent to a cone along a straight line of it (the chamfer along the
-    // edge of a plate whose corner is a quarter of a cone) is no reason to refuse it.
+    // A flat face across a straight edge of a cone is no reason to refuse it: the plane
+    // tangent to the cone along a line of it (the chamfer along the edge of a plate whose
+    // corner is a quarter of a cone), or the miter where it meets the flat chamfer of a
+    // wall that turns away from it (`brep::classify` writes both as straight edges). A
+    // cylinder may end against a flat face parallel to its axis, as the cylinders of
+    // `cylinder.rs` do: the wall of the slot that opens a bore.
     let planar = cx.regions.planes.len();
+    let patch = !ends.sides.is_empty();
     let sides: Vec<u32> = ends
         .sides
         .into_iter()
-        .filter(|&(t, middle)| {
+        .filter(|&(t, _)| {
             let flat = (cx.regions.region_of[t as usize] as usize) < planar;
-            let tangent = matches!(surface, Curved::Cone(_))
-                && surface
-                    .gradient(middle)
-                    .is_some_and(|g| dot(g, cx.normal_of(t)).abs() >= PLANE_ANGLE.cos());
-            !(flat && tangent)
+            let parallel = dot(cx.normal_of(t), surface.axis()).abs() <= PLANE_ANGLE.sin();
+            !(flat && (matches!(surface, Curved::Cone(_)) || cylinder && parallel))
         })
         .map(|(t, _)| t)
         .collect();
     let (regions, triangles): (Vec<u32>, Vec<u32>) =
         members.iter().partition(|&&m| units.is_region(m));
     // The numbers of a patch are less sure than those of a whole ring.
-    let surface = round_off(surface, tolerance, sphere || !sides.is_empty());
+    let surface = match surface {
+        // The origin goes to the lowest ring, and the numbers to round decimals, as for
+        // the cylinders of `cylinder.rs`.
+        Curved::Cylinder(c) => {
+            let lowest = rings[0].height;
+            for ring in &mut rings {
+                ring.height -= lowest;
+            }
+            Curved::Cylinder(finish(c, lowest, tolerance, !patch))
+        }
+        other => round_off(other, tolerance, sphere || !sides.is_empty()),
+    };
     Some(Found {
         members: regions,
         triangles: triangles.into_iter().map(|u| u - units.planar).collect(),
         surface,
         rings,
         sides,
+    })
+}
+
+/// Does every unit of the cylinder that the march found take up a small angle about
+/// the axis? A facet of a tessellated circle does (it turns by at most 30 degrees from
+/// the next, as `cylinder.rs` demands); the walls of a prism do not, and a prism with
+/// eight sides has all its corners on a circle too.
+fn small_facets(units: &Units, members: &[u32], seed: &Seed, tolerance: f64) -> bool {
+    let (u, v) = frame_of(seed.axis);
+    members.iter().all(|&m| {
+        let mut angles: Vec<f64> = Vec::new();
+        units.corners(m, |c| {
+            let r = sub(units.cx.positions[c as usize], seed.origin);
+            let h = dot(r, seed.axis);
+            let flat: [f64; 3] = std::array::from_fn(|i| r[i] - h * seed.axis[i]);
+            if norm(flat) > 20.0 * tolerance {
+                angles.push(dot(flat, v).atan2(dot(flat, u)));
+            }
+        });
+        let Some(&first) = angles.first() else {
+            return true;
+        };
+        let wrapped = angles.iter().map(|&a| {
+            let d = a - first;
+            (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
+        });
+        let (low, high) = wrapped.fold((0.0f64, 0.0f64), |(lo, hi), d| (lo.min(d), hi.max(d)));
+        high - low <= MAX_ARC_TURN
     })
 }
 
@@ -727,9 +966,13 @@ mod tests {
     use crate::MeshBuilder;
     use crate::curved::Kind;
     use crate::planar::{Regions, grow};
-    use crate::testutil::{Tri, arc, revolution, rounded_box, slab_with_top_edge, uv_sphere};
+    use crate::testutil::{
+        Tri, arc, chamfered_zigzag_holed_prism, holed_prism, polygon, prism, revolution,
+        rounded_box, sector, slab_with_top_edge, square_with_round_hole, uv_sphere,
+        zigzag_holed_prism,
+    };
     use crate::topology::Topology;
-    use std::f64::consts::FRAC_PI_2;
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
     fn regions_of(triangles: &[Tri]) -> Regions {
         let mut builder = MeshBuilder::new();
@@ -968,5 +1211,194 @@ mod tests {
         }
         corners.sort_unstable();
         assert_eq!(centres, corners);
+    }
+
+    /// A sector of radius 10 and 120 degrees, 6 tall, its top edge chamfered by 0.5 all round.
+    fn chamfered_sector() -> Vec<Tri> {
+        sector(
+            (10.0, 2.0 * std::f64::consts::FRAC_PI_3, 6.0),
+            0.5,
+            (24, 17),
+            false,
+        )
+    }
+
+    #[test]
+    fn a_chamfer_along_an_arc_ends_at_a_miter_against_the_chamfer_of_a_straight_side() {
+        // The arc meets the straight sides at right angles and the chamfers meet there
+        // along a line that is not along the profile of the cone: a cone ends against a
+        // plane that is neither tangent to it nor perpendicular to its axis.
+        let regions = regions_of(&chamfered_sector());
+        assert_eq!(of_kind(&regions, Kind::Cylinder).len(), 1);
+        let [Curved::Cone(cone)] = of_kind(&regions, Kind::Cone)[..] else {
+            panic!("one cone");
+        };
+        assert!(
+            (cone.half_angle - FRAC_PI_4).abs() < 1e-4,
+            "{}",
+            cone.half_angle
+        );
+        assert!(!cone.concave);
+        assert!(cone.apex[0].abs() < 1e-4 && cone.apex[1].abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_cone_does_not_end_against_a_face_that_is_not_flat() {
+        // The same chamfer, with the apex of the rim lifted a little: the two triangles of
+        // each chamfer plane along a straight side no longer lie in one plane, so there is
+        // no flat face for the cone to end against.
+        let bent: Vec<Tri> = chamfered_sector()
+            .into_iter()
+            .map(|t| {
+                t.map(|v| {
+                    if (v[2] - 6.0).abs() < 1e-6 && v[0].hypot(v[1]) < 1.0 {
+                        [v[0], v[1], v[2] + 0.01]
+                    } else {
+                        v
+                    }
+                })
+            })
+            .collect();
+        let regions = regions_of(&bent);
+        assert!(of_kind(&regions, Kind::Cone).is_empty());
+    }
+
+    #[test]
+    fn a_wall_of_zigzag_triangles_is_a_cylinder_found_from_the_arc_of_the_floor() {
+        // No two of its triangles are coplanar, so no flat region and no cylinder for the
+        // other search; the floor is a flat face whose outline has an arc (and the apex of
+        // the sector, so the outline as a whole is no circle).
+        let regions = regions_of(&sector(
+            (10.0, 2.0 * std::f64::consts::FRAC_PI_3, 6.0),
+            0.0,
+            (24, 0),
+            true,
+        ));
+        let [Curved::Cylinder(cylinder)] = of_kind(&regions, Kind::Cylinder)[..] else {
+            panic!("one cylinder");
+        };
+        assert_eq!(cylinder.radius, 10.0);
+        assert_eq!(cylinder.axis, [0.0, 0.0, 1.0]);
+        assert!(cylinder.origin[0].abs() < 1e-6 && cylinder.origin[1].abs() < 1e-6);
+        assert_eq!(cylinder.origin[2], 0.0);
+        assert!(!cylinder.concave);
+        // Every triangle of the wall is in it: the two strips between the three rows.
+        let walls = regions
+            .region_of
+            .iter()
+            .filter(|&&r| regions.is_curved(r))
+            .count();
+        assert_eq!(walls, 2 * (25 + 26 - 2));
+    }
+
+    #[test]
+    fn a_hole_whose_wall_zigzags_is_a_concave_cylinder() {
+        let (outer, inner) = square_with_round_hole(20.0, 6, 6.0);
+        let regions = regions_of(&zigzag_holed_prism(&outer, &inner, 0.0, 8.0));
+        let [Curved::Cylinder(cylinder)] = of_kind(&regions, Kind::Cylinder)[..] else {
+            panic!("one cylinder");
+        };
+        assert!(cylinder.concave);
+        assert_eq!(cylinder.radius, 6.0);
+        assert!(cylinder.origin[0].abs() < 1e-5 && cylinder.origin[1].abs() < 1e-5);
+        // the plain one has its flat facets found by the other search, as before
+        let plain = regions_of(&holed_prism(&outer, &inner, 0.0, 8.0));
+        assert_eq!(of_kind(&plain, Kind::Cylinder).len(), 1);
+    }
+
+    #[test]
+    fn a_chamfered_bore_whose_wall_has_rows_at_other_heights_is_two_cones_and_a_cylinder() {
+        // A tall part: the wall of the bore is in three strips (rows of points between the ends of
+        // the hole), each row half a step off the one below, and the chamfers zigzag too. The
+        // march from the rim of the chamfer takes the chamfer and the first strip of the wall as
+        // the three points of a circle, which are too few: it has to go on with the chamfer alone.
+        let (outer, inner) = square_with_round_hole(20.0, 12, 2.0);
+        for bands in [1, 2, 3, 4] {
+            let regions = regions_of(&chamfered_zigzag_holed_prism(
+                &outer,
+                &inner,
+                (0.0, 16.0),
+                0.2,
+                bands,
+            ));
+            let cylinders = of_kind(&regions, Kind::Cylinder);
+            let cones = of_kind(&regions, Kind::Cone);
+            assert_eq!(cylinders.len(), 1, "{bands} bands");
+            assert_eq!(cones.len(), 2, "{bands} bands");
+            let Curved::Cylinder(cylinder) = &cylinders[0] else {
+                unreachable!()
+            };
+            assert!(cylinder.concave);
+            assert_eq!(cylinder.radius, 2.0, "{bands} bands");
+            for cone in &cones {
+                let Curved::Cone(cone) = cone else {
+                    unreachable!()
+                };
+                assert!((cone.half_angle - FRAC_PI_4).abs() < 1e-4, "{bands} bands");
+            }
+        }
+    }
+
+    #[test]
+    fn the_walls_of_a_prism_are_no_cylinder_even_when_their_corners_are_on_a_circle() {
+        // Eight sides, each 45 degrees across: a facet of a tessellated circle turns by at
+        // most 30 degrees from the next. The floor and the top have corners on a circle,
+        // which is where a march starts.
+        for sides in [8, 10] {
+            let regions = regions_of(&prism(&polygon(sides, 5.0, [0.0, 0.0], 0.0), 0.0, 4.0));
+            assert!(regions.curved.is_empty(), "{sides} sides");
+        }
+    }
+
+    #[test]
+    fn the_arcs_of_an_outline_are_runs_of_corners_on_a_circle() {
+        let arc_points = |from: f64, to: f64, steps: usize, radius: f64| -> Vec<[f64; 2]> {
+            (0..=steps)
+                .map(|k| {
+                    let a = from + (to - from) * k as f64 / steps as f64;
+                    [radius * a.cos(), radius * a.sin()]
+                })
+                .collect()
+        };
+        // The apex of a sector and then an arc of 120 degrees in 12 steps: the arc, not
+        // the whole outline, is on a circle.
+        let mut outline = vec![[0.0, 0.0]];
+        outline.extend(arc_points(0.0, 2.0 * std::f64::consts::FRAC_PI_3, 12, 5.0));
+        let runs = circular_runs(&outline, 1e-4);
+        assert_eq!(runs.len(), 1);
+        let run = &runs[0];
+        assert_eq!(run.last - run.first + 1, 13);
+        assert!(
+            run.circle.0.abs() + run.circle.1.abs() < 1e-9 && (run.circle.2 - 5.0).abs() < 1e-9
+        );
+
+        // The same outline written from the middle of the arc: the run goes past the end
+        // of the list and comes back to its start.
+        let mut turned = outline[7..].to_vec();
+        turned.extend_from_slice(&outline[..7]);
+        let runs = circular_runs(&turned, 1e-4);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].last - runs[0].first + 1, 13);
+
+        // Noise within the limit does not hide it, noise beyond it does.
+        let noisy = |amount: f64| -> Vec<[f64; 2]> {
+            outline
+                .iter()
+                .enumerate()
+                .map(|(k, p)| [p[0] + amount * if k % 2 == 0 { 1.0 } else { -1.0 }, p[1]])
+                .collect()
+        };
+        assert_eq!(circular_runs(&noisy(3e-5), 1e-4).len(), 1);
+        assert!(circular_runs(&noisy(3e-4), 1e-4).is_empty());
+
+        // Too few corners, a polygon (45 degrees at every corner), a straight row of
+        // points and a long gentle curve are no arcs.
+        assert!(circular_runs(&arc_points(0.0, 1.5, 6, 5.0), 1e-4).is_empty());
+        let octagon: Vec<[f64; 2]> = arc_points(0.0, std::f64::consts::TAU, 8, 5.0)[..8].to_vec();
+        assert!(circular_runs(&octagon, 1e-4).is_empty());
+        let row: Vec<[f64; 2]> = (0..40).map(|k| [k as f64, 0.0]).collect();
+        assert!(circular_runs(&row, 1e-4).is_empty());
+        let gentle = arc_points(0.0, 0.1, 30, 500.0);
+        assert!(circular_runs(&gentle, 1e-4).is_empty());
     }
 }

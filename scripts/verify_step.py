@@ -27,6 +27,7 @@ Exit status 0 when everything passes.
 """
 import argparse
 import math
+import re
 import struct
 import sys
 
@@ -54,12 +55,18 @@ MM_PER_UNIT = {"mm": 1.0, "cm": 10.0, "m": 1000.0, "in": 25.4}
 
 
 def read_binary_stl(path):
-    """Returns the triangles of a binary STL as tuples of three (x, y, z) points."""
+    """Returns the triangles of an STL (binary, or ASCII as many real files are) as tuples of
+    three (x, y, z) points."""
     with open(path, "rb") as f:
         data = f.read()
-    count = struct.unpack_from("<I", data, 80)[0]
-    if 84 + 50 * count != len(data):
-        sys.exit(f"{path}: not a binary STL of the expected size")
+    count = struct.unpack_from("<I", data, 80)[0] if len(data) >= 84 else 0
+    if len(data) < 84 or 84 + 50 * count != len(data):
+        text = data.decode("ascii", errors="replace")
+        numbers = re.findall(r"vertex\s+(\S+)\s+(\S+)\s+(\S+)", text)
+        if not numbers or len(numbers) % 3:
+            sys.exit(f"{path}: not an STL")
+        points = [tuple(float(x) for x in n) for n in numbers]
+        return [tuple(points[i : i + 3]) for i in range(0, len(points), 3)]
     triangles = []
     for fields in struct.iter_unpack("<12fH", data[84:]):  # normal, 3 corners, attribute
         v = fields[3:12]

@@ -50,11 +50,11 @@ impl BSpline {
         if total.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || !total.is_finite() {
             return None;
         }
-        for k in 1..count {
-            if u[k] - u[k - 1] <= 1e-12 * total {
-                return None;
-            }
-            u[k] /= total;
+        if (1..count).any(|k| u[k] - u[k - 1] <= 1e-12 * total) {
+            return None;
+        }
+        for x in &mut u {
+            *x /= total;
         }
         u[n] = 1.0;
 
@@ -476,6 +476,24 @@ mod tests {
         let mut points = circle(10, 1.0, 0.0, 2.0);
         points[5] = points[4];
         assert!(BSpline::interpolate(&points).is_none());
+    }
+
+    #[test]
+    fn a_short_curve_is_as_good_as_a_long_one() {
+        for n in [4usize, 5, 6, 7, 8, 9, 12] {
+            let points: Vec<[f64; 3]> = (0..n)
+                .map(|k| {
+                    let t = k as f64 * 0.0207;
+                    [t * 0.5, t * 0.6, 0.01 * t * t]
+                })
+                .collect();
+            let curve = BSpline::interpolate(&points).unwrap_or_else(|| panic!("{n} points"));
+            // Through every one of them, however short the curve is (the whole of it a tenth of a unit).
+            for p in &points {
+                let (_, c) = curve.closest(*p);
+                assert!(distance(c, *p) < 1e-9, "{n} points: {}", distance(c, *p));
+            }
+        }
     }
 
     #[test]

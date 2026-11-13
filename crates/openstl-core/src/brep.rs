@@ -225,7 +225,9 @@ enum Boundary {
     /// another curved surface.
     Circle(u32),
     /// A straight line: the neighbour is a plane tangent to the surface along it (a
-    /// cylinder, a cone), or a surface that touches it along a line parallel to its axis.
+    /// cylinder, a cone), a plane that cuts a cone (the miter of two chamfers: a chain of
+    /// straight edges that are chords of the conic where they meet), or a surface that
+    /// touches it along a line parallel to its axis.
     Line,
     /// A free-form curve in a plane perpendicular to the axis of an extrusion: where a wall
     /// of a free-form outline ends against a plane.
@@ -234,8 +236,8 @@ enum Boundary {
     Unsupported,
 }
 
-/// How the regions `surface` and `other` meet along an edge whose middle is `middle`.
-fn classify(regions: &Regions, surface: u32, other: u32, middle: [f64; 3]) -> Boundary {
+/// How the regions `surface` and `other` meet along an edge.
+fn classify(regions: &Regions, surface: u32, other: u32) -> Boundary {
     if other == FREE {
         return Boundary::Unsupported;
     }
@@ -290,13 +292,10 @@ fn classify(regions: &Regions, surface: u32, other: u32, middle: [f64; 3]) -> Bo
     }
     if along >= cos {
         Boundary::Circle(surface)
-    } else if (along <= sin && own.kind() == Kind::Cylinder)
-        || (own.kind() == Kind::Cone
-            && own
-                .gradient(middle)
-                .is_some_and(|g| dot(g, normal).abs() >= cos))
-    {
-        // a plane tangent to the surface along a straight line of it
+    } else if (along <= sin && own.kind() == Kind::Cylinder) || own.kind() == Kind::Cone {
+        // A plane tangent to the surface along a straight line of it, or that cuts a cone
+        // along a chord of a conic (the miter of two chamfers): the mesh has it as a
+        // short chain of straight edges, whose ends are placed on both surfaces.
         Boundary::Line
     } else {
         Boundary::Unsupported
@@ -528,6 +527,50 @@ fn profile_segment(
     true
 }
 
+/// The curve where `plane` cuts `surface` between two of its points `from` and `to`, as a
+/// B-spline through the corners and points of the curve found along the way: each point
+/// starts on the chord and is moved the least that puts it on both surfaces (Gauss-Newton on
+/// the two distances), so it lands on the nearest point of the curve. `None` where that does
+/// not converge, or the curve is not near its chord.
+fn intersection_curve(
+    surface: &Curved,
+    plane: &Plane,
+    from: [f64; 3],
+    to: [f64; 3],
+    tolerance: f64,
+) -> Option<BSpline> {
+    const STEPS: usize = 8;
+    let reach = norm(sub(to, from));
+    let mut points = vec![from];
+    for k in 1..STEPS {
+        let t = k as f64 / STEPS as f64;
+        let on_chord: [f64; 3] = std::array::from_fn(|i| from[i] + t * (to[i] - from[i]));
+        let mut q = on_chord;
+        let mut converged = false;
+        for _ in 0..40 {
+            let (d1, d2) = (plane.distance(q), surface.distance(q));
+            if d1.abs() <= 1e-3 * tolerance && d2.abs() <= 1e-3 * tolerance {
+                converged = true;
+                break;
+            }
+            let (g1, g2) = (plane.normal, surface.gradient(q)?);
+            let (a, b, c) = (dot(g1, g1), dot(g1, g2), dot(g2, g2));
+            let det = a * c - b * b;
+            if det.abs() < 1e-9 {
+                return None; // the two surfaces are tangent here
+            }
+            let (l1, l2) = ((c * d1 - b * d2) / det, (a * d2 - b * d1) / det);
+            q = std::array::from_fn(|i| q[i] - l1 * g1[i] - l2 * g2[i]);
+        }
+        if !converged || norm(sub(q, on_chord)) > 0.25 * reach {
+            return None;
+        }
+        points.push(q);
+    }
+    points.push(to);
+    BSpline::interpolate(&points)
+}
+
 /// The seam of a surface that goes all round, between the points where two of its
 /// circles start: a straight line on a cylinder or a cone, an arc of the circle of
 /// the profile on a torus or a sphere. `inside` are points of the surface between
@@ -640,6 +683,9 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         deviation: 0.0,
     };
     let mut chain = Chain::default();
+    // The straight edges between a cone and a plane: (segment, cone, plane). They are
+    // exact where the plane is tangent to the cone, and a chord of a conic where it cuts it.
+    let mut cone_lines: Vec<(u32, u32, u32)> = Vec::new();
     for (e, &on_boundary) in boundary.iter().enumerate() {
         if !on_boundary || segments.of[e] != NONE {
             continue;
@@ -647,11 +693,10 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         let [low, high] = topology.edges[e];
         let [ta, tb] = topology.edge_triangles[e];
         let (ra, rb) = (region[ta as usize], region[tb as usize]);
+        let mut cone_border = None;
         if let Some(c) = [ra, rb].into_iter().find(|&r| regions.is_curved(r)) {
             let other = if ra == c { rb } else { ra };
-            let (pa, pb) = (cx.positions[low as usize], cx.positions[high as usize]);
-            let middle = std::array::from_fn(|i| (pa[i] + pb[i]) / 2.0);
-            match classify(regions, c, other, middle) {
+            match classify(regions, c, other) {
                 Boundary::Circle(owner) => {
                     chain.collect(e as u32, topology, &held, &is_node);
                     let (own, across) = if owner == c {
@@ -711,7 +756,11 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                     }
                     continue;
                 }
-                Boundary::Line => {}
+                Boundary::Line => {
+                    if regions.curved(c).kind() == Kind::Cone {
+                        cone_border = Some((c, other));
+                    }
+                }
                 Boundary::Unsupported => {
                     bad[c as usize] = true;
                     if regions.is_curved(other) {
@@ -724,6 +773,9 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         if is_node[low as usize] && is_node[high as usize] {
             let id = segments.push([low, high], Curve::Line);
             segments.of[e] = id;
+            if let Some((c, plane)) = cone_border {
+                cone_lines.push((id, c, plane));
+            }
             continue;
         }
         chain.collect(e as u32, topology, &held, &is_node);
@@ -738,6 +790,9 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             let (from, to) = (pair[0], pair[1]);
             let ends = [chain.vertices[from], chain.vertices[to]];
             let id = segments.push(ends, Curve::Line);
+            if let Some((c, plane)) = cone_border {
+                cone_lines.push((id, c, plane));
+            }
             is_node[ends[0] as usize] = true;
             is_node[ends[1] as usize] = true;
             for index in from..to {
@@ -884,6 +939,41 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         brep_id.push(points.len() as u32);
         points.push(p);
         moved.push(true);
+    }
+
+    // The straight edges between a cone and a plane. Where the plane is tangent to the cone the
+    // edge is a line of it and exact. Where it cuts it (the miter of two chamfers) the mesh has a
+    // chord of the conic that the two make, which bows away from both in the middle by what the
+    // mesh left out: the curve is found where it really runs, between the same two corners, and
+    // written as a B-spline. A conic too close to its chord to matter stays a line.
+    let mut chord_deviation = 0.0f64;
+    for &(segment, c, plane) in &cone_lines {
+        let [a, b] = segments.ends[segment as usize];
+        let (pa, pb) = (
+            points[brep_id[a as usize] as usize],
+            points[brep_id[b as usize] as usize],
+        );
+        let (surface, flat) = (regions.curved(c), &regions.planes[plane as usize]);
+        let middle: [f64; 3] = std::array::from_fn(|i| (pa[i] + pb[i]) / 2.0);
+        let off = surface
+            .distance(middle)
+            .abs()
+            .max(flat.distance(middle).abs());
+        if off > tolerance
+            && let Some(curve) = intersection_curve(surface, flat, pa, pb, tolerance)
+        {
+            for k in 0..=16 {
+                let at = curve.point(k as f64 / 16.0);
+                segments.deviation = segments
+                    .deviation
+                    .max(surface.distance(at).abs())
+                    .max(flat.distance(at).abs());
+            }
+            segments.curve[segment as usize] = Curve::Spline(segments.splines.len() as u32);
+            segments.splines.push(curve);
+        } else {
+            chord_deviation = chord_deviation.max(off);
+        }
     }
 
     // What has to go back to simpler faces.
@@ -1194,7 +1284,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         spherical_faces,
         extruded_faces,
         splines: segments.splines,
-        deviation: deviation.max(segments.deviation),
+        deviation: deviation.max(segments.deviation).max(chord_deviation),
         max_distance,
         mean_distance,
     })))
@@ -2162,5 +2252,84 @@ mod tests {
             (p[2] - 1.0).abs() < 1e-6 && p[0] == 1.0 && p[1] == 2.0,
             "{p:?}"
         );
+    }
+
+    #[test]
+    fn a_chamfer_along_an_arc_closes_with_miters_that_are_curves_of_the_conic() {
+        use crate::testutil::sector;
+        let angle = 2.0 * std::f64::consts::FRAC_PI_3;
+        let brep = brep_with_cylinders(&sector((10.0, angle, 6.0), 0.5, (24, 17), false));
+        // the floor, the top, the two straight sides and their chamfers, the wall along the
+        // arc and its chamfer
+        assert_eq!(
+            (
+                brep.faces.len(),
+                brep.planar_faces,
+                brep.cylindrical_faces,
+                brep.conical_faces
+            ),
+            (8, 6, 1, 1)
+        );
+        assert_eq!(genus(&brep), 0);
+        assert_closed(&brep);
+        // The miters where the cone meets the chamfer planes are where a plane cuts a cone, a
+        // conic, which the mesh has as a chord: the edge is the curve itself, a B-spline through
+        // points found on both surfaces, so what the mesh left out does not count as a deviation.
+        assert!(brep.deviation < 1e-4, "{}", brep.deviation);
+        // Every edge of the cone is a circle (its two arcs) or a free-form curve (the miters).
+        let cone = brep
+            .faces
+            .iter()
+            .find(|f| matches!(f.surface, Surface::Curved(k) if brep.curved[k as usize].kind() == Kind::Cone))
+            .expect("a cone");
+        let count = |wanted: fn(&Curve) -> bool| {
+            brep.loops_of(cone)
+                .iter()
+                .flat_map(|l| brep.edges_of(l))
+                .filter(|o| wanted(&brep.curves[o.edge as usize]))
+                .count()
+        };
+        assert_eq!(count(|c| matches!(c, Curve::Spline(_))), 2);
+        assert_eq!(count(|c| matches!(c, Curve::Line)), 0);
+    }
+
+    #[test]
+    fn a_chamfered_bore_in_several_strips_is_two_cones_and_a_cylinder_in_a_closed_solid() {
+        use crate::testutil::{chamfered_zigzag_holed_prism, square_with_round_hole};
+        let (outer, inner) = square_with_round_hole(20.0, 12, 2.0);
+        let brep = brep_with_cylinders(&chamfered_zigzag_holed_prism(
+            &outer,
+            &inner,
+            (0.0, 16.0),
+            0.2,
+            3,
+        ));
+        // the top, the bottom, the four sides; the cylinder and a cone at each end
+        assert_eq!(
+            (
+                brep.faces.len(),
+                brep.planar_faces,
+                brep.cylindrical_faces,
+                brep.conical_faces
+            ),
+            (9, 6, 1, 2)
+        );
+        assert_eq!(genus(&brep), 1);
+        assert_closed(&brep);
+        assert!(brep.deviation < 1e-4, "{}", brep.deviation);
+    }
+
+    #[test]
+    fn a_wall_of_zigzag_triangles_closes_as_one_cylinder_face() {
+        use crate::testutil::sector;
+        let angle = 2.0 * std::f64::consts::FRAC_PI_3;
+        let brep = brep_with_cylinders(&sector((10.0, angle, 6.0), 0.0, (24, 0), true));
+        assert_eq!(
+            (brep.faces.len(), brep.planar_faces, brep.cylindrical_faces),
+            (5, 4, 1)
+        );
+        assert_eq!(genus(&brep), 0);
+        assert_closed(&brep);
+        assert!(brep.deviation < 1e-4, "{}", brep.deviation);
     }
 }

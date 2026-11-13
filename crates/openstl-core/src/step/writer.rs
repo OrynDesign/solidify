@@ -1363,4 +1363,60 @@ mod tests {
             found.volume
         );
     }
+
+    #[test]
+    fn a_chamfer_along_an_arc_is_a_cone_with_curved_miters_and_the_volume_of_the_part() {
+        use crate::testutil::sector;
+        let (r, a, h, c) = (10.0, 2.0 * PI / 3.0, 6.0, 0.5);
+        let (text, stats) = write(&sector((r, a, h), c, (24, 17), false), &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        // the floor, the top, two straight sides with their chamfers, the wall along the arc
+        // and its chamfer
+        assert_eq!(
+            (found.faces, found.cylinders, found.cones, found.solids),
+            (8, 1, 1, 1)
+        );
+        assert_eq!((stats.cylindrical_faces, stats.conical_faces), (1, 1));
+        // The solid: the sector times its height, less the chamfer. The section of the part
+        // under it shrinks as A(t) = A - P t + K t^2, K from the corners (the tangent of half
+        // the angle each turns by: 45 degrees at the two ends of the arc, 60 at the apex)
+        // and the arc (half its angle).
+        let area = a * r * r / 2.0;
+        let perimeter = 2.0 * r + a * r;
+        let k = 2.0 + (30.0f64).to_radians().tan() + a / 2.0;
+        let exact = area * h - perimeter * c * c / 2.0 + k * c.powi(3) / 3.0;
+        // The reader of the tests integrates a cone from its two arcs, which is exact when
+        // the ends of the cone are lines along its profile; here they are miters, and
+        // the arcs span different angles, so it is off by two parts in a thousand
+        // (OpenCASCADE, which has the faces as they are, gives 623.3343 against 623.3516).
+        // What it does check is that every edge lies on its surfaces to within the uncertainty
+        // the file declares (the miters are B-splines through points of the conic, so that is
+        // the noise of the numbers and not the sag of a chord), and that the loops close.
+        assert!(stats.max_distance < 1e-3, "{}", stats.max_distance);
+        assert_eq!(
+            found.splines, 2,
+            "one miter at each end of the cone, shared with the chamfer plane"
+        );
+        assert!(
+            (found.volume - exact).abs() < 5e-3 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn a_wall_of_zigzag_triangles_is_a_cylinder_with_the_volume_of_a_sector() {
+        use crate::testutil::sector;
+        let (r, a, h) = (10.0, 2.0 * PI / 3.0, 6.0);
+        let (text, _) = write(&sector((r, a, h), 0.0, (24, 0), true), &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.faces, found.cylinders, found.solids), (5, 1, 1));
+        let exact = a * r * r / 2.0 * h;
+        // the corners of the sector are rounded to f32 in the mesh
+        assert!(
+            (found.volume - exact).abs() < 1e-7 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
 }

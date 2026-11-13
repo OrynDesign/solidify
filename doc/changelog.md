@@ -3,6 +3,127 @@
 Entries are grouped by milestone, newest first. See the
 [roadmap](../README.md#roadmap) for what is planned.
 
+## M3.4, second round - bores meshed in strips of different kinds
+
+From a second part of the same series as the clip, a taller one (16 mm): its bore of 2 mm
+radius came out as 408 loose triangles, 525 faces in all, while the bore of the clip was found.
+The wall of this bore has rows of nodes between its ends: a strip of zigzag triangles at each
+end, a strip of flat facets between them, and 0.2 mm chamfers that zigzag too. The checks of
+the clip had counted planar faces, and a triangle is a planar face: the clip itself was right,
+but nothing in them could have told a loose triangle from a face.
+
+**Added**
+
+- **A second march with straight profiles** (`bands.rs`). The march from the arc of a chamfer
+  took the chamfer and the first strip of the wall as the three points of a "circle" (any three
+  points that are not on a line make one) and ended with too few points to be a torus or a
+  sphere: the cone was lost, and the bore with it. A march that ends that way is made again with
+  straight profiles only, which takes the chamfer alone (the cone); the units of the first pass
+  are free again for the march from the far ring of the cone, which takes the wall.
+- **`Edges::Strip`** (`cylinder.rs`, `bands.rs`): a cylinder found by the march may end against a
+  flat face parallel to its axis along any edge, not only one along the profile. The slot that
+  opens a bore meets a wall of zigzag triangles along an edge that runs a little slantwise (the
+  rows of nodes are not at the same angles on its two sides).
+- **A chain on a circle is no free-form wall** (`extrusion.rs`, `on_a_circle`). The strip of flat
+  facets in the middle of the wall had been taken for a free-form wall, a B-spline: it was taken
+  away from the march and the bore became three faces of two kinds.
+- **Cylinders on one surface that meet along a ring are one face** (`shapes.rs`,
+  `merge_cylinders`): same axis, radius and side, and one has the other across a ring. A strip of
+  facets found by the cylinder search and the strips of zigzag triangles found by the march are
+  one bore. Two bores on one axis that a groove separates stay two.
+- `testutil::chamfered_zigzag_holed_prism` (a plate with a chamfered round hole whose wall is 1
+  to 4 strips) and tests in `bands.rs`, `brep.rs` and `extrusion.rs`.
+
+**Checked** (OpenCASCADE): the part goes from 525 faces to 68 (47 planar, 7 cylindrical, 14
+conical), no triangle left, a valid solid whose volume is 3.4e-4 from the mesh's and whose area
+is 2.1e-4; the clip (60 faces), the other part of the series (76 faces) and the 14 parts, plain
+and turned, and the oval (60 conversions, all valid) are as they were. 309 tests. The sphere
+of 1.96 million triangles takes 38 s: about 10 s more than at M4, and so does the conversion
+without shapes (`--planar`, 14 s then, 22 s now), so it is the reading, checking and writing
+of a 1 GB file on this PC and not the search.
+
+**Not yet**
+
+- `Edges::Strip` is exercised only by the real part (a test part would need a slot with
+  slantwise edges).
+- Not opened in Autodesk Fusion.
+
+## M5.2 - miters as intersection curves
+
+**Added**
+
+- **The curve where a plane cuts a cone.** Where a cone ends against a flat face along a straight
+  edge of the mesh (M3.4), the true edge is a conic and the mesh has a chord of it. `brep.rs`
+  (`intersection_curve`) finds seven points of that conic between the two corners of the edge:
+  each starts on the chord and is moved the least that puts it on both surfaces (Gauss-Newton on
+  the two distances). A cubic B-spline passes through the corners and those points and is the edge
+  (`B_SPLINE_CURVE_WITH_KNOTS`). It is done only where the middle of the chord is farther from
+  the surfaces than the tolerance; where the two surfaces are tangent, or the points do not
+  converge, or one moves by more than a quarter of the chord, the edge stays a line and counts in
+  the deviation as before.
+- `step/testkit.rs` accepts a B-spline edge that lies on a surface of revolution (each of its
+  points is checked against the surface).
+
+**Fixed**
+
+- `BSpline::interpolate` refused every curve whose whole length is under one unit (it compared a
+  raw chord length with a normalised one): found with the miters of a 0.2 mm chamfer. A test builds
+  curves of 4 to 12 points a tenth of a unit long.
+
+**Checked** (OpenCASCADE): the clip has 28 B-spline edges and declares an uncertainty of 6.8e-5 mm
+instead of 4.3e-3 mm (the largest distance from a vertex of the STL to the result is 2.7e-5 mm); it
+is still a valid solid, 60 faces, volume 1.2e-4 and area 1.3e-4 from the mesh's. The 14 parts,
+plain and turned, and the oval, aligned or not (60 conversions) are valid solids with the faces
+they had. 306 tests.
+
+**Not yet**
+
+- The file with B-spline miters has not been opened in Autodesk Fusion.
+- Only the edges of a cone and a plane. The curve of two cylinders that cross (a hole across a
+  shaft) is still flat: it needs the search to accept irregular ends and the faces to carry the
+  loops it makes.
+
+## M3.4 - chamfers that meet at a miter and bores of zigzag triangles
+
+From the study of a real part, a clip of 2,092 triangles (a body with 0.2 mm chamfers all round
+and two C-shaped bores) that came out as 1,130 faces with 46% of its triangles loose.
+
+**Added**
+
+- **A cone may end against a flat face along any straight edge** (`Edges::Cone` in `cylinder.rs`,
+  used by `bands.rs`). A chamfer along an arc meets the chamfer of the straight wall that turns
+  away from it along a *miter*: the line where a plane cuts a cone, which is not along the profile
+  of the cone. The search refused such an edge, so every cone of that kind was dropped, and with
+  it the cylinder whose ring it was the neighbour of. `brep.rs` (`classify`) writes a cone against
+  a plane that is not perpendicular to its axis as a chain of straight edges, the chords the mesh
+  has for the conic (`cone_lines`), measured and counted in the deviation.
+- **The arcs of flat faces are seeds** (`bands.rs::circular_runs`): at least 8 consecutive corners
+  of the closed outline of a flat face within 3 tolerances of one circle, turning the same way by
+  at most 30 degrees each and 15 in all, found greedily from the corner where the outline turns
+  most, so the work is linear. A C-shaped bore or a rounded corner is no closed circle, but it
+  starts the march.
+- **Cylinders of zigzag triangles** (`bands.rs`, `small_facets`). Some exporters write a cylinder as
+  a strip of triangles that zigzag between rings of points at different angles: no two are
+  coplanar, so there is no flat region for `cylinder.rs` to link and the bore stayed loose. The
+  march finds it: a profile that is a line parallel to the axis (under half a degree) is a
+  cylinder when every unit takes at most 30 degrees about the axis (eight corners on a circle are
+  the walls of an octagonal prism, not a cylinder), ends at exactly two rings and against flat
+  faces parallel to its axis.
+- `testutil::sector` (a sector prism with a chamfered top edge, optionally with a zigzag wall) and
+  `zigzag_holed_prism`; tests of the arcs, the polygons that must stay prisms, and of every rule
+  (each fails a test when it is taken out).
+
+**Checked** (OpenCASCADE): the clip goes from 1,130 faces to 60 (39 planar, 7 cylindrical, 14
+conical), no triangle left, and is a valid solid whose volume is 1.2e-4 from the mesh's and whose
+area is 1.3e-4. The 14 parts, plain and turned, and the oval give what they gave before.
+
+**Limits**
+
+- The miters are straight chords of the conic until M5.2 (see above), and the file declares an
+  uncertainty that covers them (4.3e-3 mm on the clip).
+- A cone that meets a flat face only along such an edge is found only if the flat face is there:
+  without it the cone is not recognised.
+
 ## M5.1 - free-form walls and B-spline edges
 
 **Added**
