@@ -51,16 +51,23 @@ pub fn format_distance(value: f64) -> String {
 pub enum InputFormat {
     /// STL triangle mesh (binary or ASCII).
     Stl,
+    /// 3MF, the 3D Manufacturing Format: a ZIP package of XML parts.
+    ThreeMf,
+    /// Wavefront OBJ: polygon meshes as text.
+    Obj,
 }
 
 impl InputFormat {
     /// Every supported input format, in the order shown to the user.
-    pub const ALL: &'static [InputFormat] = &[InputFormat::Stl];
+    pub const ALL: &'static [InputFormat] =
+        &[InputFormat::Stl, InputFormat::ThreeMf, InputFormat::Obj];
 
     /// Human readable name.
     pub fn name(self) -> &'static str {
         match self {
             InputFormat::Stl => "STL",
+            InputFormat::ThreeMf => "3MF",
+            InputFormat::Obj => "OBJ",
         }
     }
 
@@ -68,6 +75,8 @@ impl InputFormat {
     pub fn extensions(self) -> &'static [&'static str] {
         match self {
             InputFormat::Stl => &["stl"],
+            InputFormat::ThreeMf => &["3mf"],
+            InputFormat::Obj => &["obj"],
         }
     }
 
@@ -167,7 +176,23 @@ mod tests {
             InputFormat::from_path(Path::new("B.STL")),
             Some(InputFormat::Stl)
         );
-        assert_eq!(InputFormat::from_path(Path::new("b.obj")), None);
+        assert_eq!(
+            InputFormat::from_path(Path::new("a/b.3mf")),
+            Some(InputFormat::ThreeMf)
+        );
+        assert_eq!(
+            InputFormat::from_path(Path::new("B.3MF")),
+            Some(InputFormat::ThreeMf)
+        );
+        assert_eq!(
+            InputFormat::from_path(Path::new("a/b.obj")),
+            Some(InputFormat::Obj)
+        );
+        assert_eq!(
+            InputFormat::from_path(Path::new("B.OBJ")),
+            Some(InputFormat::Obj)
+        );
+        assert_eq!(InputFormat::from_path(Path::new("b.dxf")), None);
         assert_eq!(InputFormat::from_path(Path::new("noext")), None);
     }
 
@@ -242,6 +267,8 @@ mod tests {
     #[test]
     fn names_are_user_facing() {
         assert_eq!(InputFormat::Stl.to_string(), "STL");
+        assert_eq!(InputFormat::ThreeMf.to_string(), "3MF");
+        assert_eq!(InputFormat::Obj.to_string(), "OBJ");
         assert_eq!(OutputFormat::Step.to_string(), "STEP");
     }
 }

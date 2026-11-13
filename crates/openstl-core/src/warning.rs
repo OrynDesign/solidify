@@ -31,6 +31,9 @@ pub enum Warning {
         /// Triangles added to close them.
         triangles: usize,
     },
+    /// This many objects of the file are not part of the model (supports, surfaces,
+    /// helper objects) and were left out.
+    SkippedObjects(usize),
 }
 
 impl fmt::Display for Warning {
@@ -64,6 +67,10 @@ impl fmt::Display for Warning {
             Warning::FilledHoles { holes, triangles } => {
                 write!(f, "repair: {holes} holes closed with {triangles} triangles")
             }
+            Warning::SkippedObjects(n) => write!(
+                f,
+                "objects that are not part of the model (supports, surfaces, helpers) were left out: {n}"
+            ),
         }
     }
 }
@@ -83,5 +90,10 @@ mod tests {
             "3 triangles that had collapsed to a line were left out"
         );
         assert!(Warning::TurnedInsideOut.to_string().contains("inside out"));
+        assert!(
+            Warning::SkippedObjects(2)
+                .to_string()
+                .ends_with("were left out: 2")
+        );
     }
 }

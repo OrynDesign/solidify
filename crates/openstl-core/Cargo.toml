@@ -8,5 +8,11 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
-# No dependencies on purpose: the core stays tiny, fast to build and auditable.
+# Two small pure-Rust crates, both only for 3MF (a ZIP package of XML): the DEFLATE
+# decompressor and the XML reader. Neither needs a system library or a build script.
+# The rest of the core (and `openstl-view`, `openstl-cli`) stays dependency-free.
 [dependencies]
+# MIT OR Zlib OR Apache-2.0; pulls in `adler2` (0BSD OR MIT OR Apache-2.0).
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+# MIT; pulls in `memchr` (Unlicense OR MIT).
+quick-xml = { version = "0.41", default-features = false }

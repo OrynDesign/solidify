@@ -173,11 +173,11 @@ fn info_on_a_missing_file_fails_with_a_message() {
 
 #[test]
 fn info_on_an_unsupported_extension_names_the_supported_ones() {
-    let out = openstl(&["info", "model.obj"]);
+    let out = openstl(&["info", "model.dxf"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = text(&out.stderr);
     assert!(
-        stderr.contains("`.obj`") && stderr.contains("STL"),
+        stderr.contains("`.dxf`") && stderr.contains("STL, 3MF, OBJ"),
         "{stderr}"
     );
 }
@@ -477,5 +477,417 @@ fn the_output_is_a_solid_the_size_of_the_model() {
         text(&out.stdout).contains("1 solid(s), 4 faces, 6 edges, 4 vertices"),
         "{}",
         text(&out.stdout)
+    );
+}
+
+/// The CRC-32 of a ZIP entry (bit by bit: the test files are tiny).
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                0xEDB8_8320 ^ (crc >> 1)
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+/// A ZIP archive of stored (uncompressed) entries.
+fn zip_stored(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut directory = Vec::new();
+    for (name, contents) in entries {
+        let offset = out.len() as u32;
+        let crc = crc32(contents);
+        let sizes = (contents.len() as u32).to_le_bytes();
+        out.extend([0x50, 0x4b, 3, 4, 20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0]);
+        out.extend(crc.to_le_bytes());
+        out.extend(sizes);
+        out.extend(sizes);
+        out.extend((name.len() as u16).to_le_bytes());
+        out.extend([0, 0]);
+        out.extend(name.as_bytes());
+        out.extend(*contents);
+        directory.extend([0x50, 0x4b, 1, 2, 20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0]);
+        directory.extend(crc.to_le_bytes());
+        directory.extend(sizes);
+        directory.extend(sizes);
+        directory.extend((name.len() as u16).to_le_bytes());
+        directory.extend([0u8; 12]);
+        directory.extend(offset.to_le_bytes());
+        directory.extend(name.as_bytes());
+    }
+    let at = out.len() as u32;
+    out.extend(&directory);
+    out.extend([0x50, 0x4b, 5, 6, 0, 0, 0, 0]);
+    out.extend((entries.len() as u16).to_le_bytes());
+    out.extend((entries.len() as u16).to_le_bytes());
+    out.extend((directory.len() as u32).to_le_bytes());
+    out.extend(at.to_le_bytes());
+    out.extend([0, 0]);
+    out
+}
+
+/// Writes a 3MF of `objects` unit cubes (edge 2, side by side) in the given unit, each
+/// one placed by a build item, and returns its path.
+fn write_3mf(name: &str, unit: &str, objects: usize) -> PathBuf {
+    write_3mf_with_faces(name, unit, objects, 6)
+}
+
+/// [`write_3mf`] with only the first `kept` of the six faces: a cube that is open.
+fn write_3mf_with_faces(name: &str, unit: &str, objects: usize, kept: usize) -> PathBuf {
+    let faces: [[[u8; 3]; 4]; 6] = [
+        [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]],
+        [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]],
+        [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]],
+        [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]],
+        [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]],
+        [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]],
+    ];
+    let corners = [
+        [0, 0, 0],
+        [1, 0, 0],
+        [1, 1, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+        [1, 0, 1],
+        [1, 1, 1],
+        [0, 1, 1],
+    ];
+    let index = |c: [u8; 3]| corners.iter().position(|&k| k == c).unwrap();
+    let mut mesh = String::from("<mesh><vertices>");
+    for [x, y, z] in corners {
+        mesh += &format!(r#"<vertex x="{}" y="{}" z="{}"/>"#, x * 2, y * 2, z * 2);
+    }
+    mesh += "</vertices><triangles>";
+    for q in &faces[..kept] {
+        for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+            mesh += &format!(
+                r#"<triangle v1="{}" v2="{}" v3="{}"/>"#,
+                index(t[0]),
+                index(t[1]),
+                index(t[2])
+            );
+        }
+    }
+    mesh += "</triangles></mesh>";
+    let mut build = String::new();
+    for k in 0..objects {
+        build += &format!(
+            r#"<item objectid="1" transform="1 0 0 0 1 0 0 0 1 {} 0 0"/>"#,
+            k * 5
+        );
+    }
+    let model = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="{unit}" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+<resources><object id="1" type="model">{mesh}</object></resources>
+<build>{build}</build></model>"#
+    );
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"#;
+    let bytes = zip_stored(&[
+        ("[Content_Types].xml", b"<Types/>"),
+        ("_rels/.rels", rels.as_bytes()),
+        ("3D/3dmodel.model", model.as_bytes()),
+    ]);
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+#[test]
+fn a_3mf_is_converted_in_the_unit_it_declares_and_says_so() {
+    let file = write_3mf("declared.3mf", "inch", 1);
+    let step = fresh(&file.with_extension("step"));
+    let out = openstl(&["convert", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("12 triangles, closed solid"), "{stdout}");
+    assert!(
+        stdout.contains("Units: inches (declared by the file; use --unit to change it)."),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("(distance from the vertices of the 3MF to the result)"),
+        "{stdout}"
+    );
+    let content = std::fs::read_to_string(&step).unwrap();
+    assert!(
+        content.contains("CONVERSION_BASED_UNIT('INCH'"),
+        "{content}"
+    );
+    // The numbers are the file's, not scaled: the cube is 2 units wide.
+    assert!(
+        content.contains("CARTESIAN_POINT('',(2.,2.,2.))"),
+        "{content}"
+    );
+}
+
+#[test]
+fn the_unit_option_overrides_the_declared_unit_and_the_tool_says_so() {
+    let file = write_3mf("override.3mf", "inch", 1);
+    let step = fresh(&file.with_extension("step"));
+    let out = openstl(&["convert", file.to_str().unwrap(), "--unit", "mm"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr)
+            .contains("warning: --unit mm overrides the unit the file declares (inches)"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(text(&out.stdout).contains("Units: millimetres (chosen with --unit)."));
+    assert!(
+        std::fs::read_to_string(&step)
+            .unwrap()
+            .contains("SI_UNIT(.MILLI.,.METRE.)")
+    );
+    // The same unit as the file's is no override.
+    let again = openstl(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--overwrite",
+        "--unit",
+        "in",
+    ]);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert!(!text(&again.stderr).contains("overrides"));
+}
+
+#[test]
+fn info_shows_the_unit_a_file_declares() {
+    let file = write_3mf("info.3mf", "micron", 1);
+    let out = openstl(&["info", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("(3MF)"), "{stdout}");
+    assert!(
+        stdout.contains("Unit          : micrometres (declared by the file)"),
+        "{stdout}"
+    );
+    let stl = write_tetrahedron("info_unit.stl");
+    let out = openstl(&["info", stl.to_str().unwrap()]);
+    assert!(text(&out.stdout).contains("Unit          : not declared by the file"));
+}
+
+#[test]
+fn a_3mf_with_several_objects_is_refused_and_writes_nothing() {
+    let file = write_3mf("several.3mf", "millimeter", 3);
+    let step = fresh(&file.with_extension("step"));
+    let out = openstl(&["convert", file.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("3MF file holds 3 objects")
+            && stderr.contains("does not support several yet"),
+        "{stderr}"
+    );
+    assert!(!step.exists());
+}
+
+#[test]
+fn a_file_that_is_not_a_3mf_is_refused_with_the_format_in_the_message() {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("broken.3mf");
+    std::fs::write(&path, b"this is not a zip file").unwrap();
+    let out = openstl(&["convert", path.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("invalid 3MF file"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn the_help_lists_the_input_formats_and_the_new_units() {
+    let out = openstl(&["--help"]);
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("input : STL, 3MF, OBJ"), "{stdout}");
+    assert!(stdout.contains("um, mm, cm, m, in, ft"), "{stdout}");
+}
+
+/// Writes an OBJ of a cube of edge 2 (eight vertices, six quads, written with the
+/// normals and texture coordinates that CAD systems add) as `objects` objects, each
+/// one a copy of the cube, and returns its path.
+fn write_obj(name: &str, objects: usize) -> PathBuf {
+    write_obj_with_faces(name, objects, 6)
+}
+
+/// [`write_obj`] with only the first `kept` of the six faces: a cube that is open.
+fn write_obj_with_faces(name: &str, objects: usize, kept: usize) -> PathBuf {
+    let mut text = String::from("# cube.obj\nmtllib cube.mtl\nvn 0 0 1\nvt 0 0\n");
+    let faces = [
+        [1, 4, 3, 2],
+        [5, 6, 7, 8],
+        [1, 2, 6, 5],
+        [4, 8, 7, 3],
+        [1, 5, 8, 4],
+        [2, 3, 7, 6],
+    ];
+    for k in 0..objects {
+        text += &format!("o cube{k}\n");
+        for corner in 0..8u32 {
+            let (x, y, z) = (corner & 1, (corner >> 1) & 1, corner >> 2);
+            // The corners in the order of the faces above: 0,0,0 1,0,0 1,1,0 0,1,0 ...
+            let (x, y) = if y == 1 { (1 - x, 1) } else { (x, 0) };
+            text += &format!("v {} {} {}\n", 2 * x + 5 * k as u32, 2 * y, 2 * z);
+        }
+        for face in &faces[..kept] {
+            text += "f";
+            for corner in face {
+                let at = corner + 8 * k;
+                text += &format!(" {at}/1/1");
+            }
+            text += "\n";
+        }
+    }
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn an_obj_is_converted_and_the_tool_says_it_declares_no_unit() {
+    let file = write_obj("cube.obj", 1);
+    let step = fresh(&file.with_extension("step"));
+    let out = openstl(&["convert", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("12 triangles, closed solid"), "{stdout}");
+    assert!(stdout.contains("6 faces (6 planar)"), "{stdout}");
+    assert!(
+        stdout.contains("Units: millimetres (the file declares no unit; use --unit to change it)."),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("(distance from the vertices of the OBJ to the result)"),
+        "{stdout}"
+    );
+    let content = std::fs::read_to_string(&step).unwrap();
+    assert!(
+        content.contains("CARTESIAN_POINT('',(2.,2.,2.))"),
+        "{content}"
+    );
+    // The unit is the user's to give.
+    let inches = openstl(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--overwrite",
+        "--unit",
+        "in",
+    ]);
+    assert!(inches.status.success(), "{}", text(&inches.stderr));
+    assert!(text(&inches.stdout).contains("Units: inches (chosen with --unit)."));
+}
+
+#[test]
+fn info_describes_an_obj() {
+    let file = write_obj("info.obj", 1);
+    let out = openstl(&["info", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("(OBJ)"), "{stdout}");
+    assert!(
+        stdout.contains("Unit          : not declared by the file"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Verdict: valid closed solid."), "{stdout}");
+}
+
+#[test]
+fn an_obj_with_several_objects_is_refused_and_writes_nothing() {
+    let file = write_obj("several.obj", 2);
+    let step = fresh(&file.with_extension("step"));
+    let out = openstl(&["convert", file.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("OBJ file holds 2 objects")
+            && stderr.contains("does not support several yet"),
+        "{stderr}"
+    );
+    assert!(!step.exists());
+}
+
+#[test]
+fn a_binary_file_called_obj_is_refused_with_the_format_in_the_message() {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("compiled.obj");
+    std::fs::write(&path, [0x64, 0x86, 3, 0, 0, 0, 0, 0]).unwrap();
+    let out = openstl(&["convert", path.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("invalid OBJ file: this is binary data"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn a_3mf_that_is_not_closed_is_repaired_and_keeps_its_declared_unit() {
+    let file = write_3mf_with_faces("repair_unit.3mf", "inch", 1, 5);
+    let step = fresh(&file.with_extension("step"));
+    let out = openstl(&["convert", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("warning: repair: 1 holes closed with 2 triangles"),
+        "{stderr}"
+    );
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("10 triangles, 4 issue(s)") || stdout.contains("10 triangles"),
+        "{stdout}"
+    );
+    // The unit of the file is still the unit of the result.
+    assert!(
+        stdout.contains("Units: inches (declared by the file; use --unit to change it)."),
+        "{stdout}"
+    );
+    assert!(stdout.contains("6 faces (6 planar)"), "{stdout}");
+    let content = std::fs::read_to_string(&step).unwrap();
+    assert!(
+        content.contains("CONVERSION_BASED_UNIT('INCH'"),
+        "{content}"
+    );
+    assert!(
+        content.contains("CARTESIAN_POINT('',(2.,2.,2.))"),
+        "{content}"
+    );
+}
+
+#[test]
+fn an_obj_that_is_not_closed_is_repaired_and_the_notice_is_printed() {
+    let file = write_obj_with_faces("repair_notice.obj", 1, 5);
+    let step = fresh(&file.with_extension("step"));
+    let out = openstl(&["convert", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("warning: repair: 1 holes closed with 2 triangles"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(step.exists());
+    // `info` says what `convert` would do, and `--no-repair` refuses the open model.
+    let info = openstl(&["info", file.to_str().unwrap()]);
+    let info = text(&info.stdout);
+    assert!(
+        info.contains("(OBJ)") && info.contains("Repair (done by `convert`"),
+        "{info}"
+    );
+    let refused = openstl(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--overwrite",
+        "--no-repair",
+    ]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        text(&refused.stderr).contains("cannot be exported as a solid"),
+        "{}",
+        text(&refused.stderr)
     );
 }

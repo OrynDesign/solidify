@@ -6,7 +6,7 @@ reader: if it accepts the file as a valid solid with the same size as the
 STL, the file is sound. This is a development tool, not part of the program.
 
 Setup (once):   python3 -m venv venv && venv/bin/pip install cadquery-ocp
-Usage:          venv/bin/python scripts/verify_step.py model.stl model.step [--unit mm|cm|m|in]
+Usage:          venv/bin/python scripts/verify_step.py model.stl model.step [--unit um|mm|cm|m|in|ft]
                                                          [--solids N] [--faces N] [--cylinders N]
                                                          [--cones N] [--tori N] [--spheres N] [--extrusions N]
                                                          [--splines N]
@@ -56,7 +56,7 @@ from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID, TopAbs_VERTEX, To
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
 
-MM_PER_UNIT = {"mm": 1.0, "cm": 10.0, "m": 1000.0, "in": 25.4}
+MM_PER_UNIT = {"um": 0.001, "mm": 1.0, "cm": 10.0, "m": 1000.0, "in": 25.4, "ft": 304.8}
 
 
 def read_binary_stl(path):

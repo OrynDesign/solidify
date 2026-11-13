@@ -76,7 +76,9 @@ pub enum Msg {
     ChooseModelTitle,
     /// "OUTPUT"
     Output,
-    /// "An STL has no unit: say what its numbers mean. They are never scaled; the unit only tells the CAD tool how to read them."
+    /// "Some files have no unit (an STL, for instance): say what their numbers mean. A file
+    /// that declares its unit, such as a 3MF, sets it for you. The numbers are never scaled;
+    /// the unit only tells the CAD tool how to read them."
     UnitsHelp,
     /// "Units"
     Units,
@@ -84,6 +86,8 @@ pub enum Msg {
     UnitsDefault,
     /// "STEP is the standard format for exchanging CAD models: programs such as Fusion, SolidWorks or FreeCAD can open it."
     HelpStep,
+    /// "micrometres"
+    UnitMicrometres,
     /// "millimetres"
     UnitMillimetres,
     /// "centimetres"
@@ -92,6 +96,8 @@ pub enum Msg {
     UnitMetres,
     /// "inches"
     UnitInches,
+    /// "feet"
+    UnitFeet,
     /// "You choose where to save the file when you press Convert."
     ChooseWhereToSave,
     /// "`{0}` is a folder: drop a model file instead."
@@ -112,8 +118,15 @@ pub enum Msg {
     ReadingModel,
     /// "Cannot access {0}: {1}"
     ErrCannotAccess,
-    /// "This is not a valid STL file: {0}"
-    ErrInvalidStl,
+    /// "This is not a valid {0} file: {1}" ({0} is the name of the format, {1} what is
+    /// wrong with the file, in English)
+    ErrInvalidFile,
+    /// "This {0} file holds several objects (found: {1}). openSTL converts one object per
+    /// file for now: several objects are not supported yet."
+    ErrSeveralObjects,
+    /// "This {0} file uses something openSTL cannot read yet: {1}" ({1} says what, in
+    /// English)
+    ErrUnsupportedFeature,
     /// "This model cannot be exported as a solid yet:"
     ErrUnsuitable,
     /// "{0} already exists"
@@ -150,8 +163,10 @@ pub enum Msg {
     OrientationConsistent,
     /// "inconsistent"
     OrientationInconsistent,
-    /// "an STL has no units"
+    /// "the file declares no unit"
     NoUnitsNote,
+    /// "unit declared by the file: {0}" ({0} is the name of the unit)
+    UnitDeclaredNote,
     /// "Warning: {0}"
     WarningLine,
     /// "Note: {0}"
@@ -206,6 +221,9 @@ pub enum Msg {
     WarnFlippedTriangles,
     /// "Repair: holes closed: {0}. Triangles added: {1}."
     WarnFilledHoles,
+    /// "Objects that are not part of the model (supports, surfaces, helpers) were left
+    /// out: {0}."
+    WarnSkippedObjects,
     /// "Convert"
     Convert,
     /// "This model cannot be exported yet: see the panel on the right."
@@ -282,10 +300,12 @@ impl Msg {
         Msg::Units,
         Msg::UnitsDefault,
         Msg::HelpStep,
+        Msg::UnitMicrometres,
         Msg::UnitMillimetres,
         Msg::UnitCentimetres,
         Msg::UnitMetres,
         Msg::UnitInches,
+        Msg::UnitFeet,
         Msg::ChooseWhereToSave,
         Msg::NoticeFolder,
         Msg::NoticeUnsupported,
@@ -294,7 +314,9 @@ impl Msg {
         Msg::NoticeNoMessageDialog,
         Msg::ReadingModel,
         Msg::ErrCannotAccess,
-        Msg::ErrInvalidStl,
+        Msg::ErrInvalidFile,
+        Msg::ErrSeveralObjects,
+        Msg::ErrUnsupportedFeature,
         Msg::ErrUnsuitable,
         Msg::ErrOutputExists,
         Msg::ErrOutputIsInput,
@@ -314,6 +336,7 @@ impl Msg {
         Msg::OrientationConsistent,
         Msg::OrientationInconsistent,
         Msg::NoUnitsNote,
+        Msg::UnitDeclaredNote,
         Msg::WarningLine,
         Msg::NoteLine,
         Msg::ValidClosedSolid,
@@ -341,6 +364,7 @@ impl Msg {
         Msg::WarnRemovedDuplicates,
         Msg::WarnFlippedTriangles,
         Msg::WarnFilledHoles,
+        Msg::WarnSkippedObjects,
         Msg::Convert,
         Msg::ConvertDisabled,
         Msg::Converting,

@@ -507,6 +507,39 @@ pub fn turned(triangles: &[Tri], angles: [f64; 3], shift: [f64; 3]) -> Vec<Tri> 
         .collect()
 }
 
+/// The ways in which a mesh found in the wild is not a closed solid, each as a
+/// unit cube that has it: a face missing, one triangle missing, triangles turned
+/// the wrong way, a triangle twice, and a crack (the right face moved a millionth
+/// away from its neighbours). The repair must fix every one of them, whichever
+/// file format the triangles came out of.
+pub fn damaged_cubes() -> Vec<(&'static str, Vec<Tri>)> {
+    let mut missing_face = unit_cube();
+    missing_face.truncate(missing_face.len() - 2); // a whole face is two triangles
+    let mut missing_triangle = unit_cube();
+    missing_triangle.remove(3);
+    let mut flipped = unit_cube();
+    for index in [1, 4, 9] {
+        flipped[index].swap(1, 2);
+    }
+    let mut repeated = unit_cube();
+    repeated.push(repeated[2]);
+    let mut cracked = unit_cube();
+    for triangle in &mut cracked {
+        if triangle.iter().all(|c| c[0] == 1.0) {
+            for corner in triangle.iter_mut() {
+                corner[0] = 1.000_001;
+            }
+        }
+    }
+    vec![
+        ("a missing face", missing_face),
+        ("a missing triangle", missing_triangle),
+        ("flipped triangles", flipped),
+        ("a repeated triangle", repeated),
+        ("a crack", cracked),
+    ]
+}
+
 /// A loaded model (mesh plus report) built from triangles, as if read from a file.
 pub fn model_of(triangles: &[Tri]) -> LoadedModel {
     let mut builder = MeshBuilder::new();
@@ -519,6 +552,7 @@ pub fn model_of(triangles: &[Tri]) -> LoadedModel {
         path: PathBuf::from("test.stl"),
         format: InputFormat::Stl,
         stl_kind: None,
+        declared_unit: None,
         mesh,
         report,
         warnings: Vec::new(),

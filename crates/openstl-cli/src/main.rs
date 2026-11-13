@@ -29,7 +29,9 @@ enum Command {
 struct Convert {
     input: PathBuf,
     output: Option<PathBuf>,
-    unit: LengthUnit,
+    /// The unit chosen with `--unit`; without it the unit the file declares, if it
+    /// does, and millimetres if not.
+    unit: Option<LengthUnit>,
     overwrite: bool,
     /// One face per triangle instead of merging the triangles of a plane.
     triangles: bool,
@@ -106,9 +108,12 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
                 }
             }
             Some("-u" | "--unit") => {
-                let value = args
-                    .next()
-                    .ok_or("`--unit` needs a unit (mm, cm, m or in)")?;
+                let value = args.next().ok_or_else(|| {
+                    format!(
+                        "`--unit` needs a unit ({})",
+                        LengthUnit::ALL.map(|u| u.symbol()).join(", ")
+                    )
+                })?;
                 let value = value.to_str().ok_or("the unit is not valid text")?;
                 if unit.replace(value.parse::<LengthUnit>()?).is_some() {
                     return Err("`--unit` given more than once".into());
@@ -133,7 +138,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
     Ok(Command::Convert(Convert {
         input,
         output,
-        unit: unit.unwrap_or_default(),
+        unit,
         overwrite,
         triangles,
         planar,
@@ -192,8 +197,21 @@ fn run_convert(convert: Convert) -> Result<(), String> {
     let output = convert
         .output
         .unwrap_or_else(|| format.default_output_path(&convert.input, None));
+    // What the unit is, and who said so: the user, the file, or nobody.
+    let (unit, origin) = match (convert.unit, model.declared_unit) {
+        (Some(chosen), Some(declared)) if chosen != declared => {
+            eprintln!(
+                "warning: --unit {chosen} overrides the unit the file declares ({})",
+                declared.name()
+            );
+            (chosen, Origin::Chosen)
+        }
+        (Some(chosen), _) => (chosen, Origin::Chosen),
+        (None, Some(declared)) => (declared, Origin::Declared),
+        (None, None) => (LengthUnit::default(), Origin::Default),
+    };
     let options = ExportOptions {
-        unit: convert.unit,
+        unit,
         overwrite: convert.overwrite,
     };
     let faces = if convert.triangles {
@@ -236,16 +254,34 @@ fn run_convert(convert: Convert) -> Result<(), String> {
         human_size(report.bytes)
     );
     println!(
-        "Deviation: {} {unit} at most, {} {unit} on average (distance from the vertices of the STL to the result).",
+        "Deviation: {} {unit} at most, {} {unit} on average (distance from the vertices of the {format} to the result).",
         format_distance(report.max_deviation),
         format_distance(report.mean_deviation),
-        unit = convert.unit.symbol()
+        unit = unit.symbol(),
+        format = model.format,
     );
-    println!(
-        "Units: {} (an STL has no unit; use --unit to change it).",
-        convert.unit.name()
-    );
+    println!("Units: {} ({}).", unit.name(), origin.explanation());
     Ok(())
+}
+
+/// Where the unit of a conversion comes from.
+enum Origin {
+    /// `--unit` said so.
+    Chosen,
+    /// The file declares it (3MF).
+    Declared,
+    /// Nothing did: the default.
+    Default,
+}
+
+impl Origin {
+    fn explanation(&self) -> &'static str {
+        match self {
+            Origin::Chosen => "chosen with --unit",
+            Origin::Declared => "declared by the file; use --unit to change it",
+            Origin::Default => "the file declares no unit; use --unit to change it",
+        }
+    }
 }
 
 /// The error message, with what to do about it where there is something to do.
@@ -274,13 +310,16 @@ fn summary_line(model: &LoadedModel) -> String {
 }
 
 fn print_report(model: &LoadedModel) {
-    let kind = model.stl_kind.map_or("", |k| k.name());
-    println!(
-        "File          : {} ({kind} {})",
-        model.path.display(),
-        model.format
-    );
+    let kind = match model.stl_kind {
+        Some(kind) => format!("{} {}", kind.name(), model.format),
+        None => model.format.to_string(),
+    };
+    println!("File          : {} ({kind})", model.path.display());
     println!("{}", model.report);
+    match model.declared_unit {
+        Some(unit) => println!("Unit          : {} (declared by the file)", unit.name()),
+        None => println!("Unit          : not declared by the file"),
+    }
     for warning in &model.warnings {
         println!("Warning       : {warning}");
     }
@@ -338,9 +377,10 @@ fn help() -> String {
          CONVERT OPTIONS:\n\
          \x20   -o, --output <FILE>   where to write the result (default: INPUT with the new\n\
          \x20                         extension, next to it)\n\
-         \x20   -u, --unit <UNIT>     unit of the coordinates: {units} (default: mm).\n\
-         \x20                         An STL has no unit; the numbers are not scaled, the\n\
-         \x20                         unit only tells the CAD tool how to read them\n\
+         \x20   -u, --unit <UNIT>     unit of the coordinates: {units}. Default: the unit the\n\
+         \x20                         file declares (3MF does), otherwise mm. An STL has no\n\
+         \x20                         unit. The numbers are never scaled, the unit only tells\n\
+         \x20                         the CAD tool how to read them\n\
          \x20       --overwrite       replace the output file if it already exists\n\
          \x20       --shapes          recognise flat faces, cylinders, cones, tori and spheres,\n\
          \x20                         but leave them as they were fitted: do not make them\n\
@@ -378,7 +418,7 @@ mod tests {
         Convert {
             input: input.into(),
             output: None,
-            unit: LengthUnit::Millimetre,
+            unit: None,
             overwrite: false,
             triangles: false,
             planar: false,
@@ -395,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_file_means_convert_with_millimetres() {
+    fn a_bare_file_means_convert_in_the_unit_of_the_file_or_millimetres() {
         assert_eq!(
             parse(args(&["part.stl"])),
             Ok(Command::Convert(convert("part.stl")))
@@ -406,7 +446,7 @@ mod tests {
     fn convert_accepts_its_options_in_any_order() {
         let expected = Ok(Command::Convert(Convert {
             output: Some("b.step".into()),
-            unit: LengthUnit::Inch,
+            unit: Some(LengthUnit::Inch),
             overwrite: true,
             ..convert("a.stl")
         }));
@@ -516,7 +556,7 @@ mod tests {
     fn an_unknown_unit_says_what_is_accepted() {
         let message = parse(args(&["a.stl", "--unit", "furlong"])).unwrap_err();
         assert!(
-            message.contains("furlong") && message.contains("mm, cm, m, in"),
+            message.contains("furlong") && message.contains("um, mm, cm, m, in, ft"),
             "{message}"
         );
     }

@@ -7,7 +7,12 @@
 use std::fs;
 use std::path::Path;
 
-use crate::{Error, Mesh, MeshBuilder, Result, Warning};
+use crate::{Error, InputFormat, Mesh, MeshBuilder, Result, Warning};
+
+/// An error for a file that is not a valid STL.
+fn invalid(detail: impl Into<String>) -> Error {
+    Error::invalid(InputFormat::Stl, detail)
+}
 
 const HEADER_LEN: usize = 80;
 const BODY_START: usize = HEADER_LEN + 4;
@@ -62,7 +67,7 @@ pub fn parse(bytes: &[u8]) -> Result<ParsedStl> {
         Detected::Ascii => (StlKind::Ascii, parse_ascii(bytes)?),
     };
     if mesh.triangle_count() == 0 {
-        return Err(Error::InvalidStl("the file contains no triangles".into()));
+        return Err(invalid("the file contains no triangles"));
     }
     Ok(ParsedStl {
         mesh,
@@ -104,7 +109,7 @@ fn detect(bytes: &[u8], warnings: &mut Vec<Warning>) -> Result<Detected> {
             }
             Some(len) => {
                 let held = (bytes.len() - BODY_START) / TRIANGLE_LEN;
-                return Err(Error::InvalidStl(format!(
+                return Err(invalid(format!(
                     "truncated file: the header declares {count} triangles ({len} bytes) \
                      but the file holds only {held} ({} bytes)",
                     bytes.len()
@@ -114,9 +119,7 @@ fn detect(bytes: &[u8], warnings: &mut Vec<Warning>) -> Result<Detected> {
         }
     }
 
-    Err(Error::InvalidStl(
-        "not recognised as binary or ASCII STL".into(),
-    ))
+    Err(invalid("not recognised as binary or ASCII STL"))
 }
 
 /// True when the data starts with `solid` and contains a `facet`/`endsolid` keyword.
@@ -138,7 +141,7 @@ fn contains_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
 
 fn parse_binary(bytes: &[u8], count: usize) -> Result<Mesh> {
     if count > MAX_TRIANGLES {
-        return Err(Error::InvalidStl(format!(
+        return Err(invalid(format!(
             "{count} triangles is more than openSTL can index"
         )));
     }
@@ -154,7 +157,7 @@ fn parse_binary(bytes: &[u8], count: usize) -> Result<Mesh> {
             }
         }
         if corners.iter().flatten().any(|c| !c.is_finite()) {
-            return Err(Error::InvalidStl(format!(
+            return Err(invalid(format!(
                 "triangle {index} has a NaN or infinite coordinate"
             )));
         }
@@ -179,13 +182,13 @@ fn parse_ascii(bytes: &[u8]) -> Result<Mesh> {
         }
         for slot in &mut corners[filled] {
             let word = words.next().ok_or_else(|| {
-                Error::InvalidStl(format!("line {line_no}: vertex needs three coordinates"))
+                invalid(format!("line {line_no}: vertex needs three coordinates"))
             })?;
-            let value: f32 = word.parse().map_err(|_| {
-                Error::InvalidStl(format!("line {line_no}: invalid number `{word}`"))
-            })?;
+            let value: f32 = word
+                .parse()
+                .map_err(|_| invalid(format!("line {line_no}: invalid number `{word}`")))?;
             if !value.is_finite() {
-                return Err(Error::InvalidStl(format!(
+                return Err(invalid(format!(
                     "line {line_no}: NaN or infinite coordinate `{word}`"
                 )));
             }
@@ -198,9 +201,7 @@ fn parse_ascii(bytes: &[u8]) -> Result<Mesh> {
         }
     }
     if filled != 0 {
-        return Err(Error::InvalidStl(
-            "the number of vertices is not a multiple of three".into(),
-        ));
+        return Err(invalid("the number of vertices is not a multiple of three"));
     }
     Ok(builder.finish())
 }

@@ -1,8 +1,9 @@
 //! Core library of **openSTL**.
 //!
-//! It turns triangle meshes (STL) into CAD data that can be opened and edited
-//! in commercial CAD tools. The library is shared by the command-line tool and
-//! the GUI and has no external dependencies.
+//! It turns triangle meshes (STL, 3MF, OBJ) into CAD data that can be opened and
+//! edited in commercial CAD tools. The library is shared by the command-line
+//! tool and the GUI. Its only dependencies are the pure-Rust decompressor and
+//! XML reader that 3MF needs (see `Cargo.toml`).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -17,6 +18,7 @@ pub mod error;
 mod extrusion;
 pub mod format;
 pub mod mesh;
+pub mod obj;
 mod planar;
 mod regular;
 pub mod repair;
@@ -25,6 +27,7 @@ pub mod solid;
 mod spline;
 pub mod step;
 pub mod stl;
+pub mod threemf;
 mod topology;
 pub mod unit;
 pub mod validate;
@@ -39,9 +42,11 @@ pub use convert::{
 pub use error::{Error, Result};
 pub use format::{InputFormat, OutputFormat, format_distance, human_size};
 pub use mesh::{Mesh, MeshBuilder};
+pub use obj::ParsedObj;
 pub use repair::{Repaired, Repairs, repair};
 pub use solid::{Blocker, Solid, blockers as export_blockers, prepare};
 pub use stl::{ParsedStl, StlKind};
+pub use threemf::Parsed3mf;
 pub use unit::LengthUnit;
 pub use validate::{Issue, MeshReport, analyze, format_number};
 pub use warning::Warning;

@@ -9,9 +9,11 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+use crate::obj;
 use crate::solid::prepare;
 use crate::step::{StepOptions, write_step};
 use crate::stl::{self, StlKind};
+use crate::threemf;
 use crate::unit::LengthUnit;
 use crate::validate::{MeshReport, analyze};
 use crate::{Error, InputFormat, Mesh, OutputFormat, Result, Warning};
@@ -25,6 +27,9 @@ pub struct LoadedModel {
     pub format: InputFormat,
     /// STL flavour, when the input is an STL file.
     pub stl_kind: Option<StlKind>,
+    /// The unit the file says its numbers are in, for the formats that say so
+    /// (3MF). Interfaces preselect it; nothing is scaled either way.
+    pub declared_unit: Option<LengthUnit>,
     /// Triangles with welded vertices.
     pub mesh: Mesh,
     /// Validation findings.
@@ -62,6 +67,33 @@ pub fn load_as(path: &Path, format: InputFormat) -> Result<LoadedModel> {
                 path: path.to_path_buf(),
                 format,
                 stl_kind: Some(parsed.kind),
+                declared_unit: None,
+                mesh: parsed.mesh,
+                report,
+                warnings: parsed.warnings,
+            })
+        }
+        InputFormat::ThreeMf => {
+            let parsed = threemf::read_file(path)?;
+            let report = analyze(&parsed.mesh);
+            Ok(LoadedModel {
+                path: path.to_path_buf(),
+                format,
+                stl_kind: None,
+                declared_unit: parsed.unit,
+                mesh: parsed.mesh,
+                report,
+                warnings: parsed.warnings,
+            })
+        }
+        InputFormat::Obj => {
+            let parsed = obj::read_file(path)?;
+            let report = analyze(&parsed.mesh);
+            Ok(LoadedModel {
+                path: path.to_path_buf(),
+                format,
+                stl_kind: None,
+                declared_unit: None,
                 mesh: parsed.mesh,
                 report,
                 warnings: parsed.warnings,
@@ -309,9 +341,9 @@ mod tests {
 
     #[test]
     fn load_rejects_unknown_extensions_and_lists_the_supported_ones() {
-        let file = TempFile::new("cube.obj", &binary_stl("", &unit_cube()));
+        let file = TempFile::new("cube.dxf", &binary_stl("", &unit_cube()));
         let msg = load(file.path()).unwrap_err().to_string();
-        assert!(msg.contains("`.obj`") && msg.contains("STL"), "{msg}");
+        assert!(msg.contains("`.dxf`") && msg.contains("STL"), "{msg}");
     }
 
     #[test]

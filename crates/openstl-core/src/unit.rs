@@ -1,8 +1,9 @@
 //! Length units for exported CAD files.
 //!
-//! STL carries no unit, so the user says which one its numbers are in. The
-//! numbers are never scaled: the unit only labels them in the output file, so a
-//! CAD tool reads the model at exactly the size it has in the STL.
+//! STL carries no unit, so the user says which one its numbers are in; a format
+//! that does declare one (3MF) preselects it. The numbers are never scaled: the
+//! unit only labels them in the output file, so a CAD tool reads the model at
+//! exactly the size it has in the input file.
 
 use std::fmt;
 use std::str::FromStr;
@@ -10,6 +11,8 @@ use std::str::FromStr;
 /// The unit the coordinates of a model are expressed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum LengthUnit {
+    /// Micrometres (microns).
+    Micrometre,
     /// Millimetres (the default).
     #[default]
     Millimetre,
@@ -19,44 +22,66 @@ pub enum LengthUnit {
     Metre,
     /// Inches.
     Inch,
+    /// Feet.
+    Foot,
 }
 
 impl LengthUnit {
     /// Every unit, in the order shown to the user.
-    pub const ALL: [LengthUnit; 4] = [
+    pub const ALL: [LengthUnit; 6] = [
+        LengthUnit::Micrometre,
         LengthUnit::Millimetre,
         LengthUnit::Centimetre,
         LengthUnit::Metre,
         LengthUnit::Inch,
+        LengthUnit::Foot,
     ];
 
     /// Full name, in the plural.
     pub fn name(self) -> &'static str {
         match self {
+            LengthUnit::Micrometre => "micrometres",
             LengthUnit::Millimetre => "millimetres",
             LengthUnit::Centimetre => "centimetres",
             LengthUnit::Metre => "metres",
             LengthUnit::Inch => "inches",
+            LengthUnit::Foot => "feet",
         }
     }
 
-    /// Short symbol, also what the command line accepts.
+    /// Short symbol, also what the command line accepts (`um` is the plain ASCII
+    /// spelling of the micrometre).
     pub fn symbol(self) -> &'static str {
         match self {
+            LengthUnit::Micrometre => "um",
             LengthUnit::Millimetre => "mm",
             LengthUnit::Centimetre => "cm",
             LengthUnit::Metre => "m",
             LengthUnit::Inch => "in",
+            LengthUnit::Foot => "ft",
         }
     }
 
     /// Size of one unit in millimetres.
     pub fn millimetres(self) -> f64 {
         match self {
+            LengthUnit::Micrometre => 0.001,
             LengthUnit::Millimetre => 1.0,
             LengthUnit::Centimetre => 10.0,
             LengthUnit::Metre => 1000.0,
             LengthUnit::Inch => 25.4,
+            LengthUnit::Foot => 304.8,
+        }
+    }
+
+    /// For the units that STEP defines through a factor to the millimetre rather
+    /// than as an SI unit with a prefix: the name written in the file and the
+    /// factor (an inch is 25.4 millimetres exactly, a foot 304.8).
+    pub(crate) fn conversion_based(self) -> Option<(&'static str, f64)> {
+        match self {
+            LengthUnit::Inch => Some(("INCH", 25.4)),
+            LengthUnit::Foot => Some(("FOOT", 304.8)),
+            _ => None,
         }
     }
 }
@@ -72,7 +97,9 @@ impl FromStr for LengthUnit {
 
     /// Accepts the symbol or the name, in any case (`mm`, `inch`, `Metres`...).
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        match text.trim().to_ascii_lowercase().as_str() {
+        match text.trim().to_lowercase().as_str() {
+            "um" | "\u{b5}m" | "\u{3bc}m" | "micron" | "microns" | "micrometre" | "micrometres"
+            | "micrometer" | "micrometers" => Ok(LengthUnit::Micrometre),
             "mm" | "millimetre" | "millimetres" | "millimeter" | "millimeters" => {
                 Ok(LengthUnit::Millimetre)
             }
@@ -81,6 +108,7 @@ impl FromStr for LengthUnit {
             }
             "m" | "metre" | "metres" | "meter" | "meters" => Ok(LengthUnit::Metre),
             "in" | "inch" | "inches" => Ok(LengthUnit::Inch),
+            "ft" | "foot" | "feet" => Ok(LengthUnit::Foot),
             _ => Err(format!(
                 "unknown unit `{}`; use one of: {}",
                 text.trim(),
@@ -107,13 +135,18 @@ mod tests {
         }
         assert_eq!(" Inch ".parse::<LengthUnit>(), Ok(LengthUnit::Inch));
         assert_eq!("meter".parse::<LengthUnit>(), Ok(LengthUnit::Metre));
+        assert_eq!("Feet".parse::<LengthUnit>(), Ok(LengthUnit::Foot));
+        // The micron has several spellings: ASCII, micro sign, Greek mu.
+        for spelling in ["um", "\u{b5}m", "\u{3bc}m", "Micron", "micrometers"] {
+            assert_eq!(spelling.parse::<LengthUnit>(), Ok(LengthUnit::Micrometre));
+        }
     }
 
     #[test]
     fn unknown_units_are_rejected_with_the_valid_choices() {
         let message = "furlong".parse::<LengthUnit>().unwrap_err();
         assert!(message.contains("`furlong`"), "{message}");
-        assert!(message.contains("mm, cm, m, in"), "{message}");
+        assert!(message.contains("um, mm, cm, m, in, ft"), "{message}");
     }
 
     #[test]
@@ -121,5 +154,18 @@ mod tests {
         assert_eq!(LengthUnit::Inch.to_string(), "in");
         assert_eq!(LengthUnit::Inch.millimetres(), 25.4);
         assert_eq!(LengthUnit::Metre.millimetres(), 1000.0);
+        assert_eq!(LengthUnit::Foot.millimetres(), 304.8);
+        assert_eq!(LengthUnit::Micrometre.millimetres(), 0.001);
+    }
+
+    #[test]
+    fn only_inches_and_feet_are_defined_by_a_factor() {
+        for unit in LengthUnit::ALL {
+            match unit.conversion_based() {
+                Some((_, factor)) => assert_eq!(factor, unit.millimetres()),
+                None => assert!(!matches!(unit, LengthUnit::Inch | LengthUnit::Foot)),
+            }
+        }
+        assert_eq!(LengthUnit::Foot.conversion_based(), Some(("FOOT", 304.8)));
     }
 }

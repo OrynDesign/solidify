@@ -4,6 +4,7 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
+use crate::format::InputFormat;
 use crate::solid::Blocker;
 
 /// Convenient result alias used across the crate.
@@ -19,8 +20,27 @@ pub enum Error {
         /// Underlying operating-system error.
         source: io::Error,
     },
-    /// The data is not a valid STL file.
-    InvalidStl(String),
+    /// The data is not a valid file of this format.
+    InvalidFile {
+        /// The format the file was read as.
+        format: InputFormat,
+        /// What is wrong with it, in English, for a developer.
+        detail: String,
+    },
+    /// The file is valid but uses something openSTL cannot read yet.
+    UnsupportedFeature {
+        /// The format the file was read as.
+        format: InputFormat,
+        /// What it uses, in English.
+        feature: String,
+    },
+    /// The file holds more than one object, and openSTL converts one per file.
+    SeveralObjects {
+        /// The format the file was read as.
+        format: InputFormat,
+        /// How many objects were found.
+        found: usize,
+    },
     /// The file extension or format is not supported.
     UnsupportedFormat(String),
     /// The requested feature is planned but not implemented yet.
@@ -34,6 +54,14 @@ pub enum Error {
 }
 
 impl Error {
+    /// A file of `format` that is not valid, and why.
+    pub fn invalid(format: InputFormat, detail: impl Into<String>) -> Self {
+        Error::InvalidFile {
+            format,
+            detail: detail.into(),
+        }
+    }
+
     /// Wraps an I/O error together with the path it refers to.
     pub fn io(path: impl Into<PathBuf>, source: io::Error) -> Self {
         Error::Io {
@@ -47,7 +75,20 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Io { path, source } => write!(f, "{}: {source}", path.display()),
-            Error::InvalidStl(msg) => write!(f, "invalid STL file: {msg}"),
+            Error::InvalidFile { format, detail } => {
+                write!(f, "invalid {format} file: {detail}")
+            }
+            Error::UnsupportedFeature { format, feature } => {
+                write!(
+                    f,
+                    "this {format} file uses {feature}, which is not supported yet"
+                )
+            }
+            Error::SeveralObjects { format, found } => write!(
+                f,
+                "this {format} file holds {found} objects; openSTL converts a single object \
+                 per file and does not support several yet"
+            ),
             Error::UnsupportedFormat(msg) => write!(f, "unsupported format: {msg}"),
             Error::NotImplemented(what) => write!(f, "not implemented yet: {what}"),
             Error::Unsuitable(reasons) => {
