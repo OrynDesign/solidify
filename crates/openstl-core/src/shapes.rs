@@ -18,7 +18,7 @@ use crate::crossing;
 use crate::curved::Curved;
 use crate::cylinder::{self, Cylinder, Found, ROUGH};
 use crate::extrusion;
-use crate::planar::Regions;
+use crate::planar::{FREE, Regions};
 use crate::topology::Topology;
 use crate::validate::{cross, dot, norm, sub};
 
@@ -26,38 +26,29 @@ use crate::validate::{cross, dot, norm, sub};
 pub(crate) fn find(mesh: &Mesh, topology: &Topology, regions: &mut Regions) {
     let planar = regions.planes.len();
     let tolerance = regions.tolerance;
-    if planar < 3 || tolerance <= 0.0 {
+    // An extruded part has two flat faces at least, and its walls may be nothing but triangles.
+    if planar < 2 || tolerance <= 0.0 {
         return;
     }
     let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
 
-    let found = {
-        let cx = cylinder::build_context(mesh, topology, &positions, regions, tolerance);
-        let mut found = cylinder::candidates(&cx, mesh.vertices.len());
-        // Regions and free triangles that are taken: region `r` is unit `r`, the free
-        // triangle `t` is unit `planar + t`.
-        let mut taken = vec![false; planar + mesh.triangles.len()];
-        for group in &found {
-            for &m in &group.members {
-                taken[m as usize] = true;
+    let (mut found, trims, covered) = search(mesh, topology, regions, &positions);
+    // Facets of cylinders that have slivers of another surface merged into their regions: take
+    // the slivers out and look again; if that finds more, it is what the model is (and if not,
+    // the regions stay as they were).
+    if !trims.is_empty() {
+        let mut trimmed = regions.clone();
+        for trim in &trims {
+            for &t in &trim.triangles {
+                trimmed.region_of[t as usize] = FREE;
             }
         }
-        // The walls of free-form outlines (not circles: the cylinders are taken), then the bands.
-        let walls = extrusion::candidates(&cx, &taken[..planar]);
-        for group in &walls {
-            for &m in &group.members {
-                taken[m as usize] = true;
-            }
+        let (again, _, more) = search(mesh, topology, &trimmed, &positions);
+        if more > covered {
+            found = again;
+            *regions = trimmed;
         }
-        let bands = bands::candidates(&cx, &found, &mut taken);
-        found.extend(walls);
-        found.extend(bands);
-        // The surfaces that cut the ones found (the wall of a hole drilled across a cylinder).
-        crossing::complete(&cx, &mut found, &mut taken);
-        resolve(&cx, mesh.triangles.len(), &mut found);
-        merge_cylinders(&cx, mesh.triangles.len(), &mut found, tolerance);
-        found
-    };
+    }
     if found.is_empty() {
         return;
     }
@@ -81,6 +72,59 @@ pub(crate) fn find(mesh: &Mesh, topology: &Topology, regions: &mut Regions) {
             regions.region_of[t as usize] = (planar + k) as u32;
         }
     }
+}
+
+/// The curved surfaces that `regions` have (see [`find`]), the slivers to take out of its flat
+/// regions to find more, and how many triangles the surfaces cover.
+fn search(
+    mesh: &Mesh,
+    topology: &Topology,
+    regions: &Regions,
+    positions: &[[f64; 3]],
+) -> (Vec<Found>, Vec<cylinder::Trim>, usize) {
+    let planar = regions.planes.len();
+    let tolerance = regions.tolerance;
+    let cx = cylinder::build_context(mesh, topology, positions, regions, tolerance);
+    // Regions and free triangles that are taken: region `r` is unit `r`, the free
+    // triangle `t` is unit `planar + t`.
+    let mut taken = vec![false; planar + mesh.triangles.len()];
+    // The walls of free-form outlines (not circles) that start from the outline of a flat face,
+    // whatever the facets are like: before the cylinders, which an ellipse has a few of where
+    // its curvature is stationary, and which would cut its wall into pieces.
+    let outlines = extrusion::outline_walls(&cx, &mut taken);
+    let (mut found, trims) =
+        cylinder::candidates_and_trims(&cx, mesh.vertices.len(), &taken[..planar]);
+    for group in &found {
+        for &m in &group.members {
+            taken[m as usize] = true;
+        }
+    }
+    // Then the strips of facets that are left; then the bands.
+    let walls = extrusion::candidates(&cx, &taken[..planar]);
+    for group in &walls {
+        for &m in &group.members {
+            taken[m as usize] = true;
+        }
+    }
+    let bands = bands::candidates(&cx, &found, &mut taken);
+    found.extend(outlines);
+    found.extend(walls);
+    found.extend(bands);
+    // The surfaces that cut the ones found (the wall of a hole drilled across a cylinder).
+    crossing::complete(&cx, &mut found, &mut taken);
+    resolve(&cx, mesh.triangles.len(), &mut found);
+    merge_cylinders(&cx, mesh.triangles.len(), &mut found, tolerance);
+    let covered = found
+        .iter()
+        .map(|f| {
+            f.members
+                .iter()
+                .map(|&m| cx.tris_of(m).len())
+                .sum::<usize>()
+                + f.triangles.len()
+        })
+        .sum();
+    (found, trims, covered)
 }
 
 /// The cylinders that are on one surface and touch become one.
@@ -240,5 +284,34 @@ mod tests {
         merge_cylinders(&cx, mesh.triangles.len(), &mut parts, regions.tolerance);
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].members.len(), whole.members.len());
+    }
+
+    #[test]
+    fn a_second_search_that_finds_no_more_leaves_the_regions_as_they_were() {
+        use crate::testutil::pin_with_staggered_dome;
+        // A pin with slivers of a dome in the regions of some of its facets, but a dome that is
+        // no sphere beyond its first row (stretched): the cylinder is a cylinder without the
+        // slivers, and still ends against nothing, so that nothing is found whatever is taken
+        // out of the regions. The regions must be what `grow` made them, not those of the search
+        // that freed the slivers.
+        let mut triangles = pin_with_staggered_dome(96, 5.0, 20.0, 12, &|k| k % 7 == 3);
+        for t in &mut triangles {
+            for p in t.iter_mut() {
+                if p[2] > 20.5 {
+                    p[2] = 20.5 + (p[2] - 20.5) * 1.4;
+                }
+            }
+        }
+        let mut builder = MeshBuilder::new();
+        for t in triangles {
+            builder.push_triangle(t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let mut regions = grow(&mesh, &topology);
+        let before = regions.region_of.clone();
+        find(&mesh, &topology, &mut regions);
+        assert!(regions.curved.is_empty(), "nothing is a surface here");
+        assert_eq!(regions.region_of, before);
     }
 }

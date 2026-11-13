@@ -48,7 +48,9 @@ export MACOSX_DEPLOYMENT_TARGET=11.0
 
 die() { echo "package-macos: $*" >&2; exit 1; }
 
-usage() { sed -n '2,/^$/{/^$/!p}' "$0" | sed 's/^# \{0,1\}//'; }
+# The comment at the top, up to the first empty line. (BSD sed, the one of macOS, wants a
+# ";" before a "}", which GNU sed does not: no braces here.)
+usage() { sed -n '2,/^$/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -87,6 +89,12 @@ fi
 stage="$out/$name"
 [ ! -e "$stage" ] || die "$stage exists already: remove it first"
 mkdir -p "$stage/bin" "$out/work"
+# A run that stops half way (a tool that is missing, a library that is not the system's) takes
+# away the folder it was making, so that the next try is not refused for it. Only that folder,
+# and only when it was made by this run.
+finished=no
+cleanup() { [ "$finished" = yes ] || rm -rf "$stage"; }
+trap cleanup EXIT
 
 # One program per name: the universal one is the two joined by lipo.
 for program in openstl openstl-gui; do
@@ -112,7 +120,10 @@ check_program() {
             /usr/lib/* | /System/Library/*) ;;
             *) echo "  links to $lib: only the system's libraries are allowed" >&2; bad=1 ;;
         esac
-    done < <(otool -L "$file" | tail -n +2 | awk '{print $1}')
+    # The libraries are the lines that start with a tab. The others are headers: one
+    # "file:" for a program of one architecture, and one "file (architecture arm64):"
+    # for each architecture of a universal one.
+    done < <(otool -L "$file" | awk '/^[ \t]/ {print $1}')
     # The deployment target of every slice (LC_BUILD_VERSION: minos).
     otool -l "$file" | awk '/LC_BUILD_VERSION/ {f=1} f && /minos/ {print "  minos", $2; f=0}'
     return $bad
@@ -185,5 +196,6 @@ fi
 (cd "$out" && shasum -a 256 "$name.zip" > "$name.zip.sha256")
 rm -f "$out/work/openstl" "$out/work/openstl-gui"
 rmdir "$out/work" 2>/dev/null || true
+finished=yes
 echo "Wrote:"
 ls -l "$out/$name".zip*

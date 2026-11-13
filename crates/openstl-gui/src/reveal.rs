@@ -48,7 +48,12 @@ pub fn commands_for(os: Os, path: &Path) -> Vec<RevealCommand> {
         Os::Windows => vec![RevealCommand {
             program: "explorer",
             args: Vec::new(),
-            raw: Some(format!("/select,\"{}\"", path.display())),
+            // Explorer selects nothing (and opens the Documents folder) when the path
+            // has a forward slash, as one typed on a command line may have.
+            raw: Some(format!(
+                "/select,\"{}\"",
+                path.display().to_string().replace('/', "\\")
+            )),
         }],
         Os::Mac => vec![RevealCommand {
             program: "open",
@@ -156,6 +161,21 @@ mod tests {
         assert_eq!(
             command.raw.as_deref(),
             Some(r#"/select,"C:\My Models\part.step""#)
+        );
+    }
+
+    #[test]
+    fn windows_gets_backslashes_because_explorer_ignores_a_path_with_forward_slashes() {
+        // A model given on the command line as `C:/Models/part.stl` gives such a path.
+        let commands = commands_for(Os::Windows, Path::new("C:/My Models/sub/part.step"));
+        assert_eq!(
+            commands[0].raw.as_deref(),
+            Some(r#"/select,"C:\My Models\sub\part.step""#)
+        );
+        let commands = commands_for(Os::Windows, Path::new("//server/share/part.step"));
+        assert_eq!(
+            commands[0].raw.as_deref(),
+            Some(r#"/select,"\\server\share\part.step""#)
         );
     }
 

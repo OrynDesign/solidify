@@ -19,14 +19,25 @@
 //! * it ends at exactly two heights, against planes perpendicular to the axis or against
 //!   what [`crate::shapes`] decides is a surface (the rest of what `boundary` asks of a
 //!   cylinder, but the ends need not be circles).
+//!
+//! A wall that is a B-spline surface for the exporter (OpenCASCADE meshes it so) is no strip of
+//! facets: the nodes are on a grid of the surface, at different heights on the two sides of a
+//! facet, and the triangles between them lean by up to a degree. What it still has is that
+//! every corner lies on the true surface, and so, seen along the axis, on the outline. The
+//! outline is known where the wall meets a flat face (the corners of the flat face's boundary
+//! are on it), so [`outline_walls`] marches from there: a triangle belongs to the wall if its
+//! corners, seen along the axis, lie on the curve through the corners of that boundary, and
+//! the curve is then made again through every corner of the wall (hundreds of points on it
+//! instead of the few of the edge).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+use crate::bands::{Loop, Units, boundary_loops, connected};
 use crate::curved::{Curved, Extrusion};
 use crate::cylinder::{
-    AXIS_ANGLE, Context, Edges, Found, Link, ROUGH, Ring, STRICT, axis_of, boundary, fit_circle,
-    frame_of, start_direction,
+    AXIS_ANGLE, Context, Edges, Found, Link, PLANE_ANGLE, ROUGH, Ring, STRICT, axis_of, boundary,
+    fit_circle, frame_of, start_direction,
 };
 use crate::spline::BSpline;
 use crate::validate::{cross, dot, norm, sub};
@@ -41,6 +52,34 @@ const PREDICT_TOLERANCES: f64 = 10.0;
 const PREDICT_BEND: f64 = 0.3;
 /// A wall ends at two heights at least this many tolerances apart.
 const MIN_HEIGHT: f64 = 8.0;
+/// A corner of a wall that is marched over may be this many tolerances from the curve through
+/// the corners of the outline of the flat face it starts from: that curve has only as many
+/// points as the edge was cut in, and is not as good a copy as the wall's own will be.
+const ON_CURVE: f64 = 64.0;
+/// The normal of a triangle of such a wall leans this much from being at right angles to the
+/// axis, at most (the sine: twenty-three degrees; a wall that is a B-spline surface leans by up to
+/// one and a half degrees where the nodes of neighbouring facets are at different heights, and
+/// by ten where the nodes are everywhere at heights of their own, as in the hole of a fine mesh).
+/// What is on the outline seen along the axis and leans more is a chamfer, a fillet or a cap.
+const LEAN: f64 = 0.4;
+/// Three consecutive corners of a boundary are on a line if the middle one is within this many
+/// tolerances of it: the edge of a flat face along a straight wall, with the nodes that the
+/// neighbouring walls put on it.
+const STRAIGHT: f64 = 2.0;
+/// An edge of a boundary more than this many times longer than the edges either side of it is a
+/// straight wall, not a piece of a curve (a curve is cut in edges whose lengths change slowly; the
+/// last edge of one that ends tangent to a straight side is a few times shorter than the side).
+const LONG_EDGE: f64 = 4.0;
+/// A triangle of the wall is a chord of its curve that is no farther from it than this fraction
+/// of its length (the sag of an arc that turns by about 28 degrees): a longer one, across a bend,
+/// is a flat face from one stretch of the curve to another.
+const WALL_CHORD_SAG: f64 = 0.065;
+/// ...and for a triangle that is in no region, about 67 degrees (a mesh with a linear deflection
+/// of half a millimetre cuts a wall into triangles of that size).
+const LOOSE_CHORD_SAG: f64 = 0.15;
+/// Where the corners of the mesh are on a curve: their parameter and their place seen along the
+/// axis, for those that are on it.
+type Places = HashMap<u32, Option<(f64, [f64; 3])>>;
 
 /// What the search for a group of facets leaves behind.
 struct Scratch {
@@ -99,6 +138,529 @@ pub(crate) fn candidates(cx: &Context, taken: &[bool]) -> Vec<Found> {
         }
     }
     found
+}
+
+/// A stretch of the boundary of a flat face that a free-form wall may follow: consecutive
+/// corners (the whole loop when it is `closed`) and the unit across the edge that starts at
+/// each of them but the last.
+struct Run {
+    corners: Vec<u32>,
+    across: Vec<u32>,
+    closed: bool,
+}
+
+/// The stretches of a boundary loop that are curved: not along a line (three corners on a
+/// line, to the noise of the numbers, are a straight wall, which is a plane) and not cut by a
+/// corner (a turn of more than 20 degrees, where a wall ends and another starts).
+fn runs_of(cx: &Context, lp: &Loop) -> Vec<Run> {
+    let n = lp.corners.len();
+    if n < MIN_FACETS {
+        return Vec::new();
+    }
+    let at = |i: usize| cx.positions[lp.corners[i % n] as usize];
+    // At corner `i`: is it on the line of its neighbours, and how much does the boundary turn?
+    let mut straight = vec![false; n];
+    let mut sharp = vec![false; n];
+    for i in 0..n {
+        let (a, b, c) = (at(i + n - 1), at(i), at(i + 1));
+        let (before, after) = (sub(b, a), sub(c, b));
+        let (lb, la) = (norm(before), norm(after));
+        let line = sub(c, a);
+        let length = norm(line);
+        if length > 0.0 {
+            straight[i] = norm(cross(sub(b, a), line)) / length <= STRAIGHT * cx.tolerance;
+        }
+        if lb > 0.0 && la > 0.0 {
+            sharp[i] = dot(before, after) / (lb * la) < MAX_TURN_COS;
+        }
+    }
+    // Edge `i` runs from corner `i` to the next. A straight wall is a plane and stays one: it is
+    // a stretch of edges along a line (three corners or more) or a single edge, and long: much
+    // longer than the edges that cut a curve, which are short wherever it bends, and not many
+    // times longer where it is flat (the exporter puts no node in the middle of a line).
+    let lengths: Vec<f64> = (0..n).map(|i| norm(sub(at(i + 1), at(i)))).collect();
+    let curved: Vec<bool> = (0..n)
+        .map(|i| {
+            // The edges either side that it goes on into, not across a corner.
+            let before = if sharp[i] {
+                0.0
+            } else {
+                lengths[(i + n - 1) % n]
+            };
+            let after = if sharp[(i + 1) % n] {
+                0.0
+            } else {
+                lengths[(i + 1) % n]
+            };
+            !(straight[i] || straight[(i + 1) % n] || lengths[i] > LONG_EDGE * before.max(after))
+        })
+        .collect();
+    let goes_on = |i: usize| curved[(i + n - 1) % n] && curved[i % n] && !sharp[i % n];
+    let starts: Vec<usize> = (0..n).filter(|&i| curved[i] && !goes_on(i)).collect();
+    let run_of = |first: usize, edges: usize, closed: bool| Run {
+        corners: (0..=edges).map(|k| lp.corners[(first + k) % n]).collect(),
+        across: (0..edges).map(|k| lp.across[(first + k) % n]).collect(),
+        closed,
+    };
+    if starts.is_empty() {
+        // Every edge of the loop goes on from the one before it, or there is none that bends.
+        return if curved.iter().all(|&c| c) {
+            vec![Run {
+                corners: lp.corners.clone(),
+                across: lp.across.clone(),
+                closed: true,
+            }]
+        } else {
+            Vec::new()
+        };
+    }
+    starts
+        .into_iter()
+        .filter_map(|first| {
+            let mut edges = 1;
+            while edges < n && goes_on(first + edges) {
+                edges += 1;
+            }
+            (edges >= MIN_FACETS).then(|| run_of(first, edges, false))
+        })
+        .collect()
+}
+
+/// The free-form walls that start from the outline of a flat face: its boundary has runs that
+/// bend smoothly and are no circle, and across them there are triangles whose corners, seen along
+/// the plane's normal, lie on the curve through the run's corners. `taken` marks the units
+/// (flat regions, then loose triangles) that a surface has already.
+pub(crate) fn outline_walls(cx: &Context, taken: &mut [bool]) -> Vec<Found> {
+    let planar = cx.regions.planes.len() as u32;
+    let units = Units { cx, planar };
+    let mut found = Vec::new();
+    for cap in 0..planar {
+        if taken[cap as usize] || cx.verts_of(cap).len() < MIN_FACETS {
+            continue;
+        }
+        for lp in boundary_loops(&units, cap) {
+            for run in runs_of(cx, &lp) {
+                if run.across.iter().all(|&u| taken[u as usize]) {
+                    continue;
+                }
+                for wall in march(&units, cap, &run, taken) {
+                    for &m in &wall.members {
+                        taken[m as usize] = true;
+                    }
+                    for &t in &wall.triangles {
+                        taken[(planar + t) as usize] = true;
+                    }
+                    found.push(wall);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// What came of looking at one piece of what a march found.
+enum Piece {
+    Wall(Box<Found>),
+    /// Units whose corners are not on the curve made through the corners of the piece.
+    Off(Vec<u32>),
+    /// Not a wall.
+    No,
+}
+
+/// Marches from the corners of `run`, on the boundary of the flat face `cap`, over the units
+/// whose corners are on the outline, and makes the walls they are of: every piece of what it
+/// found that is joined is one (a wall of a part with flat sides and cylinders in the outline
+/// is several pieces of one curve, and each is a face).
+fn march(units: &Units, cap: u32, run: &Run, taken: &[bool]) -> Vec<Found> {
+    let cx = units.cx;
+    let tolerance = cx.tolerance;
+    let planar = units.planar;
+    let Some(axis) = axis_of(cx.regions.planes[cap as usize].normal) else {
+        return Vec::new();
+    };
+    let origin = cx.positions[run.corners[0] as usize];
+    let flat = |p: [f64; 3]| -> [f64; 3] {
+        let lift = dot(sub(p, origin), axis);
+        std::array::from_fn(|i| p[i] - lift * axis[i])
+    };
+    let flat_corner = |v: u32| flat(cx.positions[v as usize]);
+
+    // The outline as far as the edge says (where it turns by a lot is where runs end).
+    let mut points: Vec<[f64; 3]> = run.corners.iter().map(|&v| flat_corner(v)).collect();
+    if run.closed {
+        points.push(points[0]);
+    }
+    if points
+        .windows(2)
+        .any(|w| norm(sub(w[1], w[0])) <= MIN_HEIGHT * tolerance)
+        || on_a_circle(&points, axis, origin, tolerance)
+    {
+        return Vec::new();
+    }
+    let Some(seed) = BSpline::interpolate(&points) else {
+        return Vec::new();
+    };
+
+    // The units whose corners are on the curve, and where on it each corner is (looked for
+    // once). The curve is the edge's, which has few points and may be off by a good part of how
+    // much the outline bends between them: a corner of the wall that is not at an edge's corner
+    // may be that far from it. The wall's own curve, through every corner, decides after.
+    let bend = (1..points.len() - 1)
+        .map(|i| {
+            let line = sub(points[i + 1], points[i - 1]);
+            let length = norm(line);
+            if length > 0.0 {
+                norm(cross(sub(points[i], points[i - 1]), line)) / length
+            } else {
+                0.0
+            }
+        })
+        .fold(0.0, f64::max);
+    let limit = (ON_CURVE * tolerance).max(0.25 * bend);
+    let seed_closed = run.closed;
+    // The spacing of the corners of the edge (the median of the lengths of its edges).
+    let edge_spacing = {
+        let mut lengths: Vec<f64> = points.windows(2).map(|w| norm(sub(w[1], w[0]))).collect();
+        lengths.sort_by(f64::total_cmp);
+        lengths.get(lengths.len() / 2).copied().unwrap_or(0.0)
+    };
+    let mut place: Places = HashMap::new();
+    let mut on_curve = |v: u32| -> Option<(f64, [f64; 3])> {
+        *place.entry(v).or_insert_with(|| {
+            let p = flat_corner(v);
+            let (t, q) = seed.closest(p);
+            (norm(sub(p, q)) <= limit).then_some((t, p))
+        })
+    };
+    let mut members: Vec<u32> = Vec::new();
+    let mut queued: HashSet<u32> = HashSet::new();
+    let mut queue: VecDeque<u32> = VecDeque::new();
+    for &u in &run.across {
+        if !taken[u as usize] && queued.insert(u) {
+            queue.push_back(u);
+        }
+    }
+    while let Some(u) = queue.pop_front() {
+        if dot(units.normal(u), axis).abs() > LEAN {
+            continue; // a flat face across the axis, or something that leans too much
+        }
+        let (mut placed, mut count): (Vec<(f64, [f64; 3])>, usize) = (Vec::new(), 0);
+        units.corners(u, |v| {
+            count += 1;
+            if let Some(at) = on_curve(v) {
+                placed.push(at);
+            }
+        });
+        if placed.len() != count {
+            continue;
+        }
+        // A flat face from one stretch of the curve to another is no part of the wall where the
+        // curve bends in between (the straight side of a part whose other side is a curve has
+        // its corners on the curve and all of the curve between them off its plane): the curve
+        // between the ends of its widest chord is no farther from the chord than a chord of a
+        // wall is, the sag of an arc of a few degrees.
+        let far = |from: &(f64, [f64; 3])| {
+            *placed
+                .iter()
+                .max_by(|a, b| norm(sub(a.1, from.1)).total_cmp(&norm(sub(b.1, from.1))))
+                .unwrap_or(from)
+        };
+        let b = far(&placed[0]);
+        let a = far(&b);
+        let length = norm(sub(b.1, a.1));
+        if length > 0.0 {
+            let mut dt = b.0 - a.0;
+            if seed_closed && dt.abs() > 0.5 {
+                dt -= dt.signum();
+            }
+            let line = sub(b.1, a.1);
+            let sag = (1..8)
+                .map(|k| {
+                    let t = a.0 + dt * f64::from(k) / 8.0;
+                    let t = if seed_closed { t.rem_euclid(1.0) } else { t };
+                    norm(cross(sub(seed.point(t), a.1), line)) / length
+                })
+                .fold(0.0, f64::max);
+            // A flat face across a bend has a chord that is a good part of the way round it; the
+            // chord of a facet is bent by no more than the edges of the outline are (`bend`), and
+            // that of a triangle in a mesh that cuts its wall in big ones may be a good deal more.
+            let share = if units.is_region(u) {
+                WALL_CHORD_SAG
+            } else {
+                LOOSE_CHORD_SAG
+            };
+            if sag > limit.max(bend).max(share * length) {
+                continue;
+            }
+        }
+        members.push(u);
+        units.each_triangle(u, |t| {
+            for side in 0..3 {
+                let e = cx.topology.sides[t as usize][side].0 as usize;
+                let [a, b] = cx.topology.edge_triangles[e];
+                let y = units.of(if a == t { b } else { a });
+                if !taken[y as usize] && queued.insert(y) {
+                    queue.push_back(y);
+                }
+            }
+        });
+    }
+
+    // The wall that a piece of what was found is.
+    let wall_of = |piece: &[u32]| -> Piece {
+        // Its corners along the curve, one every so often: a corner a hair from the one before is
+        // left out (the curve through points that close would wobble by the noise of the numbers
+        // times how much closer they are than the rest).
+        let mut seen: HashSet<u32> = HashSet::new();
+        let mut stations: Vec<(f64, [f64; 3])> = Vec::new();
+        for &u in piece {
+            units.corners(u, |v| {
+                if seen.insert(v)
+                    && let Some(found) = place.get(&v).copied().flatten()
+                {
+                    stations.push(found);
+                }
+            });
+        }
+        stations.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let step = |a: [f64; 3], b: [f64; 3]| norm(sub(b, a));
+        let mut spacing: Vec<f64> = stations.windows(2).map(|w| step(w[0].1, w[1].1)).collect();
+        spacing.sort_by(f64::total_cmp);
+        let median = spacing.get(spacing.len() / 2).copied().unwrap_or(0.0);
+        // A wall meshed with nodes at heights of their own has a corner every few hundredths of
+        // the spacing of the nodes of the edge: the curve is made through no more of them than
+        // the edge has, which are as many as it needs.
+        let gap = (8.0 * tolerance).max(0.1 * median.max(edge_spacing));
+        let mut through: Vec<[f64; 3]> = Vec::new();
+        for &(_, p) in &stations {
+            if through.last().is_none_or(|&q| step(q, p) >= gap) {
+                through.push(p);
+            }
+        }
+        // All round, or from one end to the other: all round only if the loop is closed and the
+        // piece has a unit across every edge of it (a wall that a cylinder or a flat side
+        // interrupts has not).
+        let n = through.len();
+        if n < MIN_FACETS {
+            return Piece::No;
+        }
+        let across = |k: usize| step(through[k % n], through[(k + 1) % n]);
+        let widest = (0..n)
+            .max_by(|&a, &b| across(a).total_cmp(&across(b)))
+            .unwrap_or(0);
+        let group: HashSet<u32> = piece.iter().copied().collect();
+        let closed = run.closed && run.across.iter().all(|u| group.contains(u));
+        if closed {
+            if step(through[n - 1], through[0]) < gap {
+                through.pop();
+            }
+            through.push(through[0]);
+        } else if run.closed {
+            through.rotate_left(widest + 1);
+        }
+        let Some(dense) = BSpline::interpolate(&through) else {
+            return Piece::No;
+        };
+        // It bulges nowhere: between two of its points it is as far from their chord as a curve
+        // that turns as little as the chords either side of it would be, and not farther (the
+        // curve through a long straight edge and many short ones of a curve overshoots the
+        // line: that wall is a plane, not a free-form wall).
+        let m = through.len();
+        let mut at_point = vec![0.0];
+        for w in through.windows(2) {
+            at_point.push(at_point[at_point.len() - 1] + step(w[0], w[1]));
+        }
+        let total = at_point[m - 1];
+        let turn_at = |before: [f64; 3], from: [f64; 3], after: [f64; 3]| -> f64 {
+            let (d1, d2) = (sub(from, before), sub(after, from));
+            let (l1, l2) = (norm(d1), norm(d2));
+            if l1 > 0.0 && l2 > 0.0 {
+                (dot(d1, d2) / (l1 * l2)).clamp(-1.0, 1.0).acos()
+            } else {
+                0.0
+            }
+        };
+        for k in 0..m - 1 {
+            let (a, b) = (through[k], through[k + 1]);
+            let length = step(a, b);
+            let (turn_a, turn_b) = if closed {
+                (
+                    turn_at(through[(k + m - 2) % (m - 1)], a, b),
+                    turn_at(a, b, through[(k + 2) % (m - 1)]),
+                )
+            } else {
+                (
+                    if k > 0 {
+                        turn_at(through[k - 1], a, b)
+                    } else {
+                        0.0
+                    },
+                    if k + 2 < m {
+                        turn_at(a, b, through[k + 2])
+                    } else {
+                        0.0
+                    },
+                )
+            };
+            let middle = dense.point((at_point[k] + at_point[k + 1]) / 2.0 / total);
+            let mid_chord: [f64; 3] = std::array::from_fn(|i| (a[i] + b[i]) / 2.0);
+            // The sag of a circular arc that turns by `turn_a + turn_b` over its length (a
+            // quarter of the sum of the two turns, times the length, over four) and the noise.
+            let allowed = length * (turn_a + turn_b) / 4.0 + 16.0 * tolerance;
+            if norm(sub(middle, mid_chord)) > allowed {
+                return Piece::No;
+            }
+        }
+        let Some(profile) = BSpline::thinned(
+            &through,
+            &|p| norm(sub(p, dense.closest(p).1)),
+            tolerance / 4.0,
+        ) else {
+            return Piece::No;
+        };
+
+        // Every corner must be on it: what is not belongs to something else.
+        let mut off: HashMap<u32, bool> = HashMap::new();
+        let mut leaves: Vec<u32> = Vec::new();
+        for &u in piece {
+            let mut ok = true;
+            units.corners(u, |v| {
+                let bad = *off.entry(v).or_insert_with(|| {
+                    let p = flat_corner(v);
+                    norm(sub(p, profile.closest(p).1)) > STRICT * tolerance
+                });
+                ok &= !bad;
+            });
+            if !ok {
+                leaves.push(u);
+            }
+        }
+        if !leaves.is_empty() {
+            return Piece::Off(leaves);
+        }
+
+        // Where it ends: two heights, whatever the curves there are like.
+        let tris: Vec<u32> = piece
+            .iter()
+            .flat_map(|&u| {
+                let mut tris = Vec::new();
+                units.each_triangle(u, |t| tris.push(t));
+                tris
+            })
+            .collect();
+        let Some(ends) = boundary(
+            cx,
+            &tris,
+            &|t| group.contains(&units.of(t)),
+            axis,
+            origin,
+            Edges::Outline,
+            false,
+        ) else {
+            return Piece::No;
+        };
+        if ends.rings.len() != 2
+            || ends.rings[1].height - ends.rings[0].height <= MIN_HEIGHT * tolerance
+        {
+            return Piece::No;
+        }
+        let lowest = ends.rings[0].height;
+        let lift: [f64; 3] = axis.map(|a| a * lowest);
+        let mut surface = Curved::Extrusion(Extrusion {
+            origin: std::array::from_fn(|i| origin[i] + lift[i]),
+            axis,
+            ref_dir: start_direction(axis),
+            profile: Arc::new(profile.translated(lift)),
+            concave: false,
+        });
+
+        // Which side the material is on, from the triangles: every one must agree with the
+        // surface about where it faces.
+        let mut outward = 0usize;
+        for &u in piece {
+            let (mut centroid, mut count) = ([0.0; 3], 0.0);
+            units.corners(u, |v| {
+                for (c, x) in centroid.iter_mut().zip(cx.positions[v as usize]) {
+                    *c += x;
+                }
+                count += 1.0;
+            });
+            let Some(normal) = surface.gradient(centroid.map(|x| x / count)) else {
+                return Piece::No;
+            };
+            let side = dot(units.normal(u), normal);
+            if side.abs() < 0.9 {
+                return Piece::No;
+            }
+            outward += usize::from(side > 0.0);
+        }
+        if outward != 0 && outward != piece.len() {
+            return Piece::No;
+        }
+        surface.set_concave(outward == 0);
+
+        // A flat face along a line of the wall is no reason to refuse it; what else is across
+        // has to be found as well.
+        let region_of = &cx.regions.region_of;
+        let sides: Vec<u32> = ends
+            .sides
+            .into_iter()
+            .filter(|&(t, _)| {
+                let flat = (region_of[t as usize] as usize) < planar as usize;
+                let parallel = dot(cx.normal_of(t), axis).abs() <= PLANE_ANGLE.sin();
+                !(flat && parallel)
+            })
+            .map(|(t, _)| t)
+            .collect();
+        let rings = ends
+            .rings
+            .into_iter()
+            .map(|r| Ring {
+                height: r.height - lowest,
+                ..r
+            })
+            .collect();
+        let (regions, triangles): (Vec<u32>, Vec<u32>) =
+            piece.iter().partition(|&&m| units.is_region(m));
+        Piece::Wall(Box::new(Found {
+            members: regions,
+            triangles: triangles.into_iter().map(|u| u - planar).collect(),
+            surface,
+            rings,
+            sides,
+            crossed: Vec::new(),
+        }))
+    };
+
+    // The pieces that are joined, each a wall; what is not on its curve is left out and the rest
+    // looked at again.
+    loop {
+        if members.len() < MIN_FACETS {
+            return Vec::new();
+        }
+        let mut walls: Vec<Found> = Vec::new();
+        let mut left: HashSet<u32> = HashSet::new();
+        let mut done: HashSet<u32> = HashSet::new();
+        for &first in &members {
+            if done.contains(&first) {
+                continue;
+            }
+            let piece = connected(units, &members, &[first]);
+            done.extend(piece.iter().copied());
+            if piece.len() < MIN_FACETS {
+                continue;
+            }
+            match wall_of(&piece) {
+                Piece::Wall(found) => walls.push(*found),
+                Piece::Off(units) => left.extend(units),
+                Piece::No => {}
+            }
+        }
+        if left.is_empty() {
+            return walls;
+        }
+        members.retain(|u| !left.contains(u));
+    }
 }
 
 /// Is the link from `x` along `link` one of a wall round `axis`: the edge parallel to the

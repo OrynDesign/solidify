@@ -44,6 +44,10 @@ use crate::validate::{dot, norm, sub};
 
 /// A ring of facets has at least this many units.
 pub(crate) const MIN_UNITS: usize = 8;
+/// A band marched from a circle that is already known (the end of a cylinder, the edge of a flat
+/// face) has at least this many units: the corner of a part has as few as six at the coarse
+/// tessellation of a quick export (a linear deflection of 0.2 mm on a radius of 6 mm).
+const MIN_BAND_UNITS: usize = 6;
 /// A circle of the boundary of a flat face has at least this many corners to start
 /// a band from (fewer is a polygon, which is as likely a design).
 const MIN_LOOP: usize = 8;
@@ -307,9 +311,16 @@ fn seeds_of(units: &Units, found: &Found) -> Vec<Seed> {
         .collect()
 }
 
-/// The circles of the boundary of the flat region `r`: its closed loops that are circles,
-/// and the arcs of any other loop.
-fn circle_seeds(units: &Units, r: u32, taken: &[bool]) -> Vec<Seed> {
+/// A closed loop of the boundary of a flat region: its corners in order (the way the region
+/// is on the left) and the unit across the edge that starts at each of them.
+pub(crate) struct Loop {
+    pub corners: Vec<u32>,
+    pub across: Vec<u32>,
+}
+
+/// The closed loops of the boundary of the flat region `r`; none when the boundary touches
+/// itself at a vertex (the loops would not be told apart).
+pub(crate) fn boundary_loops(units: &Units, r: u32) -> Vec<Loop> {
     let cx = units.cx;
     let region = &cx.regions.region_of;
     // The directed edges of the boundary, with the triangle across each.
@@ -331,10 +342,8 @@ fn circle_seeds(units: &Units, r: u32, taken: &[bool]) -> Vec<Seed> {
     if edges.windows(2).any(|w| w[0].0 == w[1].0) {
         return Vec::new(); // a boundary that touches itself
     }
-    let plane = cx.regions.planes[r as usize];
-    let (u, v) = frame_of(plane.normal);
     let mut used = vec![false; edges.len()];
-    let mut seeds = Vec::new();
+    let mut loops = Vec::new();
     for first in 0..edges.len() {
         if used[first] {
             continue;
@@ -353,7 +362,22 @@ fn circle_seeds(units: &Units, r: u32, taken: &[bool]) -> Vec<Seed> {
                 _ => break false,
             }
         };
-        if !closed || corners.len() < MIN_LOOP {
+        if closed {
+            loops.push(Loop { corners, across });
+        }
+    }
+    loops
+}
+
+/// The circles of the boundary of the flat region `r`: its closed loops that are circles,
+/// and the arcs of any other loop.
+fn circle_seeds(units: &Units, r: u32, taken: &[bool]) -> Vec<Seed> {
+    let cx = units.cx;
+    let plane = cx.regions.planes[r as usize];
+    let (u, v) = frame_of(plane.normal);
+    let mut seeds = Vec::new();
+    for Loop { corners, across } in boundary_loops(units, r) {
+        if corners.len() < MIN_LOOP {
             continue;
         }
         let points: Vec<[f64; 3]> = corners.iter().map(|&c| cx.positions[c as usize]).collect();
@@ -661,7 +685,7 @@ fn march_pass(
             }
         });
     }
-    if members.len() < MIN_UNITS {
+    if members.len() < MIN_BAND_UNITS {
         return None;
     }
     for &m in &members {
@@ -852,7 +876,7 @@ fn march_pass(
         }
         faces_out.retain(|(m, _)| alive.contains(m));
         members = kept;
-        if members.len() < MIN_UNITS {
+        if members.len() < MIN_BAND_UNITS {
             return None;
         }
     }
@@ -955,7 +979,7 @@ fn march_pass(
 }
 
 /// The units of `members` that can be reached from one of `starts` through units of `members`.
-fn connected(units: &Units, members: &[u32], starts: &[u32]) -> Vec<u32> {
+pub(crate) fn connected(units: &Units, members: &[u32], starts: &[u32]) -> Vec<u32> {
     let cx = units.cx;
     let inside: HashSet<u32> = members.iter().copied().collect();
     let mut reached: HashSet<u32> = HashSet::new();
@@ -1278,6 +1302,21 @@ mod tests {
             };
             assert!((c.half_angle - std::f64::consts::FRAC_PI_4).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn a_chamfer_round_a_corner_of_six_facets_is_still_a_cone() {
+        // The coarse mesh of a quick export: a quarter turn in six facets, so that the chamfer
+        // at a corner is six units.
+        let regions = regions_of(&slab_with_top_edge(
+            (40.0, 30.0, 10.0),
+            6.0,
+            1.5,
+            false,
+            (6, 12),
+        ));
+        assert_eq!(of_kind(&regions, Kind::Cylinder).len(), 4);
+        assert_eq!(of_kind(&regions, Kind::Cone).len(), 4);
     }
 
     #[test]

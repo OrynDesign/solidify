@@ -42,6 +42,39 @@ fast-forward. A force push happens only when the maintainer asks for it
 explicitly, for the branches named in the request, and with `--force-with-lease`
 naming the remote tip that is expected to be replaced.
 
+### Several workers at once
+
+When several workers (people or assistants) work in parallel the rules above hold for each of them,
+and these are added:
+
+- **One branch and one worktree each.** A worker has a branch of its own, created from `sw-dev`, in its
+  own worktree (`.claude/worktrees/<branch>`, excluded from Git), and changes nothing in the main
+  checkout or in another worker's worktree. Only the lead touches `sw-dev`.
+- **Before a branch is merged** it is rebased onto the latest `sw-dev` (its commits are local) and
+  verified there: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, the two
+  Windows targets for the window, `cargo test --workspace`; for documentation, `python
+  scripts/make_status.py --check` and a check of the links of the pages.
+- **The merge** is always `git merge --no-ff <branch>` on `sw-dev`, by the lead, after the maintainer
+  has approved, with a message that says what the branch brings and what was verified (and what not).
+  Nothing from `sw-dev` is ever merged into a branch, and nothing is cherry-picked.
+- **After the merge** the branch is rebased onto `sw-dev` again (it moves forward over the merge commit,
+  and the worker's later commits stay on top) and work goes on from there. A worker does not rebase
+  before the lead says the branch has been merged.
+- **No push, no force, no tags** by a worker: the lead says what is ready and the maintainer publishes.
+  Nothing is built into `dist/` until the maintainer decides.
+- **The status is refreshed with the work.** A change that moves a level (a format that reaches a new
+  stage of checking, a system that has been run) is an edit of `doc/status.json`, followed by `python
+  scripts/make_status.py` and `python scripts/make_status.py --check`; the JSON, the README block,
+  `doc/status.md` and the pictures go in one commit. The percentages are computed from the levels, never
+  typed in the README.
+- **A design note first** for a feature that touches several modules or both interfaces (the inspection and the
+  batch conversion did): a `doc:` commit with `doc/<feature>-design.md` before the code, brought up to date with what
+  was built and with a hand test and a list of what was not verified (`doc/inspect-design.md`,
+  `doc/batch-design.md`). The README links to the notes; they are the worker's, and the lead's pages link to them
+  instead of rewriting them.
+- **Say what was not run.** A commit message or a report says what was verified, how and by whom, and
+  what was never run (a window on a desktop, a Mac, a file from a real program, Fusion).
+
 ### Working from more than one machine
 
 Once the branches are on GitHub they are shared between machines:

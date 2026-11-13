@@ -169,6 +169,22 @@ pub(crate) struct Found {
     pub crossed: Vec<u32>,
 }
 
+/// Triangles to take out of a flat region so that what is left is a facet of a cylinder: the
+/// slivers of another surface that the tolerance let the region take in.
+///
+/// An exporter that meshes a sphere finely puts a row of nodes a few hundredths of a millimetre
+/// from the circle where it meets a fillet; a sliver between that row and the circle is flat to
+/// within the tolerance of the long facet beside it, whichever the angle, and is merged into its
+/// region now and then (one facet in sixty). The facet is then no quad: its corners are off the
+/// cylinder, the strip of facets is broken at it and nothing that depends on the cylinder (the
+/// sphere that ends it) holds. Taking the slivers out gives the cylinder and the sphere what
+/// they are.
+#[derive(Debug, Clone)]
+pub(crate) struct Trim {
+    pub region: u32,
+    pub triangles: Vec<u32>,
+}
+
 pub(crate) struct Context<'a> {
     pub topology: &'a Topology,
     pub positions: &'a [[f64; 3]],
@@ -219,9 +235,25 @@ impl Context<'_> {
 
 /// The cylinders among the planar regions of the model, before it is known what
 /// lies against their rings.
+#[cfg(test)]
 pub(crate) fn candidates(cx: &Context, vertices: usize) -> Vec<Found> {
+    candidates_and_trims(cx, vertices, &[]).0
+}
+
+/// The cylinders among the planar regions (but those marked in `taken`, which is shorter than
+/// the regions when it marks none of the last), and the regions that are facets of them with
+/// slivers of something else merged in (see [`Trim`]), from the groups that were found.
+pub(crate) fn candidates_and_trims(
+    cx: &Context,
+    vertices: usize,
+    already: &[bool],
+) -> (Vec<Found>, Vec<Trim>) {
     let planar = cx.regions.planes.len();
+    let mut trims: Vec<Trim> = Vec::new();
     let mut taken = vec![false; planar];
+    for (t, &a) in taken.iter_mut().zip(already) {
+        *t = a;
+    }
     // Bit k of `tried[r]`: the k-th link of `r` lies in a strip that was grown
     // and rejected, growing it again from there would find the same.
     let mut tried = vec![0u8; planar];
@@ -242,7 +274,15 @@ pub(crate) fn candidates(cx: &Context, vertices: usize) -> Vec<Found> {
             if taken[link.other as usize] || tried[seed] & (1 << k) != 0 {
                 continue;
             }
-            if let Some(group) = grow(cx, seed as u32, link, &taken, &mut scratch) {
+            let group = grow(cx, seed as u32, link, &taken, &mut scratch);
+            // What a group asks to have taken out of its regions, found or not (a cylinder
+            // that is one only without the slivers is not found).
+            for t in scratch.trims.drain(..) {
+                if !trims.iter().any(|x| x.region == t.region) {
+                    trims.push(t);
+                }
+            }
+            if let Some(group) = group {
                 for &m in &group.members {
                     taken[m as usize] = true;
                 }
@@ -259,7 +299,7 @@ pub(crate) fn candidates(cx: &Context, vertices: usize) -> Vec<Found> {
             }
         }
     }
-    found
+    (found, trims)
 }
 
 pub(crate) fn build_context<'a>(
@@ -421,6 +461,11 @@ struct Scratch {
     visited_axis: [f64; 3],
     vertex: Vec<u32>,
     epoch: u32,
+    /// Regions beside the group being grown that are off the cylinder by a few corners: facets
+    /// with slivers, perhaps.
+    uneven: Vec<u32>,
+    /// What the last group that was found asks to have taken out of the regions beside it.
+    trims: Vec<Trim>,
 }
 
 impl Scratch {
@@ -433,6 +478,8 @@ impl Scratch {
             visited_axis: [0.0; 3],
             vertex: vec![0; vertices],
             epoch: 0,
+            uneven: Vec::new(),
+            trims: Vec::new(),
         }
     }
 
@@ -596,6 +643,79 @@ fn facet_width(cx: &Context, region: u32, axis: [f64; 3]) -> f64 {
     high - low
 }
 
+/// The slivers in the region `region`, if it is a facet of the cylinder `fit` with a few small
+/// triangles merged in whose corners are off it: the triangles whose corners are not all on the
+/// cylinder, when those that are make one piece and the others are small beside it.
+fn slivers(cx: &Context, fit: &Fit, region: u32) -> Option<Trim> {
+    let on =
+        |v: u32| (rho(fit, cx.positions[v as usize]) - fit.radius).abs() <= STRICT * cx.tolerance;
+    let (core, off): (Vec<u32>, Vec<u32>) = cx
+        .tris_of(region)
+        .iter()
+        .partition(|&&t| cx.triangles[t as usize].iter().all(|&v| on(v)));
+    // What is left has to be a region (two triangles at least) and one piece, as every region is.
+    if core.len() < 2 || off.is_empty() {
+        return None;
+    }
+    let area = |triangles: &[u32]| -> f64 {
+        triangles
+            .iter()
+            .map(|&t| {
+                let [a, b, c] = cx.triangles[t as usize].map(|v| cx.positions[v as usize]);
+                0.5 * norm(cross(sub(b, a), sub(c, a)))
+            })
+            .sum()
+    };
+    if area(&off) > 0.25 * area(&core) {
+        return None;
+    }
+    // What is left is one piece: every triangle of it reaches the first across an edge.
+    let mut reached = vec![core[0]];
+    let mut i = 0;
+    while i < reached.len() {
+        for side in 0..3 {
+            let e = cx.topology.sides[reached[i] as usize][side].0 as usize;
+            let [a, b] = cx.topology.edge_triangles[e];
+            let other = if a == reached[i] { b } else { a };
+            if core.contains(&other) && !reached.contains(&other) {
+                reached.push(other);
+            }
+        }
+        i += 1;
+    }
+    (reached.len() == core.len()).then_some(Trim {
+        region,
+        triangles: off,
+    })
+}
+
+/// The triangles among `slanted`, of the regions `members`, that are slivers: small beside the
+/// rest of their region, which is enough of it (two triangles) to be the facet. None when one of
+/// them is not.
+fn slivers_of(cx: &Context, members: &[u32], slanted: &[u32]) -> Option<Vec<u32>> {
+    let area = |t: u32| -> f64 {
+        let [a, b, c] = cx.triangles[t as usize].map(|v| cx.positions[v as usize]);
+        0.5 * norm(cross(sub(b, a), sub(c, a)))
+    };
+    let mut loose: Vec<u32> = slanted.to_vec();
+    loose.sort_unstable();
+    loose.dedup();
+    for &m in members {
+        let (off, core): (Vec<u32>, Vec<u32>) =
+            cx.tris_of(m).iter().partition(|t| loose.contains(t));
+        if off.is_empty() {
+            continue;
+        }
+        if core.len() < 2
+            || off.iter().map(|&t| area(t)).sum::<f64>()
+                > 0.25 * core.iter().map(|&t| area(t)).sum::<f64>()
+        {
+            return None;
+        }
+    }
+    Some(loose)
+}
+
 /// Do the facets `x` and `y` turn from one to the other by the angle that two
 /// chords of this circle turn by?
 fn turns_like_a_circle(cx: &Context, fit: &Fit, x: u32, y: u32) -> bool {
@@ -619,6 +739,8 @@ fn grow(
     taken: &[bool],
     scratch: &mut Scratch,
 ) -> Option<Found> {
+    scratch.uneven.clear();
+    scratch.trims.clear();
     let found = grow_group(cx, seed, first, taken, scratch);
     scratch.clear();
     found
@@ -663,8 +785,15 @@ fn grow_group(
             }
             if cx.verts_of(y).iter().any(|&v| {
                 (rho(&fit, cx.positions[v as usize]) - fit.radius).abs() > ROUGH * tolerance
-            }) || !turns_like_a_circle(cx, &fit, x, y)
-            {
+            }) {
+                // Perhaps a facet that has slivers of another surface in its region: looked at
+                // again with the final fit, if the group is found.
+                if cx.tris_of(y).len() > 2 && turns_like_a_circle(cx, &fit, x, y) {
+                    scratch.uneven.push(y);
+                }
+                continue;
+            }
+            if !turns_like_a_circle(cx, &fit, x, y) {
                 continue;
             }
             scratch.in_group[y as usize] = true;
@@ -793,22 +922,50 @@ fn grow_group(
         .iter()
         .flat_map(|&m| cx.tris_of(m).iter().copied())
         .collect();
+    let mut trimmed: Vec<u32> = Vec::new();
     let planar = cx.regions.planes.len();
     let in_group_tri = |t: u32| {
         let r = cx.regions.region_of[t as usize];
         (r as usize) < planar && in_group[r as usize]
     };
-    let ends = boundary(
+    let edges = if ring { Edges::Cylinder } else { Edges::Arc };
+    // Only a ring that goes all round has curves of its own to end in; an arc ends in lines
+    // along its axis and nothing else.
+    let mut slanted: Vec<u32> = Vec::new();
+    let ends = match boundary_with(
         cx,
         &tris,
         &in_group_tri,
         probe.axis,
         probe.origin,
-        if ring { Edges::Cylinder } else { Edges::Arc },
-        // Only a ring that goes all round has curves of its own to end in; an arc ends in
-        // lines along its axis and nothing else.
+        edges,
         ring,
-    )?;
+        Some(&mut slanted),
+    ) {
+        Some(ends) => ends,
+        None => {
+            // Slivers of another surface merged into the regions of the facets, with corners
+            // that the tolerance let pass: a cylinder if they are left out.
+            let loose = slivers_of(cx, &members, &slanted)?;
+            let in_group_trimmed = |t: u32| in_group_tri(t) && !loose.contains(&t);
+            let tris: Vec<u32> = tris
+                .iter()
+                .copied()
+                .filter(|t| !loose.contains(t))
+                .collect();
+            let ends = boundary(
+                cx,
+                &tris,
+                &in_group_trimmed,
+                probe.axis,
+                probe.origin,
+                edges,
+                ring,
+            )?;
+            trimmed = loose;
+            ends
+        }
+    };
     // Where another surface cuts the group: a tilted plane (the end of a pin cut at an angle),
     // or the rim of a hole, the facets of which have to be found as well.
     let owned = |t: u32| {
@@ -819,6 +976,36 @@ fn grow_group(
     let rings = ends.rings;
     if rings.len() + loops.winding != 2 {
         return None; // a cylinder ends at exactly two heights, or curves that go round it
+    }
+    let mut uneven = std::mem::take(&mut scratch.uneven);
+    uneven.sort_unstable();
+    uneven.dedup();
+    for y in uneven {
+        if !members.contains(&y)
+            && !scratch.trims.iter().any(|t| t.region == y)
+            && let Some(trim) = slivers(cx, &fit, y)
+        {
+            scratch.trims.push(trim);
+        }
+    }
+    if !trimmed.is_empty() {
+        // The group is a cylinder only with the slivers out of its facets, which they are not
+        // yet: it is looked for again when they are (see `Trim`).
+        let mut regions: Vec<u32> = trimmed
+            .iter()
+            .map(|&t| cx.regions.region_of[t as usize])
+            .collect();
+        regions.sort_unstable();
+        regions.dedup();
+        for region in regions {
+            let triangles = trimmed
+                .iter()
+                .copied()
+                .filter(|&t| cx.regions.region_of[t as usize] == region)
+                .collect();
+            scratch.trims.push(Trim { region, triangles });
+        }
+        return None;
     }
     let lowest = rings.first().map_or(0.0, |r| r.height);
     let mut cylinder = probe;
@@ -885,6 +1072,11 @@ pub(crate) enum Edges {
     /// zigzag triangles runs a little slantwise because the rows of nodes are not at the same
     /// angles on the two sides.
     Strip,
+    /// As `Wall`, for a free-form wall found by marching over the triangles: its ends are
+    /// curves of any shape, and where it does not end in a ring it ends along lines parallel
+    /// to the axis (against a plane parallel to it, or against another wall), whatever the
+    /// triangle across leans like.
+    Outline,
     /// Anything: a patch of a sphere is bounded by arcs of circles that have no
     /// common axis.
     Free,
@@ -1085,6 +1277,23 @@ pub(crate) fn boundary(
     edges: Edges,
     cuts: bool,
 ) -> Option<Ends> {
+    boundary_with(cx, tris, in_group, axis, origin, edges, cuts, None)
+}
+
+/// [`boundary`], which with `slanted` does not stop at the first edge that is neither along the
+/// axis nor round it but collects the triangles of the group that have one (and then finds
+/// nothing).
+#[allow(clippy::too_many_arguments)]
+fn boundary_with(
+    cx: &Context,
+    tris: &[u32],
+    in_group: &dyn Fn(u32) -> bool,
+    axis: [f64; 3],
+    origin: [f64; 3],
+    edges: Edges,
+    cuts: bool,
+    mut slanted: Option<&mut Vec<u32>>,
+) -> Option<Ends> {
     let (perpendicular, parallel) = (PLANE_ANGLE.cos(), PLANE_ANGLE.sin());
     let gap = 4.0 * cx.tolerance;
     let (u, v) = frame_of(axis);
@@ -1150,6 +1359,10 @@ pub(crate) fn boundary(
                             });
                             continue;
                         }
+                        if let Some(list) = slanted.as_deref_mut() {
+                            list.push(t);
+                            continue;
+                        }
                         return None; // neither a ring nor a tangent line
                     }
                     if cuts {
@@ -1189,9 +1402,20 @@ pub(crate) fn boundary(
                     }
                     sides.push((other, middle));
                 }
+                Edges::Outline => {
+                    let turn = (azimuth(pa) - azimuth(pb)).abs();
+                    let turn = turn.min(std::f64::consts::TAU - turn);
+                    if rho(pa).max(rho(pb)) * turn > gap {
+                        return None; // neither a ring nor a line along the axis
+                    }
+                    sides.push((other, middle));
+                }
                 Edges::Free => sides.push((other, middle)),
             }
         }
+    }
+    if slanted.as_deref().is_some_and(|list| !list.is_empty()) {
+        return None;
     }
     if chords.is_empty()
         && cut_list.iter().all(|c| c.fine)
@@ -1207,7 +1431,7 @@ pub(crate) fn boundary(
     for (k, &(h, rho, across, plane, _)) in chords.iter().enumerate() {
         match rings.last_mut() {
             Some(ring) if (h - ring.height).abs() <= gap => {
-                if edges != Edges::Wall && (rho - ring.rho).abs() > gap {
+                if !matches!(edges, Edges::Wall | Edges::Outline) && (rho - ring.rho).abs() > gap {
                     return None; // not one circle
                 }
                 ring.height = (ring.height * count as f64 + h) / (count + 1) as f64;
@@ -1608,5 +1832,75 @@ mod tests {
         assert_eq!(design(0.0000001, 1e-6), 0.0);
         // a value that is not within reach of a short decimal stays
         assert_eq!(design(1.23456789, 1e-9), 1.23456789);
+    }
+
+    /// A pin of radius 5 and the given height with a dome on it, some of the facets of which have
+    /// the first triangle of the dome in their regions (flat with them), the cylinder it would be
+    /// a facet of, and the regions that have such a triangle (three of them in the region).
+    fn with_domed_pin(height: f64, check: impl Fn(&Context, &Fit, &[u32])) {
+        use crate::testutil::pin_with_staggered_dome;
+        let triangles = pin_with_staggered_dome(96, 5.0, height, 12, &|k| k % 7 == 3);
+        let mut builder = MeshBuilder::new();
+        for t in &triangles {
+            builder.push_triangle(*t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let regions = grow_planes(&mesh, &topology);
+        let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+        let cx = build_context(&mesh, &topology, &positions, &regions, regions.tolerance);
+        let fit = Fit {
+            axis: [0.0, 0.0, 1.0],
+            centre: [0.0; 3],
+            radius: 5.0,
+        };
+        let with_sliver: Vec<u32> = (0..regions.planes.len() as u32)
+            .filter(|&r| cx.tris_of(r).len() == 3)
+            .collect();
+        check(&cx, &fit, &with_sliver);
+    }
+
+    /// The triangle of `region` that is highest (the sliver of the dome, if it has one).
+    fn highest(cx: &Context, region: u32) -> u32 {
+        *cx.tris_of(region)
+            .iter()
+            .max_by(|&&a, &&b| {
+                let top = |t: u32| {
+                    cx.triangles[t as usize]
+                        .iter()
+                        .map(|&v| cx.positions[v as usize][2])
+                        .sum::<f64>()
+                };
+                top(a).total_cmp(&top(b))
+            })
+            .expect("a triangle")
+    }
+
+    #[test]
+    fn the_sliver_of_a_dome_in_the_region_of_a_facet_is_what_is_trimmed_from_it() {
+        with_domed_pin(20.0, |cx, fit, with_sliver| {
+            assert!(with_sliver.len() >= 10, "{}", with_sliver.len());
+            for &r in with_sliver {
+                let trim = slivers(cx, fit, r).expect("a facet with a sliver");
+                assert_eq!(trim.region, r);
+                assert_eq!(trim.triangles, vec![highest(cx, r)]);
+                // seen from a member of the group, where the edge of the region slants instead
+                let loose = slivers_of(cx, &[r], &[highest(cx, r)]).expect("a sliver");
+                assert_eq!(loose, vec![highest(cx, r)]);
+            }
+        });
+    }
+
+    #[test]
+    fn a_region_that_is_mostly_off_the_cylinder_is_no_facet_with_a_sliver() {
+        // The pin is a rim a twentieth of a millimetre high: the triangle of the dome is a good
+        // part of the region (and so it is a part of another surface, whatever its corners).
+        with_domed_pin(0.05, |cx, fit, with_sliver| {
+            assert!(with_sliver.len() >= 10, "{}", with_sliver.len());
+            for &r in with_sliver {
+                assert!(slivers(cx, fit, r).is_none());
+                assert!(slivers_of(cx, &[r], &[highest(cx, r)]).is_none());
+            }
+        });
     }
 }

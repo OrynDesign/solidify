@@ -97,6 +97,33 @@ impl Extrusion {
         self.profile.closest(self.flatten(p)).0
     }
 
+    /// Is the material outside the surface, as in a hole or a rounded inside corner, rather than
+    /// inside it as in an outline? `concave` says how the normal of the face stands against that
+    /// of the surface, which depends on the way the profile is run; this is what the wall is
+    /// like: whether the normal of the solid points towards the middle of the curve. Summed all
+    /// along the curve it is, for a closed one, minus twice the area it encloses where the solid
+    /// is inside it and plus that where it is outside; an open one is judged the same way
+    /// against the mean of its points.
+    pub(crate) fn material_outside(&self) -> bool {
+        const SAMPLES: usize = 64;
+        let at = |k: usize| k as f64 / SAMPLES as f64;
+        let closed = self.profile.is_closed();
+        let count = if closed { SAMPLES } else { SAMPLES + 1 };
+        let points: Vec<[f64; 3]> = (0..count).map(|k| self.profile.point(at(k))).collect();
+        let middle: [f64; 3] =
+            std::array::from_fn(|i| points.iter().map(|p| p[i]).sum::<f64>() / points.len() as f64);
+        let outward = if self.concave { -1.0 } else { 1.0 };
+        let towards: f64 = points
+            .iter()
+            .enumerate()
+            .filter_map(|(k, &p)| {
+                let normal = unit_or_none(cross(self.profile.tangent(at(k)), self.axis))?;
+                Some(outward * dot(normal, sub(middle, p)))
+            })
+            .sum();
+        towards > 0.0
+    }
+
     /// `p` in the plane of the profile, the point of the profile nearest to it, and the unit
     /// normal of the surface there.
     fn nearest(&self, p: [f64; 3]) -> ([f64; 3], [f64; 3], [f64; 3]) {
@@ -454,5 +481,55 @@ mod tests {
         );
         let g = cone.gradient(a).unwrap();
         assert!(dot(g, sub(b, a)).abs() < 1e-12);
+    }
+
+    /// An extrusion along z of the curve through `points`.
+    fn extrusion_of(points: &[[f64; 3]], concave: bool) -> Extrusion {
+        let (axis, ref_dir) = frame([0.0, 0.0, 1.0]);
+        Extrusion {
+            origin: [0.0; 3],
+            axis,
+            ref_dir,
+            profile: Arc::new(BSpline::interpolate(points).expect("a curve")),
+            concave,
+        }
+    }
+
+    #[test]
+    fn a_wall_faces_inwards_where_the_normal_of_the_solid_points_to_the_middle_of_its_curve() {
+        // A closed curve, counter-clockwise: the normal of the surface points out. The face is
+        // against it (`concave`) when the solid is inside, so that is a hole, and the other
+        // way round when it is not.
+        let (a, b) = (6.0f64, 4.0f64);
+        let mut round: Vec<[f64; 3]> = (0..24)
+            .map(|k| {
+                let t = std::f64::consts::TAU * f64::from(k) / 24.0;
+                // a flattened circle that bends unevenly
+                [
+                    a * t.cos().powi(3).signum() * t.cos().abs().powf(0.5),
+                    b * t.sin(),
+                    0.0,
+                ]
+            })
+            .collect();
+        round.push(round[0]);
+        let reversed: Vec<[f64; 3]> = round.iter().rev().copied().collect();
+        for (points, concave, expected) in [
+            (&round, false, false), // a boss: the solid is inside, the face is not against
+            (&round, true, true),   // a hole
+            (&reversed, false, true), // run the other way, the same face needs the other flag
+            (&reversed, true, false),
+        ] {
+            assert_eq!(extrusion_of(points, concave).material_outside(), expected);
+        }
+        // An open curve, an arc about the origin run counter-clockwise: the same judgement.
+        let arc: Vec<[f64; 3]> = (0..=12)
+            .map(|k| {
+                let t = std::f64::consts::FRAC_PI_2 * f64::from(k) / 12.0;
+                [5.0 * t.cos(), 5.0 * t.sin(), 0.0]
+            })
+            .collect();
+        assert!(!extrusion_of(&arc, false).material_outside());
+        assert!(extrusion_of(&arc, true).material_outside());
     }
 }

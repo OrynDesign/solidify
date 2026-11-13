@@ -28,9 +28,20 @@ if [ "${1:-}" = "--remove" ]; then
 fi
 
 [ -x "$here/bin/openstl-gui" ] || { echo "install.sh: bin/openstl-gui is not next to this script" >&2; exit 1; }
+# The entry names the program with its whole path inside double quotes, and a desktop entry cannot
+# hold some characters there without a layer of escapes that nobody wants to get wrong: refuse them.
+case $here in
+    *'"'* | *'`'* | *'$'* | *'\'*)
+        echo "install.sh: the folder name has a quote, a backtick, a dollar sign or a backslash, which a desktop entry cannot hold safely: move the folder." >&2
+        exit 1 ;;
+esac
 mkdir -p "$data/applications" "$data/icons/hicolor"
-# The program is not in the PATH: the entry names it with its whole path.
-sed "s|^Exec=.*|Exec=\"$here/bin/openstl-gui\" %F|" "$here/share/applications/openstl.desktop" > "$entry"
+# The program is not in the PATH: the entry names it with its whole path (a percent sign is written
+# twice: it starts a field code). The line goes in through the environment: it is not a pattern
+# or a replacement, so an ampersand or a bar in the folder name cannot change it (sed took them for its own).
+exec_path=$(printf '%s' "$here/bin/openstl-gui" | sed 's/%/%%/g')
+EXEC_LINE="Exec=\"$exec_path\" %F" awk '/^Exec=/ { print ENVIRON["EXEC_LINE"]; next } { print }' \
+    "$here/share/applications/openstl.desktop" > "$entry"
 cp -R "$here/share/icons/hicolor/." "$data/icons/hicolor/"
 refresh
 echo "openSTL added to the menu ($entry). Keep this folder where it is."

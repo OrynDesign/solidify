@@ -19,7 +19,9 @@ the STL (the box to the precision of an f32, 1.5e-7 of its value; volume and are
 1e-5 relative). With cylinders the match is looser, because a true cylinder is rounder
 than the facets of its mesh, whose corners lie on it: volume and area to 1e-3, the box
 by the sagitta of a facet of 0.1 radian (the usual angular deflection of an exporter),
-0.00125 of the largest radius. A
+0.00125 of the largest radius. The volume of a shape with free-form walls (surfaces of
+extrusion over a B-spline) is that of a tessellation within 1e-5 of the size of the shape,
+because OpenCASCADE's own integral is off by up to 1e-2 for those faces. A
 vertex of the mesh is written as the shortest decimal of its f32 coordinates, so
 round design values such as 25.4 come out exact; a corner of several merged planar
 faces is the exact intersection of their planes. It also reports how many faces
@@ -35,8 +37,10 @@ import sys
 from OCP.Bnd import Bnd_Box
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepBndLib import BRepBndLib
+from OCP.BRep import BRep_Tool
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepGProp import BRepGProp
+from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.GeomAbs import (
     GeomAbs_BezierCurve,
     GeomAbs_BSplineCurve,
@@ -52,8 +56,9 @@ from OCP.GeomAbs import (
 from OCP.GProp import GProp_GProps
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPControl import STEPControl_Reader
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID, TopAbs_VERTEX, TopAbs_WIRE
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_SOLID, TopAbs_VERTEX, TopAbs_WIRE
 from OCP.TopExp import TopExp_Explorer
+from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
 
 MM_PER_UNIT = {"um": 0.001, "mm": 1.0, "cm": 10.0, "m": 1000.0, "in": 25.4, "ft": 304.8}
@@ -115,6 +120,34 @@ def count(shape, kind):
         n += 1
         explorer.Next()
     return n
+
+
+def mesh_volume(shape, deflection):
+    """The volume of `shape` from a tessellation of its faces within `deflection` (signed
+    tetrahedra over the origin). OpenCASCADE's own integral is unreliable for a surface of
+    extrusion over a B-spline with hundreds of poles (off by 1e-3 to 1e-2 of the volume); the
+    facets of a mesh this fine are off by far less, so this is the reference for such a face."""
+    BRepMesh_IncrementalMesh(shape, deflection, False, 0.05, True)
+    volume = 0.0
+    for face in unique(shape, TopAbs_FACE):
+        face = TopoDS.Face(face)
+        location = TopLoc_Location()
+        mesh = BRep_Tool.Triangulation_s(face, location)
+        if mesh is None:
+            continue
+        reversed_face = face.Orientation() == TopAbs_REVERSED
+        points = [mesh.Node(i).Transformed(location.Transformation()) for i in range(1, mesh.NbNodes() + 1)]
+        for i in range(1, mesh.NbTriangles() + 1):
+            a, b, c = mesh.Triangle(i).Get()
+            if reversed_face:
+                b, c = c, b
+            p, q, r = points[a - 1], points[b - 1], points[c - 1]
+            volume += (
+                p.X() * (q.Y() * r.Z() - q.Z() * r.Y())
+                - p.Y() * (q.X() * r.Z() - q.Z() * r.X())
+                + p.Z() * (q.X() * r.Y() - q.Y() * r.X())
+            ) / 6.0
+    return volume
 
 
 def main():
@@ -292,11 +325,16 @@ def main():
 
     props = GProp_GProps()
     BRepGProp.VolumeProperties_s(shape, props)
+    mass = props.Mass()
+    how = ""
+    if by_kind["extrusions"]:
+        mass = mesh_volume(shape, 1e-5 * math.dist(got[:3], got[3:]))
+        how = " (fine tessellation: the integral is unreliable for free-form walls)"
     # A model turned inside out has a negative signed volume; openSTL turns it around.
     wanted = abs(volume) * scale**3
-    rel = abs(props.Mass() - wanted) / wanted
+    rel = abs(mass - wanted) / wanted
     limit = 1e-3 if curved else 1e-5
-    check("volume", rel < limit, f"{props.Mass():.6f} mm3 vs {wanted:.6f} (relative {rel:.1e})")
+    check("volume", rel < limit, f"{mass:.6f} mm3 vs {wanted:.6f} (relative {rel:.1e}){how}")
     props = GProp_GProps()
     BRepGProp.SurfaceProperties_s(shape, props)
     wanted = area * scale**2

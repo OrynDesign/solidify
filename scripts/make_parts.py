@@ -21,7 +21,7 @@ inner loops each), gear (a star polygon with a bore), offset (a rounded block fa
 from the origin, where f32 coordinates are coarse), tilted (the bracket turned about
 a skew axis: no face is parallel to a coordinate plane), shaft (three cylinders on
 one axis, a bore and a sideways hole that cuts the thin one: that cylinder meets
-another cylinder, which openSTL does not recognise yet, so it stays flat faces),
+another cylinder: a saddle curve, which openSTL writes as a B-spline edge since M5 step 1),
 chamfered (a plate with a countersunk bore and a boss with a chamfered rim: cones),
 filleted (a boss with a rounded base and rim, and a rounded bore: tori), domed (a
 pin with a hemispherical end, and a box with every edge rounded: a sphere and
@@ -39,6 +39,11 @@ blind (a pin with a hole drilled from the side that stops in the pin: a cylinder
 against a plane and the other against another cylinder), slanted (a pin whose top is cut by a
 tilted plane and which has a tilted bore through it: ellipses against planes) and
 drilled (the shaft with two crossing holes through the same wall).
+Free-form walls (B-spline curves swept along an axis, meshed with nodes at different heights on
+neighbouring facets): squircle (a plate whose outline and hole are B-splines through the points of
+a squircle), tab (three straight sides and a free-form end: only part of the outline is a
+free-form wall) and dee (half an ellipse that is a B-spline and the straight side between its
+ends: the flat faces have two edges).
 """
 import math
 import sys
@@ -345,6 +350,77 @@ def oval():
     return extruded(lambda z: ellipse_edge(12, 8, z), 6, lambda z: ellipse_edge(5, 2, z))
 
 
+def squircle_points(a, b, n=24, power=4.0):
+    """Points of a rounded square |x/a|^p + |y/b|^p = 1 (a squircle), counter-clockwise."""
+    points = []
+    for k in range(n):
+        t = 2 * math.pi * k / n
+        c, s = math.cos(t), math.sin(t)
+        x = a * math.copysign(abs(c) ** (2 / power), c)
+        y = b * math.copysign(abs(s) ** (2 / power), s)
+        points.append((x, y))
+    return points
+
+
+def squircle():
+    """A plate whose outline is a B-spline through the points of a squircle, with a smaller
+    squircle as a hole: the walls are surfaces of extrusion of a B-spline, which
+    OpenCASCADE meshes with nodes at different heights on neighbouring facets."""
+    return extruded(
+        lambda z: spline_edge(squircle_points(14, 10, 28), z),
+        6,
+        lambda z: spline_edge(squircle_points(6, 4, 20), z),
+    )
+
+
+def open_spline_edge(points, z):
+    """An edge along a B-spline through the points (x, y) at height z, from the first to the last."""
+    array = HArray1_gp_Pnt(1, len(points))
+    for i, (x, y) in enumerate(points):
+        array.SetValue(i + 1, gp_Pnt(x, y, z))
+    interpolation = GeomAPI_Interpolate(array, False, 1e-7)
+    interpolation.Perform()
+    return BRepBuilderAPI_MakeEdge(interpolation.Curve()).Edge()
+
+
+def tab():
+    """A plate with three straight sides and a rounded end that is a B-spline (a quarter turn of a
+    squircle each side of the middle), tangent to the straight sides: only part of the outline is
+    free-form, and the rest of its walls are planes."""
+    n, a, b = 12, 8.0, 6.0
+    end = []
+    for k in range(-n, n + 1):
+        t = math.pi / 2 * k / n
+        c, s = math.cos(t), math.sin(t)
+        end.append((20.0 + a * math.copysign(abs(c) ** 0.5, c), b * math.copysign(abs(s) ** 0.5, s)))
+    # `end` runs from (20, -6) round to (20, 6) through (28, 0)
+
+    def outline(z):
+        wire = BRepBuilderAPI_MakeWire()
+        wire.Add(BRepBuilderAPI_MakeEdge(gp_Pnt(0, -b, z), gp_Pnt(20, -b, z)).Edge())
+        wire.Add(open_spline_edge(end, z))
+        wire.Add(BRepBuilderAPI_MakeEdge(gp_Pnt(20, b, z), gp_Pnt(0, b, z)).Edge())
+        wire.Add(BRepBuilderAPI_MakeEdge(gp_Pnt(0, b, z), gp_Pnt(0, -b, z)).Edge())
+        return BRepBuilderAPI_MakeFace(wire.Wire()).Face()
+
+    return BRepPrimAPI_MakePrism(outline(0.0), gp_Vec(0, 0, 6)).Shape()
+
+
+def dee():
+    """A D: half an ellipse that is a B-spline and the straight side between its ends, so that the
+    flat faces have two edges only (a spline and a line)."""
+    a, b = 12.0, 7.0
+    arc = [(a * math.cos(math.pi * k / 24), b * math.sin(math.pi * k / 24)) for k in range(25)]
+
+    def outline(z):
+        wire = BRepBuilderAPI_MakeWire()
+        wire.Add(open_spline_edge(arc, z))
+        wire.Add(BRepBuilderAPI_MakeEdge(gp_Pnt(-a, 0, z), gp_Pnt(a, 0, z)).Edge())
+        return BRepBuilderAPI_MakeFace(wire.Wire()).Face()
+
+    return BRepPrimAPI_MakePrism(outline(0.0), gp_Vec(0, 0, 6)).Shape()
+
+
 PARTS = {
     "bracket": bracket,
     "stepped": stepped,
@@ -361,6 +437,9 @@ PARTS = {
     "rounded_box": rounded_box,
     "combo": combo,
     "oval": oval,
+    "squircle": squircle,
+    "tab": tab,
+    "dee": dee,
     "tee": tee,
     "blind": blind,
     "slanted": slanted,

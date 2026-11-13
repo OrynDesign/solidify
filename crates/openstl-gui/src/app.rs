@@ -548,7 +548,7 @@ impl App {
                 Ok(Ok((model, blockers))) => {
                     self.blockers = blockers;
                     self.preselect_unit(model.declared_unit);
-                    settings::remember(&mut self.recent, &model.path);
+                    settings::remember(&mut self.recent, &settings::absolute(&model.path));
                     self.save_settings();
                     let model = Arc::new(model);
                     self.viewer.set_model(Some(Arc::clone(&model)));
@@ -1051,6 +1051,63 @@ pub(crate) mod tests {
             }
         }
         problems
+    }
+
+    /// What a conversion of a damaged model with a long path ends with: every kind of
+    /// face and as many notes as a repair gives.
+    fn long_report() -> ExportReport {
+        ExportReport {
+            output: PathBuf::from(
+                r"C:\Users\someone-with-a-long-name\Documents\Models\A long-named part exported from a CAD program (v12).step",
+            ),
+            vertices: 123_456,
+            edges: 234_567,
+            faces: 12_345,
+            planar_faces: 1_234,
+            cylindrical_faces: 123,
+            conical_faces: 12,
+            toroidal_faces: 3,
+            spherical_faces: 4,
+            extruded_faces: 5,
+            solids: 1,
+            bytes: 123_456_789,
+            max_deviation: 0.000_123_4,
+            mean_deviation: 0.000_012_3,
+            warnings: vec![
+                Warning::TurnedInsideOut,
+                Warning::WeldedVertices(12_345),
+                Warning::RemovedDegenerateTriangles(12_345),
+                Warning::RemovedDuplicateTriangles(12_345),
+                Warning::FlippedTriangles(12_345),
+                Warning::FilledHoles {
+                    holes: 12,
+                    triangles: 345,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn the_result_card_of_a_repaired_model_fits_in_every_language_and_size() {
+        // The card has a note for each thing the repair did, and the foot of the
+        // inspector is laid out before the body: a card taller than the panel can spare
+        // must scroll, not run over the file card at the top.
+        let mut failures = Vec::new();
+        for theme in [Theme::Light, Theme::Dark] {
+            for &lang in Lang::ALL {
+                let ctx = context(theme, Cjk::first_for(lang));
+                for size in [Vec2::new(860.0, 560.0), Vec2::new(1100.0, 720.0)] {
+                    let mut app = with_model(lang);
+                    app.convert = ConvertState::Done(long_report());
+                    frame(&ctx, &mut app, size, 0.0);
+                    let out = frame(&ctx, &mut app, size, 0.5);
+                    for problem in text_problems(&out) {
+                        failures.push(format!("{lang:?} {theme:?} {size:?}: {problem}"));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]
@@ -1887,6 +1944,29 @@ pub(crate) mod tests {
         app.load = LoadState::Loading(rx);
         app.poll();
         assert!(matches!(app.load, LoadState::Loaded(_)));
+    }
+
+    #[test]
+    fn a_model_given_by_a_relative_path_is_remembered_by_its_whole_path() {
+        // `openstl-gui part.stl` typed in a terminal: the recent list must find the model
+        // again when the program is started later from another folder.
+        let mut app = App::default();
+        let (mut model, _) = tetrahedron();
+        model.path = PathBuf::from("part.stl");
+        receive(&mut app, model);
+        let remembered = &app.recent[0];
+        assert!(remembered.is_absolute(), "{remembered:?}");
+        assert_eq!(
+            remembered,
+            &std::env::current_dir().unwrap().join("part.stl")
+        );
+        // A path that is whole already is left as it is.
+        let there = std::env::temp_dir().join("there.stl");
+        let (mut model, _) = tetrahedron();
+        model.path = there.clone();
+        receive(&mut app, model);
+        assert_eq!(app.recent[0], there);
+        assert_eq!(app.recent.len(), 2);
     }
 
     #[test]

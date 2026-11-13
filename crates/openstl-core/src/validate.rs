@@ -140,7 +140,7 @@ impl fmt::Display for MeshReport {
         writeln!(f, "Vertices      : {}", self.vertices)?;
         writeln!(
             f,
-            "Bounding box  : {} x {} x {} (STL has no units)",
+            "Bounding box  : {} x {} x {} (in the units of the file)",
             format_number(x),
             format_number(y),
             format_number(z)

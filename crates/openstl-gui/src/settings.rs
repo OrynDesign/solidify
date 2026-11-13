@@ -230,6 +230,14 @@ pub fn remember(recent: &mut Vec<PathBuf>, path: &Path) {
     recent.truncate(MAX_RECENT);
 }
 
+/// `path` with the current folder put in front when it is relative, so that a model
+/// given as `part.stl` on the command line is still found by the recent list when the
+/// program is started again from another folder. Nothing else is changed: a link is
+/// not followed, and the path itself is returned if the system cannot tell.
+pub fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// The systems that keep their per-user settings in different places (and that
 /// reveal a file in different ways, see `reveal.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

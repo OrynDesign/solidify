@@ -2,34 +2,51 @@
 
 Part of the [openSTL documentation](../README.md#documentation).
 
-## Graphical interface (Windows)
+## Graphical interface
+
+This is the window as it was tried, on Windows 11. On Linux and macOS the window is built and
+linted but has never been run on a desktop: see
+[The window on Linux and macOS](#the-window-on-linux-and-macos).
 
 1. Start `openstl-gui.exe` (or drag a model onto the executable's icon). The
    first time the window is dark and in English; after that it comes back as you
    left it. **Settings** in the menu bar changes the look, the language and how
    flat faces are made, see [Menus and settings](#menus-and-settings) below and
    [Languages](#languages).
-2. **Open a model:** drop an `.stl` file on the window, or click the drop card, or
-   use **File > Import...**, or pick one of the last eight in **File > Open
-   Recent**. Anything else (a folder, a STEP file) is refused with a note that goes
-   away by itself.
+2. **Open a model:** drop an `.stl`, `.3mf`, `.obj` or `.ply` file on the window, or click the
+   drop card, or use **File > Import...**, or pick one of the last eight in **File > Open
+   Recent**. Anything else (a STEP file, another extension) is refused with a note that
+   names the formats the window reads and goes away by itself. **Several files, or a folder,
+   open a queue** instead: see [Converting several models](#converting-several-models). See
+   [Input formats](#input-formats).
 3. The model appears large in the **3D preview**; the **inspector** floats at the
    right. It says first whether the model can be exported (and, if not, why),
-   then lists its measurements and what the check found.
+   then lists its measurements and what the check found. A model that was not a closed
+   solid is repaired right after it is read, and the notices say what was done, in the
+   language of the window ("Repair: holes closed: 1. Triangles added: 2."); see
+   [What can be exported](#what-can-be-exported).
 4. **Output**, at the foot of the inspector: the format (for now only STEP) and the
-   **units** the numbers of the STL are in (millimetres by default). An STL has no
-   unit, so openSTL cannot know: the numbers are never scaled, the unit only tells
-   the CAD tool how to read them. The **?** next to *OUTPUT* opens a short
-   explanation of the format, the units and the Convert button.
+   **units** the numbers of the model are in (micrometres, millimetres, centimetres,
+   metres, inches or feet; millimetres by default). An STL, an OBJ or a PLY has no unit, so
+   openSTL cannot know. A 3MF declares one: the window chooses it for the result, even over
+   what you had chosen, and says so ("unit declared by the file: ..."); choosing a unit by
+   hand makes it yours again, and a later file that declares none does not take it back.
+   The numbers are never scaled, the unit only tells the CAD tool how to read them. The
+   **?** next to *OUTPUT* opens a short explanation of the format, the units and the
+   Convert button.
 5. Press **Convert**: a save dialog asks for the folder and the name of the STEP
    file. It starts next to the model with the model's name (and later in the folder
    you used last), and Windows asks before an existing file is replaced. The result
    (saved, or why not, and how many faces are flat ones made of several triangles)
    appears above the button. **File > Show in folder** then opens the folder with the
    STEP file selected.
+6. To look at the result before opening it in your CAD, use the selector at the top left of the
+   3D view (**Model**, **Deviation**, **Shapes**) and the **Faces** list of the inspector:
+   see [Inspecting the result](#inspecting-the-result).
 
-The format selectors (STL for the input, STEP for the output) are on the drop card
-and in the inspector; for now each offers one format.
+The format selectors are on the drop card and in the inspector: the input offers STL, 3MF,
+OBJ and PLY (the file dialog opens on the one shown and offers the others as filters, and the
+extension of a dropped file decides what it is), the output only STEP.
 
 ### Menus and settings
 
@@ -70,15 +87,18 @@ A few details:
   stays in the list, greyed, so the list does not change under the hand; **Clear
   menu** empties it.
 - **Show in folder** opens the file manager with the file selected: Explorer on
-  Windows, Finder on macOS, and on Linux the folder through `xdg-open`. The
-  arguments of the three commands are checked by tests, but none of them has been
-  run on a real system yet.
+  Windows (`explorer /select,`); on macOS the entry is called **Reveal in Finder**
+  (`open -R`); on Linux the file manager is asked through D-Bus
+  (`org.freedesktop.FileManager1.ShowItems`, by `dbus-send`), and when that fails the
+  folder is opened with `xdg-open`. The arguments of the commands are checked by tests;
+  only the one of Windows has been run on a real system.
 - **Close model** also stops reading a model that is still being read. While a STEP
   file is being written **Export**, **Close model** and **Exit** are greyed, so that
   no half-written file is left behind.
 - The window is **dark** until you choose otherwise. **PC mode** makes it follow the
   light or dark setting of the computer, also when that changes while the program
-  runs.
+  runs. (On Linux the program asks the desktop every three seconds through `dbus-send`,
+  `gdbus` or `gsettings`; on Windows and macOS the window system says.)
 - **Reset settings...** asks first. If you agree, the settings file is deleted and
   the window goes back at once to dark, English, shapes recognised and aligned and
   an empty recent list.
@@ -139,15 +159,20 @@ The preview needs OpenGL 3.1 or newer.
 ## Command line
 
 ```text
-openstl info model.stl                   check the model and say if it can be exported
+openstl info model.stl                   check the model and say if it can be exported (and what repair would do)
 openstl convert model.stl -o part.step   convert (output defaults to model.step)
 openstl model.stl                        shorthand for `convert`
 
-openstl convert model.stl --unit in      units of the STL: mm (default), cm, m or in
+openstl convert model.3mf                STL, 3MF, OBJ and PLY are read (by the extension of the file)
+openstl convert model.stl --unit in      unit of the numbers: um, mm, cm, m, in or ft (default: the one the file
+                                         declares, 3MF does, else mm)
 openstl convert model.stl --overwrite    replace an existing output file
+openstl convert model.stl --no-repair    refuse a model that is not a closed solid instead of repairing it
 openstl convert model.stl --shapes       recognise the shapes but do not align them (parallel, perpendicular...)
 openstl convert model.stl --planar       merge flat areas but keep cylinders as rings of small flat faces
 openstl convert model.stl --triangles    one face per triangle, without merging flat areas
+openstl convert model.stl --report faces.json   also write what every face became (JSON, or CSV)
+openstl convert a.stl b.3mf models/ -r   several files and folders: a batch (see below)
 ```
 
 A conversion looks like this (an L-shaped bracket of 20 triangles becomes 8
@@ -158,7 +183,7 @@ $ openstl convert l_bracket.stl
 Read l_bracket.stl: 20 triangles, closed solid
 Wrote l_bracket.step: 1 solid(s), 8 faces (8 planar), 18 edges, 12 vertices, 7.6 KB
 Deviation: 0 mm at most, 0 mm on average (distance from the vertices of the STL to the result).
-Units: millimetres (an STL has no unit; use --unit to change it).
+Units: millimetres (the file declares no unit; use --unit to change it).
 ```
 
 and a plate with rounded corners, a boss, four holes and a bore (3,568 triangles)
@@ -169,7 +194,7 @@ $ openstl convert bracket.stl
 Read bracket.stl: 3568 triangles, closed solid
 Wrote bracket.step: 1 solid(s), 17 faces (7 planar, 10 cylindrical), 42 edges, 28 vertices, 18.4 KB
 Deviation: 3.7e-6 mm at most, 8.1e-7 mm on average (distance from the vertices of the STL to the result).
-Units: millimetres (an STL has no unit; use --unit to change it).
+Units: millimetres (the file declares no unit; use --unit to change it).
 ```
 
 and a plate with a countersunk bore and a boss with a chamfered rim (2,426 triangles)
@@ -180,7 +205,7 @@ $ openstl convert chamfered.stl
 Read chamfered.stl: 2426 triangles, closed solid
 Wrote chamfered.step: 1 solid(s), 12 faces (7 planar, 2 cylindrical, 3 conical), 24 edges, 15 vertices, 11.1 KB
 Deviation: 1.9e-6 mm at most, 3.8e-7 mm on average (distance from the vertices of the STL to the result).
-Units: millimetres (an STL has no unit; use --unit to change it).
+Units: millimetres (the file declares no unit; use --unit to change it).
 ```
 
 The **Deviation** line is how far the result is from the STL: for every vertex of the
@@ -200,17 +225,330 @@ $ openstl info model.stl
 File          : model.stl (binary STL)
 Triangles     : 1998000
 Vertices      : 999002
-Bounding box  : 2 x 2 x 2 (STL has no units)
+Bounding box  : 2 x 2 x 2 (in the units of the file)
 Surface area  : 12.566314
 Volume        : 4.188752
 Shells        : 1
 Watertight    : yes
 Orientation   : consistent
 
+Unit          : not declared by the file
+
 Verdict: valid closed solid.
+STEP export: possible.
+```
+
+A model that is not closed is repaired when that can be done, and `info` says what
+`convert` would do (an open box of 10 triangles, a 20 x 10 x 5 box without one side):
+
+```text
+$ openstl info box_open.stl
+File          : box_open.stl (binary STL)
+Triangles     : 10
+Vertices      : 8
+Bounding box  : 20 x 10 x 5 (in the units of the file)
+Surface area  : 650
+Volume        : 833.333333
+Shells        : 1
+Watertight    : no
+Orientation   : consistent
+Unit          : not declared by the file
+
+Problems found:
+  - 4 boundary edges: the surface has holes and is not watertight
+STEP export: not possible as it is:
+  - 4 boundary edges: the surface has holes and does not enclose a volume
+Repair (done by `convert`, `--no-repair` turns it off):
+  - repair: 1 holes closed with 2 triangles
+  Afterwards the STEP export is possible.
+
+$ openstl convert box_open.stl
+Read box_open.stl: 10 triangles, 1 issue(s), see `openstl info`
+warning: repair: 1 holes closed with 2 triangles
+Wrote box_open.step: 1 solid(s), 6 faces (6 planar), 12 edges, 8 vertices, 5.7 KB
+Deviation: 0 mm at most, 0 mm on average (distance from the vertices of the STL to the result).
+Units: millimetres (the file declares no unit; use --unit to change it).
+
+$ openstl convert box_open.stl --no-repair
+Read box_open.stl: 10 triangles, 1 issue(s), see `openstl info`
+error: this model cannot be exported as a solid yet:
+  - 4 boundary edges: the surface has holes and does not enclose a volume
+```
+
+A 3MF says its unit, and `--unit` against it prints a warning (a 3MF made with the
+project's script `scripts/make_3mf.py`, in inches):
+
+```text
+$ openstl convert box.3mf
+Read box.3mf: 12 triangles, closed solid
+Wrote box.step: 1 solid(s), 6 faces (6 planar), 12 edges, 8 vertices, 5.8 KB
+Deviation: 0 in at most, 0 in on average (distance from the vertices of the 3MF to the result).
+Units: inches (declared by the file; use --unit to change it).
+
+$ openstl convert box.3mf --unit mm
+warning: --unit mm overrides the unit the file declares (inches)
+...
+Units: millimetres (chosen with --unit).
 ```
 
 Exit codes: `0` success, `1` the command failed, `2` wrong usage.
+
+## Input formats
+
+The format is told by the extension of the file (`.stl`, `.3mf`, `.obj`, `.ply`, in any case); an STL
+is also told apart as binary or ASCII by its size, not by its first word. Every format ends in
+the same mesh, so the check, the repair, the recognition of shapes and the STEP file are the
+same for all of them. The numbers are never scaled.
+
+| | STL | 3MF | OBJ | PLY |
+|---|---|---|---|---|
+| What it is | Triangles, binary or ASCII | A ZIP package of XML parts (the 3D printing format) | Wavefront text: vertices and faces | What scanners and mesh tools write: ASCII or binary |
+| Unit | None: you say which (millimetres if you do not) | Declared by the file; it preselects the unit | None: you say which | None: you say which |
+| Faces | Triangles | Triangles | Triangles, quads and polygons (cut into triangles) | Triangles and polygons (cut into triangles) |
+| Objects | One mesh | **One object** per file | **One object** per file | No objects: pieces that are not connected are shells, as in an STL |
+| Damaged models | Repaired | Repaired | Repaired | Repaired |
+
+- **3MF.** The model is found through the package's relationships, and the items of the `<build>`
+  are followed with their components and transforms (a mirror turns the triangles round); the
+  files that slicers such as Bambu Studio and OrcaSlicer write, a root model that points with the
+  production extension (`p:path`) into `3D/Objects/object_1.model`, are read. Colours, materials,
+  textures, names and thumbnails are ignored. Objects that are not part of the model (supports,
+  surfaces) are left out and a notice says how many. **Refused**, with the reason: a file that
+  places several objects (merging them is not supported yet, and must never happen silently: the
+  number found is said, and one item with three components counts as three), a package that
+  requires an extension that would change the solid (beam lattice, slices, boolean operations,
+  displacement, volumetric data, encryption), parts in different units, and anything that is not
+  a valid package. Units: micron, millimetre, centimetre, metre, inch and foot. The reader is
+  written for hostile files: every size and offset is checked, an entry may not inflate beyond
+  what the directory says (nor beyond 4 GiB), checksums are verified and a DOCTYPE is refused.
+- **OBJ.** Only `v` (a vertex; a weight or an `r g b` colour after it is read past), `f` (a
+  face of three or more corners, written `v`, `v/vt`, `v//vn` or `v/vt/vn`; a negative index
+  counts back from the last vertex so far; a statement may go on over several lines with a
+  backslash) and `o` (an object) are read; `g`, `s`, `usemtl`, `mtllib`, `vn`, `vt`, `l` and
+  `p` are skipped, so colours, materials and normals are ignored. Equal positions become one
+  vertex however many `v` lines repeat them. A quad or a polygon is cut into triangles by
+  clipping ears in its own plane, so a concave face is cut correctly and no corner is dropped;
+  a convex quad is cut along its shorter diagonal. **Refused**: a free-form surface (`surf`),
+  a file with faces in more than one object (`o`; what comes before the first `o` counts as one,
+  groups `g` are not objects), a vertex index of 0 or beyond what is defined, a number that is
+  not finite, a face with fewer than three or more than 1000 corners (each with its line number),
+  and a file with zero bytes in its first 4 KiB (a compiled `.obj`).
+- **PLY.** The header says the `format` (ASCII, binary little-endian or binary big-endian), the
+  elements and their properties, in the eight number types and their `int8` to `float64` names (lines
+  may end in LF, CR LF or a bare CR). The `x`, `y` and `z` of the `vertex` element (any number type; a
+  `double` is rounded to `f32`) and the `vertex_indices` (or `vertex_index`) list of the `face` element
+  are read; every other property, list and element (normals, colours, confidence, texture coordinates,
+  edges, materials) is stepped over exactly. Polygons are cut into triangles like those of an OBJ and
+  equal positions become one vertex. A PLY has no objects and declares no unit, so nothing is refused
+  for being several. **Refused by name:** a file with vertices and no faces (a point cloud is not a
+  mesh) and the `tristrips` element of some old files (ignoring it would leave out the geometry);
+  every mistake is reported where it is, as a line in a text file or a byte offset in a binary one (a
+  bad number, a vertex that does not exist, a face with fewer than three or more than 1000 corners, a
+  file that ends in the middle of a face).
+- **STL.** Binary and ASCII; a binary file is known by its size even when its header starts with
+  `solid`.
+
+A text file (ASCII STL, OBJ, PLY) written with few digits is read with a tolerance that follows
+them: see [Text files with few digits](#text-files-with-few-digits).
+
+**Verified:** only with files written by the project's own scripts (`scripts/make_3mf.py`,
+`scripts/make_obj.py` and `scripts/make_ply.py`, which write an STL as a 3MF, an OBJ or a PLY in many
+variants), converted and compared in OpenCASCADE: all valid, with the bounding box, volume and area of
+the STL. **No file from a slicer, a scanner, a CAD program or a mesh program has been tried yet**, and
+none of the three has been opened in Fusion through 3MF, OBJ or PLY.
+
+## Converting several models
+
+The command line and the window use one engine (`openstl-core::batch`, designed in
+[the batch design note](batch-design.md)): the models are found, named, converted on a few
+threads within a memory budget, and a table says what happened to each. Every model is converted
+**on its own**, with its own repair, its own unit and its own result; one that fails does not stop
+the others.
+
+**Command line.** Several files, a folder or a pattern make a batch; one file with no batch
+option is the single conversion it always was, with its own `-o` and messages.
+
+```text
+openstl convert a.stl b.3mf c.obj          several files
+openstl convert models/                    a folder (its models, not its subfolders)
+openstl convert models/ -r                 ... and the subfolders
+openstl convert "scans/*.ply" "parts/**/*.stl"   patterns
+openstl models/                            the shorthand takes folders and several files too
+```
+
+| Option | Meaning |
+|---|---|
+| `-r`, `--recursive` | go into the subfolders of the folders |
+| `--only stl,3mf,obj,ply` | which formats a folder or a pattern gives (default: all); a file named on its own is always taken |
+| `--out-dir DIR` | write the results there (made if missing; with `-r` the subfolders are copied); default: next to each model |
+| `-u`, `--unit UNIT` | the unit of the files that declare none (a file that declares its unit keeps it; in a single conversion `--unit` overrides it with a warning) |
+| `--overwrite` | replace results that exist |
+| `-j`, `--jobs N` | models converted at a time, 1 to 64 (default: the number of cores divided by two, at most 4) |
+| `--summary FILE` | also write the results as a `.json` or `.csv` file |
+| `-q`, `--quiet` | no line per model while it runs; the table stays |
+| `--report-dir DIR`, `--report-csv` | also write the [face report](#inspecting-the-result) of every converted model there, named after its result (`part-stl.report.json`), made from the same faces as its STEP file; `--report FILE` is for a single model |
+| `--shapes`, `--planar`, `--triangles`, `--no-repair` | as for a single conversion, for every model |
+
+- **Patterns.** The program expands them when the shell did not (`cmd.exe` and PowerShell never
+  do): `*`, `?`, `[abc]`, `[!abc]` and `**` (any depth) work in every part of the path, in any case
+  (`*.STL` finds `part.stl`); a name that exists is never taken for a pattern.
+- **Names.** `part.stl` gives `part.step`. Two models of one name in one folder (`part.stl` and
+  `part.3mf`) give `part-stl.step` and `part-3mf.step`, whatever the order of the arguments; names
+  that still collide (two folders flattened into one `--out-dir`) get `-2`, `-3`, compared without
+  regard to case. A result that exists is left alone (that model is reported `exists`) unless
+  `--overwrite`; names that start with a dot (the `._part.stl` that macOS leaves in archives) are
+  skipped, and a model reached twice is converted once.
+- **Unit.** The unit the file declares (3MF), else `--unit`, else millimetres.
+- **Exit code.** `0` when every model was converted; `1` when any was refused, damaged, missing or
+  not converted because its result exists; `2` for a wrong command line (`-o` or `--report` with
+  several models, for instance).
+- **Memory.** The workers start the next model only if the estimated peak use of those running
+  (8 bytes per byte of an STL, OBJ or PLY, 40 for a zipped 3MF, 13 and 65 with `--report-dir`, plus
+  32 MiB each) fits a budget of 2 GiB; a model larger than that is converted alone.
+
+A batch of five files, one of them refused, one repaired and one a text file written with six
+significant digits (see [below](#text-files-with-few-digits)); the file `notes.txt` is not a model
+and is not taken from the folder (these outputs were made with the current build):
+
+```text
+$ openstl convert models/ --out-dir out --summary summary.json
+Converting 4 at a time.
+[1/5] models/box.stl: converted, 6 faces (0 loose) -> out/box.step
+[2/5] models/box_in.3mf: converted, 6 faces (0 loose) -> out/box_in.step
+[3/5] models/two.3mf: refused: this 3MF file holds 2 objects; openSTL converts a single object per file and does not support several yet
+[4/5] models/box_open.stl: converted, 6 faces (0 loose) -> out/box_open.step
+[5/5] models/tilted-6g.stl: converted, 17 faces (0 loose) -> out/tilted-6g.step
+
+File                  Result     Faces  Loose  Deviation  Time  Reason
+models/box.stl        converted      6      0  0 mm       0.0s
+models/box_in.3mf     converted      6      0  0 in       0.0s
+models/box_open.stl   converted      6      0  0 mm       0.0s
+models/tilted-6g.stl  converted     17      0  7.7e-4 mm  0.2s
+models/two.3mf        refused        -      -  -          0.0s  this 3MF file holds 2 objects; openSTL converts a single object per file and does not support several yet
+
+Notices:
+  models/box_open.stl: repair: 1 holes closed with 2 triangles
+
+Batch: 5 files: 4 converted, 1 refused.
+Summary written to summary.json.
+```
+
+*Loose* is the number of faces that are a single triangle: what the recognition could not merge
+into a flat or curved face, the figure that says how good a conversion is.
+
+**Window.** Dropping several files or a folder (or choosing several in **File > Import...**, or
+being opened with several by the file manager) opens a **queue** in place of the drop area, titled
+*Models: N*, with a row per model: *waiting*, *converting...*, *Done. Faces: n. Deviation: up to d*,
+*Refused: why* or *Not converted: ... already exists*. One file is what it always was; a folder that
+holds one model is that model, and a folder takes its models, not those of its subfolders. A file that
+is not a model is a refused row. At the top of the card you choose where the results go (next to each
+model, or in a folder), the unit of the files that declare none (a file that declares its unit keeps
+it) and whether to replace results that exist; **Convert all** runs the queue with a progress bar and
+**Cancel** lets the files under way finish. At the end a summary (*Converted: a. Refused: b. Not
+converted: c.*), **Show in folder** and **Close**. While a queue runs, dropping files does nothing and
+Import, Close model and Exit are greyed. On Linux the desktop entry passes every file (`%F`), so a file
+manager's *Open with* can give it several.
+
+**Never seen on a screen.** The queue is tested with real files and laid out in memory in the 17
+languages, the two looks and three sizes, but no window was run: the hand test of twelve steps, and what
+was not verified (the real file dialogs, several files from Explorer, Finder or a file manager, patterns
+typed in `cmd.exe` and PowerShell, names that differ only in case on a case-insensitive disk, the hidden
+attribute of Windows), are at the end of [the batch design note](batch-design.md).
+**Checked** with OpenCASCADE: `scripts/make_batch.py` converts a mixed folder of about twenty models in the four
+formats (units declared by some 3MF files, one name in four formats, a damaged model, a model with two
+objects, a file that is no mesh, a result that exists): every converted model is a valid solid of its
+size in its unit, the same as converting it alone, with and without reports.
+
+## Inspecting the result
+
+The result can be checked inside the tool, before it is opened in a CAD. What is shown is what is
+written: the converter recognises the faces once (`openstl_core::analyse`) and writes the STEP file and
+the report from that same analysis, so the numbers are the ones of the file. The design is in
+[the inspection design note](inspect-design.md).
+
+**In the window**, a selector at the top left of the 3D view has three entries, with a legend under it:
+
+- **Model**: the preview as it always was.
+- **Deviation**: every corner of every triangle coloured by how far its vertex is from the result, from
+  blue (none) through cyan, green and yellow to red; the scale runs from 0 to the 99th percentile of the
+  vertices, never less than a hundred-thousandth of the size of the model, so a part as exact as its
+  numbers allow is blue all over and the legend says how small the scale is. The legend gives the scale
+  in the unit of the result, the largest, the mean and the 95% distances. Only the vertices are measured:
+  between them a curve is cut by flat triangles, and that gap is not counted (the same number as the
+  *Deviation* line of the result card).
+- **Shapes**: every triangle coloured by the kind of face it became (flat face, cylinder, cone, torus,
+  sphere, free-form wall) and, in strong red, the triangles that no face took ("not recognised", always
+  listed, a zero too), with how many faces there are of each kind.
+
+The **Faces** section of the inspector (shown while a map is on) lists what every face became, grouped by
+kind. First come the triangles that no face took, grouped into patches of triangles that touch (or a line
+that says that every triangle belongs to a recognised face). A row is a face with its main number (the area
+of a flat face, R of a cylinder or a sphere, the half angle of a cone, R and r of a torus, the length of a
+free-form wall) and the largest distance of its vertices from the result. Click a row to select the face: all
+its numbers show under it (radius, length, axis, concave or not, area, triangles, largest and mean
+deviation) and in the 3D view the face is drawn bright over the rest, dimmed; a second click clears it.
+Nothing is picked with the mouse in the view. A group shows at most 200 rows (the largest faces while the
+shapes are shown, the worst by deviation while the deviation is shown) and says how many there are. A model
+that cannot be exported has no faces to show: the legend says why.
+
+**In the command line**, `--report FILE` on `convert` and on `info` writes the face report for a program to
+read: JSON by default, CSV when the name ends in `.csv`. `convert --report` writes the STEP file and the report
+from the same faces; `info --report` writes the report without converting (repairing the model first, as
+`convert` does) and takes `--unit`, `--shapes`, `--planar`, `--triangles`, `--no-repair` and `--overwrite` only
+together with it. The report is never written over the model or the converted file, over another file only
+with `--overwrite`, and that is checked before any work. Lengths are in the unit of the conversion. With a
+batch, `--report-dir` writes one report per converted model.
+
+```text
+$ openstl convert box.stl --report faces.json
+Read box.stl: 12 triangles, closed solid
+Wrote box.step: 1 solid(s), 6 faces (6 planar), 12 edges, 8 vertices, 5.6 KB
+Deviation: 0 mm at most, 0 mm on average (distance from the vertices of the STL to the result).
+Units: millimetres (the file declares no unit; use --unit to change it).
+Face report: faces.json (JSON, version 1): 6 recognised faces, every triangle belongs to a recognised face.
+```
+
+The JSON has `"format": "openstl-face-report"` and a `"version"` (1) that changes only when a key is removed,
+renamed or changes meaning; keys and their order are fixed. It holds the `model` (file, unit, triangles,
+vertices, mode), the `totals` (faces, triangles, area, and the faces, triangles and area of each kind: `plane`,
+`cylinder`, `cone`, `torus`, `sphere`, `free-form`, `leftover`; the edges by kind), the `deviation` of the
+vertices (largest, mean, 95th and 99th percentile) and one entry per face in the order of the STEP file (id,
+kind, triangles, area, bounds, deviation, edges and the numbers of its surface: normal and offset of a plane;
+radius, axis and length of a cylinder; half angle of a cone; the two radii of a torus; the control points of a
+free-form wall), and one entry per patch of triangles no face took. The CSV has one row per face and per patch
+with a fixed header. The full format is in [the design note](inspect-design.md#the-format-version-1).
+
+**Never seen on a screen.** The maps, the legend, the highlight of a face (a second OpenGL shader, kept apart
+so that a failure leaves *Model* working) and the faces list were tested as data and laid out in memory in the
+17 languages, but no window was run on any system. The report and the analysis are tested (counts and deviation
+equal the export for eleven parts in four modes, every triangle has an owner, the report parsed back by a
+strict reader) and were measured on a sphere of about 200,000 triangles: 1.4 s and 66 MB for the analysis.
+
+## Text files with few digits
+
+The coordinates of a binary STL are `f32` numbers and nothing says they were ever rounded further. A text
+file (an ASCII STL, an OBJ, a PLY) may be: a program that prints with `%g` or C++'s default stream writes six
+significant digits, one that prints `%.4f` four decimals, and a vertex then lies off the surface of the part
+by up to half of the last digit. For a flat face that is not square to the axes that is far more than the
+rounding of an `f32`, the corners of the face are no longer coplanar, and a bracket came out as hundreds of
+flat triangles instead of its 17 faces.
+
+The digits are in the file, so the readers count them (`precision.rs`) and the mesh carries the step the
+numbers were rounded to. The solid is then recognised twice, once with the tolerance of an `f32` and once with
+one that follows the step (twice the step, never more than a thousandth of the size of the model), and the
+second is kept when it comes to at most 80% of the faces of the first, so a design drawn on a grid keeps the
+finer tolerance. Binary files, and text files with seven digits or more, are not touched. How it works is in
+[How text files with few digits are read](how-it-works.md#how-text-files-with-few-digits-are-read).
+
+Example (the tilted bracket of `scripts/make_parts.py`, 3,568 triangles, as a binary STL and as an ASCII STL
+written with `%g`): both give the same 17 faces, 7 planar and 10 cylindrical; the deviation reported is
+2.4e-5 mm at most for the binary file and 7.7e-4 mm for the text one, which is the rounding of its numbers.
+
+**Limits.** A file rounded more coarsely than the cap (a step above half of a thousandth of the size of the
+model) stays flat triangles; a mesh with noise, such as a scan, has no exact surface to recover and is out of
+scope; and it was **checked only with files made by the project's scripts** (`%g` and four decimals, from the
+bracket, the combo, the shaft, the squircle and the tab, and a tilted cube with five digits in a test), none
+from a real program.
 
 ## Languages
 
@@ -238,15 +576,88 @@ Good to know:
 
 ## What can be exported
 
-The model must be a **closed surface**. openSTL checks it first and:
+The model must be a **closed surface**. openSTL checks it right after reading and:
 
 - **fixes**, with a note: a model whose normals all point inwards (it is turned
   around) and triangles that collapsed to a line (they are left out);
-- **refuses**, listing the reasons and writing nothing: holes, edges shared by
-  more than two triangles, flipped triangles, degenerate triangles with no area,
-  and cavities (inner shells). Repairing these is not available yet.
+- **repairs**, with a note for each kind: cracks between faces (corners a hair apart are
+  merged), triangles with no area, repeated triangles, triangles that face the wrong way, holes
+  (closed with triangles between their own corners: no vertex is added and no dimension changes)
+  and closed pieces that face inwards. The tolerance is relative to the size of the model, and
+  the way it works, and its limits, are in [How a mesh is repaired](how-it-works.md#how-a-mesh-is-repaired).
+  In the command line `convert` repairs and says what it did, `--no-repair` turns it off and
+  `info` says what the repair would do and whether the model can be exported afterwards; in the
+  window the repair is done after reading and its notices are among those of the model, in the
+  17 languages;
+- **refuses**, listing the reasons and writing nothing, what the repair could not fix: edges
+  shared by more than two triangles, thin triangles with a long side, holes of more than 256
+  corners, cavities (inner shells) and shells that enclose no volume (and any of the faults
+  above when `--no-repair` is given).
+
+Any combination of the faults is repaired (a repeated triangle used to hide the corners of a crack,
+so a model with both stayed open). The repair was checked in OpenCASCADE on five CAD-like parts damaged
+six ways and on seven parts damaged in every way and written with few digits; it was not opened in
+Fusion, and the maintainer's own damaged files were not tried.
 
 An existing output file is never replaced unless you ask (`--overwrite`, or
 *Replace* in the window), the input file is never overwritten, and the result is
 written to a temporary file and renamed when complete, so a failure leaves no
 half-written file behind.
+
+## The window on Linux and macOS
+
+The window is built for both, and the command line has no platform-specific code. **The window
+has never been run on a Linux or macOS desktop**: the server it was written on has no display
+and no Mac. What follows is what the code does, read from it and tested without a display (the
+window is laid out in memory and its portable rules are unit tests). The hand tests that are
+still to do, with what to expect and what to send back, are in the
+[Linux study](linux-port-study.md) and the [macOS study](macos-port-study.md); how to build and
+pack each is in [Building from source](building.md).
+
+**Linux** (X11 or Wayland; the program opens the libraries of X11, Wayland, OpenGL and D-Bus at
+run time, so none is needed to build it):
+
+- It needs a graphics driver with OpenGL 3.3 (Mesa will do), an X11 or a Wayland session,
+  `xdg-desktop-portal` with a back end for the desktop or `zenity` for the dialogs, and
+  `xdg-utils`; the tarball is made on an old glibc (2.28) so that it runs on newer ones.
+- **File drop works on X11 only** (`winit` 0.30 has none on its Wayland back end), so in a
+  session that has both the window opens on X11 under Wayland; `OPENSTL_BACKEND=wayland` or `x11`
+  forces the other choice. What XWayland costs on a scaled desktop has not been seen.
+- If the window cannot be opened (no multisampled visual, no OpenGL 3.3 context, no driver) the
+  program starts itself again with gentler settings, up to five starts: no multisampling
+  (`OPENSTL_GL=1`), native Wayland when the window had been sent to XWayland, and Mesa's software renderer (`OPENSTL_GL=2`, which
+  sets `LIBGL_ALWAYS_SOFTWARE=1`); the same variables can be set by hand. After that the console
+  says what is missing.
+- The dialogs run on a thread of their own, so a desktop that pings the window does not offer to
+  kill it. Without a portal and without `zenity` there is no dialog: the window says so in a
+  note, and Convert writes the STEP file next to the model (never over an existing file).
+  File names in capitals (`PART.STL`) are offered by the dialogs too (the GTK filter is believed to be case-sensitive; not seen).
+- **PC mode** follows the desktop (see Menus and settings); **Show in folder** selects the file;
+  the settings are in `$XDG_CONFIG_HOME/openstl` or `~/.config/openstl`.
+- The icon, the id `openstl` and the menu entry come from `openstl.desktop` (the tarball's
+  `install.sh` puts them under `~/.local/share` for the current user, and `--remove` takes them
+  away again); GNOME's Wayland gets a title bar the program draws itself.
+
+**macOS** (macOS 11 or later, Apple silicon and Intel in one program):
+
+- The window is an application bundle, `openSTL.app`, in a zip. **It is signed ad hoc and not
+  notarised** (the project has no Apple Developer account), so a copy that was downloaded is
+  stopped once by Gatekeeper: open System Settings > Privacy & Security and press **Open
+  Anyway**, or run `xattr -dr com.apple.quarantine openSTL.app` in a terminal (the `README.txt`
+  in the zip says so). A copy built on your own Mac is not stopped.
+- Double-clicking a model in Finder, "Open With", dropping a file on the Dock icon and
+  `open -a openSTL model.stl` hand the file over as an Apple event, which `winit` ignores; a small
+  handler in `macos.rs` takes it. This is the least certain part of the port and has never run
+  (`OPENSTL_NO_OPEN_EVENTS=1` keeps the handler from being installed). The bundle offers openSTL
+  in "Open With" for STL, 3MF, OBJ and PLY files without taking the files over.
+- **Cmd+O** (Import), **Cmd+W** (close the window) and **Cmd+M** (minimise) are added to the
+  menus the window draws; **Show in folder** is called **Reveal in Finder**, in all 17 languages.
+- If a Mac cannot give the window the 4x multisampling it asks for (a virtual machine without 3D
+  acceleration, perhaps) the program starts again without it (`OPENSTL_GL=1`).
+- The command line is not in the bundle: it is `bin/openstl` next to it in the zip.
+
+| Variable | Effect |
+|---|---|
+| `OPENSTL_BACKEND` | `wayland` or `x11`: the window system of a Linux session that has both |
+| `OPENSTL_GL` | `1`: no multisampling; `2`: Mesa's software renderer (Linux). Set by the program when it starts itself again |
+| `OPENSTL_NO_OPEN_EVENTS` | `1`: do not install the handler of the documents that Finder and the Dock hand over (macOS) |

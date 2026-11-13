@@ -40,7 +40,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PARTS = ["bracket", "stepped", "shaft", "tee", "domed", "gear", "oval", "combo"]
+PARTS = ["bracket", "stepped", "shaft", "tee", "domed", "gear", "oval", "combo", "squircle", "tab", "dee"]
 
 
 def run(args, check=True, cwd=None):
@@ -124,6 +124,11 @@ def build(work):
     good("formats/gear.stl", "gear")
     good("formats/oval.3mf", "oval", "--layout", "production")
     good("formats/combo.stl", "combo")
+    # Free-form walls (B-spline surfaces) with the nodes of neighbouring facets at different
+    # heights: the walls of a squircle plate with a hole, of a tab and of a D.
+    good("freeform/squircle.stl", "squircle")
+    good("freeform/tab.stl", "tab")
+    good("freeform/dee.3mf", "dee")
 
     # Text files with few digits: each must come out with the faces of the binary STL it
     # was made from (the unit of the batch is cm for all of them).
@@ -131,6 +136,8 @@ def build(work):
         ("texts/bracket-6-digits.stl", "bracket", "%g", "flat/bracket.stl"),
         ("texts/combo-6-digits.stl", "combo", "%g", "formats/combo.stl"),
         ("texts/shaft-4-decimals.stl", "shaft", "%.4f", "units/plain.stl"),
+        ("texts/squircle-6-digits.stl", "squircle", "%g", "freeform/squircle.stl"),
+        ("texts/tab-4-decimals.stl", "tab", "%.4f", "freeform/tab.stl"),
     ):
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
         write_ascii(parts / (part + ".stl"), root / relative, number)

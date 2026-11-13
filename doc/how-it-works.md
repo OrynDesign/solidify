@@ -2,6 +2,103 @@
 
 Part of the [openSTL documentation](../README.md#documentation).
 
+## How a mesh is repaired
+
+Most STL files found on the internet are not closed solids: a face is missing, two
+neighbours do not quite meet, some triangles face the wrong way, a triangle appears
+twice. After reading (an STL, a 3MF, an OBJ or a PLY alike) openSTL checks what stops the model
+from being a solid. If something does, and it can be fixed without guessing the shape of
+the part, the mesh is repaired and each kind of repair is reported (a line of the command
+line, a notice of the window in the 17 languages). A model that is already a valid solid
+is never touched; a model whose only fault is that every normal points inwards is turned
+inside out by the export, as before, with its note; and `--no-repair` skips the repair, so
+that the model is refused with its reasons as it was before the repair existed.
+
+The steps, in the order the code makes them:
+
+1. **Triangles that name one corner twice** have no area and are dropped.
+2. **Short sides.** A triangle with a side no longer than the tolerance has almost no
+   area: the two ends of that side are merged, as long as the surface stays a surface
+   (up to eight rounds, because merging can expose another such triangle).
+3. **Cracks.** Corners on the edge of a hole that lie within the tolerance of each other
+   are merged into one of them (the first in the file): two neighbours that did not quite
+   meet become one edge. The weld also looks up the other corners of the mesh near each corner
+   on the boundary, because a triangle that is there twice, once exact and once with its corners
+   a hair off, closes the edges of its neighbours with its exact twin and hides the corners of
+   the loose copy from the boundary. Two corners of one triangle are never merged, and a corner
+   moves by at most the tolerance.
+4. **Repeated triangles.** A triangle that appears several times is kept once; two copies
+   that face opposite ways (a wall of no thickness inside the model) cancel, and both go.
+5. **Orientation.** Neighbouring triangles are made to agree on which side is outside,
+   piece by piece, turning the smaller half of each piece.
+6. **Holes.** Every hole is closed with triangles between its own corners, by ear clipping
+   in the plane that fits the loop. No vertex is added or moved, no existing edge is used
+   again and no triangle without area is made, so no dimension changes. A hole of more
+   than 256 corners is left alone, and so is one that cannot be closed this way.
+7. **Pieces that face inwards.** A closed piece that faces inwards and is not inside another
+   piece is turned around. A cavity (an inward piece inside an outward one) is left as it
+   is: it needs another kind of solid.
+
+The **tolerance** is relative to the model: the larger of `1e-5` of the diagonal of its
+bounding box and `1e-6` of its largest coordinate (the `f32` coordinates of a model far
+from the origin are coarser). The repair is deterministic: the same model gives the same
+mesh in every run (a test repairs a damaged sphere 31 times and requires it).
+
+**What it does not repair**, and the model is then refused with the reasons as before:
+edges shared by more than two triangles, thin triangles with a long side, holes of more
+than 256 corners, cavities, and shells that enclose no volume.
+
+**Checked** (OpenCASCADE, outside `cargo test`): five CAD-like parts from
+`scripts/make_parts.py`, each damaged on purpose six ways: holes, a flat hole, 7% of the
+triangles turned around, repeated triangles, all of them together, and a crack of one unit
+in the last place of every coordinate. After the repair the first five come back with the
+same faces, volume, area and bounding box as the original part; the crack gives a valid
+solid with the same faces and a volume within `1.4e-4`. Every combination of holes, turned
+triangles, repeated triangles and cracks on one part closes (before, any combination with both
+repeated triangles and cracks stayed open: five parts checked), and seven parts damaged in every
+way and written with few digits were checked too. Damaged 3MF and OBJ models (copies
+of `tee`, `bracket`, `shaft` and `combo`) give the same faces as the damaged STL, and so do damaged
+PLY models (51 of 54 copies of `tee`, `bracket` and `combo` in four encodings repair to the original
+solid; the other 3 are a bracket with all four kinds of damage at once, which the damaged STL refuses
+in the same way). **Not
+done:** opening a repaired model in Fusion, and trying the maintainer's own damaged files.
+A repaired hole is a guess: it is closed with flat triangles between its corners, which the
+file then holds as flat faces, and the notice says how many holes were closed.
+
+## How text files with few digits are read
+
+A recognised flat face is a set of triangles whose corners lie in one plane to within a tolerance: four
+units in the last place of the largest coordinate, which is what the rounding of an `f32` can explain. A
+text file may carry fewer digits than an `f32` has. A program that prints with `%g` (C) or with C++'s
+default stream writes six significant digits, one that prints `%.4f` four decimals; every vertex is then
+off the surface of the part by up to half of the last digit, and the corners of a face that is not square
+to the axes are no longer coplanar to the precision of an `f32`. Before this step the bracket, the combo,
+the chamfered part, the shaft and the tee, written that way, came out as hundreds or thousands of flat
+triangles instead of their 17, 29, 12, 10 and 6 faces.
+
+- **Counting the digits.** The digits are in the file, so the readers of STL (ASCII), OBJ and PLY count
+  them (`precision.rs`) and the mesh carries the step the numbers were rounded to (`Mesh::resolution`, `0`
+  when it is not known or no finer than an `f32`). Two readings are kept, because the two kinds of writer
+  leave different traces: a writer of a fixed count of significant digits (`%g`, `%e`) gives that count to
+  numbers of any size, and one of a fixed count of decimals (`%f`) gives the same decimals to all of them;
+  the coarser of the two steps at the size of the model is the one the numbers were rounded to. Fewer than
+  64 numbers say nothing, and a zero says nothing about the digits.
+- **Two looks, the finer kept when it is as good.** The solid is recognised twice in `Solid::brep`: with the
+  tolerance of an `f32`, and with one that follows the step (twice the step, a corner in three dimensions
+  being off by up to 0.87 of it, and never more than a thousandth of the size of the model). The second is
+  kept when it comes to at most **80%** of the faces of the first; a mesh whose numbers are only round (a
+  design on a grid) comes to the same faces at both, and keeps the finer tolerance. What is shown in the
+  window and written in the report is the same function, so it is what is written.
+- **Binary files, and text files with seven digits or more, are not touched.**
+
+**Limits.** A file rounded so coarsely that twice its step passes the cap of a thousandth of the size of the
+model stays made of flat triangles; the deviation reported for a file with few digits is the rounding of its
+numbers (7.7e-4 mm against 2.4e-5 mm for the same part as a binary file); and a mesh with noise, such as a
+scan, has no exact surface to recover and is out of scope. **Checked** (OpenCASCADE and tests) only with
+files made by the project's scripts: `%g` and `%.4f` text files of the bracket, the combo and the shaft (17,
+29 and 10 faces, the same as their binary twins), of the squircle and the tab, and seven parts damaged in
+every way; a tilted cube with five digits in a test. No file from a real program was tried.
+
 ## How triangles become faces
 
 Neighbouring triangles that lie in one plane are written as **one face**, with a
@@ -16,8 +113,10 @@ corner is the exact intersection of the planes that meet there.
   such as the first facets of a fillet, stays as triangles, so the result never
   differs from the STL by more than the noise of its numbers.
 - **What is not recognised stays as triangles**, in the same solid. Today that is
-  free-form surfaces and surfaces that meet along a curve that is no circle or line;
-  the cylinders, cones, tori and spheres below are found.
+  free-form surfaces that are no extrusion, and surfaces that meet along a curve that is
+  no circle or line, except where a cylinder is cut by another cylinder or by a tilted
+  plane ([below](#how-the-curves-where-a-cylinder-is-cut-are-found)); the cylinders, cones,
+  tori, spheres and free-form walls below are found.
 - **If a region cannot be a clean face** (its outline is not one loop with holes)
   it goes back to triangles and the file is still a valid solid.
 - Use `--triangles` (or **Settings > Surfaces > One face per triangle** in the
@@ -44,9 +143,10 @@ circles and arcs.
 - **Not mistaken for a prism.** A closed ring needs at least 8 facets and an arc at
   least 3: a hexagonal bar stays a hexagon, as it may well be one.
 - **Not recognised yet** (they stay as small flat faces, in the same valid solid): a
-  cylinder that meets another cylinder or a tilted plane (a hole drilled across a
-  shaft), and a cylinder that ends against facets that are no cone, torus or
-  sphere either (below).
+  cylinder that ends against facets that are no cone, torus or sphere either (below), and
+  a cylinder cut by anything but another cylinder or a tilted plane. A cylinder that meets
+  another cylinder or a tilted plane (a hole drilled across a shaft) is found: see
+  [How the curves where a cylinder is cut are found](#how-the-curves-where-a-cylinder-is-cut-are-found).
 - `--planar` (or **Settings > Surfaces > Merge flat faces** in the window) turns
   the search off, as `--triangles` turns merging off. Recognising shapes is the
   default in both: a converter should find a cylinder by itself.
@@ -146,7 +246,89 @@ in the plane (`B_SPLINE_CURVE_WITH_KNOTS`).
 - **An ellipse is partly cylinders.** Where the curvature is nearly constant over three
   facets or more the cylinder search takes them first, so an oval is a chain of arcs and
   free-form pieces that meet along lines. They are all within the tolerance of the mesh.
-- **Not found:** a wall that the exporter meshed with staggered nodes (OpenCASCADE does
-  it for a wall that is a B-spline surface): its facets lean by up to a degree and are not
-  a chain, so it stays flat. The curves that surfaces make where they meet (a hole drilled
-  across a shaft) and free-form surfaces that are no extrusion are not done.
+- **Not found by chains:** a wall that the exporter meshed with staggered nodes (OpenCASCADE
+  does it for a wall that is a B-spline surface): its facets lean by up to a degree and are not
+  a chain. It is found another way, below. The curves that surfaces make where they meet are
+  found only where a cylinder is cut (below), and free-form surfaces that are no extrusion are
+  not done.
+
+### Walls found from the outline of a flat face
+
+An exporter that meshes a wall that is a B-spline surface puts the nodes at different heights on
+neighbouring facets: the triangles lean (up to a degree) and no two are coplanar, so the search over
+chains cannot see the wall (a squircle plate, a D, a tab with a curved end stayed flat). What the wall still has is that every corner lies on the true surface, and so, seen along the
+axis, on the outline; and the outline is known where the wall meets a flat face. So the search starts
+from a flat face:
+
+- **Runs.** The boundary loop of a flat face is cut into the stretches that bend smoothly: not across
+  a turn of more than 20 degrees, and not along a straight side (three corners on a line, or an edge many
+  times longer than those either side), so that planes stay planes.
+- **The march.** From a run it goes over the facets and flat regions whose corners, seen along the axis
+  of the face, are on the curve through the run's corners; it leaves out those that lean too much or whose
+  chord leaves the curve (the straight side of a D), and makes a wall of every connected piece: a
+  spline through all its corners (not bulging between them, thinned within a quarter of the tolerance),
+  every corner within 1.5 tolerances of it or left out and the rest looked at again, two heights, and
+  the side of the material taken from the facets. The walls of a part with flat sides are several pieces
+  of one curve, and each is a face. These walls are looked for before the strips of facets.
+- **The edge is the profile.** The edge where such a wall meets a flat face used to be a spline through the
+  corners of the chain, which agrees with the wall only as well as two different splines through the same
+  points do. The wall is swept from a profile, so the control points of the profile are taken onto the plane
+  of the face (an affine map, which maps the curve) and written as the edge: its deviation from the wall is
+  nil, and the two agree to the last digit. A flat face bounded by two edges is valid when one of them is a
+  spline (the flat end of a D).
+- **Faster.** The search for the nearest point of a B-spline keeps the samples of the curve and uses arrays
+  for the basis functions: a squircle of 1,400 triangles took 3.6 s and takes 0.17 s.
+- **Reported as a hole only where the material is outside it.** The face report and the faces list read the
+  sense of a wall as "the material is outside the surface", as for a cylinder, and used to call both the
+  outline of a plate and the hole in it holes; `Extrusion::material_outside` now judges it on the wall.
+
+Example (`scripts/make_parts.py`, converted with the current build): the `squircle` plate, whose outline and
+hole are B-splines (5,726 triangles), is 4 faces, 2 planar and 2 free-form, with a deviation of 0 mm; the
+`oval` plate with an oval hole (1,324 triangles) is 14 faces, 2 planar, 6 cylindrical and 6 free-form.
+**Checked** (OpenCASCADE): 44 parts in both modes, the volume of the walls taken from a fine tessellation
+(OpenCASCADE's own integral is off by up to `1e-2` for those faces). **Limits:** the march starts from a flat
+face, so a wall that ends against none is not found; **not opened in Fusion**, and none of the maintainer's own
+files tried.
+
+## How the curves where a cylinder is cut are found
+
+A hole drilled across a shaft ends, where it meets the shaft, in a saddle-shaped curve; a pin
+cut at an angle ends in an ellipse. No ring and no straight line describes such an end, so a
+cylinder used to be a face only if it ended in rings and tangent lines, and these holes stayed
+flat triangles (the `shaft` test part: 749 faces). Now the cylinder is a face and the curve is a
+B-spline edge, as for the miters of two chamfers.
+
+- **Cuts.** While a cylinder grows from its facets, an edge that is neither a chord of a ring
+  nor allowed by the kind of group is kept as a *cut* instead of refusing the group. The cuts are
+  sorted into closed loops, each going once round the axis (an end of the cylinder, as a ring
+  does) or not at all (a hole in it); lines that dangle off a loop are left out. Across a loop
+  there is one flat face that is neither perpendicular nor parallel to the axis (a tilted
+  plane), or a surface that is found as well (the other cylinder).
+- **The wall of the hole.** It has no flat facets (a mesher writes it as a strip of triangles
+  between its two rims) and no circle to start from. The triangles across the cuts of a cylinder
+  are the wall: a cylinder is fitted to their corners (the axis from their normals, which are all
+  at right angles to it, then Gauss-Newton over the axis, a point on it and the radius), grown
+  over the triangles whose corners lie on it, and kept if it ends in two curves that go round
+  it (or a ring and one) and has no wide facet (a hexagonal hole is no cylinder).
+- **The curve.** One closed B-spline edge, shared by the two faces. Every corner of the rim is
+  moved onto both surfaces (Gauss-Newton), the curve starts at angle 0 about the axis of the
+  surface it goes round, and only as many corners are kept as stay within a quarter of the
+  tolerance of the surfaces halfway between them (the 172 corners of a rim become 45 to 60
+  control points). How far the curve is from the surfaces goes into the uncertainty the file
+  declares, as for circles. A closed B-spline is closed with the tangent of the parabola through
+  the start and its two neighbours (the first-order one was off by up to `2e-4` mm where the
+  steps round a rim are unequal).
+- **The seam.** A face that goes all round a cylinder has a seam along its axis. If it would
+  run through a hole (a hole along y through a shaft along z), the start of the circles is turned
+  about the axis to the middle of the widest stretch no hole touches; a hole that cannot be
+  cleared demotes its face to flat triangles.
+- **Limits.** Only a cylinder against another cylinder that is not parallel to it, and a cylinder
+  against a plane that is neither perpendicular nor parallel to its axis, and only closed curves.
+  A cone, a sphere or a torus across a cylinder, open curves and overlapping cuts stay flat.
+- **Checked** (OpenCASCADE): the parts of `scripts/make_parts.py` `shaft` (749 faces before, 10
+  now), `tee` (a pipe with a branch fused on its side: 1,103 to 6), `blind` (a hole that stops in
+  a pin: 600 to 5), `slanted` (a pin cut by a plane at 30 degrees, with a tilted bore: 422 to 4)
+  and `drilled` (two holes across one wall: 1,311 to 5) are valid solids with those face counts;
+  the 14 earlier parts and the oval were checked too; the same faces come out of the STL, the 3MF,
+  the OBJ and the PLY of those parts. **Not done:** opening these files in Fusion, and trying the
+  maintainer's own files.

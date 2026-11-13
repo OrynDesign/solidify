@@ -1210,6 +1210,67 @@ mod tests {
     }
 
     #[test]
+    fn a_running_queue_is_not_abandoned_by_a_recent_file() {
+        use crate::app::tests::{click_in, texts};
+        let dir = scratch_dir("queue_recent");
+        let there = write_cube(&dir, "there.stl");
+        let ctx = context(Theme::Dark, Cjk::Chinese);
+        let mut app = app_with(
+            Lang::English,
+            sample_items(&dir),
+            Force::Running { cancelling: false },
+        );
+        app.recent = vec![there];
+        let rows_before = app.queue.as_ref().unwrap().items.len();
+
+        // A click on the recent model, through the real menu, leaves the queue where it
+        // was: opening the model would drop the queue, whose workers would go on writing
+        // files that nothing shows and nothing can cancel.
+        frame(&ctx, &mut app, LARGE, 0.0);
+        frame(&ctx, &mut app, LARGE, 0.1);
+        let file = app
+            .probes
+            .iter()
+            .find(|(n, _)| *n == "menu_file")
+            .unwrap()
+            .1
+            .center();
+        let out = click_in(&ctx, &mut app, LARGE, file, 1.0);
+        let recent = texts(&out)
+            .into_iter()
+            .find(|t| t.2.trim() == "Open Recent")
+            .expect("Open Recent is in the File menu")
+            .0
+            .center();
+        let out = click_in(&ctx, &mut app, LARGE, recent, 2.0);
+        let entry = texts(&out)
+            .into_iter()
+            .find(|t| t.2.trim() == "there.stl")
+            .expect("the file is listed")
+            .0
+            .center();
+        click_in(&ctx, &mut app, LARGE, entry, 3.0);
+        let queue = app.queue.as_ref().expect("the queue is still there");
+        assert!(queue.is_running());
+        assert_eq!(queue.items.len(), rows_before);
+        assert!(app.input.is_none());
+        assert!(matches!(app.load, LoadState::Idle));
+
+        // The entry is greyed while the queue runs, and back once it is over.
+        let enabled = |app: &mut App| {
+            let rows = app.menu_rows(0.0, &["File", "Open Recent"]);
+            rows.iter()
+                .find(|r| r.label == "there.stl")
+                .unwrap()
+                .enabled
+        };
+        assert!(!enabled(&mut app));
+        app.queue.as_mut().unwrap().force(Force::Finished);
+        assert!(enabled(&mut app));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_folder_for_the_results_comes_from_its_dialog_and_a_missing_dialog_says_so() {
         let dir = scratch_dir("queue_dest");
         let ctx = context(Theme::Dark, Cjk::Chinese);

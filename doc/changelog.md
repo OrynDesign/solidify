@@ -1,7 +1,423 @@
 # Changelog
 
-Entries are grouped by milestone, newest first. See the
+Entries are grouped by milestone or by piece of work, newest first. See the
 [roadmap](roadmap.md#roadmap) for what is planned.
+
+## M5, step 2 - free-form walls found from the outline of a flat face
+
+A wall that is a B-spline surface is meshed by some exporters (OpenCASCADE does) with nodes at different heights
+on neighbouring facets: its triangles lean by up to a degree and no two are coplanar, so the chains of facets of M5.1
+cannot see it (the `squircle` test part had been removed for it). Explanation: [Walls found from the outline of a
+flat face](how-it-works.md#walls-found-from-the-outline-of-a-flat-face).
+
+**Added**
+
+- `extrusion.rs`: `runs_of` (the stretches of a flat face's outline that bend smoothly) and `march` (over the facets
+  and flat regions whose corners, seen along the axis, are on the curve through the run's corners; a spline through all
+  the corners of each connected piece; every corner within 1.5 tolerances or left out and looked at again; two
+  heights; the side of the material from the facets). `Edges::Outline` in `cylinder.rs`, `bands::boundary_loops`
+  shared, and `shapes::find` runs these walls before the strips of facets and no longer gives up with fewer than three
+  flat regions.
+- `brep.rs`: the edge where such a wall meets a flat face is the **profile of the wall** (its control points taken
+  onto the plane of the face by an affine map), so its deviation from the wall is nil; `profile_segment`, the ends of
+  every open spline made the vertices as placed (`BSpline::set_ends`), and a flat face bounded by two edges is valid
+  when one is a spline (the flat end of a D). `BSpline::thinned` is shared with the saddle curves.
+- `spline.rs`: the search for the nearest point of a B-spline keeps its samples and uses arrays for the basis
+  functions, several times faster (a squircle of 1,400 triangles: 3.6 s to 0.17 s).
+- `curved.rs`, `inspect.rs`: `Extrusion::material_outside`, so that the face report and the faces list no longer call
+  the outline of a plate and the hole in it both holes (the file written to STEP does not change).
+- `testutil.rs`: closed meshes with walls meshed with staggered nodes (`staggered_plate`, `staggered_d_plate`,
+  `staggered_ring`, `staggered_tab`: an oval, a squircle that bends unevenly, also turned, a D, a squircle with a hole,
+  a tab) with the volume of the file against the exact one and the deviation of the edges. `scripts/make_parts.py` has
+  `squircle`, `tab` and `dee`; `scripts/make_batch.py` converts them in a batch, and `verify_step.py` takes the volume
+  of a shape with surfaces of extrusion over a B-spline from a tessellation within 1e-5 of its size (OpenCASCADE's own
+  integral is off by up to 1e-2 for those faces).
+
+**Checked** (OpenCASCADE): 44 parts in both modes, all valid. The `squircle` plate (5,726 triangles) is 4 faces, 2
+planar and 2 free-form, and the `oval` plate with an oval hole is 14 faces (made with the current build).
+
+**Not yet**
+
+- Not opened in Fusion; none of the maintainer's own files tried.
+- The march starts from a flat face: a wall that ends against none is not found.
+
+## Batch conversion
+
+Several models, a folder or a pattern in one command, and a queue in the window. Design:
+[batch-design.md](batch-design.md); how to use it: [Converting several models](usage.md#converting-several-models).
+
+**Added**
+
+- `batch.rs` in the core (std only): `collect` (files, folders, patterns with `*`, `?`, `[abc]`, `[!abc]` and `**`,
+  formats, recursion, hidden names skipped, each file once), `output_paths` (`part-stl.step` and `part-3mf.step` when
+  two inputs would give one name, then `-2`, compared without regard to case), `convert_file` and `convert_job` (load,
+  repair, the unit that the file declares else the chosen one else millimetres, export, time; a failure never gets
+  out), `run` (a few threads, a memory budget, cancelling between files), `totals`, `to_json` and `to_csv`.
+  `ExportReport::loose_faces`; errors and results are `Clone`.
+- `openstl convert a.stl b.3mf dir/ "scans/*.ply"` and `openstl dir/`: `-r`, `--only`, `--out-dir`, `-j`, `--summary`,
+  `-q`; a line per model as it ends, the table (file, result, faces, loose faces, deviation, time, reason), the notices
+  and the totals; exit 0 when every model was converted, 1 when not, 2 for a wrong command line (`-o` and `--report`
+  are for a single file). One file with no batch option is the single conversion it always was.
+- `--report-dir DIR` and `--report-csv`: a face report per converted model, named after its result
+  (`part-stl.report.json`), made from the same analysis as the STEP file; a result or a report that exists makes the
+  model `exists` and nothing of it is written.
+- The window: dropping several files or a folder (or choosing several in File > Import, or being opened with several
+  by the file manager) opens a queue (`queue.rs`, `queue_view.rs`) with the choice of where the results go, the unit of
+  the files that declare none, the tick for replacing, a progress bar, Convert all, Cancel and a summary with Show in
+  folder; `dialogs.rs` takes several files and a folder; `main.rs` takes every argument; the Linux desktop entry and
+  `install.sh` pass `%F`. 24 new texts in the 17 languages and the four font subsets rebuilt.
+- `scripts/make_batch.py`: a mixed folder in the four formats, judged by OpenCASCADE (see Checked).
+
+**Checked**: `batch/tests.rs` (37 tests, then 6 for the reports), the end-to-end tests of the executable, and
+`make_batch.py` on the 20 models in four formats it had when the batch was merged (17 converted, one refused, one
+failed, one result that existed left alone; the converted ones valid in OpenCASCADE and in the right unit, text files with 6 digits or 4
+decimals giving the faces of their binary twin, four models of one name in four results, each result and each report
+the same as converting that model alone, the same STEP files with and without `--report-dir`); clippy for the
+workspace and the window on both Windows targets and both Apple targets.
+
+**Not yet**: the queue on any screen (the hand test of twelve steps is in the design note); the real dialogs for
+several files and a folder; several files from Explorer, Finder and a Linux file manager; patterns typed in `cmd.exe`
+and PowerShell; names that differ only in case on a case-insensitive disk; the hidden attribute of Windows; the memory
+budget on a small machine; the translations (machine-made).
+
+## Inspection of the result
+
+The result can be checked inside the tool. Design: [inspect-design.md](inspect-design.md); how to use it:
+[Inspecting the result](usage.md#inspecting-the-result).
+
+**Added**
+
+- `inspect.rs` in the core: `analyse(model, FaceMode)` runs the recognition of the exporter and keeps the faces in the
+  order of the STEP file with their numbers, the face of every triangle, the distance of every vertex from the result
+  (largest, mean, 95th and 99th percentile) and, per face, the area, bounds, edge uses and deviation; the triangles
+  that no face took are grouped into patches. **What is shown is what is written**: the analysis owns the `Brep` that
+  `Analysis::export` writes, and the file is the one `export_with` writes (checked byte for byte after the header).
+  `report_json` and `report_csv` write the face report by hand (format version 1, fixed keys and order, pinned by a
+  test); `write_report` never writes over the model or the converted file.
+- Command line: `--report FILE` on `convert` (one recognition for the file and the report) and on `info` (the report
+  without converting, repairing first, taking the options that shape the faces only with it); the destination is checked
+  before any work.
+- The window: a selector at the top left of the 3D view (Model, Deviation, Shapes) with a legend; the deviation ramp
+  from blue to red up to the 99th percentile (never less than 1e-5 of the size of the model), the kinds of face and, in
+  strong red, the triangles no face took; a Faces section in the inspector (the unrecognised patches first, then the
+  faces by kind, at most 200 rows a group) and the highlight of the selected face. A second shader and buffers of
+  their own (`inspect_gl.rs`), so *Model* is untouched; the analysis is made once on a worker thread. 35 new texts in
+  the 17 languages and the font subsets rebuilt.
+
+**Checked**: 23 new tests of the analysis (counts and deviation equal the export for eleven parts in all four modes,
+every triangle has an owner, the report parsed back by a strict reader, patches against an independent union-find) and
+the end-to-end tests of the executable; measured on a sphere of 199,134 triangles (release): 1.4 s and 66 MB for the
+analysis. The window's maps, legend and list fit in every language at both window sizes (laid out in memory).
+
+**Not yet**: anything of the window on a screen, on any system: the OpenGL part is the riskiest (a second shader with
+no GPU to try it on); the colours as a user would judge them. Nothing beyond 200,000 triangles was run.
+
+## Text files with few digits, and any combination of damage
+
+**Added**
+
+- `precision.rs`: the readers of ASCII STL, OBJ and PLY count the digits the numbers were written with (six
+  significant digits as `%g` gives, four decimals as `%.4f`) and the mesh carries the step they were rounded to
+  (`Mesh::resolution`). `Solid::brep` recognises the surfaces with the tolerance of an `f32` and, when the numbers were
+  rounded, again with one that follows the step (twice the step, never more than a thousandth of the size of the
+  model); the second result is kept when it comes to at most 80% of the faces of the first, so a design drawn on a grid
+  keeps the finer tolerance. Binary files and text files with seven digits or more are unchanged. Before this the
+  bracket, combo, chamfered, shaft and tee written that way came out as hundreds or thousands of flat triangles instead
+  of their 17, 29, 12, 10 and 6 faces; the faces of the window, the report and the file are the same function.
+- **The repair closes any combination of damage.** A triangle that is there twice, once exact and once with its
+  corners a hair off, left the second one hanging loose after the crack weld (the exact twin closed the edges of its
+  neighbours, so the corners of the copy had no partner among the corners on the boundary). The weld now also looks up
+  the other corners of the mesh near each corner on the boundary. Every combination of holes, turned triangles,
+  repeated triangles and cracks closes on five parts (before, any combination with both repeated triangles and cracks
+  stayed open).
+
+**Checked** (OpenCASCADE): seven parts damaged in every way and written with few digits; `%g` and `%.4f` text files of
+the bracket, combo and shaft (17, 29 and 10 faces, as in `convert --report`, `info --report` and the batch) and of the
+squircle and the tab give the faces of their binary twin; a tilted cube with five digits in a test.
+
+**Not yet**: no file from a real program; a file rounded more coarsely than the cap stays flat triangles (the deviation
+reported is then the rounding of its numbers: 7.7e-4 mm against 2.4e-5 mm for the tilted bracket); scans with noise are
+out of scope; not opened in Fusion.
+
+## PLY input
+
+`InputFormat::Ply` reads the Polygon File Format (what scanners, photogrammetry programs and mesh tools
+such as MeshLab write) into the same mesh as the other readers, in the command line and in the window,
+in 17 languages. It is the third of the formats the maintainer chose (3MF, OBJ, PLY).
+
+**Added**
+
+- **`ply.rs`** (no dependency): the header (`format` ascii, binary little-endian or big-endian; `comment`
+  and `obj_info` skipped; `element` and `property` with the eight number types and their `int8` to
+  `float64` names, scalar or list; lines ending in LF, CR LF or a bare CR); the `x`, `y` and `z` of the
+  `vertex` element in any number type (a `double` is rounded to `f32`) and the `vertex_indices` (or
+  `vertex_index`) list of the `face` element whatever the types of its count and numbers. Every other
+  property, list and element (normals, colours, confidence, texture coordinates, edges, materials) is
+  stepped over exactly from the header alone, in text and in binary. A `face` element before `vertex` is
+  read and checked afterwards. Equal positions become one vertex.
+- **`polygon.rs`**: the cutter of polygons into triangles moved out of `obj.rs`, so that OBJ and PLY share
+  it (ears clipped in the plane of the Newell normal, every corner stays a corner, a convex quad is cut
+  along its shorter diagonal, at most 1,000 corners). No change in behaviour for OBJ.
+- **No objects, no unit.** A PLY has no objects and declares no unit: nothing is refused for being several
+  (pieces that are not connected are shells, as in an STL) and `declared_unit` is `None`. **Refused by
+  name:** a point cloud (vertices and no faces) and the `tristrips` element of some old files, because
+  ignoring it would leave out the geometry.
+- Mistakes say where they are: a line in a text file, a byte offset in a binary one. A count in the header
+  is never trusted to size anything: a header that declares 4 billion vertices for a file of a hundred
+  bytes fails at once, without allocating.
+- `.ply` is an input of the window's drop rules and a document type of the macOS bundle (role Viewer, rank
+  Alternate) and of the Linux desktop entry (`application/x-ply`, and the types that older
+  shared-mime-info versions give STL and OBJ files); `scripts/make_ply.py` writes an STL as a PLY in many
+  variants.
+- 17 tests in core (every encoding with every coordinate type, every count and index type and every kind
+  of extra property; other elements before, between and after; faces before vertices; the three header line
+  endings; a concave prism; welding; two cubes as two shells; sixteen header mistakes and nine data
+  mistakes with their place; strips; a `double` that comes out as the designed 25.4 in the STEP file;
+  damaged models repaired in text and in binary; truncated and corrupted files), the command line end to
+  end, and the window's reading thread on a PLY in text and in binary (a point cloud is refused in every
+  language, naming PLY).
+
+**Checked** (OpenCASCADE, `scripts/make_ply.py`): the parts of `make_parts.py` (bracket, combo, domed,
+rounded_box, chamfered, oval, gear) in combinations of the options are valid, with the faces, solids,
+bounding box, volume and area of the STL; the parts with crossing holes (`tee`, `blind`, `slanted`,
+`drilled`, `shaft`) give the same faces, edges and vertices from the STL and from three kinds of PLY; of 54
+damaged copies of `tee`, `bracket` and `combo` (four encodings) 51 repair to the original solid, and the 3
+that do not are a bracket with all four kinds of damage at once, which the damaged STL refuses in the same
+way (4 boundary edges left). A 199,080-triangle PLY reads in 0.15 to 0.26 s (text, binary, big-endian or with
+400,000 split vertices), in 31 MB.
+
+**Not yet**
+
+- **No PLY from a scanner or a mesh program has been opened**, only files written by the project's script,
+  and none was opened in Fusion.
+
+## Window: the macOS port
+
+The window gets what a Mac needs that Windows and Linux do not. It was written on a Linux server: it
+compiles and lints for `aarch64-apple-darwin` and `x86_64-apple-darwin` (clippy with `-D warnings`, no
+linker), its portable parts are tested on Linux, and **it has never run on a Mac**.
+[`macos-port-study.md`](macos-port-study.md) has the reasoning, the risks, the checklist of hand tests and
+what was not verified.
+
+**Added**
+
+- **`macos.rs`.** Documents: Finder, "Open With", the Dock and `open -a` hand a file over as an Apple event,
+  which `winit` 0.30 ignores; a small Objective-C class (`objc2`, `define_class!`) that `NSAppleEventManager`
+  calls reads the file list into an inbox, which the window takes at every frame like dropped files
+  (`OPENSTL_NO_OPEN_EVENTS=1` keeps it out; the least certain part of the port, never run). The Dock icon of
+  the bundle is kept (eframe would replace it with a 64-pixel one: inside an `.app` the window gets no icon).
+  Cmd+O (Import), Cmd+W and Cmd+M (`App::mac_shortcuts`).
+- **"Reveal in Finder"**: the File menu entry has the name macOS uses for the command, in each of the 17
+  languages (`Msg::MenuRevealInFinder`, `reveal::menu_label`); the Chinese text needed a character the
+  embedded subset lacked and the subset was rebuilt.
+- **A restart without multisampling** when no pixel format with samples can be had (a virtual machine
+  without 3D acceleration, perhaps): the program starts again with `OPENSTL_GL=1` (`retry::plan_mac`;
+  `session.rs` is shared with Linux).
+- **The bundle**: `assets/macos/Info.plist.in` (identifier `org.openstl.openstl`, macOS 11 as the minimum
+  because `rfd` uses the UniformTypeIdentifiers framework, a document type for each input format, role
+  Viewer, rank Alternate: openSTL is offered in "Open With" and does not take the files over),
+  `assets/icons/openstl.icns` (`scripts/make_icns.py`, from the three drawings of the logo),
+  `scripts/make_macos_bundle.py` (standard library only; `--check` reads a bundle back) and
+  `scripts/package-macos.sh` (both architectures, `lipo`, an **ad hoc** signature, `ditto`: a zip, with
+  `bin/openstl`, `LICENSE` and a `README.txt` for the user).
+- **No Apple Developer account**, so no Developer ID and no notarisation: a downloaded copy is stopped once by
+  Gatekeeper and the user allows it ("Open Anyway" in System Settings > Privacy & Security, or
+  `xattr -dr com.apple.quarantine`). `--sign` and `--notarize` exist for someone with a certificate and are
+  not planned for the project.
+- Dependencies: `objc2`, `objc2-app-kit` and `objc2-foundation`, for macOS only; the same versions were in the
+  tree already (`Cargo.lock` gains three lines and no package; the graphs are Windows 126 crates, Linux 172,
+  macOS 151). Tests: the inbox, the bundle path, the icon file read back, `Info.plist.in`, that every input
+  format is a document type with exactly its extensions, the Mac wording of the entry in every language.
+
+**Not yet**
+
+- Everything that needs a Mac: the Apple events, the Dock icon, the shortcuts, OpenGL, the dialogs,
+  `scripts/package-macos.sh` run to the end (checked with `bash -n`, `--help` and its refusals; the bundle
+  with a stand-in program), a release build, and every translation of the new texts (machine-made).
+
+## 3MF and OBJ input
+
+3MF and OBJ models are read, checked, repaired and converted like an STL, in the command line and in the
+window, in 17 languages. STEP stays the only output.
+
+**Added**
+
+- **3MF** (`threemf/`, the first dependencies of the core: `miniz_oxide` 0.9 and `quick-xml` 0.41, both pure
+  Rust). A small ZIP reader written for hostile input (central directory with ZIP64, bounds on every offset,
+  no encryption, stored and deflated entries only, CRC-32 checked, an entry may not inflate beyond its
+  directory entry nor beyond 4 GiB, read in 64 KiB pieces); the model part as a stream of XML events (DOCTYPE
+  refused, nesting and event size limited, one budget for all counts); the model found through
+  `_rels/.rels`, the `<build>` items and components followed with their transforms (applied in `f64`, the
+  winding turned round for a mirror), and the production extension (`p:path`) that Bambu Studio and
+  OrcaSlicer write. **Exactly one object per file**: several are refused with their number
+  (`Error::SeveralObjects`), never merged; supports and surfaces are left out with a notice
+  (`Warning::SkippedObjects`); a package that requires an extension that would change the solid (beam lattice,
+  slices, booleans, displacement, volumetric data, secure content) and parts in different units are refused.
+  Colours, materials and names are ignored.
+- **OBJ** (`obj.rs`, no dependency). `v`, `f` and `o`; a corner is `v`, `v/vt`, `v//vn` or `v/vt/vn`, a
+  negative index counts back, a statement may go on over lines with a backslash, quads and polygons are cut
+  into triangles in their own plane. Several objects are refused with their number; `surf` is refused by
+  name; a mistake is reported with its line; a compiled `.obj` is refused as binary data.
+- **Units.** `LengthUnit` gains micrometres and feet (3MF has both); the STEP writer writes the foot like the
+  inch, as a conversion-based unit. `LoadedModel::declared_unit` carries the unit a 3MF declares: without
+  `--unit` the command line uses it and says so (the `Units:` line says whether it was declared by the file,
+  chosen with `--unit` or declared by nothing; `--unit` against a declared unit prints a warning), and the
+  window chooses it for the result and says where it came from. `Error::InvalidStl` became
+  `Error::InvalidFile { format, detail }`, with `UnsupportedFeature`.
+- **The window and the dialogs**: the input selector lists the format; `drop.rs::dialog_filter_list` is what a
+  file dialog is given (the selected format first, each extension in both cases for Linux, without the dot
+  for macOS); the Linux desktop entry names `model/3mf` and `model/obj`; the texts of the new errors and notes
+  are in 17 languages (machine-made) and the Chinese and Japanese subsets were rebuilt.
+- **Damaged models are repaired too**: `repair()` carries `declared_unit` over and keeps the warnings of the
+  reader first; `testutil::damaged_cubes` is read as 3MF and OBJ, repaired and converted to the six faces of
+  a cube. 50 tests for 3MF, 34 for OBJ, and `tests/cli.rs` builds real 3MF packages.
+- `scripts/make_3mf.py` and `scripts/make_obj.py` write an STL as a 3MF or an OBJ in many variants, an
+  independent writer; `verify_step.py` takes `--unit um` and `--unit ft`.
+
+**Checked** (OpenCASCADE): files made from the parts of `make_parts.py` in combinations of the options (inches,
+microns scaled and moved, feet mirrored in the production layout, centimetres, metres with two shells, quads,
+negative indices, normals) are valid, with the bounding box, volume and area of the reference; damaged copies of
+`tee`, `bracket`, `shaft` and `combo` are repaired to the same faces as the STL gives; the parts with crossing
+holes and cuts give identical faces, edges and vertices from the STL, the 3MF and the OBJ. A 199,080-triangle OBJ
+reads in 0.15 s (the same STL in 0.11 s).
+
+**Not yet**
+
+- **No file from a slicer, a CAD program or a modeller has been tried**, only files written by the project's
+  scripts, and none was opened in Fusion. Several objects in one file are refused, not merged.
+
+## M5, step 1 - cylinders that end in a saddle curve or an ellipse
+
+A hole drilled across a shaft, a branch on a pipe, a pin cut at an angle: the cylinder keeps its faces and the
+curve where another surface cuts it is a closed B-spline edge, instead of thousands of flat triangles (`shaft`
+had 553 triangle faces).
+
+**Added**
+
+- **`cylinder.rs`**: `boundary` takes `cuts` (an edge that is neither a chord of a ring nor allowed by the kind of
+  group is kept as a cut instead of refusing the group); `analyse_cuts` sorts them into closed loops, each going
+  once round the axis or not at all, with one flat face across that is neither perpendicular nor parallel to the
+  axis, or a surface that is found as well; `Edges::Arc`.
+- **`crossing.rs`**: the wall of the hole has no ring to start from; the triangles across the cuts are the wall, a
+  cylinder is fitted to their corners and grown, and kept if it ends in two curves that go round it. `bands.rs`
+  takes a unit into the march only if it lies on the cylinder (`wide_facets` replaces `small_facets`);
+  `shapes.rs::merge_cylinders` merges cylinders that touch along any edge.
+- **`brep.rs`**: `Boundary::Crossing`, `crossing_segment` (the corners taken onto both surfaces by Gauss-Newton,
+  `project_onto`; `thin_spline` keeps as few as stay within a quarter of the tolerance, so 172 corners of a rim
+  become 45 to 60 control points; the distance from the surfaces goes into the declared uncertainty), faces with
+  more than two loops, and a seam moved away from a hole (`Attempt::Turn`, `free_azimuth`).
+- `step/testkit.rs` integrates the volume of a cylinder whose loops are no circles; `testutil::pin_with_cross_hole`
+  and `slanted_pin`; `scripts/make_parts.py` has `tee`, `blind`, `slanted` and `drilled`; `verify_step.py` lists the
+  edges by kind and takes `--splines N`.
+
+**Fixed**
+
+- **`BSpline::interpolate` closed a chain with the wrong tangent.** It gave a chain that comes back to its start the
+  same tangent at both ends (the difference of the two neighbours over their distance), right only where the steps
+  either side of the start are equal; round a rim they are not, and the curve was off by up to `2e-4` mm, a hundred
+  times the tolerance of the mesh. The tangent is now that of the parabola through the start and its two neighbours.
+
+**Checked** (OpenCASCADE): `shaft` 749 faces before and 10 now, `tee` 1,103 to 6, `blind` 600 to 5, `slanted` 422
+to 4, `drilled` 1,311 to 5, valid solids; the 14 parts and the oval were checked too.
+
+**Not yet**
+
+- **Not opened in Fusion, and none of the maintainer's own files tried.** Only a cylinder against another cylinder
+  that is not parallel, and a cylinder against a tilted plane, only closed curves: a cone, a sphere or a torus across
+  a cylinder, open curves and overlapping cuts stay flat.
+
+## Repair of meshes that are not closed
+
+Most STL files found in the wild are not closed solids. After reading, a model that cannot be exported is repaired
+when that can be done without guessing the shape of the part, in the command line and in the window, and what was
+done is said.
+
+**Added**
+
+- **`repair.rs`**: tolerance relative to the size of the model (the larger of `1e-5` of the diagonal of the box and
+  `1e-6` of the largest coordinate); triangles that name a corner twice are dropped, triangles with a side no longer
+  than the tolerance are collapsed, cracks (corners on the edge of a hole a hair apart) are welded, repeated
+  triangles are kept once (two that cancel go), the orientation is made to agree piece by piece, holes of up to 256
+  corners are closed by ear clipping between their own corners (no vertex added or moved, no existing edge used,
+  no triangle without area), and closed pieces that face inwards and are not inside another one are turned (a
+  cavity stays). A model that is already a valid solid is never touched, and one whose only fault is that it faces
+  inwards is turned by the export itself. Five new `Warning` variants say what was done.
+- **Command line:** `convert` repairs and prints `warning: repair: ...`; `--no-repair` refuses the model as before;
+  `info` says what the repair would do. **Window:** the reading thread repairs the model and the notices are among
+  its warnings, in 17 languages ("Repair: holes closed: 1. Triangles added: 2."); the refusal of a model with holes
+  no longer promises that repair is coming, and the CJK subsets were rebuilt for the new words.
+- The repair is deterministic: the hash tables of the standard library start from a random seed, so a test repairs
+  a sphere damaged every way 31 times and requires the same mesh.
+
+**Checked** (OpenCASCADE, five CAD-like parts of `make_parts.py` damaged six ways): holes, a flat hole, 7% of the
+triangles turned, repeated triangles and all of them together come back with the same faces, volume, area and box as
+the original part; a crack of one unit in the last place of every coordinate gives a valid solid with the same faces
+and a volume within 1.4e-4. Tests with a cube and a sphere (missing triangles and faces, flipped, repeated and
+cancelling triangles, a crack, a needle, loose pieces, a cavity).
+
+**Not yet**
+
+- **Not opened in Fusion, and none of the maintainer's own damaged files tried.** Not repaired: edges shared by more
+  than two triangles, thin triangles with a long side, holes of more than 256 corners, cavities.
+
+## Window: the Linux port
+
+The window is built on Linux (it was Windows-only: every other system got a stub). It was written on a server with no
+display: it compiles, lints and passes its tests there (the window is laid out in memory), and **it has never run on a
+Linux desktop**. [`linux-port-study.md`](linux-port-study.md) has the reasoning, the risks, the checklist of hand tests
+and the table of what was not verified.
+
+**Added**
+
+- `eframe` and `rfd` on every system, `x11` and `wayland` features on Linux and the BSDs. The libraries of X11,
+  Wayland, OpenGL and D-Bus are opened at run time, so building needs no development package and the test binary links
+  only to glibc. `main.rs` builds the window everywhere.
+- **`backend.rs`, `session.rs`**: `winit` 0.30 has no file drop on native Wayland, so a session that has both
+  `WAYLAND_DISPLAY` and `DISPLAY` gets the window on X11 under Wayland (`OPENSTL_BACKEND=wayland` or `x11` overrides);
+  the window id `openstl` and the Adwaita frame GNOME's Wayland needs. **`retry.rs`**: when the window cannot open, the
+  program starts itself again with `exec` and gentler settings (no multisampling, `OPENSTL_GL=1`; native Wayland; Mesa's
+  software renderer, `OPENSTL_GL=2`), five starts at most.
+- **`dialogs.rs`**: the dialogs run on a thread of their own, so a desktop does not offer to kill the window, and a
+  note says when there is no dialog at all (no portal and no `zenity`); Convert then saves next to the model.
+  **`desktop_theme.rs`**: PC mode follows the desktop through `dbus-send`, `gdbus` or `gsettings`, asked every three
+  seconds. **`reveal.rs`**: "Show in folder" selects the file through D-Bus (`FileManager1.ShowItems`), else opens
+  the folder with `xdg-open`. The file dialogs list capitalised names.
+- `assets/linux/openstl.desktop`, `scripts/package-linux.sh` (builds with `--locked`, refuses a binary that needs a
+  glibc newer than 2.28 or links to anything but glibc, packs a tarball and its SHA-256 in `dist/linux`) and
+  `scripts/install-linux-user.sh` (the tarball's `install.sh`); `.gitattributes` keeps `*.sh` and `*.desktop` with LF.
+- Nine small crates come in with the Adwaita frame; `Cargo.lock` gains 31 entries (the X11 and Wayland crates and the
+  `wgpu` stack that eframe's weak features make Cargo list, not compiled); the dependency graphs are Windows 126
+  crates, Linux 172.
+
+**Checked** (on the server): `clippy --all-targets -D warnings` for Linux, both Windows targets and
+`aarch64-apple-darwin`; the window's tests on Linux without a display; `scripts/package-linux.sh --check-only` on a
+debug test binary (glibc 2.28 accepted, refused with `--max-glibc 2.17`).
+
+**Not yet**
+
+- Everything that needs a display: the window, the dialogs with a real portal, OpenGL on a real or software driver,
+  the restarts, XWayland, the Adwaita frame, "Show in folder" with a file manager, PC mode on a desktop; the tarball
+  was never made (the script was not run to the end); a release build; the translations of the new notes
+  (machine-made).
+
+## README and status
+
+The README is short again (a banner, the aim, the status, a quick start, how to build, the list of pages and the
+licence) and the long material is in pages: [usage](usage.md), [how it works](how-it-works.md),
+[what is supported and the roadmap](roadmap.md) and [building](building.md); nothing was reworded in the move.
+
+**Added**
+
+- **A banner and pictures in the look of the window**, as committed SVG files in a dark and a light version that the
+  README picks with `<picture>`: the palette comes from `crates/openstl-gui/src/theme.rs`, the logo from
+  `doc/logo`, and the words and digits are outlines of the window's Open Sans (`scripts/make_wordmark.py`).
+- **A Status section with percentages** (Input, Output, OS), from `doc/status.json`: the percentage of an item is the
+  `percent` of its level in `scales` (0 to 100 in steps of 20), computed by `scripts/make_status.py`, never typed.
+  The verification checks and the criteria of the levels are on the generated page [`status.md`](status.md). The STEP
+  output lists the surface kinds it carries, each with a level of its own. `make_status.py --check` fails when the
+  README block, the page or a picture is out of date; `scripts/test_make_status.py` has 67 tests.
+- The documentation of everything merged on 2026-11-13: the repair, the saddle curves, 3MF, OBJ and PLY, the Linux
+  and macOS windows, with what was and was not verified.
 
 ## M3.4, second round - bores meshed in strips of different kinds
 
@@ -152,7 +568,7 @@ ellipses to 2e-6 (the mesh's is 2e-4 low); all 14 parts, plain and turned, align
 
 **Not yet**
 
-- A wall meshed with staggered nodes (OpenCASCADE does it for a B-spline wall) stays flat.
+- A wall meshed with staggered nodes (OpenCASCADE does it for a B-spline wall) stays flat. (Found since, by M5 step 2.)
 - The curves where two surfaces meet (a hole drilled across a shaft) and organic surfaces.
 - The files with free-form walls have not been opened in Autodesk Fusion.
 

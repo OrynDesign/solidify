@@ -1607,4 +1607,446 @@ mod tests {
         assert_eq!(found.splines, 0);
         assert!(found.faces > 100, "everything stays flat: {}", found.faces);
     }
+
+    /// The area a closed curve (a function of the angle in a turn) encloses, from its points.
+    fn area_of(curve: &dyn Fn(f64) -> [f64; 2]) -> f64 {
+        let n = 200_000;
+        let point = |k: usize| curve(std::f64::consts::TAU * (k % n) as f64 / n as f64);
+        (0..n)
+            .map(|k| {
+                let (p, q) = (point(k), point(k + 1));
+                (p[0] * q[1] - p[1] * q[0]) / 2.0
+            })
+            .sum()
+    }
+
+    /// A squircle of half-axes `a` and `b`: `|x/a|^4 + |y/b|^4 = 1`, as a function of the angle.
+    fn squircle(a: f64, b: f64) -> impl Fn(f64) -> [f64; 2] {
+        move |t: f64| {
+            let (c, s) = (t.cos(), t.sin());
+            [
+                a * c.signum() * c.abs().sqrt(),
+                b * s.signum() * s.abs().sqrt(),
+            ]
+        }
+    }
+
+    #[test]
+    fn a_wall_meshed_with_staggered_nodes_is_a_free_form_wall_whatever_the_triangles_lean() {
+        use crate::testutil::staggered_ring;
+        let outer = squircle(14.0, 10.0);
+        let hole = squircle(6.0, 4.0);
+        let heights = [0.0, 1.3, 2.9, 4.4, 6.0];
+        let triangles = staggered_ring(&outer, Some(&hole), 56, &heights);
+        let (text, stats) = write(&triangles, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        // the two caps and the two walls, each one B-spline face with one curve at either end:
+        // nothing is left as triangles
+        assert_eq!(
+            (found.faces, found.extrusions, found.solids, found.holes),
+            (4, 2, 1, 2)
+        );
+        assert_eq!((stats.planar_faces, stats.extruded_faces), (2, 2));
+        assert_eq!(found.splines, 2 + 2);
+        // The file declares nothing for the curves: the edges are the profiles of the walls.
+        assert!(stats.max_distance < 1e-5, "{}", stats.max_distance);
+        let exact = (area_of(&outer) - area_of(&hole)) * 6.0;
+        // the reader follows the curves as polygons of 400 points; the mesh's corners are f32
+        assert!(
+            (found.volume - exact).abs() < 2e-4 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn a_curved_end_between_flat_sides_is_a_free_form_wall_and_the_sides_stay_flat() {
+        use crate::testutil::{Tab, staggered_tab};
+        for length in [20.0, 14.0] {
+            let (half, reach, height) = (6.0, 8.0, 6.0);
+            let triangles = staggered_tab(&Tab {
+                length,
+                half,
+                reach,
+                height,
+                steps: 40,
+                rows: 4,
+                double: false,
+                middle: 0,
+            });
+            // the rectangle and a half of a squircle of half-axes `reach` and `half`
+            let exact = (length * 2.0 * half + area_of(&squircle(reach, half)) / 2.0) * height;
+            for (triangles, label) in [
+                (triangles.clone(), "along the axes"),
+                (
+                    turned(&triangles, [0.3, -0.5, 0.9], [4.0, -3.0, 2.0]),
+                    "turned",
+                ),
+            ] {
+                let (text, stats) = write(&triangles, &fixed_time());
+                let found = verify(&StepFile::parse(&text));
+                // the two caps, the three flat sides, the curved end
+                assert_eq!(
+                    (found.faces, found.extrusions, found.solids),
+                    (6, 1, 1),
+                    "{length} {label}"
+                );
+                assert_eq!((stats.planar_faces, stats.extruded_faces), (5, 1));
+                // The end is an open curve: the edges where it meets the cap are B-splines, and
+                // the two lines along the axis where it meets the sides are lines.
+                assert_eq!(found.splines, 2);
+                assert!(
+                    (found.volume - exact).abs() < 2e-4 * exact,
+                    "{length} {label}: {} vs {exact}",
+                    found.volume
+                );
+                assert!(stats.max_distance < 1e-4, "{}", stats.max_distance);
+            }
+        }
+    }
+
+    #[test]
+    fn a_straight_side_with_nodes_along_it_stays_flat_beside_a_free_form_end() {
+        use crate::testutil::{Tab, staggered_tab};
+        // The sides have a corner every little while, as many as the end has (which is how some
+        // exporters leave a straight edge), and the end bends away from them without a turn:
+        // three corners on a line are a straight wall, not a piece of the curve.
+        let triangles = staggered_tab(&Tab {
+            length: 14.0,
+            half: 6.0,
+            reach: 8.0,
+            height: 6.0,
+            steps: 40,
+            rows: 4,
+            double: false,
+            middle: 20,
+        });
+        let (text, stats) = write(&triangles, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.faces, found.extrusions, found.solids), (6, 1, 1));
+        assert_eq!((stats.planar_faces, stats.extruded_faces), (5, 1));
+        assert_eq!(found.splines, 2);
+    }
+
+    #[test]
+    fn two_free_form_ends_joined_by_flat_sides_are_two_walls_and_the_sides_stay_flat() {
+        use crate::testutil::{Tab, staggered_tab};
+        // Two ends that are curves, tangent to the sides at both ends of each: the outline goes
+        // on through the corners of the sides with no turn, and the sides are as long as the
+        // ends, with an edge each on the caps that is many times longer than those of the ends.
+        let (length, half, reach, height) = (14.0, 2.0, 8.0, 6.0);
+        let triangles = staggered_tab(&Tab {
+            length,
+            half,
+            reach,
+            height,
+            steps: 40,
+            rows: 5,
+            double: true,
+            middle: 0,
+        });
+        let (text, stats) = write(&triangles, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        // two caps, two flat sides, two ends with a spline at the foot and one at the top
+        assert_eq!((found.faces, found.extrusions, found.solids), (6, 2, 1));
+        assert_eq!((stats.planar_faces, stats.extruded_faces), (4, 2));
+        assert_eq!(found.splines, 4);
+        // the rectangle and the two ends: each a half of a squircle of half-axes `reach` and
+        // `half`, whose area is that of a quarter times two
+        let exact = (length * 2.0 * half + area_of(&squircle(reach, half))) * height;
+        assert!(
+            (found.volume - exact).abs() < 2e-4 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    /// The area of the superellipse `|x/a|^p + |y/b|^p = 1`, summed over a fine polygon of it.
+    fn superellipse_area(a: f64, b: f64, power: f64) -> f64 {
+        let n = 200_000;
+        let at = |k: usize| {
+            let t = 2.0 * PI * k as f64 / n as f64;
+            let (c, s) = (t.cos(), t.sin());
+            (
+                a * c.signum() * c.abs().powf(2.0 / power),
+                b * s.signum() * s.abs().powf(2.0 / power),
+            )
+        };
+        (0..n)
+            .map(|k| {
+                let (p, q) = (at(k), at((k + 1) % n));
+                (p.0 * q.1 - q.0 * p.1) / 2.0
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_wall_meshed_with_nodes_at_different_heights_is_one_free_form_wall() {
+        use crate::testutil::staggered_plate;
+        // An oval whose wall has five rows of nodes, each at angles of its own: no triangle is
+        // at right angles to the plate and none has a neighbour with a parallel edge.
+        let (a, b, h) = (12.0, 8.0, 6.0);
+        let outline = |t: f64| [a * t.cos(), b * t.sin()];
+        let plate = staggered_plate(&outline, &[0.0, 1.1, 2.3, 3.9, 4.7, h], 72);
+        let (text, stats) = write(&plate, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        // the two flat faces and the wall, with its two edges (one B-spline each)
+        assert_eq!(
+            (found.faces, found.extrusions, found.splines, found.solids),
+            (3, 1, 2, 1)
+        );
+        assert_eq!(stats.extruded_faces, 1);
+        let exact = PI * a * b * h;
+        // the curves are thinned within a quarter of the tolerance of the mesh's nodes
+        assert!(
+            (found.volume - exact).abs() < 5e-5 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+        assert!(stats.max_distance < 1e-4, "{}", stats.max_distance);
+    }
+
+    #[test]
+    fn a_squircle_that_bends_unevenly_is_a_free_form_wall_in_any_position() {
+        use crate::testutil::staggered_plate;
+        // The outline is flat along the sides and bends hard at the corners: the nodes are far
+        // apart where it is flat and the neighbours of a corner do not tell where it is.
+        let (a, b, h, power) = (14.0, 10.0, 6.0, 4.0);
+        let outline = |t: f64| {
+            let (c, s) = (t.cos(), t.sin());
+            [
+                a * c.signum() * c.abs().powf(2.0 / power),
+                b * s.signum() * s.abs().powf(2.0 / power),
+            ]
+        };
+        let plate = staggered_plate(&outline, &[0.0, 0.9, 2.2, 3.1, 4.4, h], 56);
+        let exact = superellipse_area(a, b, power) * h;
+        for (plate, label) in [
+            (plate.clone(), "along the axes"),
+            (turned(&plate, [0.3, -0.5, 0.9], [4.0, -3.0, 2.0]), "turned"),
+        ] {
+            let (text, _) = write(&plate, &fixed_time());
+            let found = verify(&StepFile::parse(&text));
+            assert_eq!(
+                (found.faces, found.extrusions, found.splines),
+                (3, 1, 2),
+                "{label}"
+            );
+            // the spline through the nodes of the mesh against the true outline
+            assert!(
+                (found.volume - exact).abs() < 2e-5 * exact,
+                "{label}: {} vs {exact}",
+                found.volume
+            );
+        }
+    }
+
+    #[test]
+    fn a_part_with_a_flat_side_and_a_free_form_one_is_a_plane_and_a_wall() {
+        use crate::testutil::staggered_d_plate;
+        // Half an oval and the straight side between its ends, the wall of which stays a plane
+        // although it has nodes at every height of the rows of the curved one.
+        let (a, b, h) = (12.0, 7.0, 6.0);
+        let plate = staggered_d_plate(a, b, &[0.0, 1.3, 2.9, 4.1, h], 40);
+        let (text, _) = write(&plate, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        // the two flat faces, the straight wall and the free-form one: its two curves are splines
+        assert_eq!((found.faces, found.extrusions, found.splines), (4, 1, 2));
+        let exact = PI * a * b / 2.0 * h;
+        assert!(
+            (found.volume - exact).abs() < 1e-5 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn a_wall_of_a_polygon_with_turns_of_thirty_degrees_is_not_a_free_form_wall() {
+        use crate::testutil::staggered_plate;
+        // A dodecagon is a prism: the corners are on a circle and each facet turns by 30 degrees
+        // from the next, more than a curve that is cut in short edges does.
+        let sides = 12.0;
+        let outline = |t: f64| {
+            let k = (t / (2.0 * PI) * sides).floor();
+            let (u, v) = ((k * 2.0 * PI / sides), ((k + 1.0) * 2.0 * PI / sides));
+            let f = t / (2.0 * PI / sides) - k;
+            [
+                8.0 * ((1.0 - f) * u.cos() + f * v.cos()),
+                5.0 * ((1.0 - f) * u.sin() + f * v.sin()),
+            ]
+        };
+        let plate = staggered_plate(&outline, &[0.0, 1.5, 3.0, 4.5, 6.0], 48);
+        let (text, _) = write(&plate, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(found.extrusions, 0);
+    }
+
+    #[test]
+    fn a_facet_with_a_sliver_of_the_dome_in_its_region_does_not_break_the_cylinder() {
+        use crate::testutil::pin_with_staggered_dome;
+        // Every seventh facet has the first triangle of the dome above it flat with it, so
+        // that the two are one region whose corner is a sag away from the cylinder.
+        for every in [7usize, 5] {
+            let triangles = pin_with_staggered_dome(96, 5.0, 20.0, 12, &|k| k % every == 3);
+            let (text, stats) = write(&triangles, &fixed_time());
+            let found = verify(&StepFile::parse(&text));
+            // the bottom, the pin and the dome
+            assert_eq!(found.faces, 3, "every {every}");
+            assert_eq!(
+                (
+                    stats.planar_faces,
+                    stats.cylindrical_faces,
+                    stats.spherical_faces
+                ),
+                (1, 1, 1),
+                "every {every}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sliver_beside_the_end_of_a_fillet_that_is_flat_with_its_facet_is_left_out_of_it() {
+        use crate::testutil::rounded_box;
+        // A box with every edge rounded, 26 faces, a thousand away from the origin (the
+        // tolerance of a model grows with its coordinates). Across the ring where one fillet
+        // ends against the sphere of a corner the triangle of the sphere is cut in three round
+        // a new corner on the sphere, in the plane of the facet of the fillet a hair from the
+        // end of the ring: the triangle that has the edge of the ring is flat with the facet, to
+        // the noise of the numbers, and the corner is on the cylinder to within the tolerance.
+        // It is in the region of the facet, and the edge of it that goes from the ring is
+        // neither along the axis nor round it.
+        let (radius, steps, far) = (4.0f32, 12, 1000.0f32);
+        let mut triangles = rounded_box((40.0, 30.0, 20.0), f64::from(radius), steps);
+        for t in &mut triangles {
+            for p in t.iter_mut() {
+                *p = p.map(|x| x + far);
+            }
+        }
+        let centre = [16.0 + far, 11.0 + far, 6.0 + far];
+        // the first edge of the ring at x = 16 on the side of the corner at (+, +, +)
+        let on_ring = |p: [f32; 3]| {
+            p[0] == centre[0]
+                && p[1] > centre[1]
+                && p[2] > centre[2]
+                && ((p[1] - centre[1]).hypot(p[2] - centre[2]) - radius).abs() < 1e-3
+        };
+        let (index, a, b) = triangles
+            .iter()
+            .enumerate()
+            .find_map(|(i, t)| {
+                let ring: Vec<usize> = (0..3).filter(|&k| on_ring(t[k])).collect();
+                let beyond = t.iter().any(|p| p[0] > centre[0] + 1e-2);
+                (ring.len() == 2 && beyond && t.iter().all(|p| p[0] >= centre[0]))
+                    .then(|| (i, t[ring[0]], t[ring[1]]))
+            })
+            .expect("a triangle of the corner on a ring");
+        // the new corner: where the plane of the facet (the line of the ring, `edge`, and the
+        // axis) meets the sphere, a little way `u` along the ring from `a` towards `b`: inside
+        // the triangle
+        let u = 0.01f32;
+        let edge: [f32; 3] = std::array::from_fn(|i| b[i] - a[i]);
+        let length = edge.iter().map(|x| x * x).sum::<f32>().sqrt();
+        let edge: [f32; 3] = edge.map(|x| x / length);
+        let from_centre: [f32; 3] = std::array::from_fn(|i| a[i] - centre[i]);
+        let k: f32 = (0..3).map(|i| from_centre[i] * edge[i]).sum();
+        let w = (-2.0 * u * k - u * u).sqrt();
+        let c: [f32; 3] =
+            std::array::from_fn(|i| a[i] + u * edge[i] + if i == 0 { w } else { 0.0 });
+        // the triangle is cut in three round the new corner, each the way the triangle was
+        let [p, q, r] = triangles.swap_remove(index);
+        triangles.extend([[p, q, c], [q, r, c], [r, p, c]]);
+        let (text, stats) = write(&triangles, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(found.faces, 26);
+        assert_eq!(
+            (
+                stats.planar_faces,
+                stats.cylindrical_faces,
+                stats.spherical_faces
+            ),
+            (6, 12, 8)
+        );
+    }
+
+    #[test]
+    fn an_oval_plate_and_the_hole_in_it_are_two_free_form_walls_not_pieces_of_cylinders() {
+        use crate::testutil::{ellipse, holed_prism};
+        // An ellipse meshed in flat quads has a few places, where its curvature is stationary,
+        // that a cylinder fits to the noise of the numbers once the mesh is fine: they are not
+        // faces of the part, which has one wall all round the outline and one all round the hole.
+        for (nodes, outer, inner) in [
+            (200, (12.0, 8.0), (5.0, 2.0)),
+            (160, (30.0, 10.0), (12.0, 3.0)),
+        ] {
+            let outer = ellipse(nodes, outer.0, outer.1, [0.0, 0.0], 0.0);
+            let inner = ellipse(nodes, inner.0, inner.1, [0.0, 0.0], 0.0);
+            let (text, stats) = write(&holed_prism(&outer, &inner, 0.0, 6.0), &fixed_time());
+            let found = verify(&StepFile::parse(&text));
+            assert_eq!(
+                (found.faces, found.extrusions, found.solids),
+                (4, 2, 1),
+                "{nodes}"
+            );
+            assert_eq!(
+                (stats.planar_faces, stats.cylindrical_faces),
+                (2, 0),
+                "{nodes}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wall_cut_in_triangles_that_lean_and_run_across_the_curve_is_still_one_wall() {
+        use crate::testutil::{STAGGER, ragged_plate};
+        let outline = |t: f64| [14.0 * t.cos(), 7.0 * t.sin()];
+        let h = 6.0;
+        let exact = superellipse_area(14.0, 7.0, 2.0) * h;
+        // rows that are many and close, with nodes that are not at the same angles (so that the
+        // corners of the wall are a thousand and more at no regular spacing), at heights of their
+        // own (the normals of the triangles are up to twelve degrees off the level), and rows that are dense and
+        // sparse by turns (a triangle between them runs across a twelfth of the curve)
+        for (what, rows, jitter) in [
+            (
+                "leaning",
+                (0..=12)
+                    .map(|j| (h * j as f64 / 12.0, 101 + 3 * j))
+                    .collect::<Vec<_>>(),
+                0.45,
+            ),
+            (
+                "long",
+                vec![(0.0, 120), (1.5, 24), (3.0, 120), (4.5, 24), (h, 120)],
+                0.0,
+            ),
+        ] {
+            let plate = ragged_plate(&outline, &rows, jitter, &STAGGER);
+            let (text, stats) = write(&plate, &fixed_time());
+            let found = verify(&StepFile::parse(&text));
+            assert_eq!(
+                (found.faces, found.extrusions, found.solids),
+                (3, 1, 1),
+                "{what}"
+            );
+            assert_eq!((stats.planar_faces, stats.extruded_faces), (2, 1), "{what}");
+            assert!(
+                (found.volume - exact).abs() < 3e-3 * exact,
+                "{what}: {} vs {exact}",
+                found.volume
+            );
+        }
+    }
+
+    #[test]
+    fn a_wall_of_facets_four_times_as_long_as_the_edges_of_its_outline_is_still_one_wall() {
+        use crate::testutil::ragged_plate;
+        // The flat faces have every node of the outline and the wall every fourth one: its
+        // facets are coplanar pairs (regions) with a chord four times that of the edges of the
+        // outline, which is bent by sixteen times as much, but by a few degrees only.
+        let outline = |t: f64| [14.0 * t.cos(), 7.0 * t.sin()];
+        let rows = [(0.0, 160), (1.5, 40), (3.0, 40), (4.5, 40), (6.0, 160)];
+        let (text, stats) = write(&ragged_plate(&outline, &rows, 0.0, &[0.0]), &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.faces, found.extrusions), (3, 1));
+        assert_eq!((stats.planar_faces, stats.extruded_faces), (2, 1));
+    }
 }

@@ -1231,3 +1231,534 @@ pub fn slanted_pin(radius: f64, top: f64, slope: f64, sides: usize) -> Vec<Tri> 
     }
     triangles
 }
+
+/// Rows of points of one closed curve at a height: node `k` of `steps` at the parameter
+/// `(k + phase) / steps` of a turn, with the first node again at the end (a key a turn on), the
+/// form `zigzag_strip` joins.
+fn curve_row(
+    curve: &dyn Fn(f64) -> [f64; 2],
+    steps: usize,
+    phase: f64,
+    z: f64,
+) -> Vec<(f64, [f32; 3])> {
+    let at = |t: f64| -> [f32; 3] {
+        let [x, y] = curve(t * std::f64::consts::TAU);
+        [x as f32, y as f32, z as f32]
+    };
+    let mut row: Vec<(f64, [f32; 3])> = (0..steps)
+        .map(|k| {
+            let t = (k as f64 + phase) / steps as f64;
+            (t, at(t))
+        })
+        .collect();
+    // closing on the first node's own position, which the weld makes one vertex
+    let first = row[0];
+    row.push((first.0 + 1.0, first.1));
+    row
+}
+
+/// A plate from `heights[0]` to the last height whose outline (and the hole in it, if any) is the
+/// closed curve `outer(t)` for `t` in a turn, meshed like [`staggered_plate`] (rows of nodes at
+/// the heights given, each row with its nodes at parameters of its own, triangles that zigzag
+/// from one row to the next and lean) but with the nodes of the hole too, and `steps` nodes a
+/// row on the outside. The curves must go counter-clockwise round the origin and be star-shaped
+/// about it; the caps are the rows at the first and the last height.
+pub fn staggered_ring(
+    outer: &dyn Fn(f64) -> [f64; 2],
+    hole: Option<&dyn Fn(f64) -> [f64; 2]>,
+    steps: usize,
+    heights: &[f64],
+) -> Vec<Tri> {
+    let rows_of = |curve: &dyn Fn(f64) -> [f64; 2], steps: usize| -> Vec<Vec<(f64, [f32; 3])>> {
+        heights
+            .iter()
+            .enumerate()
+            .map(|(j, &z)| {
+                let end = j == 0 || j == heights.len() - 1;
+                let phase = if end { 0.0 } else { (0.37 * j as f64).fract() };
+                curve_row(curve, steps, phase, z)
+            })
+            .collect()
+    };
+    let mut triangles: Vec<Tri> = Vec::new();
+    let outwards = |t: Tri| {
+        let z = t.iter().map(|v| f64::from(v[2])).sum::<f64>() / 3.0;
+        face_away(t, [0.0, 0.0, z])
+    };
+    let towards = |t: Tri| {
+        let [a, b, c] = t.map(|v| v.map(f64::from));
+        let n = cross(sub(b, a), sub(c, a));
+        let middle = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, 0.0];
+        let mut t = t;
+        if dot(n, middle) > 0.0 {
+            t.swap(1, 2);
+        }
+        t
+    };
+    let outer_rows = rows_of(outer, steps);
+    for pair in outer_rows.windows(2) {
+        for t in zigzag_strip(&pair[0], &pair[1]) {
+            triangles.push(outwards(t));
+        }
+    }
+    let last = heights.len() - 1;
+    let ends = [(0usize, heights[0], -1.0f64), (last, heights[last], 1.0)];
+    let hole_steps = (steps * 2 / 3).max(8);
+    let hole_rows = hole.map(|h| rows_of(h, hole_steps));
+    if let (Some(rows), Some(_)) = (&hole_rows, hole) {
+        for pair in rows.windows(2) {
+            for t in zigzag_strip(&pair[0], &pair[1]) {
+                triangles.push(towards(t));
+            }
+        }
+    }
+    // The caps: a fan, or the ring between the two curves, by the angle about the origin.
+    let by_angle = |row: &[(f64, [f32; 3])]| -> Vec<(f64, [f32; 3])> {
+        let mut keyed: Vec<(f64, [f32; 3])> = row[..row.len() - 1]
+            .iter()
+            .map(|&(_, p)| {
+                (
+                    f64::from(p[1])
+                        .atan2(f64::from(p[0]))
+                        .rem_euclid(std::f64::consts::TAU),
+                    p,
+                )
+            })
+            .collect();
+        keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let first = keyed[0];
+        keyed.push((first.0 + std::f64::consts::TAU, first.1));
+        keyed
+    };
+    for (row, z, side) in ends {
+        let outer_ring = by_angle(&outer_rows[row]);
+        let flat = |t: Tri| face_away(t, [0.0, 0.0, z - side]);
+        match &hole_rows {
+            Some(rows) => {
+                for t in zigzag_strip(&outer_ring, &by_angle(&rows[row])) {
+                    triangles.push(flat(t));
+                }
+            }
+            None => {
+                let centre = [0.0f32, 0.0, z as f32];
+                for w in outer_ring.windows(2) {
+                    triangles.push(flat([centre, w[0].1, w[1].1]));
+                }
+            }
+        }
+    }
+    triangles
+}
+
+/// What [`staggered_tab`] makes.
+pub struct Tab {
+    pub length: f64,
+    pub half: f64,
+    pub reach: f64,
+    pub height: f64,
+    /// Nodes in each row of a curved wall, and the rows.
+    pub steps: usize,
+    pub rows: usize,
+    /// A second curved end at `x = 0`, like the first (otherwise the end is flat).
+    pub double: bool,
+    /// Nodes along each straight edge of the flat faces, between its ends: a straight wall that
+    /// has corners in the middle of a side, as some exporters leave them.
+    pub middle: usize,
+}
+
+/// A plate with straight sides (`0 <= x <= length`, `|y| <= half`, `height` tall) and an end
+/// that is a half of a squircle (`x = length + reach * sqrt(cos)`, `y = half * sqrt(sin)`, with
+/// signs, tangent to the sides), its wall meshed like that of [`staggered_ring`] between the
+/// two ends of the curve, and the straight walls flat (with the nodes of the rows along the edge
+/// they share with the curve).
+pub fn staggered_tab(tab: &Tab) -> Vec<Tri> {
+    let Tab {
+        length,
+        half,
+        reach,
+        height,
+        steps,
+        rows,
+        double,
+        middle,
+    } = *tab;
+    let heights: Vec<f64> = (0..=rows)
+        .map(|j| height * j as f64 / rows as f64)
+        .collect();
+    // Row `j` of a curved wall (the one at `x = length`, or its mirror image about the middle):
+    // `steps + 1` nodes from `y = -half` to `y = half`, those between at parameters of the row's
+    // own.
+    let row = |j: usize, mirrored: bool| -> Vec<(f64, [f32; 3])> {
+        let phase = if j == 0 || j == rows {
+            0.0
+        } else {
+            (0.37 * j as f64).fract()
+        };
+        let z = heights[j] as f32;
+        (0..=steps)
+            .map(|k| {
+                let t = if k == 0 || k == steps {
+                    k as f64 / steps as f64
+                } else {
+                    (k as f64 + phase - 0.5) / steps as f64
+                };
+                let a = -std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * t;
+                let (c, s) = (a.cos(), a.sin());
+                // (the ends of the curve are exactly on the sides, where `cos` is a rounding
+                // error from zero)
+                let end = k == 0 || k == steps;
+                let x = if end {
+                    0.0
+                } else {
+                    reach * c.signum() * c.abs().sqrt()
+                };
+                let y = half * s.signum() * s.abs().sqrt();
+                let x = if mirrored { -x } else { length + x };
+                (t, [x as f32, y as f32, z])
+            })
+            .collect()
+    };
+    let curved: Vec<Vec<(f64, [f32; 3])>> = (0..=rows).map(|j| row(j, false)).collect();
+    let other: Vec<Vec<(f64, [f32; 3])>> = (0..=rows).map(|j| row(j, true)).collect();
+    let centre = |z: f64| [(length / 2.0) as f32, 0.0, z as f32];
+    let mut triangles: Vec<Tri> = Vec::new();
+    let outwards = |t: Tri| {
+        let z = t.iter().map(|v| f64::from(v[2])).sum::<f64>() / 3.0;
+        face_away(t, [length / 2.0, 0.0, z])
+    };
+    let mut walls = vec![&curved];
+    if double {
+        walls.push(&other);
+    }
+    for wall in walls {
+        for pair in wall.windows(2) {
+            for t in zigzag_strip(&pair[0], &pair[1]) {
+                triangles.push(outwards(t));
+            }
+        }
+    }
+    // The straight sides: columns of nodes at the heights of the rows, at the end that is a curve
+    // (the corner nodes of every row run up the edge it shares with the side), at the other end
+    // and between them, joined by strips (a fan from the far foot when that end is flat).
+    let at = |x: f64, y: f64, z: f64| -> [f32; 3] { [x as f32, y as f32, z as f32] };
+    let top = heights[rows];
+    let xs: Vec<f64> = (0..=middle + 1)
+        .map(|k| length * (1.0 - k as f64 / (middle + 1) as f64))
+        .collect();
+    for side in [-1.0f64, 1.0] {
+        let column = |x: f64| -> Vec<(f64, [f32; 3])> {
+            heights
+                .iter()
+                .map(|&z| (z, at(x, side * half, z)))
+                .collect()
+        };
+        if double || middle > 0 {
+            for pair in xs.windows(2) {
+                for t in zigzag_strip(&column(pair[0]), &column(pair[1])) {
+                    triangles.push(outwards(t));
+                }
+            }
+        } else {
+            let foot = at(0.0, side * half, 0.0);
+            let mut fan: Vec<[f32; 3]> = column(length).iter().map(|n| n.1).collect();
+            fan.push(at(0.0, side * half, top));
+            for w in fan.windows(2) {
+                triangles.push(outwards([foot, w[0], w[1]]));
+            }
+        }
+    }
+    // The flat back wall, if there is one: a quad between each two heights where the sides have
+    // a node at each (and one in all when they have not).
+    if !double {
+        let rises: Vec<(f64, f64)> = if middle > 0 {
+            heights.windows(2).map(|w| (w[0], w[1])).collect()
+        } else {
+            vec![(0.0, top)]
+        };
+        for (low, high) in rises {
+            let (a, b) = (
+                [at(0.0, -half, low), at(0.0, half, low)],
+                [at(0.0, half, high), at(0.0, -half, high)],
+            );
+            triangles.push(outwards([a[0], a[1], b[0]]));
+            triangles.push(outwards([a[0], b[0], b[1]]));
+        }
+    }
+    // The caps, fans from the middle round the outline: the end at `x = length` from `y = -half`
+    // to `y = half`, the side back along `y = half`, the other end (from `y = half` to
+    // `y = -half`, or just its corners) and the side along `y = -half`.
+    for (j, side) in [(0usize, -1.0f64), (rows, 1.0)] {
+        let z = heights[j];
+        let along = |y: f64| -> Vec<[f32; 3]> {
+            xs[1..xs.len() - 1].iter().map(|&x| at(x, y, z)).collect()
+        };
+        let mut outline: Vec<[f32; 3]> = curved[j].iter().map(|n| n.1).collect();
+        outline.extend(along(half));
+        if double {
+            outline.extend(other[j].iter().rev().map(|n| n.1));
+        } else {
+            outline.extend([at(0.0, half, z), at(0.0, -half, z)]);
+        }
+        outline.extend(along(-half).into_iter().rev());
+        for k in 0..outline.len() {
+            triangles.push(face_away(
+                [centre(z), outline[k], outline[(k + 1) % outline.len()]],
+                [length / 2.0, 0.0, z - side],
+            ));
+        }
+    }
+    triangles
+}
+
+/// A pin of `radius` and `height` standing on z = 0 with a hemisphere on it and `n` facets all
+/// round, meshed the way an exporter that samples the dome by itself does: rows of `n` nodes
+/// at the angles of the facets and half a facet off, and the rows of the dome one above the
+/// other staggered the same way, with a triangle on the top edge of each facet.
+///
+/// Where `coplanar(k)` is true the apex of that triangle (the first node of the dome above the
+/// facet) lies in the plane of the facet `k`, half a facet's width above its top edge: on the
+/// sphere, and flat with the facet to the last digit although the sphere is a sag of a
+/// thousandth of the radius away from the cylinder there. Where it is false the apex is higher
+/// and the triangle leans away from the facet.
+pub fn pin_with_staggered_dome(
+    n: usize,
+    radius: f64,
+    height: f64,
+    rows: usize,
+    coplanar: &dyn Fn(usize) -> bool,
+) -> Vec<Tri> {
+    use std::f64::consts::{FRAC_PI_2, TAU};
+    let step = TAU / n as f64;
+    // Row `m` of the dome (0 is the top edge of the cylinder): node `k` is at the angle
+    // `(k + m / 2) step` and the latitude `latitude(m, k)`.
+    let latitude = |m: usize, k: usize| -> f64 {
+        match m {
+            0 => 0.0,
+            1 if coplanar(k % n) => step / 2.0,
+            1 => 2.2 * step / 2.0,
+            _ => FRAC_PI_2 * ((m - 1) as f64 / (rows - 1) as f64).max(0.01),
+        }
+    };
+    let at = |m: usize, k: usize| -> [f32; 3] {
+        let (angle, phi) = ((k as f64 + m as f64 / 2.0) * step, latitude(m, k));
+        [
+            (radius * phi.cos() * angle.cos()) as f32,
+            (radius * phi.cos() * angle.sin()) as f32,
+            (height + radius * phi.sin()) as f32,
+        ]
+    };
+    let foot = |k: usize| -> [f32; 3] {
+        let angle = k as f64 * step;
+        [
+            (radius * angle.cos()) as f32,
+            (radius * angle.sin()) as f32,
+            0.0,
+        ]
+    };
+    let pole = [0.0, 0.0, (height + radius) as f32];
+    let mut triangles: Vec<Tri> = Vec::new();
+    for k in 0..n {
+        let next = (k + 1) % n;
+        // the bottom and the wall
+        triangles.push([[0.0; 3], foot(next), foot(k)]);
+        triangles.push([foot(k), foot(next), at(0, next)]);
+        triangles.push([foot(k), at(0, next), at(0, k)]);
+        // the dome: from each row to the next, then to the pole
+        for m in 0..rows - 1 {
+            triangles.push([at(m, k), at(m, next), at(m + 1, k)]);
+            triangles.push([at(m, next), at(m + 1, next), at(m + 1, k)]);
+        }
+        triangles.push([at(rows - 1, k), at(rows - 1, next), pole]);
+    }
+    for t in &mut triangles {
+        *t = face_away(*t, [0.0, 0.0, (height / 2.0)]);
+    }
+    triangles
+}
+
+/// How far (in steps of the row) the nodes of each row of a staggered wall are from where the
+/// first row has them.
+pub const STAGGER: [f64; 5] = [0.0, 0.31, 0.62, -0.23, 0.44];
+
+/// A plate on z = 0 whose outline is the closed curve `outline(t)` for `t` from 0 to a turn
+/// (about the origin, which it must see all of), with the wall meshed the way OpenCASCADE meshes a
+/// wall that is a B-spline surface: rows of nodes at the `heights` (the first and the last are the
+/// edges of the flat faces), each row at angles of its own, so that the triangles between two rows
+/// zigzag and lean a little from being at right angles to the flat faces. The nodes lie on the
+/// outline. `nodes` of them go round each row.
+pub fn staggered_plate(
+    outline: &dyn Fn(f64) -> [f64; 2],
+    heights: &[f64],
+    nodes: usize,
+) -> Vec<Tri> {
+    use std::f64::consts::TAU;
+    let step = TAU / nodes as f64;
+    let last = heights.len() - 1;
+    let rows: Vec<Vec<(f64, [f32; 3])>> = heights
+        .iter()
+        .enumerate()
+        .map(|(j, &z)| {
+            let shift = if j == 0 || j == last {
+                0.0
+            } else {
+                STAGGER[j % 5]
+            };
+            let mut row: Vec<(f64, [f32; 3])> = (0..nodes)
+                .map(|k| {
+                    let t = (k as f64 + shift) * step;
+                    let [x, y] = outline(t);
+                    (t, [x as f32, y as f32, z as f32])
+                })
+                .collect();
+            let first = row[0];
+            row.push((first.0 + TAU, first.1));
+            row
+        })
+        .collect();
+    let mut triangles: Vec<Tri> = Vec::new();
+    for pair in rows.windows(2) {
+        for t in zigzag_strip(&pair[0], &pair[1]) {
+            let z = t.iter().map(|v| f64::from(v[2])).sum::<f64>() / 3.0;
+            triangles.push(face_away(t, [0.0, 0.0, z]));
+        }
+    }
+    // The flat faces: a fan round the middle.
+    for (row, z, outward) in [
+        (&rows[0], heights[0], -1.0),
+        (&rows[last], heights[last], 1.0),
+    ] {
+        for k in 0..nodes {
+            let (a, b) = (row[k].1, row[k + 1].1);
+            let middle = [0.0f32, 0.0, z as f32];
+            triangles.push(face_away([middle, a, b], [0.0, 0.0, z - outward]));
+        }
+    }
+    triangles
+}
+
+/// A plate whose outline is the closed curve `outline(t)` for `t` from 0 to a turn (about the
+/// origin, which it must see all of) with a wall meshed the way an exporter that is given a
+/// loose deflection meshes a B-spline surface: rows of nodes at the heights `rows` gives (the
+/// first and the last are the edges of the flat faces), each row with the number of nodes it is
+/// given and at angles of its own, and with `jitter` (a fraction of the pitch of the rows, up to
+/// about a half) the nodes of the rows between are at heights that are not the same all along
+/// the row. The triangles between a row with many nodes and one with few are long (they run
+/// across a good part of the curve) and the triangles lean (by as much as the jitter makes
+/// them). The nodes of row `j` are `shifts[j % shifts.len()]` of a step along the row from where
+/// those of the first row are ([`STAGGER`]: no two rows have them in the same places, and no
+/// triangle has a neighbour that is coplanar with it; `&[0.0]`: the same places in every row, and
+/// between two rows with as many nodes the triangles are in coplanar pairs, a facet each).
+pub fn ragged_plate(
+    outline: &dyn Fn(f64) -> [f64; 2],
+    rows: &[(f64, usize)],
+    jitter: f64,
+    shifts: &[f64],
+) -> Vec<Tri> {
+    use std::f64::consts::TAU;
+    let last = rows.len() - 1;
+    // a number between -1 and 1 for the node `k` of the row `j`, always the same
+    let noise = |j: usize, k: usize| -> f64 {
+        (((j * 7919 + k * 104_729 + 13) as f64 * 0.618_033_988_749_895).fract()) * 2.0 - 1.0
+    };
+    let nodes_of: Vec<Vec<(f64, [f32; 3])>> = rows
+        .iter()
+        .enumerate()
+        .map(|(j, &(z, n))| {
+            let edge = j == 0 || j == last;
+            let shift = if edge { 0.0 } else { shifts[j % shifts.len()] };
+            let pitch = if edge {
+                0.0
+            } else {
+                (rows[j + 1].0 - rows[j - 1].0).abs() / 2.0
+            };
+            let mut row: Vec<(f64, [f32; 3])> = (0..n)
+                .map(|k| {
+                    let t = (k as f64 + shift) / n as f64 * TAU;
+                    let [x, y] = outline(t);
+                    let z = z + jitter * pitch * noise(j, k);
+                    (t, [x as f32, y as f32, z as f32])
+                })
+                .collect();
+            let first = row[0];
+            row.push((first.0 + TAU, first.1));
+            row
+        })
+        .collect();
+    let mut triangles: Vec<Tri> = Vec::new();
+    for pair in nodes_of.windows(2) {
+        for t in zigzag_strip(&pair[0], &pair[1]) {
+            let z = t.iter().map(|v| f64::from(v[2])).sum::<f64>() / 3.0;
+            triangles.push(face_away(t, [0.0, 0.0, z]));
+        }
+    }
+    for (row, (z, _), outward) in [
+        (&nodes_of[0], rows[0], -1.0),
+        (&nodes_of[last], rows[last], 1.0),
+    ] {
+        for w in row.windows(2) {
+            let middle = [0.0f32, 0.0, z as f32];
+            triangles.push(face_away([middle, w[0].1, w[1].1], [0.0, 0.0, z - outward]));
+        }
+    }
+    triangles
+}
+
+/// A plate on z = 0 shaped like a D: half an ellipse of half-axes `a` (along x) and `b` (along y,
+/// from the point `(a, 0)` through `(0, b)` to `(-a, 0)`) and the straight side between its ends.
+/// The curved wall is meshed as in [`staggered_plate`] (`nodes` per row, the ends of each row at
+/// the ends of the arc), the straight one is a plane with a node at every height of the rows
+/// at each end: a part with flat sides and a free-form one, whose outline is no circle.
+pub fn staggered_d_plate(a: f64, b: f64, heights: &[f64], nodes: usize) -> Vec<Tri> {
+    use std::f64::consts::PI;
+    let last = heights.len() - 1;
+    let arc = |t: f64| -> [f32; 2] { [(a * t.cos()) as f32, (b * t.sin()) as f32] };
+    let rows: Vec<Vec<(f64, [f32; 3])>> = heights
+        .iter()
+        .enumerate()
+        .map(|(j, &z)| {
+            let shift = if j == 0 || j == last {
+                0.0
+            } else {
+                STAGGER[j % 5]
+            };
+            (0..=nodes)
+                .map(|k| {
+                    // the ends of the arc are fixed
+                    let s = if k == 0 || k == nodes { 0.0 } else { shift };
+                    let t = (k as f64 + s) * PI / nodes as f64;
+                    // the far end is exactly on the axis, where the straight side has its own
+                    let [x, y] = if k == nodes { [-a as f32, 0.0] } else { arc(t) };
+                    (t, [x, y, z as f32])
+                })
+                .collect()
+        })
+        .collect();
+    let mut triangles: Vec<Tri> = Vec::new();
+    for pair in rows.windows(2) {
+        for t in zigzag_strip(&pair[0], &pair[1]) {
+            let z = t.iter().map(|v| f64::from(v[2])).sum::<f64>() / 3.0;
+            triangles.push(face_away(t, [0.0, 0.0, z]));
+        }
+    }
+    // The straight side: a quad between each two heights.
+    for w in heights.windows(2) {
+        let p = |x: f64, z: f64| [x as f32, 0.0, z as f32];
+        let (z0, z1) = (w[0], w[1]);
+        let inside = [0.0, 1.0, (z0 + z1) / 2.0];
+        triangles.push(face_away([p(a, z0), p(-a, z0), p(-a, z1)], inside));
+        triangles.push(face_away([p(a, z0), p(-a, z1), p(a, z1)], inside));
+    }
+    // The flat faces: a fan round a point inside.
+    for (row, z, outward) in [
+        (&rows[0], heights[0], -1.0),
+        (&rows[last], heights[last], 1.0),
+    ] {
+        let middle = [0.0f32, (b / 3.0) as f32, z as f32];
+        let mut ring: Vec<[f32; 3]> = row.iter().map(|r| r.1).collect();
+        ring.push(ring[0]);
+        for w in ring.windows(2) {
+            triangles.push(face_away([middle, w[0], w[1]], [0.0, 0.0, z - outward]));
+        }
+    }
+    triangles
+}

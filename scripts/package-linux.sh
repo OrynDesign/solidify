@@ -54,6 +54,10 @@ version_le() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]
 # Checks one binary: glibc version and the libraries it links to. Returns 1 on failure.
 check_binary() {
     local bin=$1 glibc lib bad=0
+    # A file that is not there, or is no program, has no glibc to be too new and no libraries
+    # to link to: it must not pass for that (a mistyped name, or an option after --check-only).
+    [ -f "$bin" ] || { echo "$bin: no such file" >&2; return 1; }
+    readelf -h "$bin" >/dev/null 2>&1 || { echo "$bin: not a program (not an ELF file)" >&2; return 1; }
     glibc=$(needed_glibc "$bin")
     echo "$(basename "$bin"): needs glibc $glibc at most"
     if ! version_le "$glibc" "$max_glibc"; then

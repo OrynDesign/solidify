@@ -558,78 +558,76 @@ fn circle_segment(
 }
 
 /// Turns the chain that `chain` holds, which separates a free-form wall from a plane
-/// perpendicular to its axis, into a free-form curve through the corners of the chain.
+/// perpendicular to its axis, into a free-form curve: the profile of the wall, brought into the
+/// plane. The corners of the chain lie on it (and the profile was made through them, or through
+/// all the corners of the wall), so the edge is the very curve the wall is swept from and the two
+/// agree to the last digit.
 ///
-/// The corners lie on both surfaces: they are taken onto the plane, which gives the height
-/// exactly. A chain that goes all round starts where the profile of the wall starts and
-/// goes the way it goes, so that the rings at the two ends of the wall start one above the
-/// other and the seam between them is a line along the axis.
+/// A chain that goes all round starts where the profile of the wall starts (at a new vertex,
+/// as for a circle) and goes the way it goes, so that the rings at the two ends of the wall start
+/// one above the other and the seam between them is a line along the axis. An open one goes from
+/// one end of the profile to the other, and its ends are the corners the chain has there.
 fn profile_segment(
     cx: &Context,
     wall: &Extrusion,
     plane: &Plane,
     tolerance: f64,
     chain: &mut Chain,
-    is_node: &mut [bool],
     segments: &mut Segments,
 ) -> bool {
     let onto = |p: [f64; 3]| -> [f64; 3] {
         let d = plane.distance(p);
         std::array::from_fn(|i| p[i] - d * plane.normal[i])
     };
-    let positions: Vec<[f64; 3]> = chain
-        .vertices
-        .iter()
-        .map(|&v| onto(cx.positions[v as usize]))
-        .collect();
+    // The profile in this plane: taking the control points onto a plane is an affine map, so
+    // it takes the curve onto it.
+    let curve = BSpline::new(
+        wall.profile.knots.clone(),
+        wall.profile.points.iter().map(|&p| onto(p)).collect(),
+    );
     let closed = chain.vertices.first() == chain.vertices.last() && chain.vertices.len() > 2;
-    if closed {
-        let distinct = chain.vertices.len() - 1;
-        // Where the profile starts, lifted to the plane.
-        let start = wall.profile.point(0.0);
-        let lift = (plane.offset - dot(plane.normal, start)) / dot(plane.normal, wall.axis);
-        let start: [f64; 3] = std::array::from_fn(|i| start[i] + lift * wall.axis[i]);
-        let Some(first) = (0..distinct).min_by(|&a, &b| {
-            norm(sub(positions[a], start)).total_cmp(&norm(sub(positions[b], start)))
-        }) else {
-            return false;
-        };
-        if norm(sub(positions[first], start)) > 8.0 * tolerance {
-            return false;
+    let t = |v: u32| wall.parameter(onto(cx.positions[v as usize]));
+    if closed != curve.is_closed() {
+        return false;
+    }
+    let distinct = chain.vertices.len() - usize::from(closed);
+    let ends = if closed {
+        // The way the profile goes: its parameter grows along the chain, which it does if the
+        // steps of the parameter (the short way round) add up to a turn of one.
+        let mut turned = 0.0;
+        for k in 0..distinct {
+            let step = t(chain.vertices[(k + 1) % distinct]) - t(chain.vertices[k]);
+            turned += (step + 0.5).rem_euclid(1.0) - 0.5;
         }
-        chain.vertices.pop();
-        chain.vertices.rotate_left(first);
-        chain.edges.rotate_left(first);
-        let v0 = chain.vertices[0];
-        chain.vertices.push(v0);
-        // The way the profile goes: its parameter grows from the second vertex to the last.
-        let t = |k: usize| wall.parameter(onto(cx.positions[chain.vertices[k] as usize]));
-        if t(1) > t(distinct - 1) {
-            chain.vertices[1..distinct].reverse();
+        if turned < 0.0 {
+            chain.vertices.reverse();
             chain.edges.reverse();
         }
-        is_node[v0 as usize] = true;
-    }
-    let through: Vec<[f64; 3]> = chain
-        .vertices
-        .iter()
-        .map(|&v| onto(cx.positions[v as usize]))
-        .collect();
-    let Some(curve) = BSpline::interpolate(&through) else {
-        return false;
+        let id = (cx.mesh.vertices.len() + segments.extras.len()) as u32;
+        segments.extras.push(curve.point(0.0));
+        [id, id]
+    } else {
+        let (first, last) = (chain.vertices[0], chain.vertices[chain.vertices.len() - 1]);
+        let (start, finish) = (curve.point(0.0), curve.point(1.0));
+        let apart = |v: u32, to: [f64; 3]| norm(sub(onto(cx.positions[v as usize]), to));
+        if apart(first, start) + apart(last, finish) > apart(first, finish) + apart(last, start) {
+            chain.vertices.reverse();
+            chain.edges.reverse();
+        }
+        let (first, last) = (chain.vertices[0], chain.vertices[chain.vertices.len() - 1]);
+        if apart(first, start) > 8.0 * tolerance || apart(last, finish) > 8.0 * tolerance {
+            return false;
+        }
+        [first, last]
     };
-    // How far the curve is from the surfaces on its two sides.
+    // How far the curve is from the surfaces on its two sides, and how far the corners of the
+    // chain are from it.
     let surface = Curved::Extrusion(wall.clone());
     for k in 0..=64 {
         let at = curve.point(k as f64 / 64.0);
         let off = surface.distance(at).abs().max(plane.distance(at).abs());
         segments.deviation = segments.deviation.max(off);
     }
-    let ends = if closed {
-        [chain.vertices[0]; 2]
-    } else {
-        [chain.vertices[0], chain.vertices[chain.vertices.len() - 1]]
-    };
     let id = segments.push(ends, Curve::Spline(segments.splines.len() as u32));
     segments.splines.push(curve);
     for (index, &edge) in chain.edges.iter().enumerate() {
@@ -718,50 +716,6 @@ fn winding(surface: &Curved, ring: &[[f64; 3]]) -> i64 {
         total += step;
     }
     (total / std::f64::consts::TAU).round() as i64
-}
-
-/// A spline through the closed list of points `through` (the first is the last), with as few of
-/// them as keep it within `limit` of the surfaces halfway between the ones it keeps: the points
-/// of a tessellated curve lie close together, and a cubic through every few of them is as good a
-/// copy of the curve as all of them make.
-fn thin_spline(through: &[[f64; 3]], sides: &[Side], limit: f64) -> Option<BSpline> {
-    let last = through.len() - 1;
-    for step in [8usize, 6, 4, 3, 2] {
-        if last < 4 * step {
-            continue;
-        }
-        let mut kept: Vec<usize> = (0..last).step_by(step).collect();
-        // The last piece is not left very short.
-        if last - kept[kept.len() - 1] < step / 2 && kept.len() > 1 {
-            kept.pop();
-        }
-        kept.push(last);
-        let subset: Vec<[f64; 3]> = kept.iter().map(|&k| through[k]).collect();
-        let Some(curve) = BSpline::interpolate(&subset) else {
-            continue;
-        };
-        // Halfway between the points it keeps (the parameter is the length along them).
-        let mut length = vec![0.0];
-        for w in subset.windows(2) {
-            length.push(length[length.len() - 1] + norm(sub(w[1], w[0])));
-        }
-        let total = length[length.len() - 1];
-        let worst = length
-            .windows(2)
-            .flat_map(|w| [0.25, 0.5, 0.75].map(|f| (w[0] + f * (w[1] - w[0])) / total))
-            .map(|t| {
-                let at = curve.point(t);
-                sides
-                    .iter()
-                    .map(|s| s.distance(at).abs())
-                    .fold(0.0, f64::max)
-            })
-            .fold(0.0, f64::max);
-        if worst <= limit {
-            return Some(curve);
-        }
-    }
-    BSpline::interpolate(through)
 }
 
 /// Turns the chain that `chain` holds, which is a closed curve where two surfaces meet and no
@@ -863,7 +817,13 @@ fn crossing_segment(
     through.push(start);
     // Thinned to a quarter of the tolerance: the file declares four times the largest distance of
     // anything from its surface, and the curves are most of what it has to say.
-    let Some(curve) = thin_spline(&through, &sides, tolerance / 4.0) else {
+    let miss = |p: [f64; 3]| {
+        sides
+            .iter()
+            .map(|s| s.distance(p).abs())
+            .fold(0.0, f64::max)
+    };
+    let Some(curve) = BSpline::thinned(&through, &miss, tolerance / 4.0) else {
         return false;
     };
     // How far the curve is from the surfaces on its two sides.
@@ -1095,15 +1055,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                         unreachable!("only a free-form wall has a profile");
                     };
                     let plane = &regions.planes[other as usize];
-                    if !profile_segment(
-                        cx,
-                        wall,
-                        plane,
-                        tolerance,
-                        &mut chain,
-                        &mut is_node,
-                        &mut segments,
-                    ) {
+                    if !profile_segment(cx, wall, plane, tolerance, &mut chain, &mut segments) {
                         bad[c as usize] = true;
                         any_bad = true;
                         let id = segments.push([low, high], Curve::Line);
@@ -1322,6 +1274,21 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         brep_id.push(points.len() as u32);
         points.push(p);
         moved.push(true);
+    }
+
+    // An open free-form curve runs from one vertex to the other, where they were placed: the
+    // curve was made through the corners of the mesh, which the placing moved by a hair.
+    for segment in 0..segments.ends.len() {
+        let [a, b] = segments.ends[segment];
+        if let Curve::Spline(k) = segments.curve[segment]
+            && a != b
+        {
+            let (start, end) = (
+                points[brep_id[a as usize] as usize],
+                points[brep_id[b as usize] as usize],
+            );
+            deviation = deviation.max(segments.splines[k as usize].set_ends(start, end));
+        }
     }
 
     // The straight edges between a cone and a plane. Where the plane is tangent to the cone the
@@ -1554,8 +1521,15 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         for &i in ids {
             let l = &raw[i];
             let ring = &buffer[l.first..l.first + l.len];
-            // A loop needs three edges, or is a circle (one edge, or arcs).
-            if ring.len() < 3 && !ring.iter().all(is_circle) {
+            // A loop needs three edges, or is a circle (one edge, or arcs), or is two edges at
+            // least one of which is a free curve (the flat end of a D: a spline and a line).
+            let is_spline = |&(segment, _): &(u32, bool)| {
+                matches!(segments.curve[segment as usize], Curve::Spline(_))
+            };
+            if ring.len() < 3
+                && !ring.iter().all(is_circle)
+                && !(ring.len() == 2 && ring.iter().any(is_spline))
+            {
                 valid = false;
                 break;
             }

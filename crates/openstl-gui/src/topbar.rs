@@ -84,9 +84,14 @@ impl App {
     fn menus(&mut self, now: f64) -> Vec<Menu<MenuAction>> {
         let lang = self.lang;
 
+        // A queue that is running is writing files, as a conversion is.
+        let queue_running = self.queue.as_ref().is_some_and(Queue::is_running);
+
         // Open Recent: the file names, with the whole path as a tooltip. A file that
         // is gone stays in the list, greyed and disabled, so that the list does not
-        // change under the hand.
+        // change under the hand. While a queue runs they are all greyed: opening one
+        // would drop the queue, whose workers would go on writing files that nothing
+        // shows or can cancel.
         let mut recent: Vec<Entry<MenuAction>> = Vec::new();
         let paths = self.recent.clone();
         for (i, path) in paths.iter().enumerate() {
@@ -96,7 +101,7 @@ impl App {
                     shorten(&file_name(path), RECENT_NAME_CHARS),
                     MenuAction::OpenRecent(i),
                 )
-                .enabled(exists)
+                .enabled(exists && !queue_running)
                 .hint(path.display().to_string()),
             );
         }
@@ -112,8 +117,6 @@ impl App {
             ));
         }
 
-        // A queue that is running is writing files, as a conversion is.
-        let queue_running = self.queue.as_ref().is_some_and(Queue::is_running);
         let converting = matches!(self.convert, ConvertState::Running(_));
         let loaded = matches!(self.load, LoadState::Loaded(_));
         let can_export = loaded && self.blockers.is_empty() && !converting;
@@ -222,8 +225,9 @@ impl App {
         match bar.picked {
             Some(MenuAction::Import) => self.pick_file(&ctx),
             Some(MenuAction::OpenRecent(i)) => {
+                // Through `accept_many`, which leaves a queue that is running alone.
                 if let Some(path) = self.recent.get(i).cloned() {
-                    self.accept(&ctx, path);
+                    self.accept_many(&ctx, vec![path]);
                 }
             }
             Some(MenuAction::ClearRecent) => self.clear_recent(),

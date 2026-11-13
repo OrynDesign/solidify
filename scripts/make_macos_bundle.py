@@ -76,6 +76,10 @@ def check(app):
     except Exception as error:  # a plist that does not parse is the finding
         return [f"{plist_path} does not parse: {error}"]
     problems = [f"Info.plist has no {key}" for key in REQUIRED if key not in plist]
+    # Without a document type Finder never offers the program for a model (an empty list
+    # is as good as none).
+    if "CFBundleDocumentTypes" in plist and not plist["CFBundleDocumentTypes"]:
+        problems.append("Info.plist declares no document type")
     # Every document type names the extensions of the files it stands for.
     for document in plist.get("CFBundleDocumentTypes", []):
         if not document.get("CFBundleTypeExtensions"):

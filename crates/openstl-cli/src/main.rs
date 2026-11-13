@@ -630,9 +630,9 @@ fn help() -> String {
          \x20   -o, --output <FILE>   where to write the result (default: INPUT with the new\n\
          \x20                         extension, next to it)\n\
          \x20   -u, --unit <UNIT>     unit of the coordinates: {units}. Default: the unit the\n\
-         \x20                         file declares (3MF does), otherwise mm. An STL has no\n\
-         \x20                         unit. The numbers are never scaled, the unit only tells\n\
-         \x20                         the CAD tool how to read them\n\
+         \x20                         file declares (3MF does), otherwise mm. An STL, an OBJ\n\
+         \x20                         or a PLY has no unit. The numbers are never scaled, the\n\
+         \x20                         unit only tells the CAD tool how to read them\n\
          \x20       --overwrite       replace the output file if it already exists\n\
          \x20       --shapes          recognise flat faces, cylinders, cones, tori and spheres,\n\
          \x20                         but leave them as they were fitted: do not make them\n\

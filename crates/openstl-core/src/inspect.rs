@@ -517,7 +517,7 @@ impl Analysis {
                             axis: e.axis,
                             control_points: e.profile.points.len(),
                             length,
-                            concave: e.concave,
+                            concave: e.material_outside(),
                         },
                     },
                 };
@@ -1119,14 +1119,54 @@ mod tests {
     use crate::OutputFormat;
     use crate::convert::export_with;
     use crate::testutil::{
-        TempFile, Tri, arc, binary_stl, cube, ellipse, holed_prism, model_of, pin_with_cross_hole,
-        revolution, rounded_box, square_with_round_hole, turned, unit_cube, uv_sphere,
+        Tab, TempFile, Tri, arc, binary_stl, cube, ellipse, holed_prism, model_of,
+        pin_with_cross_hole, revolution, rounded_box, square_with_round_hole, staggered_ring,
+        staggered_tab, turned, unit_cube, uv_sphere,
     };
     use std::collections::HashMap;
     use std::f64::consts::{FRAC_PI_2, PI};
     use std::fs;
 
     type Res<T> = std::result::Result<T, String>;
+
+    /// A squircle of half-axes `a` and `b`, `|x/a|^4 + |y/b|^4 = 1`, as a function of the angle.
+    fn squircle(a: f64, b: f64) -> impl Fn(f64) -> [f64; 2] {
+        move |t: f64| {
+            let (c, s) = (t.cos(), t.sin());
+            [
+                a * c.signum() * c.abs().sqrt(),
+                b * s.signum() * s.abs().sqrt(),
+            ]
+        }
+    }
+
+    /// A plate whose outline and hole are squircles and a tab with a curved end, with the walls
+    /// meshed the way a CAD exporter meshes a B-spline surface (nodes at heights of their own
+    /// on neighbouring facets, so that the triangles lean): free-form walls.
+    fn free_form_parts() -> Vec<(&'static str, Vec<Tri>)> {
+        let (outer, hole) = (squircle(14.0, 10.0), squircle(6.0, 4.0));
+        let tab = Tab {
+            length: 20.0,
+            half: 6.0,
+            reach: 8.0,
+            height: 6.0,
+            steps: 40,
+            rows: 4,
+            double: false,
+            middle: 0,
+        };
+        vec![
+            (
+                "plate with a squircle outline and hole",
+                staggered_ring(&outer, Some(&hole), 56, &[0.0, 1.3, 2.9, 4.4, 6.0]),
+            ),
+            ("tab with a curved end", staggered_tab(&tab)),
+            (
+                "tab with a curved end, turned",
+                turned(&staggered_tab(&tab), [0.3, -0.5, 0.9], [4.0, -3.0, 2.0]),
+            ),
+        ]
+    }
 
     /// Parts that between them have every kind of face, and some that stay leftovers.
     fn parts() -> Vec<(&'static str, Vec<Tri>)> {
@@ -1182,6 +1222,9 @@ mod tests {
             ),
             ("sphere", uv_sphere(24, 48, 10.0)),
         ]
+        .into_iter()
+        .chain(free_form_parts())
+        .collect()
     }
 
     const MODES: [FaceMode; 4] = [
@@ -1548,6 +1591,100 @@ mod tests {
             .unwrap();
         assert_eq!(cylinder.edges.circles, 2);
         assert_eq!(cylinder.edges.lines, 2, "the seam is used twice");
+    }
+
+    #[test]
+    fn free_form_walls_found_from_the_outline_are_described_as_they_are_written() {
+        use crate::convert::export_with;
+        let folder = TempFile::new("model.stl", b"");
+        let options = ExportOptions {
+            overwrite: true,
+            ..ExportOptions::default()
+        };
+        // (part, planes, walls that are a hole in the material)
+        for ((name, triangles), (planes, holes)) in
+            free_form_parts().into_iter().zip([(2, 1), (5, 0), (5, 0)])
+        {
+            let model = model_of(&triangles);
+            for mode in [FaceMode::Aligned, FaceMode::Analytic] {
+                let what = format!("{name}, {mode:?}");
+                let analysis = analyse(&model, mode).unwrap();
+                let t = analysis.totals();
+                assert_eq!(t.of(FaceKind::Plane).faces, planes, "{what}");
+                assert_eq!(t.faces, planes + if planes == 2 { 2 } else { 1 }, "{what}");
+                assert_eq!(t.of(FaceKind::FreeForm).faces, t.faces - planes, "{what}");
+                assert!(
+                    analysis.patches().is_empty(),
+                    "{what}: nothing is left over"
+                );
+                assert_eq!(t.of(FaceKind::Leftover).faces, 0, "{what}");
+                // The wall has a spline at each end, and the lines along its axis.
+                let walls: Vec<&Face> = analysis
+                    .faces()
+                    .iter()
+                    .filter(|f| f.kind == FaceKind::FreeForm)
+                    .collect();
+                assert_eq!(t.edges.b_splines, 2 * walls.len(), "{what}");
+                let mut holes_seen = 0;
+                for face in &walls {
+                    let Geometry::FreeForm {
+                        control_points,
+                        length,
+                        axis,
+                        concave,
+                        ..
+                    } = face.geometry
+                    else {
+                        panic!("{what}: {:?}", face.geometry);
+                    };
+                    assert!(control_points > 20, "{what}: {control_points}");
+                    assert!((length - 6.0).abs() < 1e-4, "{what}: {length}");
+                    assert!((norm(axis) - 1.0).abs() < 1e-9, "{what}");
+                    assert!(face.triangles > 100 && face.area > 0.0, "{what}");
+                    // The edges of the wall are the profile it is swept from: the deviation of
+                    // the face is the noise of the numbers and nothing more.
+                    assert!(face.max_deviation < 1e-4, "{what}: {}", face.max_deviation);
+                    holes_seen += usize::from(concave);
+                }
+                // The outline is not a hole, the hole in the plate is, and so on the face
+                // list and the report as well as in the file.
+                assert_eq!(holes_seen, holes, "{what}");
+                // Shown is written.
+                let output = output_of(&folder, "out_a.step");
+                let report =
+                    export_with(&model, OutputFormat::Step, &output, &options, mode).unwrap();
+                assert_eq!(t.faces, report.faces, "{what}");
+                assert_eq!(
+                    t.of(FaceKind::FreeForm).faces,
+                    report.extruded_faces,
+                    "{what}"
+                );
+                assert_eq!(analysis.deviation().max, report.max_deviation, "{what}");
+                let again = output_of(&folder, "out_b.step");
+                analysis.export(&again, &options).unwrap();
+                assert_eq!(data_of(&again), data_of(&output), "{what}");
+                // The report is JSON with the free-form faces and their numbers.
+                let json = parse(&analysis.report_json(LengthUnit::Millimetre));
+                let faces = json.get("faces").list();
+                assert_eq!(faces.len(), t.faces, "{what}");
+                let kinds: Vec<&str> = faces.iter().map(|f| f.get("kind").text()).collect();
+                assert_eq!(
+                    kinds.iter().filter(|&&k| k == "free-form").count(),
+                    walls.len(),
+                    "{kinds:?}"
+                );
+                for face in faces.iter().filter(|f| f.get("kind").text() == "free-form") {
+                    let geometry = face.get("geometry");
+                    assert!(geometry.get("control_points").number() > 20.0, "{what}");
+                    assert!(
+                        (geometry.get("length").number() - 6.0).abs() < 1e-4,
+                        "{what}"
+                    );
+                    assert_eq!(geometry.get("axis").list().len(), 3, "{what}");
+                }
+                assert_eq!(json.get("patches").list().len(), 0, "{what}");
+            }
+        }
     }
 
     #[test]

@@ -26,9 +26,31 @@ pub(crate) struct BSpline {
     /// All the knots, with their multiplicities: `points.len() + DEGREE + 1` of them.
     pub knots: Vec<f64>,
     pub points: Vec<[f64; 3]>,
+    samples: Samples,
+}
+
+/// Points of a curve at evenly spaced parameters, which [`BSpline::closest`] looks through
+/// before it looks closely: made when the first search is, and not part of what a curve is (two
+/// curves are the same if their knots and points are).
+#[derive(Debug, Clone, Default)]
+struct Samples(std::sync::OnceLock<Vec<[f64; 3]>>);
+
+impl PartialEq for Samples {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl BSpline {
+    /// The curve with these knots and control points.
+    pub(crate) fn new(knots: Vec<f64>, points: Vec<[f64; 3]>) -> BSpline {
+        BSpline {
+            knots,
+            points,
+            samples: Samples::default(),
+        }
+    }
+
     /// The curve through `through` in order. It is closed when the first point and the
     /// last are the same. `None` when there are fewer than [`MIN_POINTS`] of them, two
     /// consecutive ones are the same, or the system cannot be solved.
@@ -115,7 +137,51 @@ impl BSpline {
         points
             .iter()
             .all(|p| p.iter().all(|x| x.is_finite()))
-            .then_some(BSpline { knots, points })
+            .then(|| BSpline::new(knots, points))
+    }
+
+    /// A curve through `through` with as few of the points as keep it within `limit` of what
+    /// they lie on, judged by `miss` (the distance of a point from the curve or surfaces they
+    /// are on) at three places between each two the curve keeps: the points of a tessellated
+    /// curve lie close together, and a cubic through every few of them is as good a copy of the
+    /// curve as all of them make. The first and the last are always kept (it is closed when
+    /// they are the same).
+    pub(crate) fn thinned(
+        through: &[[f64; 3]],
+        miss: &dyn Fn([f64; 3]) -> f64,
+        limit: f64,
+    ) -> Option<BSpline> {
+        let last = through.len().checked_sub(1)?;
+        for step in [16usize, 8, 6, 4, 3, 2] {
+            if last < 4 * step {
+                continue;
+            }
+            let mut kept: Vec<usize> = (0..last).step_by(step).collect();
+            // The last piece is not left very short.
+            if last - kept[kept.len() - 1] < step / 2 && kept.len() > 1 {
+                kept.pop();
+            }
+            kept.push(last);
+            let subset: Vec<[f64; 3]> = kept.iter().map(|&k| through[k]).collect();
+            let Some(curve) = BSpline::interpolate(&subset) else {
+                continue;
+            };
+            // Halfway between the points it keeps (the parameter is the length along them).
+            let mut length = vec![0.0];
+            for w in subset.windows(2) {
+                length.push(length[length.len() - 1] + norm(sub(w[1], w[0])));
+            }
+            let total = length[length.len() - 1];
+            let worst = length
+                .windows(2)
+                .flat_map(|w| [0.25, 0.5, 0.75].map(|f| (w[0] + f * (w[1] - w[0])) / total))
+                .map(|t| miss(curve.point(t)))
+                .fold(0.0, f64::max);
+            if worst <= limit {
+                return Some(curve);
+            }
+        }
+        BSpline::interpolate(through)
     }
 
     /// Is the curve closed (its two ends are the same point)?
@@ -151,7 +217,7 @@ impl BSpline {
             DEGREE - 1,
         );
         let mut d = [0.0; 3];
-        for (i, b) in basis.iter().enumerate() {
+        for (i, b) in basis.iter().take(DEGREE).enumerate() {
             let j = span - DEGREE + i;
             let width = self.knots[j + DEGREE + 1] - self.knots[j + 1];
             if width > 0.0 {
@@ -171,9 +237,15 @@ impl BSpline {
             let d = sub(c, p);
             dot(d, d)
         };
+        let points = self.samples.0.get_or_init(|| {
+            (0..=samples)
+                .map(|i| self.point(i as f64 / samples as f64))
+                .collect()
+        });
         let mut best = (0usize, f64::MAX);
-        for i in 0..=samples {
-            let d = distance(i as f64 / samples as f64);
+        for (i, &c) in points.iter().enumerate() {
+            let d = sub(c, p);
+            let d = dot(d, d);
             if d < best.1 {
                 best = (i, d);
             }
@@ -202,16 +274,26 @@ impl BSpline {
         (t, self.point(t))
     }
 
+    /// Makes the curve start at `start` and end at `end` (its first and last control point:
+    /// the curve is clamped), and returns how far each end moved, the larger.
+    pub(crate) fn set_ends(&mut self, start: [f64; 3], end: [f64; 3]) -> f64 {
+        let last = self.points.len() - 1;
+        let moved = norm(sub(self.points[0], start)).max(norm(sub(self.points[last], end)));
+        self.points[0] = start;
+        self.points[last] = end;
+        self.samples = Samples::default();
+        moved
+    }
+
     /// The same curve moved by `by`.
     pub(crate) fn translated(&self, by: [f64; 3]) -> BSpline {
-        BSpline {
-            knots: self.knots.clone(),
-            points: self
-                .points
+        BSpline::new(
+            self.knots.clone(),
+            self.points
                 .iter()
                 .map(|p| std::array::from_fn(|i| p[i] + by[i]))
                 .collect(),
-        }
+        )
     }
 
     /// The distinct knots and how many times each is repeated, as STEP lists them.
@@ -260,10 +342,12 @@ fn find_span(knots: &[f64], controls: usize, t: f64) -> usize {
 }
 
 /// The `degree + 1` basis functions of that degree that are not zero in `span`, at `t`.
-fn basis_functions(knots: &[f64], span: usize, t: f64, degree: usize) -> Vec<f64> {
-    let mut basis = vec![0.0; degree + 1];
-    let mut left = vec![0.0; degree + 1];
-    let mut right = vec![0.0; degree + 1];
+/// (An array, the first `degree + 1` of its entries: this is the inner loop of every search for
+/// the nearest point of a curve, and a vector there costs more than the arithmetic.)
+fn basis_functions(knots: &[f64], span: usize, t: f64, degree: usize) -> [f64; DEGREE + 1] {
+    let mut basis = [0.0; DEGREE + 1];
+    let mut left = [0.0; DEGREE + 1];
+    let mut right = [0.0; DEGREE + 1];
     basis[0] = 1.0;
     for j in 1..=degree {
         left[j] = t - knots[span + 1 - j];

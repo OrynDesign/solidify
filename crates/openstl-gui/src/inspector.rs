@@ -28,6 +28,11 @@ use crate::widgets::{self, palette};
 const FILE_CARD_HEIGHT: f32 = 56.0;
 /// Space between the groups of rows.
 const GROUP_GAP: f32 = 14.0;
+/// What the scrolling body keeps at the least when the card of the result is tall: the
+/// file card and the first lines under it.
+const MIN_BODY_HEIGHT: f32 = FILE_CARD_HEIGHT + 64.0;
+/// The least height of the card of the result: a line and its padding.
+const MIN_CARD_HEIGHT: f32 = 64.0;
 /// Width of the selector of the output format; the units take the rest of the row.
 const FORMAT_WIDTH: f32 = 92.0;
 /// Width of the text in the popover of the question mark.
@@ -325,7 +330,14 @@ impl App {
         for note in &notes {
             inner += 4.0 + widgets::bullet_row_height(&painter, note, width - 2.0 * pad);
         }
-        let (rect, _) = ui.allocate_exact_size(vec2(width, inner + 2.0 * pad), Sense::hover());
+        // The card grows with its notes (a repair adds one for each thing it did, and a
+        // path is long) and the foot is laid out before the body, so a card taller than
+        // what the panel can spare would run over the file card at the top: past that
+        // height the notes scroll.
+        let spare = (ui.available_height() - MIN_BODY_HEIGHT).max(MIN_CARD_HEIGHT);
+        let height = (inner + 2.0 * pad).min(spare);
+        let scrolls = height < inner + 2.0 * pad;
+        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         painter.rect(
             rect,
             egui::CornerRadius::same(CONTROL_RADIUS + 4),
@@ -338,11 +350,21 @@ impl App {
                 .max_rect(rect.shrink(pad))
                 .layout(Layout::top_down(Align::Min)),
             |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                widgets::status_row(ui, icon, color, &text, p.text);
-                for note in &notes {
-                    ui.add_space(4.0);
-                    widgets::bullet_row(ui, p.text_faint, note, p.text_soft);
+                let rows = |ui: &mut egui::Ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    widgets::status_row(ui, icon, color, &text, p.text);
+                    for note in &notes {
+                        ui.add_space(4.0);
+                        widgets::bullet_row(ui, p.text_faint, note, p.text_soft);
+                    }
+                };
+                if scrolls {
+                    ScrollArea::vertical()
+                        .id_salt("result_notes")
+                        .auto_shrink([false, false])
+                        .show(ui, rows);
+                } else {
+                    rows(ui);
                 }
             },
         );
