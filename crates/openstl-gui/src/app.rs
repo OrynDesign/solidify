@@ -34,7 +34,7 @@ use openstl_core::{
 
 use crate::desktop_theme::Follower;
 use crate::dialogs::{self, Job, Kind, Outcome, Pending};
-use crate::drop::{DropKind, classify, dialog_extensions};
+use crate::drop::{DropKind, classify, dialog_extensions, dialog_filter_list, unit_after_reading};
 use crate::fonts::{self, Cjk};
 use crate::i18n::{Lang, Msg};
 use crate::settings::{self, Settings, Surfaces, ThemeChoice};
@@ -172,8 +172,11 @@ pub(crate) struct App {
     pub(crate) settings_path: Option<PathBuf>,
     pub(crate) input_format: InputFormat,
     pub(crate) output_format: OutputFormat,
-    /// What the numbers of the STL mean (an STL has no unit).
+    /// What the numbers of the model mean: the unit of the file when it declares one
+    /// (3MF), otherwise what the user chose (an STL has no unit).
     pub(crate) unit: LengthUnit,
+    /// Whether `unit` was set by the file that is open and not chosen by the user.
+    pub(crate) unit_from_file: bool,
     pub(crate) input: Option<PathBuf>,
     /// Folder of the last file saved, where the next save dialog starts.
     pub(crate) last_save_dir: Option<PathBuf>,
@@ -209,6 +212,7 @@ impl Default for App {
             input_format: InputFormat::ALL[0],
             output_format: OutputFormat::ALL[0],
             unit: LengthUnit::default(),
+            unit_from_file: false,
             input: None,
             last_save_dir: None,
             load: LoadState::Idle,
@@ -247,15 +251,7 @@ impl App {
                 self.input = Some(path.clone());
                 self.viewer.set_model(None);
                 self.blockers.clear();
-                self.load = LoadState::Loading(spawn(ctx, move || {
-                    openstl_core::load(&path).map(|model| {
-                        // A model that is not a closed solid is repaired when it can
-                        // be; what was done is among its warnings.
-                        let model = repair(&model).map_or(model, |done| done.model);
-                        let blockers = export_blockers(&model);
-                        (model, blockers)
-                    })
-                }));
+                self.load = LoadState::Loading(spawn(ctx, move || read_model(&path)));
             }
             DropKind::Folder => self.refuse(ctx, Notice::Folder(file_name(&path))),
             DropKind::Unsupported => self.refuse(ctx, Notice::Unsupported(file_name(&path))),
@@ -267,17 +263,16 @@ impl App {
         self.notice_since = ctx.input(|i| i.time);
     }
 
-    /// The file dialog that chooses a model.
+    /// The file dialog that chooses a model. It opens on the files of the input format
+    /// the selector shows; the other supported formats are the filters after it.
     pub(crate) fn pick_file(&mut self, ctx: &egui::Context) {
         if self.dialog.is_some() {
             return;
         }
-        let dialog = rfd::FileDialog::new()
-            .set_title(self.lang.t(Msg::ChooseModelTitle))
-            .add_filter(
-                self.input_format.name(),
-                &dialog_extensions(self.input_format.extensions()),
-            );
+        let mut dialog = rfd::FileDialog::new().set_title(self.lang.t(Msg::ChooseModelTitle));
+        for (name, extensions) in dialog_filter_list(self.input_format) {
+            dialog = dialog.add_filter(name, &extensions);
+        }
         self.begin_dialog(ctx, Kind::Open, Job::Open(dialog));
     }
 
@@ -491,12 +486,21 @@ impl App {
         }));
     }
 
+    /// A model has been read: the unit it declares becomes the unit of the result; when
+    /// it declares none, what a previous file had chosen for it is given up (the
+    /// user's own choice is kept).
+    fn preselect_unit(&mut self, declared: Option<LengthUnit>) {
+        (self.unit, self.unit_from_file) =
+            unit_after_reading(self.unit, self.unit_from_file, declared);
+    }
+
     /// Collects the results of finished worker threads.
     fn poll(&mut self) {
         if let LoadState::Loading(rx) = &self.load {
             match rx.try_recv() {
                 Ok(Ok((model, blockers))) => {
                     self.blockers = blockers;
+                    self.preselect_unit(model.declared_unit);
                     settings::remember(&mut self.recent, &model.path);
                     self.save_settings();
                     let model = Arc::new(model);
@@ -704,6 +708,18 @@ fn spawn<T: Send + 'static>(
     rx
 }
 
+/// What the window's reading thread does with a model file: reads it (whatever the
+/// format), repairs it when it is not a closed solid and can be mended (what was done
+/// is among its warnings, and the unit the file declares goes with it), and says what
+/// still stands in the way of exporting it.
+pub(crate) fn read_model(path: &Path) -> Result<(LoadedModel, Vec<Blocker>), Error> {
+    openstl_core::load(path).map(|model| {
+        let model = repair(&model).map_or(model, |done| done.model);
+        let blockers = export_blockers(&model);
+        (model, blockers)
+    })
+}
+
 pub(crate) fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
@@ -754,6 +770,7 @@ mod tests {
     use super::*;
     use crate::theme::Palette;
     use eframe::egui::{Pos2, RawInput, Rect, Theme, Vec2};
+    use openstl_core::Warning;
 
     /// One frame of `app` in a window of `size` points.
     fn frame(ctx: &egui::Context, app: &mut App, size: Vec2, time: f64) -> egui::FullOutput {
@@ -986,8 +1003,9 @@ mod tests {
             for size in [Vec2::new(860.0, 560.0), Vec2::new(1100.0, 720.0)] {
                 let mut welcome = App::default();
                 let mut loading_failed = App {
-                    load: LoadState::Failed(Failure::Error(Error::InvalidStl(
-                        "unexpected end of file at line 12".into(),
+                    load: LoadState::Failed(Failure::Error(Error::invalid(
+                        InputFormat::Stl,
+                        "unexpected end of file at line 12",
                     ))),
                     ..App::default()
                 };
@@ -1172,8 +1190,9 @@ mod tests {
         shoot("loading-light", Theme::Light, &mut app, big, &none);
 
         let mut app = App {
-            load: LoadState::Failed(Failure::Error(Error::InvalidStl(
-                "unexpected end of file at line 12".into(),
+            load: LoadState::Failed(Failure::Error(Error::invalid(
+                InputFormat::Stl,
+                "unexpected end of file at line 12",
             ))),
             ..App::default()
         };
@@ -1789,6 +1808,212 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Reads `model` the way the window does, by handing it to the polling.
+    fn receive(app: &mut App, model: LoadedModel) {
+        let (tx, rx) = mpsc::channel();
+        let blockers = export_blockers(&model);
+        tx.send(Ok((model, blockers))).unwrap();
+        app.load = LoadState::Loading(rx);
+        app.poll();
+        assert!(matches!(app.load, LoadState::Loaded(_)));
+    }
+
+    #[test]
+    fn reading_a_model_that_declares_a_unit_selects_that_unit() {
+        let mut app = App {
+            unit: LengthUnit::Centimetre, // chosen by the user
+            ..App::default()
+        };
+        let (mut model, _) = tetrahedron();
+        model.declared_unit = Some(LengthUnit::Inch);
+        receive(&mut app, model);
+        assert_eq!((app.unit, app.unit_from_file), (LengthUnit::Inch, true));
+        // A file that declares nothing gives up what the other one chose.
+        let (model, _) = tetrahedron();
+        receive(&mut app, model);
+        assert_eq!(
+            (app.unit, app.unit_from_file),
+            (LengthUnit::Millimetre, false)
+        );
+    }
+
+    /// The faces of the unit cube as quads of corner numbers (1 to 8), seen from outside.
+    const CUBE_QUADS: [[usize; 4]; 6] = [
+        [1, 4, 3, 2],
+        [5, 6, 7, 8],
+        [1, 2, 6, 5],
+        [4, 8, 7, 3],
+        [1, 5, 8, 4],
+        [2, 3, 7, 6],
+    ];
+
+    /// The corner `n` (1 to 8) of the cube of edge `edge`.
+    fn cube_corner(n: usize, edge: u32) -> [u32; 3] {
+        let [x, y, z] = [
+            [0, 0, 0],
+            [1, 0, 0],
+            [1, 1, 0],
+            [0, 1, 0],
+            [0, 0, 1],
+            [1, 0, 1],
+            [1, 1, 1],
+            [0, 1, 1],
+        ][n - 1];
+        [x * edge, y * edge, z * edge]
+    }
+
+    /// An OBJ of the cube with only the first `kept` of its six faces: an open model.
+    fn write_obj_cube(dir: &Path, name: &str, kept: usize) -> PathBuf {
+        let mut text = String::new();
+        for n in 1..=8 {
+            let [x, y, z] = cube_corner(n, 1);
+            text += &format!("v {x} {y} {z}\n");
+        }
+        for quad in &CUBE_QUADS[..kept] {
+            text += &format!("f {} {} {} {}\n", quad[0], quad[1], quad[2], quad[3]);
+        }
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// A 3MF of the cube of edge 2 in `unit`, with only the first `kept` of its six faces.
+    /// The package is a ZIP of stored entries, written here.
+    fn write_3mf_cube(dir: &Path, name: &str, unit: &str, kept: usize) -> PathBuf {
+        let mut mesh = String::from("<mesh><vertices>");
+        for n in 1..=8 {
+            let [x, y, z] = cube_corner(n, 2);
+            mesh += &format!(r#"<vertex x="{x}" y="{y}" z="{z}"/>"#);
+        }
+        mesh += "</vertices><triangles>";
+        for q in &CUBE_QUADS[..kept] {
+            for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+                mesh += &format!(
+                    r#"<triangle v1="{}" v2="{}" v3="{}"/>"#,
+                    t[0] - 1,
+                    t[1] - 1,
+                    t[2] - 1
+                );
+            }
+        }
+        mesh += "</triangles></mesh>";
+        let model = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><model unit="{unit}" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model">{mesh}</object></resources><build><item objectid="1"/></build></model>"#
+        );
+        let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="r0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"#;
+        let crc = |data: &[u8]| -> u32 {
+            let mut crc = !0u32;
+            for &byte in data {
+                crc ^= u32::from(byte);
+                for _ in 0..8 {
+                    crc = if crc & 1 != 0 {
+                        0xEDB8_8320 ^ (crc >> 1)
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        };
+        let (mut out, mut directory) = (Vec::new(), Vec::new());
+        let entries = [
+            ("_rels/.rels", rels.as_bytes()),
+            ("3D/3dmodel.model", model.as_bytes()),
+        ];
+        for (entry, data) in entries {
+            let (offset, sum, size) = (
+                out.len() as u32,
+                crc(data),
+                (data.len() as u32).to_le_bytes(),
+            );
+            out.extend([0x50, 0x4b, 3, 4, 20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0]);
+            out.extend(sum.to_le_bytes());
+            out.extend(size);
+            out.extend(size);
+            out.extend((entry.len() as u16).to_le_bytes());
+            out.extend([0, 0]);
+            out.extend(entry.as_bytes());
+            out.extend(data);
+            directory.extend([0x50, 0x4b, 1, 2, 20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0]);
+            directory.extend(sum.to_le_bytes());
+            directory.extend(size);
+            directory.extend(size);
+            directory.extend((entry.len() as u16).to_le_bytes());
+            directory.extend([0u8; 12]);
+            directory.extend(offset.to_le_bytes());
+            directory.extend(entry.as_bytes());
+        }
+        let at = out.len() as u32;
+        out.extend(&directory);
+        out.extend([0x50, 0x4b, 5, 6, 0, 0, 0, 0, 2, 0, 2, 0]);
+        out.extend((directory.len() as u32).to_le_bytes());
+        out.extend(at.to_le_bytes());
+        out.extend([0, 0]);
+        let path = dir.join(name);
+        std::fs::write(&path, out).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_reading_thread_repairs_an_open_obj_and_leaves_the_notice_in_the_model() {
+        let dir = scratch_dir("open_obj");
+        let (closed, blockers) = read_model(&write_obj_cube(&dir, "closed.obj", 6)).unwrap();
+        assert!(blockers.is_empty() && closed.warnings.is_empty());
+
+        let (model, blockers) = read_model(&write_obj_cube(&dir, "open.obj", 5)).unwrap();
+        assert_eq!(model.format, InputFormat::Obj);
+        assert!(blockers.is_empty(), "{blockers:?}");
+        assert_eq!(
+            model.warnings,
+            [Warning::FilledHoles {
+                holes: 1,
+                triangles: 2
+            }]
+        );
+        assert!(model.report.is_valid_solid());
+        // The notice reaches the user in every language.
+        for &lang in Lang::ALL {
+            let text = lang.warning(&model.warnings[0]);
+            assert!(
+                text.contains('1') && text.contains('2') && !text.contains('{'),
+                "{text}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_3mf_that_is_repaired_still_selects_the_unit_it_declares() {
+        let dir = scratch_dir("open_3mf");
+        let (model, blockers) = read_model(&write_3mf_cube(&dir, "open.3mf", "inch", 5)).unwrap();
+        assert_eq!(model.format, InputFormat::ThreeMf);
+        assert!(blockers.is_empty(), "{blockers:?}");
+        assert!(matches!(
+            model.warnings[..],
+            [Warning::FilledHoles { holes: 1, .. }]
+        ));
+        assert_eq!(model.declared_unit, Some(LengthUnit::Inch));
+
+        // What the window does with it: the unit of the file becomes the unit of the
+        // result, over what the user had chosen.
+        let mut app = App {
+            unit: LengthUnit::Centimetre,
+            ..App::default()
+        };
+        receive(&mut app, model);
+        assert_eq!((app.unit, app.unit_from_file), (LengthUnit::Inch, true));
+        let LoadState::Loaded(loaded) = &app.load else {
+            panic!("a loaded model")
+        };
+        assert!(app.blockers.is_empty() && loaded.report.is_valid_solid());
+        // The file that is not a model at all is a failure to read, with the format said.
+        let bad = dir.join("bad.3mf");
+        std::fs::write(&bad, b"not a package").unwrap();
+        let error = read_model(&bad).unwrap_err();
+        assert!(Lang::English.error(&error).contains("3MF"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn close_model_goes_back_to_the_welcome_screen_unless_a_file_is_being_written() {
         // A loaded model: back to the beginning.
@@ -1808,7 +2033,10 @@ mod tests {
         };
         app.close_model();
         assert!(matches!(app.load, LoadState::Idle));
-        assert!(tx.send(Err(Error::InvalidStl("late".into()))).is_err());
+        assert!(
+            tx.send(Err(Error::invalid(InputFormat::Stl, "late")))
+                .is_err()
+        );
 
         // A file being written: nothing happens.
         let mut app = with_model(Lang::English);

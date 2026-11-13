@@ -1742,6 +1742,10 @@ dependencies = [
 [[package]]
 name = "openstl-core"
 version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "quick-xml",
+]
 
 [[package]]
 name = "openstl-gui"

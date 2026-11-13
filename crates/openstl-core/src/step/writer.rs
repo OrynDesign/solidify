@@ -35,8 +35,8 @@ const MIN_UNCERTAINTY: f64 = 1e-7;
 const UNCERTAINTY_MARGIN: f64 = 4.0;
 /// Entities of the fixed part of the file that do not depend on the unit.
 const FIXED_ENTITIES: u64 = 20;
-/// Extra entities that define the inch in terms of the millimetre.
-const INCH_ENTITIES: u64 = 3;
+/// Extra entities that define the inch or the foot in terms of the millimetre.
+const CONVERSION_UNIT_ENTITIES: u64 = 3;
 /// References per line in long lists.
 const REFERENCES_PER_LINE: usize = 8;
 
@@ -243,8 +243,8 @@ fn write_brep<W: Write>(brep: &Brep, options: &StepOptions, out: W) -> io::Resul
     }
 
     let fixed = FIXED_ENTITIES
-        + if options.unit == LengthUnit::Inch {
-            INCH_ENTITIES
+        + if options.unit.conversion_based().is_some() {
+            CONVERSION_UNIT_ENTITIES
         } else {
             0
         };
@@ -647,6 +647,10 @@ fn write_product<W: Write>(
         "  REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY'));"
     )?;
     match options.unit {
+        LengthUnit::Micrometre => writeln!(
+            w,
+            "#17=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MICRO.,.METRE.));"
+        )?,
         LengthUnit::Millimetre => writeln!(
             w,
             "#17=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));"
@@ -656,11 +660,12 @@ fn write_product<W: Write>(
             "#17=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.CENTI.,.METRE.));"
         )?,
         LengthUnit::Metre => writeln!(w, "#17=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.METRE.));")?,
-        LengthUnit::Inch => {
-            // The inch is defined as 25.4 millimetres.
+        LengthUnit::Inch | LengthUnit::Foot => {
+            // The inch is defined as 25.4 millimetres and the foot as 304.8.
+            let (name, _) = options.unit.conversion_based().expect("inches and feet");
             writeln!(
                 w,
-                "#17=(CONVERSION_BASED_UNIT('INCH',#21) LENGTH_UNIT() NAMED_UNIT(#22));"
+                "#17=(CONVERSION_BASED_UNIT('{name}',#21) LENGTH_UNIT() NAMED_UNIT(#22));"
             )?;
         }
     }
@@ -678,8 +683,12 @@ fn write_product<W: Write>(
         real(uncertainty)
     )?;
     writeln!(w, "  'distance_accuracy_value','confusion accuracy');")?;
-    if options.unit == LengthUnit::Inch {
-        writeln!(w, "#21=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#23);")?;
+    if let Some((_, factor)) = options.unit.conversion_based() {
+        writeln!(
+            w,
+            "#21=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#23);",
+            real(factor)
+        )?;
         writeln!(w, "#22=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);")?;
         writeln!(
             w,
@@ -767,10 +776,12 @@ mod tests {
     #[test]
     fn every_unit_is_declared_and_the_file_stays_consistent() {
         let expectations = [
+            (LengthUnit::Micrometre, "SI_UNIT(.MICRO.,.METRE.)"),
             (LengthUnit::Millimetre, "SI_UNIT(.MILLI.,.METRE.)"),
             (LengthUnit::Centimetre, "SI_UNIT(.CENTI.,.METRE.)"),
             (LengthUnit::Metre, "SI_UNIT($,.METRE.)"),
             (LengthUnit::Inch, "CONVERSION_BASED_UNIT('INCH',#21)"),
+            (LengthUnit::Foot, "CONVERSION_BASED_UNIT('FOOT',#21)"),
         ];
         for (unit, expected) in expectations {
             let options = StepOptions {
@@ -790,6 +801,14 @@ mod tests {
         );
         assert!(text.contains("LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4)"));
         assert!(text.contains("DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.)"));
+        let (text, _) = write(
+            &unit_cube(),
+            &StepOptions {
+                unit: LengthUnit::Foot,
+                ..fixed_time()
+            },
+        );
+        assert!(text.contains("LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(304.8)"));
     }
 
     #[test]
@@ -973,7 +992,7 @@ mod tests {
     #[test]
     fn faces_of_every_unit_stay_consistent() {
         let cells = [[0, 0, 0], [1, 0, 0], [0, 1, 0]];
-        for unit in [LengthUnit::Millimetre, LengthUnit::Inch] {
+        for unit in LengthUnit::ALL {
             let options = StepOptions {
                 unit,
                 ..fixed_time()

@@ -95,9 +95,13 @@ impl App {
         widgets::hairline(ui);
         ui.add_space(GROUP_GAP - 6.0);
         report_rows(ui, lang, &model.report);
+        let note = match model.declared_unit {
+            Some(unit) => lang.tf(Msg::UnitDeclaredNote, &[&lang.unit(unit)]),
+            None => lang.t(Msg::NoUnitsNote).to_string(),
+        };
         widgets::centered_text(
             ui,
-            &format!("({})", lang.t(Msg::NoUnitsNote)),
+            &format!("({note})"),
             egui::FontId::proportional(TEXT_SMALL),
             p.text_faint,
         );
@@ -246,6 +250,7 @@ impl App {
         );
         if self.unit != before {
             self.convert = ConvertState::Idle;
+            self.unit_from_file = false; // now it is the user's choice
         }
         ui.add_space(4.0);
         widgets::row(ui, 20.0, Layout::left_to_right(Align::Center), |ui| {

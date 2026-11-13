@@ -125,6 +125,7 @@ pub fn repair(model: &LoadedModel) -> Option<Repaired> {
             path: model.path.clone(),
             format: model.format,
             stl_kind: model.stl_kind,
+            declared_unit: model.declared_unit,
             mesh,
             report,
             warnings,

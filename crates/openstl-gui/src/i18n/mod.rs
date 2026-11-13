@@ -110,10 +110,12 @@ impl Lang {
     /// The name of a unit of length (`millimetres`, `inches`...).
     pub fn unit(self, unit: LengthUnit) -> &'static str {
         self.t(match unit {
+            LengthUnit::Micrometre => Msg::UnitMicrometres,
             LengthUnit::Millimetre => Msg::UnitMillimetres,
             LengthUnit::Centimetre => Msg::UnitCentimetres,
             LengthUnit::Metre => Msg::UnitMetres,
             LengthUnit::Inch => Msg::UnitInches,
+            LengthUnit::Foot => Msg::UnitFeet,
         })
     }
 
@@ -157,6 +159,7 @@ impl Lang {
             Warning::FilledHoles { holes, triangles } => {
                 self.tf(Msg::WarnFilledHoles, &[holes, triangles])
             }
+            Warning::SkippedObjects(n) => self.tf(Msg::WarnSkippedObjects, &[n]),
         }
     }
 
@@ -165,7 +168,15 @@ impl Lang {
     pub fn error(self, error: &Error) -> String {
         match error {
             Error::Io { path, source } => self.tf(Msg::ErrCannotAccess, &[&path.display(), source]),
-            Error::InvalidStl(detail) => self.tf(Msg::ErrInvalidStl, &[detail]),
+            Error::InvalidFile { format, detail } => {
+                self.tf(Msg::ErrInvalidFile, &[format, detail])
+            }
+            Error::SeveralObjects { format, found } => {
+                self.tf(Msg::ErrSeveralObjects, &[format, found])
+            }
+            Error::UnsupportedFeature { format, feature } => {
+                self.tf(Msg::ErrUnsupportedFeature, &[format, feature])
+            }
             Error::Unsuitable(blockers) => {
                 let mut text = self.t(Msg::ErrUnsuitable).to_string();
                 for blocker in blockers {
@@ -221,6 +232,8 @@ pub fn fill(template: &str, args: &[&dyn Display]) -> String {
 mod tests {
     use std::collections::HashSet;
     use std::io;
+
+    use openstl_core::InputFormat;
 
     use super::*;
 
@@ -331,6 +344,17 @@ mod tests {
     }
 
     #[test]
+    fn the_note_about_a_declared_unit_names_the_unit_in_every_language() {
+        for &lang in Lang::ALL {
+            for unit in LengthUnit::ALL {
+                let note = lang.tf(Msg::UnitDeclaredNote, &[&lang.unit(unit)]);
+                assert!(note.contains(lang.unit(unit)), "{lang:?}: {note}");
+                assert!(!note.contains('{'), "{lang:?}: {note}");
+            }
+        }
+    }
+
+    #[test]
     fn descriptions_show_every_number_and_leave_no_placeholder() {
         let issues = [
             Issue::BoundaryEdges(1234),
@@ -351,6 +375,7 @@ mod tests {
             Warning::RemovedDegenerateTriangles(1234),
             Warning::RemovedDuplicateTriangles(1234),
             Warning::FlippedTriangles(1234),
+            Warning::SkippedObjects(1234),
         ];
         for &lang in Lang::ALL {
             let sentences = issues
@@ -398,8 +423,30 @@ mod tests {
             let io = lang.error(&Error::io("a/model.stl", io::Error::other("boom")));
             assert!(io.contains("model.stl") && io.contains("boom"), "{io}");
 
-            let invalid = lang.error(&Error::InvalidStl("too short".into()));
-            assert!(invalid.contains("too short"), "{invalid}");
+            let invalid = lang.error(&Error::invalid(InputFormat::ThreeMf, "too short"));
+            assert!(
+                invalid.contains("too short") && invalid.contains("3MF"),
+                "{invalid}"
+            );
+
+            let several = lang.error(&Error::SeveralObjects {
+                format: InputFormat::ThreeMf,
+                found: 17,
+            });
+            assert!(
+                several.contains("17") && several.contains("3MF"),
+                "{several}"
+            );
+            assert!(!several.contains('{'), "{several}");
+
+            let unsupported = lang.error(&Error::UnsupportedFeature {
+                format: InputFormat::ThreeMf,
+                feature: "beam lattices".into(),
+            });
+            assert!(
+                unsupported.contains("beam lattices") && unsupported.contains("3MF"),
+                "{unsupported}"
+            );
 
             let exists = lang.error(&Error::OutputExists("out.step".into()));
             assert!(exists.contains("out.step"), "{exists}");
