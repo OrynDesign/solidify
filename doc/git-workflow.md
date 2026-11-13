@@ -76,6 +76,13 @@ and these are added:
 - **Say what was not run.** A commit message or a report says what was verified, how and by whom, and
   what was never run (a window on a desktop, a Mac, a file from a real program, Fusion).
 
+### The reference branch for several objects
+
+The work on several objects in one file has a reference branch of its own, `multi-obj-dev`, that holds only two study notes so far
+(`doc/multi-object-input-study.md` and `doc/multi-object-output-study.md`) and no code. The branches of that work are merged into
+`multi-obj-dev`, with the same rules as above, and `multi-obj-dev` goes into `sw-dev` only when the maintainer says so; until then
+nothing of the feature is built and no other page of the documentation describes it.
+
 ### Working from more than one machine
 
 Once the branches are on GitHub they are shared between machines:

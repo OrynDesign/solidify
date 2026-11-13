@@ -188,7 +188,7 @@ Linux build). Facts from its sources:
   3.1, as on any system.
 - Not seen: whether Apple's GLSL 1.40 compiler accepts everything in the shaders of
   `viewer.rs` (they have run on Windows drivers only, and since the review on Mesa's software renderer: `scripts/check_shaders.py`
-  compiles, links and draws both programs, 52 checks, but Mesa is lenient where Apple's compiler may not be). If it does
+  compiles, links and draws both programs, 80 checks, but Mesa is lenient where Apple's compiler may not be). If it does
   not, the preview says "OpenGL error:" and the compiler's message, cut to 300 characters (section 6).
 
 ### 3.3 Dialogs
@@ -530,7 +530,7 @@ Console.app, and a screenshot.
 
 **A. From source, in Terminal**
 
-1. `cargo test --workspace` passes (744 tests at `57a97f4`; the window's tests draw in memory
+1. `cargo test --workspace` passes (895 tests at `6330180`; the window's tests draw in memory
    and need no display).
 2. `cargo run -p openstl-gui` (or `target/release/openstl-gui`): the window opens and the
    preview draws a model with flat shading and smooth edges; a Retina screen is sharp.

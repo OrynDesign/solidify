@@ -13,7 +13,13 @@ and OpenGL ES 3.x, where it falls back to) it:
      line that egui_glow would put in front of them (`#version 140` or `#version 300 es`);
   2. looks up every uniform and attribute that the Rust code asks for (the names are read
      from the Rust files, so a rename in one place and not the other is found);
-  3. draws a triangle with the colour-map program into a small framebuffer, with the same
+  3. draws a triangle with the plain program into a small framebuffer, with the same buffer
+     layout and calls as `GlMesh` in `viewer.rs`, and compares the pixel with what the Rust
+     code says it must be: the model in the colour of each look (`model` of the two palettes
+     of `theme.rs`), in a colour that a person chose in Settings > Model colour (any `#RRGGBB`,
+     the bytes divided by 255 as `Rgb::unit` gives them), and a surface seen from behind,
+     which stays orange (`BACK_COLOR`) whatever the colour of the model;
+  4. draws a triangle with the colour-map program into a small framebuffer, with the same
      buffer layout and calls as `inspect_gl.rs`, and compares four kinds of pixel with what
      the Rust code says they must be: the deviation ramp (`RAMP` of `inspect.rs`, levels 0 to
      255), the colour of a kind of face, a face dimmed towards the stage (`DIMMED`), and a
@@ -53,14 +59,18 @@ EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT = 0x30FD, 0
 GL_VERSION, GL_RENDERER, GL_GLSL_VERSION = 0x1F02, 0x1F01, 0x8B8C
 GL_VERTEX_SHADER, GL_FRAGMENT_SHADER = 0x8B31, 0x8B30
 GL_COMPILE_STATUS, GL_LINK_STATUS = 0x8B81, 0x8B82
-GL_ARRAY_BUFFER, GL_STATIC_DRAW = 0x8892, 0x88E4
-GL_FLOAT, GL_UNSIGNED_BYTE, GL_TRIANGLES = 0x1406, 0x1401, 0x0004
+GL_ARRAY_BUFFER, GL_ELEMENT_ARRAY_BUFFER, GL_STATIC_DRAW = 0x8892, 0x8893, 0x88E4
+GL_FLOAT, GL_UNSIGNED_BYTE, GL_UNSIGNED_INT, GL_TRIANGLES = 0x1406, 0x1401, 0x1405, 0x0004
 GL_FRAMEBUFFER, GL_RENDERBUFFER = 0x8D40, 0x8D41
 GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT = 0x8CE0, 0x8D00
 GL_RGBA8, GL_DEPTH_COMPONENT24, GL_RGBA = 0x8058, 0x81A6, 0x1908
 GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT, GL_DEPTH_TEST, GL_CCW = 0x4000, 0x0100, 0x0B71, 0x0901
 
 TOLERANCE = 0.012  # of one channel: the framebuffer has 8 bits, the lighting a few roundings
+# The light of the fragment shaders, which both have the same, and a triangle facing the viewer in
+# the xy plane (the normal is (0, 0, 1)): the colour is multiplied by 0.30 + 0.70 * diffuse.
+LIGHT_DIRECTION = (-0.35, 0.45, 0.82)
+LIGHT = 0.30 + 0.70 * (0.82 / math.sqrt(sum(c * c for c in LIGHT_DIRECTION)))
 
 
 class Skip(Exception):
@@ -131,6 +141,7 @@ class Gl:
             "glGenVertexArrays": (v, i, C.POINTER(u)), "glBindVertexArray": (v, u),
             "glEnableVertexAttribArray": (v, u),
             "glVertexAttribPointer": (v, u, i, u, C.c_ubyte, i, p), "glDrawArrays": (v, u, i, i),
+            "glDrawElements": (v, u, i, u, p),
             "glGenFramebuffers": (v, i, C.POINTER(u)), "glBindFramebuffer": (v, u, u),
             "glGenRenderbuffers": (v, i, C.POINTER(u)), "glBindRenderbuffer": (v, u, u),
             "glRenderbufferStorage": (v, u, u, i, i), "glFramebufferRenderbuffer": (v, u, u, u, u),
@@ -225,11 +236,21 @@ def ramp(stops, t):
     return [stops[i][k] + (stops[i + 1][k] - stops[i][k]) * (x - i) for k in range(3)]
 
 
-def draw(gl, program, colour, ramp_stops, ramp_on, fade=0.0, fade_to=(0.2, 0.3, 0.4),
-         back=(0.95, 0.55, 0.25), flip=False):
-    """One triangle that covers a 16 x 16 framebuffer, with the layout and the calls of
-    `MapMesh::upload` and `MapMesh::paint`; returns the colour of the middle pixel."""
-    size = 16
+def close(got, want):
+    return max(abs(a - b) for a, b in zip(got, want)) < TOLERANCE
+
+
+def covering_triangle(flip):
+    """The three corners of a triangle that covers the whole framebuffer; `flip` winds it the
+    other way round, so that it is seen from behind."""
+    triangle = [(-1.0, -1.0, 0.0), (3.0, -1.0, 0.0), (-1.0, 3.0, 0.0)]
+    if flip:
+        triangle = [triangle[0], triangle[2], triangle[1]]
+    return b"".join(struct.pack("<3f", *corner) for corner in triangle)
+
+
+def target(gl, size):
+    """A framebuffer of `size` x `size` pixels with a colour and a depth buffer, made current."""
     framebuffer, colour_buffer, depth_buffer = C.c_uint(), C.c_uint(), C.c_uint()
     gl.glGenFramebuffers(1, C.byref(framebuffer))
     gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer.value)
@@ -243,10 +264,58 @@ def draw(gl, program, colour, ramp_stops, ramp_on, fade=0.0, fade_to=(0.2, 0.3, 
     gl.glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth_buffer.value)
     gl.glViewport(0, 0, size, size)
 
-    triangle = [(-1.0, -1.0, 0.0), (3.0, -1.0, 0.0), (-1.0, 3.0, 0.0)]
-    if flip:
-        triangle = [triangle[0], triangle[2], triangle[1]]
-    positions = b"".join(struct.pack("<3f", *corner) for corner in triangle)
+
+def middle_pixel(gl, size):
+    """The colour (three numbers from 0 to 1) of the middle pixel of the framebuffer."""
+    pixel = (C.c_ubyte * 4)()
+    gl.glReadPixels(size // 2, size // 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel)
+    return [value / 255.0 for value in pixel[:3]]
+
+
+def draw_plain(gl, program, front, back, flip=False):
+    """One triangle that covers a 16 x 16 framebuffer, with the layout and the calls of
+    `GlMesh::upload` and `GlMesh::paint` (positions at attribute 0, 32-bit indices, one
+    `glDrawElements`, `u_front` and `u_back` set as the window sets them); returns the colour
+    of the middle pixel."""
+    size = 16
+    target(gl, size)
+    positions, indices = covering_triangle(flip), struct.pack("<3I", 0, 1, 2)
+    vertex_buffer, index_buffer, vertex_array = C.c_uint(), C.c_uint(), C.c_uint()
+    gl.glGenVertexArrays(1, C.byref(vertex_array))
+    gl.glBindVertexArray(vertex_array.value)
+    gl.glGenBuffers(1, C.byref(vertex_buffer))
+    gl.glBindBuffer(GL_ARRAY_BUFFER, vertex_buffer.value)
+    gl.glBufferData(GL_ARRAY_BUFFER, len(positions), positions, GL_STATIC_DRAW)
+    gl.glEnableVertexAttribArray(0)
+    gl.glVertexAttribPointer(0, 3, GL_FLOAT, 0, 12, None)
+    gl.glGenBuffers(1, C.byref(index_buffer))
+    gl.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index_buffer.value)  # stored in the vertex array
+    gl.glBufferData(GL_ELEMENT_ARRAY_BUFFER, len(indices), indices, GL_STATIC_DRAW)
+    gl.glBindVertexArray(0)
+
+    gl.glEnable(GL_DEPTH_TEST)
+    gl.glFrontFace(GL_CCW)
+    gl.glClearColor(0, 0, 0, 1)
+    gl.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+    gl.glUseProgram(program)
+    identity = (C.c_float * 16)(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+    gl.glUniformMatrix4fv(gl.glGetUniformLocation(program, b"u_view"), 1, 0, identity)
+    gl.glUniformMatrix4fv(gl.glGetUniformLocation(program, b"u_proj"), 1, 0, identity)
+    gl.glUniform3f(gl.glGetUniformLocation(program, b"u_front"), *front)
+    gl.glUniform3f(gl.glGetUniformLocation(program, b"u_back"), *back)
+    gl.glBindVertexArray(vertex_array.value)
+    gl.glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_INT, None)
+    return middle_pixel(gl, size)
+
+
+def draw(gl, program, colour, ramp_stops, ramp_on, fade=0.0, fade_to=(0.2, 0.3, 0.4),
+         back=(0.95, 0.55, 0.25), flip=False):
+    """One triangle that covers a 16 x 16 framebuffer, with the layout and the calls of
+    `MapMesh::upload` and `MapMesh::paint`; returns the colour of the middle pixel."""
+    size = 16
+    target(gl, size)
+
+    positions = covering_triangle(flip)
     colours = bytes(colour) * 3
     position_buffer, colour_vbo, vertex_array = C.c_uint(), C.c_uint(), C.c_uint()
     gl.glGenBuffers(1, C.byref(position_buffer))
@@ -282,9 +351,42 @@ def draw(gl, program, colour, ramp_stops, ramp_on, fade=0.0, fade_to=(0.2, 0.3, 
     gl.glUniform1f(gl.glGetUniformLocation(program, b"u_ramp_on"), 1.0 if ramp_on else 0.0)
     gl.glUniform1f(gl.glGetUniformLocation(program, b"u_fade"), fade)
     gl.glDrawArrays(GL_TRIANGLES, 0, 3)
-    pixel = (C.c_ubyte * 4)()
-    gl.glReadPixels(size // 2, size // 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel)
-    return [value / 255.0 for value in pixel[:3]]
+    return middle_pixel(gl, size)
+
+
+def floats(text):
+    return [float(x) for x in text.split(",")]
+
+
+def check_plain(gl, program, src, report):
+    """The plain program of `viewer.rs`: what `u_front` is, the model has, whatever colour it is
+    (that of a look or one that a person chose), and a surface seen from behind is `u_back`, which
+    is not the colour of the model. The numbers come from the Rust files."""
+    back = re.search(r"const BACK_COLOR: \[f32; 3\] = \[([0-9., ]+)\];", rust_text(src, "viewer.rs"))
+    theme = rust_text(src, "theme.rs")
+    looks = {name: re.search(r"static %s: Palette = Palette \{.*?\n    model: \[([0-9., ]+)\]," % name.upper(),
+                             theme, re.S) for name in ("dark", "light")}
+    if not back or not all(looks.values()):
+        report.check(False, "viewer.rs / theme.rs: BACK_COLOR and the model colour of each look are found")
+        return
+    back = floats(back.group(1))
+    for name, found in looks.items():
+        front = floats(found.group(1))
+        got = draw_plain(gl, program, front, back)
+        want = [c * LIGHT for c in front]
+        report.check(close(got, want), "the model of the %s look has the colour of its palette" % name,
+                     "got %s want %s" % (colours(got), colours(want)))
+    # What a person may choose: the bytes of `#RRGGBB` divided by 255 (`Rgb::unit` of model_colour.rs).
+    for chosen in ("#3D6CF0", "#FF8800", "#00B050", "#FFFFFF", "#000000", "#F95FA3"):
+        front = [int(chosen[i:i + 2], 16) / 255.0 for i in (1, 3, 5)]
+        got = draw_plain(gl, program, front, back)
+        want = [c * LIGHT for c in front]
+        report.check(close(got, want), "the model in the chosen colour %s has that colour" % chosen,
+                     "got %s want %s" % (colours(got), colours(want)))
+        got = draw_plain(gl, program, front, back, flip=True)
+        want = [c * LIGHT for c in back]
+        report.check(close(got, want), "a surface of that model seen from behind is still orange",
+                     "got %s want %s" % (colours(got), colours(want)))
 
 
 def check_api(egl, display, api, src, report):
@@ -309,6 +411,10 @@ def check_api(egl, display, api, src, report):
             report.check(gl.glGetAttribLocation(program, name.encode()) == place,
                          "%s: attribute %s is at %d" % (file_name, name, place))
 
+    plain = programs.get("viewer.rs")
+    if plain is not None and gl.glGetUniformLocation(plain, b"u_view") >= 0:
+        check_plain(gl, plain, src, report)
+
     maps = rust_text(src, "inspect_gl.rs")
     if programs.get("inspect_gl.rs") is None or gl.glGetUniformLocation(programs["inspect_gl.rs"], b"u_view") < 0:
         return
@@ -323,12 +429,7 @@ def check_api(egl, display, api, src, report):
     plane = tuple(int(x) for x in plane.groups())
     program = programs["inspect_gl.rs"]
 
-    # A triangle facing the viewer in the xy plane has the normal (0, 0, 1): its light is fixed.
-    light_direction = (-0.35, 0.45, 0.82)
-    light = 0.30 + 0.70 * (0.82 / math.sqrt(sum(c * c for c in light_direction)))
-
-    def close(got, want):
-        return max(abs(a - b) for a, b in zip(got, want)) < TOLERANCE
+    light = LIGHT
 
     for level in (0, 64, 128, 192, 255):
         got = draw(gl, program, (level, 0, 0, 255), stops, True)

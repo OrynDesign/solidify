@@ -27,11 +27,24 @@ The steps, in the order the code makes them:
    a hair off, closes the edges of its neighbours with its exact twin and hides the corners of
    the loose copy from the boundary. Two corners of one triangle are never merged, and a corner
    moves by at most the tolerance.
-4. **Repeated triangles.** A triangle that appears several times is kept once; two copies
+4. **Caps.** A triangle whose three corners are different and lie on one line has no area either, and
+   its sides are too long for step 2 to merge. It is what closes a **T-junction**: a corner `m` lies in
+   the middle of the side `u`-`w` of the triangle across from it, and the cap `u`, `m`, `w` fills the gap
+   between that triangle and the two that end at `m`. The triangle across the longest side of the cap is cut in two at `m`
+   and the cap goes: nothing moves, no corner is added, the surface is the same, and the two other sides of
+   the cap are shared with the two halves as they were with the cap. A strip of caps side by side is cut from its
+   end, one in each round (at most 64 rounds). A cap is left for the checks to report when its longest side has no
+   other triangle (the mesh is open there), more than one, or one with no area itself. The cut and the removal of
+   repeated triangles (step 5) are repeated after each other, at most three times, because each can expose the other,
+   and a cap that waited for a triangle that a hole lacks is cut after the holes are closed (step 7). Caps are counted
+   among "triangles with no area removed": there is no notice of their own. A real file showed it: model A (225,706
+   triangles, closed, one shell) has 563 triangles with no area, 552 that repeat a corner (step 1) and 11 caps, and it was refused
+   for those 11.
+5. **Repeated triangles.** A triangle that appears several times is kept once; two copies
    that face opposite ways (a wall of no thickness inside the model) cancel, and both go.
-5. **Orientation.** Neighbouring triangles are made to agree on which side is outside,
+6. **Orientation.** Neighbouring triangles are made to agree on which side is outside,
    piece by piece, turning the smaller half of each piece.
-6. **Holes.** Every hole is closed with triangles between its own corners, by ear clipping
+7. **Holes.** Every hole is closed with triangles between its own corners, by ear clipping
    in the plane that fits the loop. No vertex is added or moved, no existing edge is used
    again and no triangle without area is made, so no dimension changes. A hole of more
    than 256 corners is left alone, and so is one that cannot be closed this way.
@@ -42,7 +55,7 @@ The steps, in the order the code makes them:
    removed"). A cube with a floating triangle is a valid solid of volume 1000 after it. **The repair is
    idempotent**: repairing what was repaired changes nothing (a test damages a cube, a sphere and a prism in 1,700
    random ways and repairs the result again; it failed at round 1,037 before).
-7. **Pieces that face inwards.** A closed piece that faces inwards and is not inside another
+8. **Pieces that face inwards.** A closed piece that faces inwards and is not inside another
    piece is turned around, and the pieces inside it face the way their depth in it asks: outwards at an even depth,
    inwards at an odd one, counted by ray crossings. A hollow part with every normal reversed is therefore turned whole
    and is a hollow part: refused, like the one the right way round, as "cavities and flipped parts are not supported
@@ -57,8 +70,12 @@ from the origin are coarser). The repair is deterministic: the same model gives 
 mesh in every run (a test repairs a damaged sphere 31 times and requires it).
 
 **What it does not repair**, and the model is then refused with the reasons as before:
-edges shared by more than two triangles, thin triangles with a long side, holes of more
-than 256 corners, cavities, and shells that enclose no volume. **Limits that remain**, found by the review and
+edges shared by more than two triangles, holes of more
+than 256 corners, cavities, and shells that enclose no volume; and a cap that cannot be cut (its longest
+side has no triangle across, or two, or one with no area itself), a needle whose short side was not merged,
+and **a hole made of three corners on a line** (a cap that is missing: a mesh with a T-junction and no triangle
+to close it has three open edges, and no triangle with an area can be made between three corners on a line; tried
+on a cube, `info` says "nothing that can be done automatically"). **Limits that remain**, found by the review and
 tried: a gap wider than the weld tolerance (`1e-5` of the diagonal) between two parts of one solid gives **two closed
 solids**, and the notice "2 holes closed" does not say so; an island of open triangles of more than one triangle
 (a floating quad) is closed into a flat shell and the model is refused ("1 of 2 shells are flat and enclose no

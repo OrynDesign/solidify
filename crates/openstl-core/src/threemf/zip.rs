@@ -38,14 +38,14 @@ const LOCAL_SIGNATURE: u32 = 0x0403_4b50;
 const ZIP64_EXTRA: u16 = 0x0001;
 
 /// A ZIP archive held in memory.
-pub(super) struct Archive<'a> {
+pub(crate) struct Archive<'a> {
     data: &'a [u8],
     entries: Vec<Entry>,
 }
 
 /// One file of the archive, as the central directory describes it.
 #[derive(Debug, Clone)]
-pub(super) struct Entry {
+pub(crate) struct Entry {
     /// The name inside the archive, with `/` as the separator.
     pub name: String,
     method: u16,
@@ -77,7 +77,7 @@ const TRUNCATED: &str = "the ZIP directory is cut short";
 
 impl<'a> Archive<'a> {
     /// Reads the directory of the archive in `data`.
-    pub(super) fn open(data: &'a [u8]) -> Result<Self, String> {
+    pub(crate) fn open(data: &'a [u8]) -> Result<Self, String> {
         let end = find_end(data).ok_or("not a ZIP archive (no end-of-directory record)")?;
         let mut count = u64::from(u16_at(data, end + 10).ok_or(TRUNCATED)?);
         let mut size = u64::from(u32_at(data, end + 12).ok_or(TRUNCATED)?);
@@ -122,7 +122,7 @@ impl<'a> Archive<'a> {
 
     /// The entry called `name`: `/` or `\` as separators, a leading `/` and the
     /// case of letters do not matter (the names of OPC parts are case-insensitive).
-    pub(super) fn find(&self, name: &str) -> Option<&Entry> {
+    pub(crate) fn find(&self, name: &str) -> Option<&Entry> {
         let wanted = name.replace('\\', "/");
         let wanted = normalise(&wanted);
         self.entries
@@ -191,7 +191,7 @@ impl<'a> Archive<'a> {
     }
 
     /// The whole of `entry`, for the small parts of a package. At most `limit` bytes.
-    pub(super) fn read_to_vec(&self, entry: &Entry, limit: u64) -> Result<Vec<u8>, String> {
+    pub(crate) fn read_to_vec(&self, entry: &Entry, limit: u64) -> Result<Vec<u8>, String> {
         if entry.size > limit {
             return Err(format!(
                 "`{}` is {} bytes; the limit here is {limit}",
@@ -455,8 +455,8 @@ fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
     crc
 }
 
-/// The CRC-32 of `data`.
-fn crc32(data: &[u8]) -> u32 {
+/// The CRC-32 of `data` (shared with the writer of `zipwrite`).
+pub(crate) fn crc32(data: &[u8]) -> u32 {
     !crc32_update(!0, data)
 }
 

@@ -1,0 +1,7 @@
+# Blank issues stay on: the window of openSTL (Help > Report a problem...) opens the new-issue
+# page with the report already in it, which is a blank issue with a text.
+blank_issues_enabled: true
+contact_links:
+  - name: How to use openSTL
+    url: https://github.com/EdoGue/openSTL#documentation
+    about: What openSTL can convert, how to use it, and what it cannot do yet.

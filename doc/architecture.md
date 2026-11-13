@@ -21,6 +21,11 @@ scripts/                setup-windows.ps1 (+ .cmd wrapper)
                         test_make_status.py (the README status, its pictures and doc/status.md)
                         test_package_macos.py, test_make_macos_bundle.py (the macOS packaging, with
                         stand-ins for the tools of a Mac)
+                        check_shaders.py (both OpenGL programs on Mesa with no display, 80 checks),
+                        test_linux_scripts.sh (the Linux scripts on dummy files)
+                        collect_feedback.py, test_collect_feedback.py, fixtures/feedback/ (the reports of
+                        the Help menu, read from GitHub issues: see Reporting a problem)
+.github/ISSUE_TEMPLATE/ the issue templates and config.yml that go with the Help menu
 crates/
   openstl-core/         library; two small dependencies, both for 3MF only (miniz_oxide, quick-xml)
     format.rs             InputFormat (STL, 3MF, OBJ, PLY) / OutputFormat (mirror the GUI selectors)
@@ -34,11 +39,13 @@ crates/
     polygon.rs            the cutter of polygons into triangles, shared by OBJ and PLY
     threemf/              3MF reader: mod.rs (package, build items, transforms), model.rs
                           (the XML as a stream), zip.rs (a small ZIP reader for hostile input)
+    zipwrite.rs           the ZIP writer, public: the zip of the Help menu (see Reporting a problem)
     validate.rs           MeshReport and Issue: topology, area, volume, degenerate triangles
     unit.rs               LengthUnit (um, mm, cm, m, in, ft)
     topology.rs           shared edges, the triangles of each edge, and shells of a closed mesh
-    repair.rs             repair of meshes that are not closed solids: cracks, needles, repeated and
-                          turned triangles, holes, pieces that face inwards
+    repair.rs             repair of meshes that are not closed solids: cracks, needles, caps (triangles
+                          on a line that close a T-junction), repeated and turned triangles, holes,
+                          pieces that face inwards
     solid.rs              what can become a solid: checks, fixes, refusals (Blocker)
     planar.rs             planar regions: coplanar triangles found by region growing (M2)
     curved.rs             the curved surfaces as one type: cylinder, cone, torus, sphere, extrusion
@@ -76,7 +83,8 @@ crates/
     batch.rs              `convert` with several inputs: the batch options, the table, the summary
   openstl-gui/          `openstl-gui` executable (eframe/egui + rfd): Windows, Linux and macOS
     build.rs              icon and version information in the .exe (Windows SDK rc.exe);
-                          defines the configuration `xdg` (Unix but macOS)
+                          defines the configuration `xdg` (Unix but macOS); says which commit is built
+                          (`OPENSTL_GIT`: the short hash, `-dirty`, or `unknown`)
     drop.rs               portable rules: a model file is an input, anything else is refused; the
                           filters of the file dialogs; the unit a file declares (all tested everywhere)
     i18n/                 the texts of the window in 17 languages (portable, tested everywhere)
@@ -90,7 +98,14 @@ crates/
     app.rs                state, worker threads (read, repair, convert), the frame, the tests
     topbar.rs             logo, the menus as data (File, Settings, Help), tagline
     menu.rs               reusable macOS-style menus: Menu, Entry, bar()
-    settings.rs           the look, language, surfaces and recent files remembered between runs (portable)
+    settings.rs           the look, language, surfaces, the colour of the model (if chosen) and recent files
+                          remembered between runs (portable)
+    model_colour.rs       the colour a person may choose for the model: hex, hue-saturation-value, the
+                          colours the plain shader is given (portable, no egui)
+    colour_card.rs        the card that picks it: Settings > Model colour > Choose a colour...
+    feedback/             the Help menu: report a problem, send a request or feedback (see Reporting a
+                          problem): destination.rs, scrub.rs, report.rs, url.rs, sysinfo.rs, bundle.rs
+                          (portable, tested everywhere), mod.rs (the state), view.rs (the card)
     reveal.rs             "Show in folder" ("Reveal in Finder"): the commands of each system (portable)
     dialogs.rs            the native dialogs on a thread of their own, and the note when there is none
     backend.rs            which window system a Linux session gets (X11 under Wayland, by rule)
@@ -381,7 +396,9 @@ Decisions:
   cracks (the weld also looks up the other corners of the mesh near each corner on the boundary, because a
   repeated triangle, exact once and a hair off once, closes the edges of its neighbours with its exact twin and
   hides the corners of the loose copy: before this, any combination with both repeated triangles and cracks
-  stayed open), then repeated triangles, the orientation, the holes and, last, the pieces that face inwards
+  stayed open), then the caps and the repeated triangles (each can expose the other: `cut_caps` and
+  `remove_duplicates` alternate at most three times), the orientation, the holes and, last, the pieces that face
+  inwards
   (a cavity is an inward piece inside an outward one, and stays). A hole of three corners is a floating triangle:
   `fill_holes` used to close it with its own twin (a flat shell of no volume, and the model refused), so
   `repair_mesh` takes out the pairs that the fill made (`cancel_closed_islands`) and closes the holes again, at most
@@ -389,6 +406,17 @@ Decisions:
   gives the pieces inside it the facing their depth asks (even outwards, odd inwards, by ray crossings with the
   bounding box of the wall as a first test), so a hollow part with every normal reversed is refused for its cavity
   and not exported as two solids with the volume of both.
+- **Caps are cut, never moved.** A triangle whose three corners are different and lie on a line (what the checks call
+  degenerate: its area is at most `DEGENERATE_RATIO` of the square of its longest side) closes a T-junction, where a corner
+  `m` lies in the middle of a side `u`-`w` of the triangle across from it, and its sides are longer than what the needle
+  step merges. `cut_caps` cuts the one triangle across the longest side in two at `m`, in its own order of corners, and
+  drops the cap: the two other sides of the cap stay shared with the two halves exactly as they were with the cap, so
+  the mesh is as closed and as oriented as it was, no corner moves and none is added. A cap is left for the checks when
+  that side has no other triangle or more than one, or the triangle across is degenerate itself (a strip of caps is
+  cut from its end: `CAP_ROUNDS` = 64). A cap that waits for a triangle that a hole lacks is cut after `fill_holes`
+  when it added triangles (the added triangle that is cut counts as two). It is counted among the triangles with no
+  area that were removed: no new field of `Repairs` and no new text. A hole made of three corners on a line is not
+  repaired (no triangle with an area can close it). Found with model A (see the changelog).
 - **The tolerance is relative:** the larger of `1e-5` of the diagonal of the bounding box
   (`WELD_RATIO`) and `1e-6` of the largest coordinate (`WELD_COORDINATE_RATIO`, because `f32`
   coordinates far from the origin are coarser). A hole has at most 256 corners (`MAX_HOLE`) and
@@ -746,6 +774,75 @@ and the report ([Inspecting the result](#inspecting-the-result)); the window on 
   on and only the icon is missing); the window icon is set at run time. The logo
   inside the window is the same drawing, painted by `icons::logo`.
 
+## Reporting a problem and sending feedback (the Help menu)
+
+Design, privacy rules, the format of the report and the hand test are in [feedback-design.md](feedback-design.md) (the design
+note of the author, corrected after the cross-review); what a person sees is in
+[Usage](usage.md#reporting-a-problem-or-sending-feedback). **Nothing of the window was seen on a screen.**
+
+- **No networking.** No HTTP client, no new dependency, no telemetry, nothing sent on its own. The window writes a report, opens the
+  browser on the project's GitHub *new issue* page with `ctx.open_url` (the `links` feature of `egui-winit` and `webbrowser`
+  were linked already) and puts text on the clipboard with `ctx.copy_text`; it never reads the clipboard. A failure to open the
+  browser is invisible to the program, so the card always shows the plain address too. **The text is in the address, so GitHub
+  receives it when the page opens**: the card says so, and *Copy report* is the way to send nothing until the person decides.
+- **The modules** (`crates/openstl-gui/src/feedback/`; all but `view.rs` need no display and are tested on every system):
+
+  | Module | What it does |
+  |---|---|
+  | `destination.rs` | **the one place that knows where a report goes**, and the limits: `ISSUES_URL`, `PRIVATE_EMAIL` (`None` until the maintainer gives an address), `URL_BUDGET` (4,500 bytes), `ATTACHMENT_LIMIT` (25 MB), `MAX_FILE` (128 MB), `MAX_TEXT_CHARS` (6,000); one test pins them |
+  | `scrub.rs` | replaces what looks like a file path (Windows, UNC, Linux, macOS, `~`, `file:`, environment variables) by `<path>` in every string that comes from the program, says whether the person's own text holds one, and `redact_quoted` takes out what a reader quotes from a file in an error (`invalid number ...`) |
+  | `report.rs` | `render(&ReportInput)`: one pure function that makes the text of the report from plain data (kind, text, types, system, version, technical facts, what is attached), in English, with a block `openstl-report` (`report-format: 1`) first, so that a cut at the end loses the least; the same text is the preview, the clipboard, `report.md` and the body of the address; the golden file is `scripts/fixtures/feedback/problem.md`, read by the Rust tests and by the Python ones |
+  | `url.rs` | percent-encoding (RFC 3986: a space is `%20`, never `+`) and the address under the budget, cut between characters (the cost of a character is counted before it is taken); only `title` and `body`, no `labels=` (GitHub answers an address with it from a person without the right with a 404 page) and no `template=` |
+  | `sysinfo.rs` | the operating system with the standard library only, on a thread of its own, at most 2 seconds per command, the output read while the command runs (up to 256 KiB): Linux reads `/etc/os-release` and `/proc/sys/kernel/osrelease` and starts nothing; Windows asks `reg query ... /v` for four values (`ProductName`, `CurrentBuildNumber`, `DisplayVersion`, `UBR`, never the whole key) and falls back to `cmd /d /c ver`, both by their full path under `%SystemRoot%\System32` and with `CREATE_NO_WINDOW`; macOS runs `/usr/bin/sw_vers` and `/usr/sbin/sysctl`; the parsers are pure functions of text |
+  | `bundle.rs` | which files go in the zip (`report.md`, `model.<ext>`, `result.step`), the name `openstl-report-YYYYMMDD-HHMMSS.zip` (UTC), that it is never written over the model or the result, and the writing, on a worker thread, with `openstl_core::zipwrite` |
+  | `mod.rs`, `view.rs` | the state of the card and what it does with the application; the card (a modal `egui::Modal`, a solid surface, a body that scrolls and a foot that does not) |
+
+- **What is worked out at a frame, and what is not.** The card keeps the report, its address, the check of the text for paths and
+  for letters the fonts cannot draw, and the sizes of the files, and makes them again only when what they come from changes or
+  the person acts; tests count the work. (A first version read two files and rebuilt the report at every frame.)
+- **Privacy is by construction.** The report is built from data, not from the text of an error that holds a path; the last gate is
+  `scrub`; nothing is attached unless ticked; nothing is stored (no key in `settings.txt`): the text of the person lives in memory
+  until the program ends, the ticks and the choice of a file are reset at every opening.
+- **The commit in the version line.** `build.rs` of the window sets `OPENSTL_GIT` (`cargo:rustc-env`) to the short hash of the
+  commit being built, `ab12cd3-dirty` when tracked files differ, or `unknown` when `git` is missing, the folder is not a checkout, or
+  it is a folder inside another project's checkout; `feedback::program_version()` makes `0.1.0 (ab12cd3)` of it, or `0.1.0` for
+  `unknown`. It reaches the Rust program only: the version information of the `.exe` is made from the package version and
+  cannot take a hash. **A tarball unpacked at the root of another repository reports that repository's commit** (nothing tells
+  them apart). The command line has no commit: `openstl --version` says `openstl 0.1.0`.
+- **New public API of `openstl-core`: `openstl_core::zipwrite`**, the counterpart of the reader of 3MF: `ZipEntry { name, data }`
+  (and `ZipEntry::new`), `ZipTime` (`EARLIEST`, `from_unix(seconds)`, `now()`, UTC, two-second steps, 1980 to 2107),
+  `write_zip(&[ZipEntry], ZipTime) -> io::Result<Vec<u8>>` and `write_zip_file(path, &[ZipEntry], ZipTime, overwrite) ->
+  Result<u64>`. **No ZIP64: at most 65,534 entries** (65,535 is the sign of ZIP64 in the end record) and nothing at or over 4 GiB;
+  a name has no `..` or `.` part, no empty part, no leading `/`, no `\`, no NUL and no drive letter, and two names that differ only
+  by the case of an ASCII letter are refused; an entry is deflated (`miniz_oxide`, level 6) only when that makes it smaller; the UTF-8
+  flag is set for a name that is not ASCII; a file is written under a temporary name and renamed, and never over another unless
+  asked. It uses the CRC-32 of the reader (made `pub(crate)`), and adds no dependency.
+- **Hooks in existing files**: `app.rs` (a field, one call after the stage, the arms of `dialog_done`, a guard that ignores a drop, a file
+  from Finder and the macOS shortcuts while the card is open, one line that reads the OpenGL strings once through
+  `viewer::gl_strings`), `topbar.rs` (two entries), `dialogs.rs` (the kinds `Bundle` and `ReportModel`), `queue_view.rs` (a few helpers
+  made `pub(crate)`), and the 61 texts at the end of `msg.rs` and of the 17 language files.
+- **The receiving side**: `.github/ISSUE_TEMPLATE/` (two templates and `config.yml` with `blank_issues_enabled: true`, because the
+  address of the window is a blank issue with a text) and `scripts/collect_feedback.py`, which reads the issues and writes a CSV and a
+  Markdown digest (see [Building from source](building.md#collecting-the-reports-feedback)).
+- **Not verified**: the card on any screen; the browser and the clipboard on any desktop; what GitHub does with the address for a
+  signed-in person and with a real attachment; the four `reg` queries, `cmd /d /c ver`, `sw_vers`, `sysctl`, `CREATE_NO_WINDOW` and
+  `build.rs` on Windows or macOS; the translations. Measured by a reviewer against a public repository: what GitHub does with an
+  address for a visitor who is signed out (the reason for the budget of 4,500 bytes).
+
+## Model colour
+
+`model_colour.rs` is the pure part (no egui, no OpenGL): `Rgb` (sRGB bytes; `#RRGGBB`, `RRGGBB` and `#RGB` are read, `#RRGGBB` in
+capitals is written), `Hsv` (exact on bytes: the round trip through hue, saturation and value was run over all 16.7 million
+colours once) and `plain_colours`, which returns the colour of the look **bit for bit** when no colour was chosen and `bytes / 255`
+when one was, and the orange of the surfaces seen from behind whatever was chosen. The path to the shader is
+`App::plain_colours` -> `View::colours` -> `Viewer::show` -> `GlMesh::paint` -> the uniforms `u_front` and `u_back`: **only
+`u_front` changes**, and `inspect_gl.rs` (Deviation and Shapes) never reads the choice. `colour_card.rs` draws the picker by hand (a
+mesh of 16 x 16 cells for the square, one of seven stops for the bar) because the picker of egui is English only, flips the colour
+space of the whole window and has no hex field; the card is a non-modal `Area` above the stage. `settings.rs` writes `model_colour =
+#RRGGBB` only when a colour was chosen, so the file of a person who never chose one is byte for byte what it was. Design:
+[model-colour-design.md](model-colour-design.md). **Never seen on a screen**; the plain shader draws every colour on Mesa
+(`scripts/check_shaders.py`).
+
 ## Languages
 
 The window speaks English (the default), Italian, French, German, Spanish,
@@ -796,8 +893,8 @@ egui's Ubuntu Light stays behind it as the fallback for a letter the subset lack
 Chinese and Japanese have nothing in those, and a complete CJK font is 10-20 MB,
 against the aim of a light program. So the window also embeds Noto Sans SC and
 Noto Sans JP (SIL OFL 1.1) cut down to the characters of the Chinese and Japanese
-tables and the two language names: 345 and 316 characters, 83 KB and 71 KB (they were 253 and 242, 61 KB and 64 KB,
-before the queue and the inspection added their texts), fixed
+tables and the two language names: 434 and 368 characters in their character maps, 106 KB and 84 KB (they were 345 and 316, 83 KB and 71 KB,
+before the Help card added its texts, and 253 and 242, 61 KB and 64 KB, before the queue and the inspection added theirs), fixed
 at the Regular weight (`scripts/make_cjk_fonts.py` subsets the variable fonts
 first and then instances `wght=400`).
 
@@ -1822,12 +1919,13 @@ machine.
 
 ## Testing
 
-`cargo test --workspace` runs the tests: **744 passed and 4 ignored** on Linux, with no display, when `sw-dev` was at
-`57a97f4` (core 460 and one integration test, CLI 26 and 74, window 168, view 15; the lead's integration gate of 2026-11-13: 687
-at `7fcadf8`, 691 at `28693ec`). The scripts have 78 tests (`python -m unittest discover -s scripts`: 67 of the
-status script and 11 of the macOS packaging, `test_package_macos.py` and `test_make_macos_bundle.py`, which run the
-packaging script with stand-ins for the tools of a Mac), `scripts/test_linux_scripts.sh` has 16 checks and
-`scripts/check_shaders.py` 52 (Mesa, no display):
+`cargo test --workspace` runs the tests: **895 passed and 8 ignored** on Linux, with no display, when `sw-dev` was at
+`6330180` (core 480 and one integration test, CLI 26 and 74, window 299, view 15, each as the integration gate of 2026-11-13 counted
+them; the same gate counted 687 at `7fcadf8`, 691 at `28693ec` and 744 at `57a97f4`, and the window grew with the Help card and the
+model colour, the core with the caps). The scripts have 115 tests (`python -m unittest discover -s scripts`: 67 of the
+status script, 37 of the collector of the Help menu's reports and 11 of the macOS packaging, `test_package_macos.py` and
+`test_make_macos_bundle.py`, which run the packaging script with stand-ins for the tools of a Mac), `scripts/test_linux_scripts.sh`
+has 16 checks and `scripts/check_shaders.py` 80 (Mesa, no display):
 
 - New with the inspection, the batch, the digits and M5 step 2: the analysis (23 tests: counts and deviation
   equal the `ExportReport` of `export_with` for eleven parts in all four modes, every triangle has an owner and

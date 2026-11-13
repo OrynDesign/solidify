@@ -3,6 +3,153 @@
 Entries are grouped by milestone or by piece of work, newest first. See the
 [roadmap](roadmap.md#roadmap) for what is planned.
 
+## Window: the colour of the model
+
+The maintainer asked for it: in the Settings menu a person can change the colour of the model (any colour) and put it
+back quickly. **The default is exactly what it was** (`Palette::model` of the look: dark `0.76 0.79 0.85`, light
+`0.50 0.54 0.62`). Design and hand test: [model-colour-design.md](model-colour-design.md). **Never seen on a screen**; the
+window of this build was never run on any system.
+
+**Added** (`color-dev`, merged with `6330180`):
+
+- **Settings > Model colour**, a submenu after Surfaces with **Choose a colour...** (a swatch of the colour in use) and
+  **Reset to default colour** (greyed while it is the default).
+- **A card**, drawn by hand in the look of the window (egui's own picker is English only, switches the colour space of the
+  whole window and has no hex field): a square of saturation and value, a bar of hues, a hex field (`#RRGGBB`, `RRGGBB` or
+  `#RGB`; red while it is no colour) and R, G and B number fields. It floats at the top right over the inspector, is not modal
+  and the model changes live behind it; it closes with its button, Escape or the menu entry. There is no OK and no Cancel:
+  Reset is the way back. The mouse over the card does not turn the model.
+- **Remembered** in `settings.txt` as `model_colour = #RRGGBB`, only when a colour was chosen: the file of a person who never
+  chose one is byte for byte what it was, an older program skips the line, and **Reset settings...** clears it.
+- **Only the plain model uses it**: Deviation and Shapes never read the choice (their colours mean something), and the
+  orange of surfaces seen from behind stays (a model chosen orange loses that signal; the inspector still lists the faults).
+  The colour chosen is that of a face that looks at the light, the others are darker, down to 30%.
+- Three new texts in the 17 languages, machine-made (`MenuModelColour`, `ModelColourChoose`, `ModelColourReset`); no font
+  subset had to be rebuilt.
+
+**Checked** (by the author, and the gate run on `sw-dev`): 39 new tests (the conversions between hex, bytes and hue-saturation-value
+are exact for all 16.7 million colours, an ignored test run once; the file, the menu rows and the swatches in both looks;
+the card at three sizes, a drag, a typed hex and number, Escape with and without a menu; the layout in 17 languages) and
+`scripts/check_shaders.py`, which draws the plain program on Mesa (OpenGL core 3.3 and ES 3.2) with each look's colour, six chosen
+colours and a back face: it has 80 checks now (52 before) and 28 of them fail with a deliberately broken shader.
+
+**Not yet**: nothing of it was seen on a screen (the square and the bar are meshes laid out in memory; the 60 Hz of a drag
+repaints the 3D view as an orbit does); the square and the bar answer the mouse only (the hex and the numbers can be typed
+and tabbed to); no eyedropper, no palette of swatches, no colour per look; 8-bit colours; the card covers the top of the
+inspector while it is open.
+
+## Window: the Help menu, to report a problem or send feedback
+
+The maintainer asked for three things in the **Help** menu: a way to report a problem with a model (a description, the input file
+type, the output file type and the operating system), a way to attach the model and, if wanted, the result, and a way to collect the
+requests and the feedback that come in. Design, privacy rules and hand test: [feedback-design.md](feedback-design.md) (the design note of the
+author, corrected after the cross-review). Usage: [Reporting a problem or sending feedback](usage.md#reporting-a-problem-or-sending-feedback).
+**Nothing of the window was seen on a screen, and nothing of GitHub was tried.**
+
+**Added** (`help-dev`, merged with `38dff12`):
+
+- **Help > Report a problem...** and **Help > Send a request or feedback...** open one card (kind: problem, request, other feedback;
+  a text of at most 6,000 characters; input and output type; the operating system, looked up on a thread of its own with the standard library
+  only; the version with its commit; technical details; the model and the result as ticks that are off at every opening and never
+  remembered; **Preview**, **Copy report**, **Save bundle...**, **Open the issue page**).
+- **No networking, no new dependency.** The browser is opened on the project's GitHub *new issue* page with the text in the address, and the
+  person presses Submit there. **The text is in the address, so GitHub receives it when the page opens**; the card says so and *Copy report*
+  keeps it private until the person decides. The address is under 4,500 bytes; a longer report is cut there, with the whole report on the clipboard.
+- **The bundle**: `openstl-report-YYYYMMDD-HHMMSS.zip` with `report.md`, `model.<ext>` and `result.step` (the last two if ticked), written by a
+  new ZIP writer in the core, **`openstl_core::zipwrite`** (a new public API: `ZipEntry`, `ZipTime`, `write_zip`, `write_zip_file`; no ZIP64,
+  at most 65,534 entries). GitHub takes a `.zip` of up to 25 MB and, by its documentation, not an `.stl`, `.step`, `.3mf`, `.obj` or `.ply`.
+- **The commit in the version line** (`0.1.0 (ab12cd3)`; `-dirty`; just `0.1.0` without `git`): `build.rs` of the window.
+- **The receiving side**: `.github/ISSUE_TEMPLATE/` (two templates and `config.yml`) and `scripts/collect_feedback.py`, a CSV and a Markdown digest of the
+  issues, with its 37 tests ([Building from source](building.md#collecting-the-reports-feedback)).
+- 61 new texts in the 17 languages (machine-made); the Latin, Greek, Cyrillic, Chinese and Japanese font subsets were rebuilt.
+
+**What the cross-review corrected** (two reviewers who had not written it, and the author's third round): 
+
+- **The promise.** The line under the buttons did not say that GitHub receives the text as soon as the page opens, before Submit (the note said it
+  did); it does now, in the 17 languages, and the note says that the address is also in the history of the browser and, on Linux, in the process list.
+- **The budget of the address was 6,000 bytes and is 4,500.** A reviewer measured GitHub against a public repository with a visitor who is signed out
+  or whose session has expired: the text survives the sign-in up to about 5,700 bytes, is lost from 5,749, GitHub answers with an error from 6,990 and a
+  refusal from 8,200, and a Chinese or Japanese text fails near 4,800. The card tells the person to press the button again after signing in, and the text
+  stays in the box (a *Clear text* link empties it). What a signed-in person gets was not measured.
+- **Reader errors no longer echo a file's words** into a report (the technical details are on by default): `invalid number ...`, a part of a 3MF, the
+  name of an element of a PLY header are left out.
+- **Windows: `reg` is asked for four values** (`ProductName`, `CurrentBuildNumber`, `DisplayVersion`, `UBR`), by value and never the whole key, which also
+  holds the name of the registered owner and the product id; `reg`, `cmd`, `sw_vers` and `sysctl` are started by their full paths, so that a `reg.exe`
+  unpacked beside the program is not run; the output of a command is read while it runs, so a long output cannot stall the lookup.
+- **The scrub** that replaces a path by `<path>`: a path may now follow any character that is not a letter, a digit, `/`, `.` or `:`, and more shapes are
+  recognised (`//nas/share`, `\Device\...`, `..\x`, `C:x`, `%USERPROFILE%\x`, `$HOME/x`, `file:/home/x`, `host:/home/x`); it is stable in one pass
+  (it was not in 60 of 3 million random texts) and it also cleans the operating system line.
+- **The collector**: a title that starts with `=`, `+`, `-` or `@` could run in a spreadsheet (a cell now starts with an apostrophe); a file saved by
+  PowerShell 5.1 (UTF-16) and a standard output that cannot hold a letter stopped it; a saved error object of GitHub was taken for a report; an
+  `--csv` or `--md` could overwrite the input file; `aarch64` was read as Arch Linux; zips that are bombs, encrypted or named like a folder; all fixed, a test each.
+- **The card at every frame**: it read two files and rebuilt the report, the address and the check of the text at every frame (3 ms instead of 16 ms
+  for a box with 6,000 words, measured in a debug build); it now works things out when what they come from changes.
+- After *Choose a file...* the zip held the chosen model with the result of the other model (the result now belongs to the open model), and *Save bundle...*
+  could be written over the model or the result (it is refused now); a text cut at its limit no longer ends in a space or splits an emoji.
+- A line says when the text reached its limit, a hint names the characters the fonts cannot draw (it was shown by guesswork), the title is in *Copy report*,
+  and the text box scrolls inside itself with a solid scroll bar.
+- Tests that did not prove the claims (17 mutants of 69 survived: the three constants, the five English promise texts, the hint about private data, a body that
+  exactly fills the budget) have tests now.
+
+**Not yet / known limits.**
+
+- **Never seen on a screen**: the card (an opaque pop-up over a dimmed 3D view), the first text field of the program, the keyboard and a Japanese IME, the
+  scroll bars, the clipboard and the browser on any desktop. Not run on Windows or macOS: `reg`, `cmd /d /c ver`, `sw_vers`, `sysctl` and `build.rs`.
+- **Nothing of GitHub was tried signed in**: the prefill with the templates, `blank_issues_enabled`, a real attachment, the labels; the repository is
+  private, so the issue page is a 404 for everybody but the maintainer until it is public (the maintainer can try it signed in today).
+- **The text field draws Japanese and Chinese beyond the embedded subsets as empty boxes** (the report, the address and the zip are right, and the card says
+  so); a system font as a last resort is an idea ([roadmap](roadmap.md#ideas-collected-from-the-review-of-2026-11-13)).
+- **A tarball unpacked at the root of another repository** reports that repository's commit in its version line.
+- **The "choose a file" dialog has only the filters of the four formats** (a wildcard filter is not portable in `rfd`; the type selector has *Other*).
+- `PRIVATE_EMAIL`, an address for models that must not be public, is empty until the maintainer gives one.
+- The 61 translations are machine-made and were never read by native speakers.
+
+## Repair of caps: triangles on a line that close a T-junction
+
+Found with a real file of the maintainer, **model A** (225,706 triangles, closed, one shell, every triangle facing the
+right way): it could not be exported. It has 563 triangles with no area: 552 repeat a corner (they were dropped already)
+and **11 are caps**, three different corners on one line (the same x and z and three values of y) that close a
+T-junction, a corner that lies in the middle of the side of the triangle across from it. Their sides are 1e-3 to 1.1 mm,
+longer than what the step for needles merges (`1e-5` of the size of the model), so the repair left them and the export was
+refused with "11 degenerate triangles with (almost) no area". The module said as much ("needle triangles with a long
+side").
+
+**Changed** (`mesh-dev`, merged with `e1dac20` and `5fa5636`):
+
+- A new step, `cut_caps`, after the needles and the cracks: the triangle across the longest side of a cap is cut in two at
+  the middle corner and the cap goes. **No corner moves and none is added**; the two other sides of the cap stay shared with
+  the two halves as they were with the cap, so the mesh is as closed and as oriented as it was. A strip of caps side by side
+  is cut from its end, one in each round (at most 64); a cap whose longest side has no other triangle, more than one, or one
+  with no area itself is left for the checks to report. Cutting and the removal of repeated triangles alternate (at most
+  three times, each can expose the other), and a cap that waits for a triangle that a hole lacks is cut after the holes are
+  closed. Caps are counted among "triangles with no area removed": no new notice, no new text.
+- The repair is still idempotent (the test of idempotence now damages with caps too, and it had found a repair that left a
+  cap that a second run cut).
+
+**Checked.** By the author: synthetic damage only (a cube whose bottom face is cut at the middle of an edge and closed by a cap,
+a strip of caps, a cap with the triangle across missing, shared or degenerate, a cap beside a hole), 181,000 rounds of random
+blocks and of idempotence, 2,000,000 mutations, 459 damaged files, 751 tests. Run again for this page, on the build of
+`sw-dev` (6330180): a cube of side 10 with one T-junction and its cap (14 triangles) and with two (16): `info` says "1 degenerate
+triangles (zero area)" and, after the repair, that the export is possible; `convert` says "repair: 1 triangles with no area removed"
+and writes 6 faces (14 with `--triangles`, a valid solid in OpenCASCADE, volume 1000 and area 600 exactly, the same box);
+`--no-repair` refuses it; the same cube with the cap missing (a hole of three corners on a line) is **not** repaired: "3 boundary
+edges", "nothing that can be done automatically". **model A, converted again on this build** (release, this server): `info` says
+563 triangles with no area removed and the export possible; `convert` in every mode, default 2.3 s, 192,669 faces (22,624
+planar, 2 cylindrical, 13 free-form and **about 170,000 single triangles**: the hull is a free surface), 302,615 edges, a STEP
+file of 150.4 MB (157.7 million bytes), deviation 1.8e-4 mm at most; `--shapes` 2.3 s, `--planar` 1.8 s (193,761 faces) and
+`--triangles` 1.8 s (225,154 faces, 165.5 MB); the same files as the author's, byte for byte after the header. **Read with OpenCASCADE** (the default file; 142 s to read and 35 s to
+check): one solid, valid, box 60.0011 x 31.0041 x 48.0001 against the STL's 60.0010 x 31.004 x 48, volume 15,565.8 against the
+STL's 15,550.5 (1e-3: the curved faces are rounder than their facets). The author reports the files without curved faces (`--planar`,
+`--triangles`) as valid too, with the volume of the STL to 7e-8 (not repeated here).
+
+**Not yet / limits.**
+
+- **Fusion will open the model A file slowly**, as it has about 192,000 faces. It is a known limit, not a fault of the repair:
+  free-form surfaces stay triangles (see [the roadmap](roadmap.md#not-recognised-yet-and-what-can-go-wrong)). Not opened in Fusion.
+- A hole made of three corners on a line (a cap that is missing) is not repaired: still left to the checks.
+- `scripts/verify_step.py` does not finish on a file of 190,000 faces (its loops are Python): a limit of the script; the model A
+  file was read and checked with OpenCASCADE directly.
+
 ## Review of 2026-11-13 - what a second team checked and changed
 
 A second team checked the work of the day: every function, its integration on Windows, Linux and macOS, and what
@@ -130,7 +277,9 @@ status has a check for M5 step 3 and says that no wall that goes all round has b
 round: what is not recognised yet, in plain words ([roadmap](roadmap.md#not-recognised-yet-and-what-can-go-wrong)); what the
 *Deviation* line measures; the readers, the repair and the table of the digits; the command line, the batch and the face
 report; the start-up failures and closing the window; the test counts (744 at `57a97f4`); and the hand tests that the
-maintainer can run on the Windows PC.
+maintainer can run on the Windows PC. After the third round: the Help menu, the model colour and the repair of caps (the three sections above), the test counts
+(895 passed and 8 ignored at `6330180`; 115 script tests; `check_shaders.py` 80 checks), the hand tests of the Help card and of the model
+colour on the Windows PC, and the ideas of the review, by area, in the [roadmap](roadmap.md#ideas-collected-from-the-review-of-2026-11-13).
 
 ## M5, step 3 - the recognition on real meshes
 
@@ -555,7 +704,8 @@ cancelling triangles, a crack, a needle, loose pieces, a cavity).
 **Not yet**
 
 - **Not opened in Fusion, and none of the maintainer's own damaged files tried.** Not repaired: edges shared by more
-  than two triangles, thin triangles with a long side, holes of more than 256 corners, cavities.
+  than two triangles, thin triangles with a long side (the caps are cut since the review: see
+  [Caps](#repair-of-caps-triangles-on-a-line-that-close-a-t-junction)), holes of more than 256 corners, cavities.
 
 ## Window: the Linux port
 

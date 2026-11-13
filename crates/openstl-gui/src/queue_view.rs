@@ -603,7 +603,7 @@ fn draw_row(ui: &mut egui::Ui, p: &Palette, lang: Lang, item: &Item) {
 }
 
 /// Width of a radio button or a tick box with a label of this width.
-fn choice_width(label: f32) -> f32 {
+pub(crate) fn choice_width(label: f32) -> f32 {
     16.0 + 8.0 + label + 4.0
 }
 
@@ -613,7 +613,7 @@ fn radio(ui: &mut egui::Ui, p: &Palette, selected: bool, label: &str) -> Respons
 }
 
 /// A tick box with its label.
-fn tick_box(ui: &mut egui::Ui, p: &Palette, checked: bool, label: &str) -> Response {
+pub(crate) fn tick_box(ui: &mut egui::Ui, p: &Palette, checked: bool, label: &str) -> Response {
     choice(ui, p, checked, label, false)
 }
 
@@ -652,7 +652,7 @@ fn choice(ui: &mut egui::Ui, p: &Palette, on: bool, label: &str, round: bool) ->
 }
 
 /// A flat button as wide as its label needs.
-fn small_button(ui: &mut egui::Ui, p: &Palette, label: &str) -> Response {
+pub(crate) fn small_button(ui: &mut egui::Ui, p: &Palette, label: &str) -> Response {
     let font = FontId::proportional(TEXT_BODY - 0.5);
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, p.text);
     let size = vec2(galley.size().x + 24.0, CONTROL_HEIGHT - 4.0);
@@ -675,7 +675,7 @@ fn small_button(ui: &mut egui::Ui, p: &Palette, label: &str) -> Response {
 
 /// A button as wide as the space it is given, in the colour of a field: the
 /// counterpart of the primary button for what is not the main thing to do.
-fn secondary_button(
+pub(crate) fn secondary_button(
     ui: &mut egui::Ui,
     p: &Palette,
     label: &str,

@@ -37,6 +37,7 @@ mod topology;
 pub mod unit;
 pub mod validate;
 pub mod warning;
+pub mod zipwrite;
 
 #[cfg(test)]
 mod testutil;

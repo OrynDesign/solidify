@@ -9,7 +9,7 @@
       "direction": "in",
       "detail": "binary and ASCII",
       "level": "fusion",
-      "today": "A model with holes, turned or repeated triangles or cracks, in any combination, is repaired after reading (checked in OpenCASCADE, not yet tried in Fusion). Holes of more than 256 corners, edges shared by more than two triangles, thin triangles with a long side and cavities are not repaired and refuse the export. A text file written with few digits (six significant digits or four decimals) is recognised with a tolerance that follows the digits: checked in OpenCASCADE on files made by the project's scripts, not with a real program; a mesh with noise (a scan) is out of scope. An STL has no unit, so you say which."
+      "today": "A model with holes, turned or repeated triangles or cracks, in any combination, is repaired after reading (checked in OpenCASCADE, not yet tried in Fusion). Triangles on a line that close a T-junction (caps) are cut out. Holes of more than 256 corners, edges shared by more than two triangles, a hole made of three corners on a line and cavities are not repaired and refuse the export. A text file written with few digits (six significant digits or four decimals) is recognised with a tolerance that follows the digits: checked in OpenCASCADE on files made by the project's scripts, not with a real program; a mesh with noise (a scan) is out of scope. An STL has no unit, so you say which."
     },
     {
       "name": "3MF",
@@ -76,7 +76,7 @@
   "systems": [
     {
       "name": "Windows",
-      "cli": { "level": "tests", "note": "MSVC build on Windows 11: the maintainer has used `openstl.exe` by hand and it worked, and the tests passed there when last recorded (M2: they were 179, there are 744 now, and `cargo test --workspace` on the PC, two minutes, is the first thing to run); the batch options (`-r`, `--only`, `--out-dir`, `-j`, `--summary`, `--report-dir`) and `--report` were never run there. Back to 80% once he has tried them." },
+      "cli": { "level": "tests", "note": "MSVC build on Windows 11: the maintainer has used `openstl.exe` by hand and it worked, and the tests passed there when last recorded (M2: they were 179, there are 895 now, and `cargo test --workspace` on the PC, two minutes, is the first thing to run); the batch options (`-r`, `--only`, `--out-dir`, `-j`, `--summary`, `--report-dir`) and `--report` were never run there. Back to 80% once he has tried them." },
       "window": { "level": "tests", "note": "MSVC build on Windows 11: every function it had when the maintainer tried it worked, and the tests passed there when last recorded (M2); the queue (several files, a folder), the maps Model/Deviation/Shapes with the legend, the faces list with its highlight, the file and folder dialogs for several files and the new start-up failure message were never run. Back to 80% once he has tried them (the hand tests are in the roadmap)." }
     },
     {
@@ -95,7 +95,7 @@
     {
       "name": "Unit tests",
       "state": "done",
-      "how": "`cargo test --workspace`, including an independent STEP reader that reads each file back and integrates the volume. They pass on Linux; on Windows 11 they passed when last recorded (M2)."
+      "how": "`cargo test --workspace`, including an independent STEP reader that reads each file back and integrates the volume. They pass on Linux (895 passed and 8 ignored at `6330180`, the integration gate of the lead); on Windows 11 they passed when last recorded (M2)."
     },
     {
       "name": "Independent STEP readers",
@@ -110,7 +110,7 @@
     {
       "name": "Window on Windows 11",
       "state": "partly",
-      "how": "Run by the maintainer on his own PC, with an MSVC build: all the functions it had then work. The queue, the inspection (maps, legend, faces list) and the dialogs for several files and a folder were never run there, nor were the start-up failure handling (a second start without multisampling, an English message box), closing the window during a conversion (it waits at most 3 s and removes the temporary files) and the greyed Import and Open Recent. The tests last recorded on the PC are the 179 of M2: `cargo test --workspace` has 744 now and is the first thing to run there (see the hand tests in `doc/roadmap.md`)."
+      "how": "Run by the maintainer on his own PC, with an MSVC build: all the functions it had then work. The queue, the inspection (maps, legend, faces list) and the dialogs for several files and a folder were never run there, nor were the start-up failure handling (a second start without multisampling, an English message box), closing the window during a conversion (it waits at most 3 s and removes the temporary files) and the greyed Import and Open Recent. The tests last recorded on the PC are the 179 of M2: `cargo test --workspace` has 895 now and is the first thing to run there (see the hand tests in `doc/roadmap.md`)."
     },
     {
       "name": "Command line on Windows 11",
@@ -140,7 +140,7 @@
     {
       "name": "Recognition on real meshes (M5 step 3)",
       "state": "partly",
-      "how": "Counted by the reviewers on the repro files, before and after: a box with rounded edges meshed finely 32,377 faces to 26, a domed pin 31,807 to 29, the same box written with six digits 9,062 to 26, a coarse `combo` 69 to 29, the oval 14 to 4 (59 to 4 turned); the oval is a valid solid in OpenCASCADE with the faces of the original part; the tests pass (687 at `7fcadf8`, 744 at `57a97f4`). Reported and not repeated: 44 parts in both modes valid. Corrected by the review: 72 of the 88 conversions are identical to the build before (not 84), 16 differ (the oval, squircle, tab and dee: same faces for the last three, other B-spline control points; 18 of 22 plain parts tried). Not opened in Fusion, none of the maintainer's own files tried; files rounded to five digits and meshes with noise still fail."
+      "how": "Counted by the reviewers on the repro files, before and after: a box with rounded edges meshed finely 32,377 faces to 26, a domed pin 31,807 to 29, the same box written with six digits 9,062 to 26, a coarse `combo` 69 to 29, the oval 14 to 4 (59 to 4 turned); the oval is a valid solid in OpenCASCADE with the faces of the original part; the tests pass (687 at `7fcadf8`, 744 at `57a97f4`, 895 at `6330180`). Reported and not repeated: 44 parts in both modes valid. Corrected by the review: 72 of the 88 conversions are identical to the build before (not 84), 16 differ (the oval, squircle, tab and dee: same faces for the last three, other B-spline control points; 18 of 22 plain parts tried). Not opened in Fusion, none of the maintainer's own files tried; files rounded to five digits and meshes with noise still fail."
     },
     {
       "name": "Text files with few digits from real programs",
@@ -163,6 +163,16 @@
       "how": "The analysis behind the maps and the faces list is the one the converter writes (tested: counts and deviation equal the export for eleven parts in four modes, every triangle has an owner), and the queue is tested with real files and laid out in memory in 17 languages and three sizes. Never seen on a screen on any system: the colours, the legend, the highlight of a face (a second OpenGL shader), the faces list, the queue, the multiple file dialogs, several files from Explorer, Finder or a file manager."
     },
     {
+      "name": "Model colour in the window",
+      "state": "not-yet",
+      "how": "Settings > Model colour (a swatch in the menu, a card with a saturation and value square, a hue bar, a hex field and R G B fields, the way back to the default colour, remembered in `settings.txt` as `model_colour = #RRGGBB` and cleared by Reset settings...) is tested without a display (the file, the menu and the card laid out in memory in 17 languages and three sizes; the colour reaches the shader by value) and the plain OpenGL program draws each colour on Mesa (`scripts/check_shaders.py`, 80 checks). Never seen on a screen on any system: the look of the square and the bar, the live change while dragging, the mouse over the card not turning the model; the three new texts are machine-made. The hand test is in `doc/model-colour-design.md`."
+    },
+    {
+      "name": "Help menu: reporting a problem and feedback",
+      "state": "not-yet",
+      "how": "Help > Report a problem... and Send a request or feedback... open a card that writes a report (a description, the input and output type, the system, the version with its commit, technical details), previews it, copies it, opens the project's GitHub new-issue page with the text in the address (no networking in the program: GitHub receives the text when the page opens) and saves a zip with the model and the result when ticked. Tested without a display (the card laid out in memory in 17 languages and three sizes, the scrub, the address, the zip against Python and unzip, the collector with 37 tests) and cross-reviewed twice. Never seen on a screen on any system, and nothing of GitHub was tried signed in or with a real attachment (the repository is private: the issue page is a 404 for everybody but the maintainer); the registry, `cmd`, `sw_vers` and `sysctl` lookups and `build.rs` never ran on Windows or macOS; the 61 new texts are machine-made; Japanese and Chinese beyond the embedded subsets are empty boxes in the text field. The hand test is in section 9 of `doc/feedback-design.md`."
+    },
+    {
       "name": "Window on Linux and macOS",
       "state": "not-yet",
       "how": "On Linux the window is compiled, linted and tested through its portable parts (the window is laid out in memory, with no display); for both Mac targets it is compiled and linted. Both OpenGL programs compile, link and draw on Mesa's software renderer with no display (`scripts/check_shaders.py`, 52 checks), which says nothing of a real GPU or of Apple's compiler. Never run with a display or on a Mac: the hand tests in `doc/linux-port-study.md` and `doc/macos-port-study.md` are still to do."
@@ -175,7 +185,7 @@
     {
       "name": "Window texts",
       "state": "partly",
-      "how": "The window works in all 17 languages on Windows. The translations (about sixty more texts with the queue and the inspection) are machine-made and never reviewed by native speakers (one more text, the notice of a binary STL whose count is wrong, was added in the review), and the look of the Chinese and Japanese fonts is not confirmed."
+      "how": "The window works in all 17 languages on Windows. The translations (about sixty more texts with the queue and the inspection) are machine-made and never reviewed by native speakers (one more text, the notice of a binary STL whose count is wrong, was added in the review; the 61 texts of the Help card and the 3 of the model colour are machine-made too), and the look of the Chinese and Japanese fonts is not confirmed."
     },
     {
       "name": "A PC with no Visual C++ Redistributable",

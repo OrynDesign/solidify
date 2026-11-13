@@ -382,6 +382,135 @@ pub enum Msg {
     RowNormal,
     /// "Concave"
     RowConcave,
+    /// "Report a problem..."
+    MenuReportProblem,
+    /// "Send a request or feedback..."
+    MenuSendFeedback,
+    /// "Report a problem"
+    FbTitleProblem,
+    /// "Send a request or feedback"
+    FbTitleFeedback,
+    /// "Close"
+    FbClose,
+    /// "Problem with a model"
+    FbKindProblem,
+    /// "Request for a feature"
+    FbKindRequest,
+    /// "Other feedback"
+    FbKindFeedback,
+    /// "WHAT WENT WRONG"
+    FbLabelProblem,
+    /// "WHAT WOULD YOU LIKE OPENSTL TO DO?"
+    FbLabelRequest,
+    /// "YOUR FEEDBACK"
+    FbLabelFeedback,
+    /// "Any language is fine. Do not write private data: all of it is shown in the preview."
+    FbAnyLanguage,
+    /// "Some Japanese and Chinese characters may show as empty boxes here; the report still has the text as you typed it."
+    FbBoxesHint,
+    /// "Your text seems to hold a file path or an e-mail address. Check it before you send it."
+    FbLooksPrivate,
+    /// "Input file type"
+    FbInputType,
+    /// "Output file type"
+    FbOutputType,
+    /// "Other / not sure"
+    FbTypeOther,
+    /// "None (before converting)"
+    FbTypeNone,
+    /// "Operating system"
+    FbSystem,
+    /// "Looking up..."
+    FbSystemLooking,
+    /// "openSTL version: {0}"
+    FbVersion,
+    /// "Add technical details"
+    FbTechnical,
+    /// "Settings, the numbers of the last result and the graphics driver. All of it is in the preview."
+    FbTechnicalHint,
+    /// "ATTACH, IF YOU WANT"
+    FbAttach,
+    /// "Saved as a zip file that you add to the issue yourself."
+    FbAttachHow,
+    /// "The model ({0}, {1})"
+    FbModel,
+    /// "The result ({0}, {1})"
+    FbResult,
+    /// "No model is open."
+    FbNoModel,
+    /// "No result saved yet."
+    FbNoResult,
+    /// "Choose a file..."
+    FbChooseFile,
+    /// "Too large to attach (over {0})."
+    FbTooBig,
+    /// "A file is copied as it is: it may hold names and notes that the program that made it wrote."
+    FbCopiedAsIs,
+    /// "An issue on GitHub is public: anyone can download what you attach."
+    FbPublic,
+    /// "To send a model in private, write to {0}."
+    FbPrivateEmail,
+    /// "openSTL sends nothing by itself, but opening the issue page puts the whole text in the address: GitHub receives it as soon as the page opens, even if you never press Submit. To keep it private until you decide, use Copy report. You need a GitHub account."
+    FbNothingSent,
+    /// "Preview"
+    FbPreview,
+    /// "Back to the form"
+    FbBack,
+    /// "Copy report"
+    FbCopy,
+    /// "Save bundle..."
+    FbSave,
+    /// "Open the issue page"
+    FbOpen,
+    /// "Write what happened first."
+    FbNeedText,
+    /// "Tick the model or the result first."
+    FbNeedTick,
+    /// "Save the bundle"
+    FbSaveDialogTitle,
+    /// "Zip files"
+    FbZipFilter,
+    /// "Report copied: {0}"
+    FbCopied,
+    /// "Saving the bundle..."
+    FbSaving,
+    /// "Saved: {0} ({1})"
+    FbSaved,
+    /// "The bundle could not be saved: {0}"
+    FbSaveFailed,
+    /// "There is no dialog to choose where to save, so the bundle was saved next to the model."
+    FbSavedNoDialog,
+    /// "The zip is over 25 MB: GitHub will not take it. Share it another way and put the link in the issue."
+    FbOverLimit,
+    /// "The issue page was sent to your browser. If GitHub asks you to sign in, press the button again afterwards. If it did not open, copy the report and open this address yourself:"
+    FbOpened,
+    /// "The report is longer than an address can hold, so the page gets the first part. The whole report is on the clipboard: click in the text box on the page, select all and paste."
+    FbCutNote,
+    /// "Add the zip file by dragging it into the text box of the issue."
+    FbAttachReminder,
+    /// "This is everything that would leave your computer."
+    FbPreviewIntro,
+    /// "Title: {0}"
+    FbPreviewTitle,
+    /// "Address: {0} of {1} bytes"
+    FbAddress,
+    /// "The zip would hold: {0}"
+    FbZipHolds,
+    /// "- - - cut here: the address ends, the rest goes to the clipboard - - -"
+    FbCutMarker,
+    /// "Clear text"
+    FbClear,
+    /// "You reached the limit of {0} characters: what would not fit was left out."
+    FbTextCut,
+    /// "Some characters of your text may show as empty boxes here; the report still has the text as you typed it."
+    FbBoxesAny,
+    /// "Model colour" (the submenu of Settings, and the title of the card where the colour of
+    /// the model is picked)
+    MenuModelColour,
+    /// "Choose a colour..." (opens that card)
+    ModelColourChoose,
+    /// "Reset to default colour" (the model has the colour of the look again)
+    ModelColourReset,
 }
 
 // Only the tests walk through every message.
@@ -568,5 +697,69 @@ impl Msg {
         Msg::RowTubeRadius,
         Msg::RowNormal,
         Msg::RowConcave,
+        Msg::MenuReportProblem,
+        Msg::MenuSendFeedback,
+        Msg::FbTitleProblem,
+        Msg::FbTitleFeedback,
+        Msg::FbClose,
+        Msg::FbKindProblem,
+        Msg::FbKindRequest,
+        Msg::FbKindFeedback,
+        Msg::FbLabelProblem,
+        Msg::FbLabelRequest,
+        Msg::FbLabelFeedback,
+        Msg::FbAnyLanguage,
+        Msg::FbBoxesHint,
+        Msg::FbLooksPrivate,
+        Msg::FbInputType,
+        Msg::FbOutputType,
+        Msg::FbTypeOther,
+        Msg::FbTypeNone,
+        Msg::FbSystem,
+        Msg::FbSystemLooking,
+        Msg::FbVersion,
+        Msg::FbTechnical,
+        Msg::FbTechnicalHint,
+        Msg::FbAttach,
+        Msg::FbAttachHow,
+        Msg::FbModel,
+        Msg::FbResult,
+        Msg::FbNoModel,
+        Msg::FbNoResult,
+        Msg::FbChooseFile,
+        Msg::FbTooBig,
+        Msg::FbCopiedAsIs,
+        Msg::FbPublic,
+        Msg::FbPrivateEmail,
+        Msg::FbNothingSent,
+        Msg::FbPreview,
+        Msg::FbBack,
+        Msg::FbCopy,
+        Msg::FbSave,
+        Msg::FbOpen,
+        Msg::FbNeedText,
+        Msg::FbNeedTick,
+        Msg::FbSaveDialogTitle,
+        Msg::FbZipFilter,
+        Msg::FbCopied,
+        Msg::FbSaving,
+        Msg::FbSaved,
+        Msg::FbSaveFailed,
+        Msg::FbSavedNoDialog,
+        Msg::FbOverLimit,
+        Msg::FbOpened,
+        Msg::FbCutNote,
+        Msg::FbAttachReminder,
+        Msg::FbPreviewIntro,
+        Msg::FbPreviewTitle,
+        Msg::FbAddress,
+        Msg::FbZipHolds,
+        Msg::FbCutMarker,
+        Msg::FbClear,
+        Msg::FbTextCut,
+        Msg::FbBoxesAny,
+        Msg::MenuModelColour,
+        Msg::ModelColourChoose,
+        Msg::ModelColourReset,
     ];
 }

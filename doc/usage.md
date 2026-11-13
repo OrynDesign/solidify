@@ -10,8 +10,8 @@ linted but has never been run on a desktop: see
 
 1. Start `openstl-gui.exe` (or drag a model onto the executable's icon). The
    first time the window is dark and in English; after that it comes back as you
-   left it. **Settings** in the menu bar changes the look, the language and how
-   flat faces are made, see [Menus and settings](#menus-and-settings) below and
+   left it. **Settings** in the menu bar changes the look, the language, how
+   flat faces are made and the colour of the model, see [Menus and settings](#menus-and-settings) below and
    [Languages](#languages).
 2. **Open a model:** drop an `.stl`, `.3mf`, `.obj` or `.ply` file on the window, or click the
    drop card, or use **File > Import...**, or pick one of the last eight in **File > Open
@@ -84,9 +84,12 @@ Settings   Theme >         Dark mode         the current choice has a check mark
                            Recognise shapes  flat faces, cylinders, cones, tori, spheres, as fitted
                            Merge flat faces  cylinders stay rings of small flat faces
                            One face per triangle
+           Model colour >  [#] Choose a colour...   a swatch of the colour in use; opens a card (see below)
+                           Reset to default colour  greyed while the model has the colour of the look
            ----------
            Reset settings...                 after a question: back to the defaults
-Help                                         there but without entries yet
+Help       Report a problem...               a card that prepares a report (see below)
+           Send a request or feedback...     the same card, for a request or a comment
 ```
 
 A few details:
@@ -126,11 +129,31 @@ A few details:
   `Breeze-Dark`, gives a dark window. Desktops that keep their GTK theme under other keys, MATE, Cinnamon and XFCE,
   are not covered and stay light. The rule is tested with the answers chosen by the tests; no desktop but the
   server's was tried.)
+- **Model colour** changes the colour of the model in the 3D preview. The swatch in the menu is the colour in
+  use (the default one, the grey-blue of the look, until you choose). **Choose a colour...** opens a small card that
+  floats at the top right, over the inspector, and is **not modal**: the model stays in view, turns with the mouse
+  and **changes live** while you choose. The card has a square (saturation to the right, brightness upwards), a bar
+  of hues, a swatch with a field for the hex value (`#RRGGBB`; `RRGGBB` and `#RGB` are read too, in capitals or not;
+  it turns red while the text is no colour, and nothing changes then) and three number fields, R, G and B, that you
+  drag or type in. There is no OK and no Cancel: **Reset to default colour** (in the card and in the menu, greyed
+  while it is the default) is the way back, and **Close**, **Escape** or choosing the entry again closes the card
+  (Escape leaves the card alone while a menu, the window of the Help menu or a native dialog is open). The colour
+  chosen is that of a face that looks at the light: the others are darker, down to 30% of it, as before. **Only the
+  Model view uses it.** *Deviation* and *Shapes* keep their colours, which mean something, and **surfaces seen from
+  behind stay orange** whatever you choose: a model chosen orange loses that signal (holes and flipped triangles are
+  still listed in the inspector). The colour is the same in the dark and the light look; with no choice made the
+  model follows the look, as it always did. It is remembered (see below). **Never seen on a screen**: the card and
+  the picture of the colour were laid out in memory with no display and the shader drew the colour on Mesa
+  (`scripts/check_shaders.py`); how the square and the bar look, and the live change, are for the first hand test
+  ([the design note](model-colour-design.md) has the steps).
+- **Help** has two entries, **Report a problem...** and **Send a request or feedback...**, always enabled: they open a card
+  that writes a report for the project's GitHub page and, if you ask, a zip with the model and the result. What it does,
+  and what it never puts in a report: [Reporting a problem or sending feedback](#reporting-a-problem-or-sending-feedback).
 - **Reset settings...** asks first. If you agree, the settings file is deleted and
-  the window goes back at once to dark, English, shapes recognised and aligned and
-  an empty recent list.
+  the window goes back at once to dark, English, shapes recognised and aligned, the model in the colour of the look
+  and an empty recent list.
 
-The look, the language, the way faces are made and the recent models are **remembered
+The look, the language, the way faces are made, the colour of the model (if you chose one) and the recent models are **remembered
 between runs** in a small text file in your own configuration folder (nothing is
 installed, and the program stays portable):
 
@@ -148,6 +171,7 @@ publish it:
 theme = dark
 language = en
 surfaces = aligned
+model_colour = #3D6CF0
 recent = C:\Users\you\models\bracket.stl
 recent = C:\Users\you\models\gear-housing.stl
 ```
@@ -155,7 +179,9 @@ recent = C:\Users\you\models\gear-housing.stl
 `theme` is `dark`, `light` or `system` (PC mode), `language` is the code of the
 language (`it`, `fr`, `de`...) and `surfaces` is `aligned`, `shapes-only`, `flat` or
 `triangles`. (`shapes` and `merge`, which earlier versions saved as their default,
-are read as `aligned`.) **To reset everything use Settings > Reset settings..., or
+are read as `aligned`.) `model_colour` is there **only when you chose a colour** (`#RRGGBB` in capitals, one colour for both
+looks): without the line the model has the colour of the look, and the file of a person who never chose one is the same as
+before; a value that is no colour is ignored, and a program from before the colour skips the line and drops it the next time it saves. **To reset everything use Settings > Reset settings..., or
 delete the file.** A line that makes no sense is ignored; if the file cannot be read
 or written, openSTL says nothing and uses the defaults.
 
@@ -179,7 +205,7 @@ drag-and-drop highlight.
 | **Z up / Y up** in the toolbar | Which model axis points up (STL does not say; Fusion exports Y-up by default) |
 
 The mouse controls are also written over the view until you first move the
-camera. Surfaces seen from behind are tinted orange. On a closed, correctly oriented
+camera. Surfaces seen from behind are tinted orange (whatever colour you chose for the model). On a closed, correctly oriented
 model they stay hidden, so seeing orange means holes or flipped triangles.
 The preview needs OpenGL 3.1 or newer.
 
@@ -624,7 +650,7 @@ strict reader) and were measured on a sphere of about 200,000 triangles: 1.4 s a
 If a driver refuses one of the two OpenGL programs, the preview (or the legend of the maps) says why in the driver's
 words, **cut to 300 characters** (the start and the end of a longer text, joined by dots: the first lines hold the
 error), so that a page of log does not run off the stage. Both programs compile, link and draw on Mesa's software
-renderer (`scripts/check_shaders.py`, no display: 52 checks); no real GPU or driver was tried.
+renderer (`scripts/check_shaders.py`, no display: 80 checks); no real GPU or driver was tried.
 
 ## Text files with few digits
 
@@ -693,6 +719,85 @@ Good to know:
 - A file name with Chinese or Japanese letters is drawn with empty boxes: the
   window embeds only the characters its own texts need (see [Fonts in the window](../README.md#fonts-in-the-window)).
 
+## Reporting a problem or sending feedback
+
+**Help > Report a problem...** and **Help > Send a request or feedback...** open the same card, with the kind
+of report already chosen. Design, privacy rules and hand test: [the design note](feedback-design.md). **The card was
+never seen on a screen, on any system, and nothing of GitHub was tried** (the repository is private, see below): it is
+laid out in memory in the 17 languages and tested without a display.
+
+**The program does no networking**: no HTTP client, no telemetry, no identifier, nothing sent on its own. It writes a
+report and opens your browser on the project's GitHub *new issue* page with the text in the address, and you press
+**Submit** there. **But the text is in the address, so GitHub receives it as soon as the page opens, even if you never
+press Submit** (the browser also keeps the address in its history, and on Linux the address is in the process list while
+the browser starts). The card says so. **To keep a report private until you decide, use Copy report** and paste it
+yourself.
+
+**The card.** It floats over the window; Escape or its Close button closes it, and a dropped file is ignored while it
+is open.
+
+- **The kind**: *Problem with a model*, *Request for a feature* or *Other feedback*. The Help entries only choose which
+  is selected first.
+- **The text**, in any language, at most 6,000 characters (a line says when you reach it); **Clear text** empties it. What you
+  typed is kept until the program ends, also after you close the card or open the issue page (a person who has to sign in
+  opens it again). It is the first text field of the window: a Japanese or Chinese character that the embedded fonts do not
+  have is drawn as an empty box here, and the card says so; the report keeps the text as you typed it.
+- **For a problem**: the *input file type* (STL, 3MF, OBJ, PLY, or *Other / not sure*; it follows the model that is open, and says
+  *Other / not sure* when none is), the *output file type* (STEP, *None (before converting)* or *Other / not sure*), the
+  *operating system* (the program looks it up once and fills it in; you may edit or empty it) and the *openSTL version* with
+  the commit it was built from (`0.1.0 (ab12cd3)`, `-dirty` when the build had uncommitted changes, just `0.1.0` when the commit
+  is not known, for example a build from a tarball).
+- **Attach, if you want**: *the model* and *the result* (the STEP file of the last conversion of that model). **Both ticks
+  are off every time the card opens and are never remembered.** *Choose a file...* attaches a model that is not the open one
+  (the dialog has only the filters of the four formats). A file is copied as it is: it may hold names and notes that the program
+  that made it wrote, and **an issue on GitHub is public: anyone can download what you attach**.
+- **Add technical details** (on by default): the settings (surfaces, unit, language, display scale), the numbers of the open
+  model and of the last result, the notices and the reasons it cannot be exported, the window system and the graphics driver.
+  Everything is in the preview.
+- **A request or other feedback** has the same card without the file types, the technical details and the attachments (the
+  operating system line stays) and no *Save bundle...*.
+- **Preview** shows everything that would leave the computer (the title, the text, the size of the address and what the zip
+  would hold); **Copy report** puts the title, a blank line and the text on the clipboard (the program never reads the
+  clipboard); **Save bundle...** writes the zip (only for a problem, with some text and a tick on a file); **Open the issue
+  page** is the main button. All of them need some text first.
+
+**What is in the report, and what never is.** The report is in English whatever the language of the window. It starts with a small
+block (`openstl-report`, collapsed on GitHub) that the collection script reads: the kind, the file types, the system, the version
+and what is attached; then what you wrote, the details, the technical details and what you chose to attach. **No file path, no
+user name, no home folder, no machine name and no file name is written**: the report is built from counts and kinds, the
+words that a reader quotes from a file in an error (`invalid number ...`) are left out, and a last gate replaces whatever still looks
+like a path, in the operating system line too, by `<path>`. Your own text is not changed, but a line warns you when it seems to hold a
+path or an e-mail address. The program reads neither the clipboard, nor the host name, nor the user name; on Windows it asks
+the registry for four values (the product name and the build number, never the whole key), on Linux it reads two files and starts
+nothing, on macOS it runs `sw_vers` and `sysctl`.
+
+**The address has a limit of 4,500 bytes.** A typical report (1.5 to 3.3 KB) fits. A longer one, which means a description of
+more than about 2,500 characters, is cut in the address: the technical details go first, then the end of the text; the preview
+shows where, a line says that the report was cut, and **the whole report is copied to the clipboard when you press the button**:
+on the GitHub page, click in the text box, select all and paste. The limit is that low because a reviewer measured GitHub with
+a visitor who was signed out: the text survives a sign-in only up to about 5,700 bytes (8 KB is the limit of the address itself),
+a Chinese or Japanese text, which an address makes much longer, fails near 4,800. **If GitHub asks you to sign in, press the button
+again afterwards** (the text stays in the box). What a signed-in visitor gets was not measured.
+
+**The repository is private for now**, so the issue page answers *404* for everybody but the maintainer until it is made public.
+You need a GitHub account to submit.
+
+**The bundle.** *Save bundle...* asks where to save `openstl-report-YYYYMMDD-HHMMSS.zip` (the time is UTC; the card shows the
+sizes first and the real size of the zip after). It holds `report.md` (exactly the preview) and, only if ticked, `model.<ext>` and
+`result.step` (`.stp` if that is what the result was saved as; the model keeps its own extension, `bin` when it has none that is short and plain):
+the original file name is never written. The zip is never written over the model or the result; a file over
+128 MB is not offered; where there is no save dialog (Linux without a portal and without `zenity`) the zip goes next to the model,
+never over a file, and a note says so. **GitHub accepts a `.zip` of up to 25 MB as an attachment and, by its documentation,
+not an `.stl`, `.step`, `.3mf`, `.obj` or `.ply`** (read in its documentation by a reviewer; no attachment was tried): that is why the files
+go in a zip. The card warns when the zip is over 25 MB; drag the zip into the text box of the issue on GitHub.
+
+**How the reports are read** by the maintainer: [Building from source](building.md#collecting-the-reports-feedback) describes
+`scripts/collect_feedback.py`.
+
+**Known limits.** The Japanese and Chinese beyond the embedded subsets are boxes in the text field (see above); the *Choose a
+file...* dialog has only the filters of the four formats; a build from a tarball unpacked at the root of another repository reports
+that repository's commit in its version line; the translations of the card (61 texts) are machine-made.
+
 ## What can be exported
 
 The model must be a **closed surface**. openSTL checks it right after reading and:
@@ -700,7 +805,8 @@ The model must be a **closed surface**. openSTL checks it right after reading an
 - **fixes**, with a note: a model whose normals all point inwards (it is turned
   around) and triangles that collapsed to a line (they are left out);
 - **repairs**, with a note for each kind: cracks between faces (corners a hair apart are
-  merged), triangles with no area, repeated triangles, triangles that face the wrong way, holes
+  merged), triangles with no area (also the caps that close a T-junction: three corners on a line, the triangle
+  across is cut at the middle corner and the cap goes, with nothing moved), repeated triangles, triangles that face the wrong way, holes
   (closed with triangles between their own corners: no vertex is added and no dimension changes)
   and closed pieces that face inwards. The tolerance is relative to the size of the model, and
   the way it works, and its limits, are in [How a mesh is repaired](how-it-works.md#how-a-mesh-is-repaired).
@@ -709,9 +815,9 @@ The model must be a **closed surface**. openSTL checks it right after reading an
   window the repair is done after reading and its notices are among those of the model, in the
   17 languages;
 - **refuses**, listing the reasons and writing nothing, what the repair could not fix: edges
-  shared by more than two triangles, thin triangles with a long side, holes of more than 256
-  corners, cavities (inner shells) and shells that enclose no volume (and any of the faults
-  above when `--no-repair` is given).
+  shared by more than two triangles, holes of more than 256
+  corners, cavities (inner shells) and shells that enclose no volume, and a hole made of three corners on a
+  line (a cap that is missing) (and any of the faults above when `--no-repair` is given).
 
 Any combination of the faults is repaired (a repeated triangle used to hide the corners of a crack,
 so a model with both stayed open). The repair was checked in OpenCASCADE on five CAD-like parts damaged

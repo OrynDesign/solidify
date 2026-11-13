@@ -25,7 +25,10 @@ executables are meant to run on a clean PC without the Visual C++
 Redistributable. The icon and the version information of `openstl-gui.exe` are
 put in by the Windows SDK's resource compiler (`rc.exe`, part of the Build Tools
 workload above) through a build script; without it the build still works and
-only the icon is missing.
+only the icon is missing. The same script of the window runs `git` to say which commit is being built
+(`0.1.0 (ab12cd3)` in the version line of the Help menu's report; `-dirty` when tracked files have changed;
+just `0.1.0` when there is no `git`, no checkout, or the folder is inside another project's checkout: a tarball
+unpacked at the root of another repository would name that repository's commit); it never fails the build.
 
 The logo and the icon are drawn in `doc/logo/openstl-logo.svg` and the two
 simplified drawings in `crates/openstl-gui/assets/icons/`;
@@ -124,13 +127,50 @@ python3 scripts/make_icns.py              # rebuilds the icon from the logo (nee
 | `setup-windows.cmd`, `setup-windows.ps1` | Set up a Windows machine (below) | Windows, `winget` |
 | `package-linux.sh`, `install-linux-user.sh`, `test_linux_scripts.sh` | The Linux tarball, its user-level installer and the tests of both on dummy files | see Linux; the test needs bash and `readelf` |
 | `package-macos.sh`, `make_macos_bundle.py`, `make_icns.py`, `test_package_macos.py`, `test_make_macos_bundle.py` | The macOS zip, the bundle and the icon, and their tests (the packaging script runs with stand-ins for Apple's tools, on any system with bash) | see macOS; the tests need only Python 3 and bash |
-| `check_shaders.py` | Compiles, links and draws the two OpenGL programs of the window on Mesa with no display (an offscreen EGL context, a software renderer; the plain preview and the colour maps; every uniform and attribute the Rust code asks for; four kinds of pixel against what the Rust says): 52 checks. It says SKIPPED and exits 0 where there is no `libEGL.so.1` (2 with `--require`). It cannot say how a real GPU or driver behaves | Linux with Mesa's EGL, Python 3.6 or later |
-| `make_status.py`, `readme_images.py`, `test_make_status.py` | Build the Status section of the README, `doc/status.md` and the pictures from `doc/status.json` and the palette of the window; `--check` fails when they are out of date; `python -m unittest discover -s scripts` | Python 3.6 or later, standard library only |
+| `check_shaders.py` | Compiles, links and draws the two OpenGL programs of the window on Mesa with no display (an offscreen EGL context, a software renderer; the plain preview and the colour maps; every uniform and attribute the Rust code asks for; four kinds of pixel against what the Rust says): 80 checks (the colour of each look, six colours a person may choose in Settings > Model colour, a back face, the colour maps). It says SKIPPED and exits 0 where there is no `libEGL.so.1` (2 with `--require`). It cannot say how a real GPU or driver behaves | Linux with Mesa's EGL, Python 3.6 or later |
+| `collect_feedback.py`, `test_collect_feedback.py`, `fixtures/feedback/` | Sum up the reports that the Help menu of the window writes and that come in as GitHub issues: a CSV and a Markdown digest (below); the tests (37) read the golden reports that the window's tests also read | Python 3.6 or later, standard library only; no token |
+| `make_status.py`, `readme_images.py`, `test_make_status.py` | Build the Status section of the README, `doc/status.md` and the pictures from `doc/status.json` and the palette of the window; `--check` fails when they are out of date; `python -m unittest discover -s scripts` runs the tests of all the Python scripts (115 on `6330180`: 67 for the status, 37 for the collector, 6 and 5 for the macOS packaging) | Python 3.6 or later, standard library only |
 | `make_wordmark.py` (writes `wordmark.json`) | The outlines of the words and digits of the README pictures, from the window's fonts | `fonttools`; only when a word changes |
 | `make_parts.py`, `verify_step.py` | CAD-like test parts (among them the ones with crossing holes and with free-form walls), and the check of a STEP file against its STL in OpenCASCADE (the volume of free-form walls from a fine tessellation; `--aligned` holds planes, cylinders, cones and tori to 1e-11 and judges the axes of free-form walls, which are left as fitted, apart, at 1e-6) | `cadquery-ocp` (and `numpy`) |
 | `make_3mf.py`, `make_obj.py`, `make_ply.py` | Write an STL as a 3MF, an OBJ or a PLY in many variants, to try the readers | Python 3 and `numpy` |
 | `make_batch.py` | Builds a mixed folder of models in the four input formats (damaged, refused, text files with few digits, free-form walls), converts it in one batch and checks the results with OpenCASCADE; `python make_batch.py WORKDIR [--openstl PATH]` | `cadquery-ocp`, `numpy`, a built `openstl` |
 | `make_icons.py`, `make_latin_fonts.py`, `make_cjk_fonts.py`, `check_fonts.py` | The icons and fonts of the window and the check that every text can be drawn | Pillow, `fonttools` |
+
+## Collecting the reports (feedback)
+
+**Help > Report a problem...** and **Help > Send a request or feedback...** in the window write a report that the person files as a
+GitHub issue ([Usage](usage.md#reporting-a-problem-or-sending-feedback)). The repository carries what receives them:
+
+- `.github/ISSUE_TEMPLATE/`: `bug_report.md` (title `[Problem] `, label `bug`) and `feature_request.md` (title `[Request] `, label
+  `enhancement`), with the same block and the same headings as the window's report, and `config.yml` with
+  `blank_issues_enabled: true` (the address that the window opens is a blank issue with a text) and a link to the documentation.
+- **`scripts/collect_feedback.py`**, which reads the issues and writes a **CSV** (UTF-8 with a byte order mark, for a spreadsheet: number,
+  date, state, kind, input, output, system, version, language, surfaces, what was attached, labels, title, address) and a **Markdown digest**
+  (counts by kind, by format and by system, the open problems, requests and feedback, what is left to triage and what could not be read).
+  Standard library only, **Python 3.6 or later**, **no token: it never asks for one, reads one or stores one**.
+
+```text
+python3 scripts/collect_feedback.py --issues issues.json --md digest.md --csv digest.csv
+python3 scripts/collect_feedback.py --repo EdoGue/openSTL --state open --since 2026-11-01 --md digest.md   (a public repository)
+python3 scripts/collect_feedback.py --reports folder-of-zips-and-md-files --csv digest.csv --force
+```
+
+The reports come from the GitHub REST API (a public repository, without a token: 60 requests an hour; the script says when the limit is
+reached, and when the pages asked for were all full), from files saved with the GitHub command line (`gh api --paginate
+repos/EdoGue/openSTL/issues -f state=all > issues.json`, which has its own login: **the way to read a private repository, which
+this is for now**) or from a folder of `.zip` and `.md` files that came by e-mail (`--reports`). **A file written by Windows PowerShell
+5.1 with `>` is UTF-16 with a byte order mark: the script reads it as it is.** A report is read from its `openstl-report` block, else from
+the bullet lines of its details, else from the prefix of its title, else from its labels; what none of them explains is listed as "not
+parsed". The CSV and the digest are written **only to a file that does not exist yet, or to one that exists when `--force` is given**, never
+over an input file, and a cell that starts with `=`, `+`, `-` or `@` gets an apostrophe, so that a title written by anybody cannot run in a
+spreadsheet. Tried for this page on the two golden reports of `scripts/fixtures/feedback/`: the digest and the CSV come out as described
+and a second run without `--force` writes nothing and says so (exit 1). Not tried by the author against the real API, a rate limit or the
+private repository (a reviewer ran it against a public repository and it parsed 40 issues); the triage by hand and the labels to create are in
+[the design note](feedback-design.md#7-the-receiving-side-d3).
+
+The tests of the script run with the others: `python3 -m unittest discover -s scripts` (`test_collect_feedback.py`, 37 tests on fixture JSON
+written in the shape of the API and on every hostile case the review found; nothing touches the network). They pass on Python 3.6.8 (the
+server's system Python) and 3.12.
 
 ## Setting up a Windows machine
 

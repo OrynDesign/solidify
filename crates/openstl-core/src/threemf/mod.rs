@@ -27,7 +27,7 @@
 //! encryption) is refused by name.
 
 mod model;
-mod zip;
+pub(crate) mod zip;
 
 use std::fs;
 use std::path::Path;

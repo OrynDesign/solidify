@@ -33,6 +33,11 @@ pub(crate) enum Kind {
     Save { suggested: PathBuf },
     /// Asking whether to reset the settings.
     Reset,
+    /// Choosing where to save the zip of a report; `suggested` is where it goes when there is
+    /// no dialog to ask.
+    Bundle { suggested: PathBuf },
+    /// Choosing the model that a report attaches (one that is not the open one).
+    ReportModel,
 }
 
 /// A dialog, ready to be shown.

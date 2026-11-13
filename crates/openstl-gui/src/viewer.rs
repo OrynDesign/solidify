@@ -11,7 +11,9 @@
 //! to zoom, double-click (or the *Fit* button of the toolbar) to frame the whole
 //! model. The toolbar and the stage behind the model belong to the window
 //! (`app.rs`); this module only draws the model and moves the camera. The colour
-//! of the model comes from the palette of the theme in use.
+//! of the model comes from the palette of the theme in use, unless the person chose
+//! another one (`model_colour.rs`); the colour maps of the inspection have colours
+//! of their own that mean something and ignore it.
 
 use std::sync::{Arc, Mutex};
 
@@ -24,11 +26,13 @@ use openstl_view::{Camera, UpAxis};
 use crate::i18n::{Lang, Msg};
 use crate::inspect::MapDraw;
 use crate::inspect_gl::{Look, MapGpu, MapMesh};
+use crate::model_colour::PlainColours;
 use crate::theme::Palette;
 
 /// Colour of surfaces seen from behind: with a correctly oriented closed mesh
-/// they are hidden, so seeing it flags holes or flipped triangles.
-const BACK_COLOR: [f32; 3] = [0.95, 0.55, 0.25];
+/// they are hidden, so seeing it flags holes or flipped triangles. It does not follow the
+/// colour that the person chooses for the model (`model_colour.rs`).
+pub(crate) const BACK_COLOR: [f32; 3] = [0.95, 0.55, 0.25];
 /// Zoom per point of mouse wheel scrolling (about 10% per wheel notch).
 const ZOOM_PER_POINT: f64 = 0.002;
 
@@ -172,8 +176,9 @@ impl GlMesh {
         }
     }
 
-    /// Draws the model into the rectangle egui set up for the paint callback.
-    fn paint(&self, gl: &glow::Context, view: &[f32; 16], proj: &[f32; 16], front: [f32; 3]) {
+    /// Draws the model into the rectangle egui set up for the paint callback, in the colours of
+    /// the plain program: `u_front` for the outer surfaces, `u_back` for those seen from behind.
+    fn paint(&self, gl: &glow::Context, view: &[f32; 16], proj: &[f32; 16], colours: PlainColours) {
         // SAFETY: as in `upload`; egui_glow restores its own state after the callback.
         unsafe {
             gl.enable(glow::DEPTH_TEST);
@@ -188,13 +193,9 @@ impl GlMesh {
             gl.use_program(Some(self.program));
             gl.uniform_matrix_4_f32_slice(self.u_view.as_ref(), false, view);
             gl.uniform_matrix_4_f32_slice(self.u_proj.as_ref(), false, proj);
+            let PlainColours { front, back } = colours;
             gl.uniform_3_f32(self.u_front.as_ref(), front[0], front[1], front[2]);
-            gl.uniform_3_f32(
-                self.u_back.as_ref(),
-                BACK_COLOR[0],
-                BACK_COLOR[1],
-                BACK_COLOR[2],
-            );
+            gl.uniform_3_f32(self.u_back.as_ref(), back[0], back[1], back[2]);
             gl.bind_vertex_array(Some(self.vao));
             gl.draw_elements(glow::TRIANGLES, self.index_count, glow::UNSIGNED_INT, 0);
             gl.bind_vertex_array(None);
@@ -266,6 +267,21 @@ unsafe fn build_program(
             )));
         }
         Ok(program)
+    }
+}
+
+/// What OpenGL says about itself: the vendor, the renderer and the version, for a report of a
+/// problem (a graphics driver is where many of them are). Read once, when the first frame has
+/// a context.
+pub(crate) fn gl_strings(gl: &glow::Context) -> [String; 3] {
+    // SAFETY: plain OpenGL queries on the context eframe created, made on the UI thread
+    // that owns it.
+    unsafe {
+        [
+            gl.get_parameter_string(glow::VENDOR),
+            gl.get_parameter_string(glow::RENDERER),
+            gl.get_parameter_string(glow::VERSION),
+        ]
     }
 }
 
@@ -411,7 +427,7 @@ impl Viewer {
         let view_matrix = camera.view_matrix();
         let mut proj = camera.projection_matrix(aspect);
         fit_into(&mut proj, rect, free);
-        let front = view.palette.model;
+        let colours = view.colours;
         let slot = Arc::clone(&self.gl_mesh);
         // A colour map, when one is chosen and the card has it: it is drawn in place of
         // the plain model.
@@ -433,7 +449,7 @@ impl Viewer {
             if let Ok(guard) = slot.lock()
                 && let Some(mesh) = guard.as_ref()
             {
-                mesh.paint(painter.gl(), &view_matrix, &proj, front);
+                mesh.paint(painter.gl(), &view_matrix, &proj, colours);
             }
         });
         ui.painter().add(egui::PaintCallback {
@@ -494,6 +510,9 @@ pub struct View<'a> {
     /// The mouse over the stage.
     pub response: &'a egui::Response,
     pub palette: &'a Palette,
+    /// The two colours of the plain model (`model_colour::plain_colours`): its outer surfaces,
+    /// in the colour of the look unless the person chose one, and the surfaces seen from behind.
+    pub colours: PlainColours,
     /// The colours to draw instead of the plain model, if a map is chosen and ready.
     pub map: Option<MapDraw<'a>>,
 }

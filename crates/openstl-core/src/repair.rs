@@ -9,26 +9,32 @@
 //!    of the coordinates) are merged.
 //! 2. **Needles.** A triangle with a side no longer than that noise has (almost)
 //!    no area: it is removed by merging the two ends of the side.
-//! 3. **Duplicates.** A repeated triangle is kept once; two copies facing opposite
+//! 3. **Caps.** A triangle whose three corners lie on a line has no area either, and
+//!    its sides are too long for a needle: it closes a T-junction, where a corner
+//!    lies in the middle of the side of the triangle across from it. That triangle
+//!    is cut in two at the corner and the cap goes: nothing moves, nothing is
+//!    added, the surface is the same.
+//! 4. **Duplicates.** A repeated triangle is kept once; two copies facing opposite
 //!    ways cancel out and both go.
-//! 4. **Orientation.** Neighbouring triangles are made to agree on which side is
+//! 5. **Orientation.** Neighbouring triangles are made to agree on which side is
 //!    outside.
-//! 5. **Holes.** Every hole is closed with triangles between its own corners: no
+//! 6. **Holes.** Every hole is closed with triangles between its own corners: no
 //!    vertex is added, so no dimension changes. A stray triangle that floats free is a
-//!    hole of its own, and is taken out together with the triangle that closed it.
-//! 6. **Pieces.** A closed piece that faces inwards, and that is not inside another
+//!    hole of its own, and is taken out together with the triangle that closed it. A
+//!    cap that was waiting for a triangle that the hole lacked is cut then.
+//! 7. **Pieces.** A closed piece that faces inwards, and that is not inside another
 //!    one, is turned around. (Cavities stay as they are: they need another kind
 //!    of solid.)
 //!
 //! A mesh that is already a valid solid is never touched, and what cannot be
-//! repaired (edges shared by more than two triangles, needle triangles with a
-//! long side, very large holes) is left for the checks of [`crate::solid`] to
-//! report.
+//! repaired (edges shared by more than two triangles, caps whose neighbour is not
+//! one triangle of its own, needle triangles whose short side was not merged, very
+//! large holes) is left for the checks of [`crate::solid`] to report.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::solid::blockers;
-use crate::validate::{DisjointSets, analyze, cross, dot, norm, sub};
+use crate::validate::{DEGENERATE_RATIO, DisjointSets, analyze, cross, dot, norm, sub};
 use crate::{LoadedModel, Mesh, Warning};
 
 /// Corners closer than this fraction of the size of the model are the same corner.
@@ -40,6 +46,8 @@ const WELD_COORDINATE_RATIO: f64 = 1e-6;
 const MAX_HOLE: usize = 256;
 /// Rounds of merging needle triangles (merging can expose another one).
 const SLIVER_ROUNDS: usize = 8;
+/// Rounds of cutting caps: a strip of caps side by side is cut from its end, one in each.
+const CAP_ROUNDS: usize = 64;
 /// A shell whose volume is below this fraction of the cube of its size is flat.
 const FLAT_VOLUME: f64 = 1e-9;
 /// Smallest area, as a fraction of the squared size of a hole, for a triangle
@@ -153,7 +161,17 @@ pub fn repair_mesh(mesh: &Mesh) -> (Mesh, Repairs) {
     drop_repeated_corners(&mut tris, &mut repairs);
     collapse_short_sides(vertices, &mut tris, tolerance, &mut repairs);
     weld_cracks(vertices, &mut tris, tolerance, &mut repairs);
-    remove_duplicates(&mut tris, &mut repairs);
+    // A repeated triangle across from a cap is not "one triangle across", and cutting a
+    // cap can repeat a triangle in turn: each is done again after the other until nothing
+    // more comes of it.
+    for _ in 0..3 {
+        let before = (repairs.removed_degenerate, repairs.removed_duplicates);
+        cut_caps(vertices, &mut tris, &mut repairs);
+        remove_duplicates(&mut tris, &mut repairs);
+        if before == (repairs.removed_degenerate, repairs.removed_duplicates) {
+            break;
+        }
+    }
     orient(&mut tris);
     fill_holes(vertices, &mut tris, &mut repairs);
     // A stray triangle that was closed with its own twin goes, and its sides no longer stand
@@ -163,6 +181,10 @@ pub fn repair_mesh(mesh: &Mesh) -> (Mesh, Repairs) {
             break;
         }
         fill_holes(vertices, &mut tris, &mut repairs);
+    }
+    // The triangle that a cap was waiting for may have been the one the hole lacked.
+    if repairs.added_triangles > 0 {
+        cut_caps(vertices, &mut tris, &mut repairs);
     }
     orient_shells(vertices, &mut tris);
 
@@ -465,6 +487,151 @@ fn short_side(vertices: &[[f32; 3]], corners: [u32; 3], tol: f64) -> Option<(u32
         .into_iter()
         .min_by(|x, y| x.0.total_cmp(&y.0))?;
     (shortest2 <= tol * tol).then_some((from, to))
+}
+
+/// A triangle whose three corners are different and lie on a line, which the checks call
+/// degenerate: it joins the side `u`-`w` of the triangle across from it to the two
+/// triangles along `u`-`m` and `m`-`w`, where `m` is the corner between the ends.
+#[derive(Clone, Copy)]
+struct Cap {
+    index: usize,
+    u: u32,
+    w: u32,
+    m: u32,
+}
+
+/// Whether the checks of [`crate::solid`] call the triangle on `corners` degenerate: its
+/// area is no more than the share [`DEGENERATE_RATIO`] of the square of its longest side.
+fn is_flat(vertices: &[[f32; 3]], [a, b, c]: [u32; 3]) -> bool {
+    let (pa, pb, pc) = (point(vertices, a), point(vertices, b), point(vertices, c));
+    let (u, v, w) = (sub(pb, pa), sub(pc, pa), sub(pc, pb));
+    let longest2 = dot(u, u).max(dot(v, v)).max(dot(w, w));
+    norm(cross(u, v)) <= DEGENERATE_RATIO * longest2
+}
+
+/// The ends of the longest side of a degenerate triangle and the corner between them, if
+/// it has one: a side that is no longer than the other two, or a corner on the end of it,
+/// does not make a cap.
+fn cap_of(vertices: &[[f32; 3]], [a, b, c]: [u32; 3]) -> Option<(u32, u32, u32)> {
+    if !is_flat(vertices, [a, b, c]) {
+        return None;
+    }
+    let p = |i: u32| point(vertices, i);
+    let length2 = |i: u32, j: u32| {
+        let d = sub(p(i), p(j));
+        dot(d, d)
+    };
+    let (_, u, w, m) = [
+        (length2(a, b), a, b, c),
+        (length2(b, c), b, c, a),
+        (length2(c, a), c, a, b),
+    ]
+    .into_iter()
+    .max_by(|x, y| x.0.total_cmp(&y.0))?;
+    let (along, to_m) = (sub(p(w), p(u)), sub(p(m), p(u)));
+    let t = dot(to_m, along) / dot(along, along);
+    (t > 0.0 && t < 1.0).then_some((u, w, m))
+}
+
+/// Cuts out the caps: triangles with no area whose corners lie on a line, which close a
+/// T-junction (a corner in the middle of the side of the triangle across from them) and
+/// are too long for the needle step to merge. The triangle across the longest side is cut
+/// in two at the middle corner, keeping its order of corners, and the cap goes: the two
+/// other sides of the cap are then shared with the two halves exactly as they were
+/// shared with the cap, the surface is the one it was, no corner moves and none is added.
+///
+/// A cap is left alone when the longest side is used by no other triangle (the mesh is
+/// open there) or by more than one (it is not a surface), and when the triangle across
+/// is degenerate itself (a strip of caps side by side): the others go first, and the
+/// next round finds a triangle with an area across the cap that was waiting. Counted
+/// among the triangles with no area that were removed.
+fn cut_caps(vertices: &[[f32; 3]], tris: &mut Vec<Tri>, repairs: &mut Repairs) {
+    for _ in 0..CAP_ROUNDS {
+        if !cut_caps_once(vertices, tris, repairs) {
+            return;
+        }
+    }
+}
+
+/// One round of [`cut_caps`], and whether it cut any cap.
+fn cut_caps_once(vertices: &[[f32; 3]], tris: &mut Vec<Tri>, repairs: &mut Repairs) -> bool {
+    let caps: Vec<Cap> = tris
+        .iter()
+        .enumerate()
+        .filter_map(|(index, tri)| {
+            cap_of(vertices, tri.corners).map(|(u, w, m)| Cap { index, u, w, m })
+        })
+        .collect();
+    if caps.is_empty() {
+        return false;
+    }
+    // Who uses the longest side of each cap.
+    let mut users: HashMap<(u32, u32), Vec<usize>> = caps
+        .iter()
+        .map(|cap| (edge_key(cap.u, cap.w), Vec::new()))
+        .collect();
+    for (index, tri) in tris.iter().enumerate() {
+        for side in 0..3 {
+            let key = edge_key(tri.corners[side], tri.corners[(side + 1) % 3]);
+            if let Some(list) = users.get_mut(&key) {
+                list.push(index);
+            }
+        }
+    }
+
+    let mut taken = vec![false; tris.len()];
+    let mut halves: Vec<Tri> = Vec::new();
+    let mut cut = 0;
+    for cap in &caps {
+        let key = edge_key(cap.u, cap.w);
+        let across: Vec<usize> = users[&key]
+            .iter()
+            .copied()
+            .filter(|&t| t != cap.index)
+            .collect();
+        let [across] = across[..] else { continue };
+        if taken[across] || is_flat(vertices, tris[across].corners) {
+            continue;
+        }
+        // The triangle across runs along the side from `x` to `y`, and `p` is its third corner.
+        let corners = tris[across].corners;
+        let Some(side) = (0..3).find(|&k| edge_key(corners[k], corners[(k + 1) % 3]) == key) else {
+            continue;
+        };
+        let (x, y, p) = (
+            corners[side],
+            corners[(side + 1) % 3],
+            corners[(side + 2) % 3],
+        );
+        let Tri { flipped, added, .. } = tris[across];
+        halves.push(Tri {
+            corners: [x, cap.m, p],
+            flipped,
+            added,
+        });
+        halves.push(Tri {
+            corners: [cap.m, y, p],
+            flipped,
+            added,
+        });
+        if added {
+            repairs.added_triangles += 1;
+        }
+        taken[across] = true;
+        taken[cap.index] = true;
+        cut += 1;
+    }
+    if cut == 0 {
+        return false;
+    }
+    repairs.removed_degenerate += cut;
+    let mut index = 0;
+    tris.retain(|_| {
+        index += 1;
+        !taken[index - 1]
+    });
+    tris.extend(halves);
+    true
 }
 
 /// Keeps a triangle that appears several times once, and removes two that are the
@@ -958,7 +1125,9 @@ fn compact(vertices: &[[f32; 3]], tris: &[Tri]) -> Mesh {
 mod tests {
     use super::*;
     use crate::solid::{Blocker, prepare};
-    use crate::testutil::{Tri as Triangle, cube, model_of, polygon, prism, unit_cube, uv_sphere};
+    use crate::testutil::{
+        Tri as Triangle, cube, model_of, polygon, prism, unit_cube, uv_sphere, voxels,
+    };
 
     fn volume_of(model: &LoadedModel) -> f64 {
         model.report.signed_volume
@@ -1283,6 +1452,184 @@ mod tests {
         assert!((volume_of(&done.model) - 8000.0).abs() < 1e-6);
     }
 
+    /// The unit cube whose bottom face has a corner `m` in the middle of the edge it shares
+    /// with the front face (the front face runs along the whole edge: a T-junction), closed
+    /// by a triangle on the two ends of the edge and `m`, which has no area: a cap.
+    fn cube_with_a_cap() -> Vec<Triangle> {
+        let mut triangles: Vec<Triangle> = unit_cube()
+            .into_iter()
+            .filter(|t| !t.iter().all(|c| c[2] == 0.0))
+            .collect();
+        let (u, m, w) = ([0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        let (c, d) = ([0.0, 1.0, 0.0], [1.0, 1.0, 0.0]);
+        triangles.extend([[u, c, m], [m, c, d], [m, d, w]]); // the bottom face, facing down
+        triangles.push([u, m, w]); // the cap
+        triangles
+    }
+
+    /// The same with two corners in the middle of the edge: two caps side by side, and the
+    /// longest side of one is a side of the other.
+    fn cube_with_two_caps() -> Vec<Triangle> {
+        let mut triangles: Vec<Triangle> = unit_cube()
+            .into_iter()
+            .filter(|t| !t.iter().all(|c| c[2] == 0.0))
+            .collect();
+        let (u, m1, m2, w) = (
+            [0.0, 0.0, 0.0],
+            [0.25, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+        );
+        let (c, d) = ([0.0, 1.0, 0.0], [1.0, 1.0, 0.0]);
+        triangles.extend([[c, d, w], [c, w, m2], [c, m2, m1], [c, m1, u]]);
+        triangles.extend([[u, m1, m2], [u, m2, w]]); // the caps
+        triangles
+    }
+
+    /// The triangle of the front face that runs along the whole edge.
+    const ACROSS: Triangle = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0]];
+
+    /// The corners of a mesh, as the bits of their numbers in order: what a repair that moves
+    /// nothing and adds nothing leaves the same.
+    fn corner_set(mesh: &Mesh) -> Vec<[u32; 3]> {
+        let mut corners: Vec<[u32; 3]> =
+            mesh.vertices.iter().map(|c| c.map(f32::to_bits)).collect();
+        corners.sort_unstable();
+        corners
+    }
+
+    #[test]
+    fn a_cap_that_closes_a_t_junction_is_cut_out_exactly() {
+        // The checks refuse a triangle with no area, and the needle step cannot merge it: its
+        // sides are long. Cut the triangle across in two at the middle corner instead.
+        let broken = cube_with_a_cap();
+        let model = model_of(&broken);
+        assert_eq!(blockers(&model), vec![Blocker::DegenerateTriangles(1)]);
+        let done = repaired(&broken);
+        let only_that = Repairs {
+            removed_degenerate: 1,
+            ..Repairs::default()
+        };
+        assert_eq!(done.repairs, only_that);
+        // exact: no corner moved, none was added or lost, and the cube is the cube
+        assert_eq!(corner_set(&done.model.mesh), corner_set(&model.mesh));
+        assert_eq!(done.model.mesh.triangle_count(), 14);
+        assert!((volume_of(&done.model) - 1.0).abs() < 1e-9);
+        assert!((done.model.report.surface_area - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_strip_of_caps_side_by_side_is_cut_from_its_end() {
+        // The longest side of the first cap is a side of the second: the second goes first,
+        // and the next round finds a triangle with an area across the first.
+        let broken = cube_with_two_caps();
+        let model = model_of(&broken);
+        assert_eq!(blockers(&model), vec![Blocker::DegenerateTriangles(2)]);
+        let done = repaired(&broken);
+        let only_that = Repairs {
+            removed_degenerate: 2,
+            ..Repairs::default()
+        };
+        assert_eq!(done.repairs, only_that);
+        assert_eq!(corner_set(&done.model.mesh), corner_set(&model.mesh));
+        assert_eq!(done.model.mesh.vertex_count(), 10);
+        assert!((volume_of(&done.model) - 1.0).abs() < 1e-9);
+    }
+
+    /// What `cut_caps` leaves of `triangles` and what it says it did.
+    fn after_cutting_caps(triangles: &[Triangle]) -> (Vec<[u32; 3]>, Repairs) {
+        let mesh = model_of(triangles).mesh;
+        let mut tris: Vec<Tri> = mesh
+            .triangles
+            .iter()
+            .map(|&corners| Tri {
+                corners,
+                flipped: false,
+                added: false,
+            })
+            .collect();
+        let mut repairs = Repairs::default();
+        cut_caps(&mesh.vertices, &mut tris, &mut repairs);
+        (tris.iter().map(|t| t.corners).collect(), repairs)
+    }
+
+    #[test]
+    fn a_cap_is_left_alone_when_the_triangle_across_is_missing_or_not_one() {
+        let whole = model_of(&cube_with_a_cap()).mesh.triangles;
+        // the mesh is open along the longest side: nothing across
+        let mut open = cube_with_a_cap();
+        open.retain(|t| *t != ACROSS);
+        let (left, repairs) = after_cutting_caps(&open);
+        assert!(repairs.is_empty(), "{repairs:?}");
+        assert_eq!(left.len(), whole.len() - 1);
+        // a third triangle on the longest side: not a surface
+        let mut shared = cube_with_a_cap();
+        shared.push([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.5, -1.0, 0.5]]);
+        let (left, repairs) = after_cutting_caps(&shared);
+        assert!(repairs.is_empty(), "{repairs:?}");
+        assert_eq!(left.len(), whole.len() + 1);
+        // two caps that have their longest side in common: neither has a triangle with an
+        // area across, and the first round that cuts nothing is the last
+        let mut pillow = cube_with_a_cap();
+        pillow.retain(|t| *t != ACROSS);
+        pillow.push([[1.0, 0.0, 0.0], [0.25, 0.0, 0.0], [0.0, 0.0, 0.0]]);
+        let (_, repairs) = after_cutting_caps(&pillow);
+        assert!(repairs.is_empty(), "{repairs:?}");
+        // a surface that is no surface stays reported, whatever else the repair does to it
+        if let Some(done) = repair(&model_of(&shared)) {
+            assert!(!blockers(&done.model).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_cap_waiting_for_a_triangle_that_a_hole_lacks_is_cut_when_the_hole_is_closed() {
+        // Nothing is across from the cap until the hole is closed, with the triangle that it
+        // lacked, and then the cap is cut like any other: one repair does it all.
+        let mut broken = cube_with_a_cap();
+        broken.retain(|t| *t != ACROSS);
+        let done = repaired(&broken);
+        assert_eq!(done.repairs.removed_degenerate, 1);
+        assert_eq!(
+            (done.repairs.filled_holes, done.repairs.added_triangles),
+            (1, 2)
+        );
+        assert!((volume_of(&done.model) - 1.0).abs() < 1e-9);
+        let (_, again) = repair_mesh(&done.model.mesh);
+        assert!(again.is_empty(), "{again:?}");
+    }
+
+    #[test]
+    fn a_cap_beside_a_hole_is_cut_and_the_hole_is_closed() {
+        // The triangle along one of the short sides of the cap is missing too: that side has
+        // no neighbour. Cutting the cap keeps it as it was (the half that takes the cap's
+        // place runs along it the way the cap did), and the hole is closed as any other.
+        let mut broken = cube_with_a_cap();
+        let (u, c, m) = ([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.5, 0.0, 0.0]);
+        broken.retain(|t| *t != [u, c, m]);
+        let model = model_of(&broken);
+        assert!(model.report.boundary_edges > 0);
+        let done = repaired(&broken);
+        assert_eq!(done.repairs.removed_degenerate, 1);
+        assert_eq!(done.repairs.filled_holes, 1);
+        assert!((volume_of(&done.model) - 1.0).abs() < 1e-9);
+        let (_, again) = repair_mesh(&done.model.mesh);
+        assert!(again.is_empty(), "{again:?}");
+    }
+
+    #[test]
+    fn caps_are_cut_once_and_for_all_whatever_the_order_of_the_hash_tables() {
+        for broken in [cube_with_a_cap(), cube_with_two_caps()] {
+            let mesh = model_of(&broken).mesh;
+            let (once, first) = repair_mesh(&mesh);
+            assert!(!first.is_empty());
+            let (twice, second) = repair_mesh(&once);
+            assert!(second.is_empty() && twice == once, "{second:?}");
+            for _ in 0..30 {
+                assert_eq!(repair_mesh(&mesh).0, once);
+            }
+        }
+    }
+
     #[test]
     fn a_stray_triangle_is_taken_out_not_closed_into_a_flat_pair() {
         // A triangle that floats free, beside a cube: its three sides are open, so the hole
@@ -1348,6 +1695,100 @@ mod tests {
         }
     }
 
+    /// A T-junction closed by caps on a side of the triangle `at`: one corner in the middle of the
+    /// side, or three at the quarters of it. The triangle is cut into as many as there are corners
+    /// and one, a strip of caps with no area closes the side of the triangle that runs the other
+    /// way along it (the longest side of the first is that side, the longest side of each of the
+    /// others is a side of the one before). Nothing is done when the corners are not exact in `f32`
+    /// (the caps would have an area), when either triangle has no area itself, or when no
+    /// triangle runs the other way.
+    fn put_caps(triangles: &mut Vec<Triangle>, at: usize, dice: &mut Dice) {
+        let side = dice.below(3);
+        let t = triangles[at];
+        let (x, y, q) = (t[side], t[(side + 1) % 3], t[(side + 2) % 3]);
+        let inner = if dice.below(2) == 0 { 1 } else { 3 };
+        let on_the_side = |i: usize| -> Option<[f32; 3]> {
+            let mut point = [0.0f32; 3];
+            for axis in 0..3 {
+                let wanted = f64::from(x[axis])
+                    + (f64::from(y[axis]) - f64::from(x[axis])) * i as f64 / (inner + 1) as f64;
+                point[axis] = wanted as f32;
+                if f64::from(point[axis]) != wanted {
+                    return None;
+                }
+            }
+            Some(point)
+        };
+        let corners: Vec<[f32; 3]> = (1..=inner).filter_map(on_the_side).collect();
+        let across = triangles
+            .iter()
+            .position(|t| (0..3).any(|k| t[k] == y && t[(k + 1) % 3] == x));
+        let has_no_area = |t: &Triangle| {
+            let p = t.map(|c| c.map(f64::from));
+            let (u, v, w) = (sub(p[1], p[0]), sub(p[2], p[0]), sub(p[2], p[1]));
+            let longest2 = dot(u, u).max(dot(v, v)).max(dot(w, w));
+            norm(cross(u, v)) <= DEGENERATE_RATIO * longest2
+        };
+        let Some(across) = across else { return };
+        if corners.len() != inner
+            || has_no_area(&t)
+            || has_no_area(&triangles[across])
+            || corners.iter().any(|c| *c == x || *c == y)
+        {
+            return;
+        }
+        // the triangle cut into pieces along the side, and the caps that close the side
+        let chain: Vec<[f32; 3]> = std::iter::once(x)
+            .chain(corners.iter().copied())
+            .chain(std::iter::once(y))
+            .collect();
+        triangles[at] = [chain[0], chain[1], q];
+        for pair in chain[1..].windows(2) {
+            triangles.push([pair[0], pair[1], q]);
+        }
+        let last = corners[inner - 1];
+        triangles.push([x, y, last]);
+        for pair in corners.windows(2).rev() {
+            triangles.push([x, pair[1], pair[0]]);
+        }
+    }
+
+    #[test]
+    fn caps_and_repeated_triangles_on_a_block_are_repaired_into_the_block() {
+        // Up to four T-junctions closed by caps, on the edges of the triangles of a block of
+        // four cubes (flat faces of many triangles: some caps lie in a plane, some at an
+        // edge), with repeated triangles among them: the block comes back, whole.
+        let block = voxels(&[[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], 2.0);
+        let whole = volume_of(&model_of(&block));
+        let mut dice = Dice(0x5EED_CA95_0001);
+        let mut repaired_rounds = 0;
+        for round in 0..400 {
+            let mut broken = block.clone();
+            for _ in 0..=dice.below(4) {
+                let at = dice.below(broken.len());
+                if dice.below(4) == 0 {
+                    broken.push(broken[at]);
+                } else {
+                    put_caps(&mut broken, at, &mut dice);
+                }
+            }
+            let model = model_of(&broken);
+            // A copy of a triangle that was cut in two since is a third triangle on an edge:
+            // no surface, no repair. Nothing came of some damage either.
+            if blockers(&model).is_empty() || model.report.non_manifold_edges > 0 {
+                continue;
+            }
+            let Some(done) = repair(&model) else {
+                panic!("round {round}: nothing was repaired in {broken:?}");
+            };
+            let left = blockers(&done.model);
+            assert!(left.is_empty(), "round {round}: {left:?} in {broken:?}");
+            assert!((volume_of(&done.model) - whole).abs() < 1e-9 * whole);
+            repaired_rounds += 1;
+        }
+        assert!(repaired_rounds > 150, "{repaired_rounds}");
+    }
+
     #[test]
     fn repairing_what_was_repaired_changes_nothing_more() {
         let parts: Vec<(&str, Vec<Triangle>, usize)> = vec![
@@ -1366,18 +1807,19 @@ mod tests {
                 let mut broken = part.clone();
                 for _ in 0..=dice.below(4) {
                     let at = dice.below(broken.len());
-                    match dice.below(5) {
+                    match dice.below(6) {
                         0 | 1 => {
                             broken.remove(at);
                         }
                         2 => broken[at].swap(1, 2),
                         3 => broken.push(broken[at]),
                         // a crack: one triangle moved a hair
-                        _ => {
+                        4 => {
                             for corner in &mut broken[at] {
                                 corner[dice.below(3)] += 1.0e-6;
                             }
                         }
+                        _ => put_caps(&mut broken, at, &mut dice),
                     }
                 }
                 let (once, first) = repair_mesh(&model_of(&broken).mesh);

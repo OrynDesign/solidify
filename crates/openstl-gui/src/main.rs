@@ -10,9 +10,11 @@ mod app;
 // Decides the window system on Linux and the BSDs; portable, tested everywhere.
 #[cfg_attr(not(xdg), allow(dead_code))]
 mod backend;
+mod colour_card;
 mod desktop_theme;
 mod dialogs;
 mod drop;
+mod feedback;
 mod fonts;
 mod hero;
 mod i18n;
@@ -24,6 +26,7 @@ mod inspect_panel;
 mod inspector;
 mod macos;
 mod menu;
+mod model_colour;
 mod overlay;
 #[cfg(test)]
 mod preview;

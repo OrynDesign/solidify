@@ -33,12 +33,15 @@ use openstl_core::{
     OutputFormat, export_blockers, export_with, repair,
 };
 
+use crate::colour_card::ColourCard;
 use crate::desktop_theme::Follower;
 use crate::dialogs::{self, Job, Kind, Outcome, Pending};
 use crate::drop::{DropKind, classify, dialog_extensions, dialog_filter_list, unit_after_reading};
+use crate::feedback::Feedback;
 use crate::fonts::{self, Cjk};
 use crate::i18n::{Lang, Msg};
 use crate::inspect::Inspection;
+use crate::model_colour::{self, PlainColours, Rgb};
 use crate::queue::Queue;
 use crate::settings::{self, Settings, Surfaces, ThemeChoice};
 use crate::theme::{self, INSPECTOR_WIDTH, STAGE_MARGIN, TOPBAR_HEIGHT};
@@ -81,7 +84,7 @@ fn window_icon() -> IconData {
 /// file manager opened it with). The look, the language,
 /// the surfaces and the recent files of the last run come back from the settings
 /// file (see `settings.rs`); without one the window is dark and English, merges flat
-/// faces and has no recent files.
+/// faces, shows the model in the colour of the look and has no recent files.
 pub fn run(initial: Vec<PathBuf>) -> eframe::Result {
     let settings_path = settings::path();
     let saved = settings_path
@@ -117,15 +120,7 @@ pub fn run(initial: Vec<PathBuf>) -> eframe::Result {
         "openSTL",
         options,
         Box::new(move |cc| {
-            let mut app = App {
-                lang: saved.language,
-                theme: saved.theme,
-                surfaces: saved.surfaces,
-                recent: saved.recent,
-                settings_path,
-                follow_desktop: cfg!(xdg),
-                ..App::default()
-            };
+            let mut app = App::from_settings(saved, settings_path);
             theme::apply(&cc.egui_ctx);
             crate::macos::attach(&cc.egui_ctx);
             if app.follow_desktop && app.theme == ThemeChoice::System {
@@ -188,6 +183,10 @@ pub(crate) struct App {
     pub(crate) theme: ThemeChoice,
     /// How triangles become faces when converting.
     pub(crate) surfaces: Surfaces,
+    /// The colour the person chose for the model (Settings > Model colour), the same in both
+    /// looks. `None` is no choice: the model has the colour of the look, as it always had, and
+    /// nothing is remembered (see `model_colour.rs`).
+    pub(crate) model_colour: Option<Rgb>,
     /// The files opened last, the most recent first.
     pub(crate) recent: Vec<PathBuf>,
     /// Which of the files the menus mention still exist.
@@ -232,6 +231,10 @@ pub(crate) struct App {
     pub(crate) viewer: Viewer,
     /// The colour maps of the preview and the analysis they come from (`inspect.rs`).
     pub(crate) inspection: Inspection,
+    /// The window of the Help menu: report a problem, send feedback (`feedback/`).
+    pub(crate) feedback: Feedback,
+    /// The card that picks the colour of the model (`colour_card.rs`).
+    pub(crate) colour_card: ColourCard,
     /// Where things were drawn in the last frame, for the tests of the layout.
     #[cfg(test)]
     pub(crate) probes: Vec<(&'static str, egui::Rect)>,
@@ -243,6 +246,7 @@ impl Default for App {
             lang: Lang::default(),
             theme: ThemeChoice::default(),
             surfaces: Surfaces::default(),
+            model_colour: None,
             recent: Vec::new(),
             existence: Existence::default(),
             settings_path: None,
@@ -265,6 +269,8 @@ impl Default for App {
             desktop_look: Follower::default(),
             viewer: Viewer::default(),
             inspection: Inspection::default(),
+            feedback: Feedback::default(),
+            colour_card: ColourCard::default(),
             #[cfg(test)]
             probes: Vec::new(),
         }
@@ -272,6 +278,21 @@ impl Default for App {
 }
 
 impl App {
+    /// The window as the settings of the last run left it (the defaults for what they do not
+    /// say), and where to remember the next choices.
+    pub(crate) fn from_settings(saved: Settings, settings_path: Option<PathBuf>) -> Self {
+        App {
+            lang: saved.language,
+            theme: saved.theme,
+            surfaces: saved.surfaces,
+            model_colour: saved.model_colour,
+            recent: saved.recent,
+            settings_path,
+            follow_desktop: cfg!(xdg),
+            ..App::default()
+        }
+    }
+
     /// Records where `name` was drawn (only the tests look at it).
     #[cfg(test)]
     pub(crate) fn probe(&mut self, name: &'static str, rect: egui::Rect) {
@@ -364,6 +385,13 @@ impl App {
                 self.start_convert(ctx, output, confirmed);
             }
             (Kind::Reset, Outcome::Answer(true)) => self.apply_defaults(ctx),
+            (
+                Kind::Bundle { suggested },
+                outcome @ (Outcome::Path(Some(_)) | Outcome::Unavailable),
+            ) => {
+                self.bundle_dialog_done(ctx, outcome, suggested);
+            }
+            (Kind::ReportModel, Outcome::Paths(Some(paths))) => self.report_model_chosen(paths),
             // No dialog on this computer: say so. The result goes where the dialog
             // would have suggested (never over a file that is there).
             (Kind::Open, Outcome::Unavailable) => self.refuse(ctx, Notice::NoOpenDialog),
@@ -412,24 +440,41 @@ impl App {
         self.save_settings();
     }
 
-    /// Writes the language and the look to the settings file, if there is one
+    /// Writes what the window remembers (the look, the language, the surfaces, the colour of
+    /// the model if one was chosen, the recent files) to the settings file, if there is one
     /// (silently: a settings file that cannot be written is not a reason to bother
     /// anyone).
-    fn save_settings(&self) {
+    pub(crate) fn save_settings(&self) {
         if let Some(path) = &self.settings_path {
             Settings {
                 theme: self.theme,
                 language: self.lang,
                 surfaces: self.surfaces,
+                model_colour: self.model_colour,
                 recent: self.recent.clone(),
             }
             .save_to(path);
         }
     }
 
+    /// The colours the plain 3D view gives its program in the look of `palette`: the colour of
+    /// the look for the model unless the person chose one, and always the orange of the
+    /// surfaces seen from behind (see `model_colour::plain_colours`).
+    pub(crate) fn plain_colours(&self, palette: &theme::Palette) -> PlainColours {
+        model_colour::plain_colours(palette.model, self.model_colour)
+    }
+
+    /// Settings > Model colour > Reset to default colour: the model has the colour of the look
+    /// again, which is what it had before there was a choice, and the file forgets the choice.
+    pub(crate) fn reset_model_colour(&mut self) {
+        self.model_colour = None;
+        self.save_settings();
+    }
+
     /// Settings > Reset settings...: after a question, forgets everything that was
     /// remembered (the file is deleted) and puts the defaults in effect at once:
-    /// dark look, English, flat faces merged, no recent files.
+    /// dark look, English, flat faces merged, the model in the colour of the look, no
+    /// recent files.
     pub(crate) fn reset_settings(&mut self, ctx: &egui::Context) {
         if self.dialog.is_some() {
             return;
@@ -452,6 +497,7 @@ impl App {
         theme::set_look(ctx, self.theme);
         self.apply_language(ctx, defaults.language);
         self.surfaces = defaults.surfaces;
+        self.model_colour = defaults.model_colour;
         self.recent = defaults.recent;
     }
 
@@ -623,6 +669,9 @@ impl App {
     fn draw(&mut self, ui: &mut egui::Ui, gl: Option<&eframe::glow::Context>) {
         let ctx = ui.ctx().clone();
         self.poll();
+        if let Some(gl) = gl {
+            self.feedback.read_graphics(gl);
+        }
         self.sync_inspection(&ctx);
         self.poll_queue();
         self.poll_dialog(&ctx);
@@ -631,8 +680,10 @@ impl App {
         }
 
         // Dropped files are models (not while a dialog is open: its answer is
-        // about the model that was there when it was asked).
+        // about the model that was there when it was asked; not while the report
+        // window is open either: it is about the model that is there).
         let waiting = self.dialog.is_some();
+        let modal = waiting || self.feedback.open;
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -640,16 +691,20 @@ impl App {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
-        if !waiting && !dropped.is_empty() {
+        if !modal && !dropped.is_empty() {
             self.accept_many(&ctx, dropped);
         }
         // Files the system opened (Finder, the Dock: a Mac only), the same way.
-        if !waiting {
+        if !modal {
             self.accept_opened(&ctx, crate::macos::take());
         }
         #[cfg(target_os = "macos")]
-        self.mac_shortcuts(&ctx);
-        let dropping = !waiting && dragging_a_model(&ctx);
+        if !self.feedback.open {
+            self.mac_shortcuts(&ctx);
+        }
+        let dropping = !modal && dragging_a_model(&ctx);
+        // Escape belongs to a menu that is open (which closes by itself before the card looks).
+        let menu_was_open = egui::Popup::is_any_open(&ctx);
 
         let p = palette(ui);
         egui::Panel::top("top_bar")
@@ -668,6 +723,11 @@ impl App {
             })
             .inner;
         self.notice_toast(&ctx, free);
+        // The card that picks the colour of the model floats over the stage and the inspector,
+        // under the window of the Help menu.
+        self.colour_card(&ctx, menu_was_open);
+        // The window of the Help menu, over everything but the veil of a dialog.
+        self.feedback_card(&ctx);
         if waiting {
             dialog_veil(&ctx);
         }
@@ -712,6 +772,7 @@ impl App {
             free,
             response: &response,
             palette: p,
+            colours: self.plain_colours(p),
             map: self.inspection.map_draw(),
         };
         self.viewer.show(ui, &view, gl, self.lang);
@@ -737,6 +798,10 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        // A colour changed in the last moment is remembered (the mouse was still down).
+        if self.colour_card.unsaved {
+            self.save_settings();
+        }
         self.stop_work();
         if let Some(gl) = gl {
             self.viewer.destroy(gl);
@@ -1012,7 +1077,7 @@ pub(crate) mod tests {
         (model, blockers)
     }
 
-    fn with_model(lang: Lang) -> App {
+    pub(crate) fn with_model(lang: Lang) -> App {
         let (model, blockers) = tetrahedron();
         let mut app = App {
             lang,
@@ -1740,6 +1805,7 @@ pub(crate) mod tests {
                 language: Lang::Italian,
                 surfaces: Surfaces::Triangles,
                 recent: vec![PathBuf::from("/models/Bracket.stl")],
+                ..Settings::default()
             }
         );
 
@@ -1765,6 +1831,7 @@ pub(crate) mod tests {
         app.set_theme(&ctx, ThemeChoice::Light);
         app.set_language(&ctx, Lang::Japanese);
         app.set_surfaces(Surfaces::Triangles);
+        app.model_colour = Some(Rgb::new(61, 108, 240));
         app.recent = vec![PathBuf::from("/models/a.stl")];
         app.save_settings();
         assert!(path.exists());
@@ -1775,10 +1842,85 @@ pub(crate) mod tests {
         assert_eq!(ctx.theme(), Theme::Dark);
         assert_eq!(app.lang, Lang::English);
         assert_eq!(app.surfaces, Surfaces::Aligned);
+        assert_eq!(
+            app.model_colour, None,
+            "the model has the colour of the look again"
+        );
         assert!(app.recent.is_empty());
         // The window goes on working in the language it fell back to.
         frame(&ctx, &mut app, Vec2::new(860.0, 560.0), 0.0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_colour_of_the_model_is_remembered_and_comes_back() {
+        let dir = scratch_dir("model_colour");
+        let path = dir.join("settings.txt");
+        let blue = Rgb::new(61, 108, 240);
+        let written = |path: &Path| std::fs::read_to_string(path).unwrap();
+
+        // No choice: nothing about it is written, so the file stays what it always was.
+        let mut app = App {
+            settings_path: Some(path.clone()),
+            ..App::default()
+        };
+        app.save_settings();
+        assert!(!written(&path).contains("colour"));
+        // A choice is written (a changed theme or language does not lose it), and the next run
+        // starts with it.
+        app.model_colour = Some(blue);
+        app.set_surfaces(Surfaces::Flat);
+        assert!(written(&path).contains("model_colour = #3D6CF0"));
+        let mut next = App::from_settings(Settings::load_from(&path), Some(path.clone()));
+        assert_eq!(next.model_colour, Some(blue));
+        assert_eq!(next.surfaces, Surfaces::Flat);
+        // Without it (reset) the file forgets the choice and the rest stays.
+        next.model_colour = None;
+        next.save_settings();
+        assert!(!written(&path).contains("colour"));
+        assert_eq!(Settings::load_from(&path).surfaces, Surfaces::Flat);
+
+        // A value that is no colour, a missing key and a file of the older kind: the default.
+        for text in [
+            "model_colour = red\n",
+            "model_colour = #12345\n",
+            "model_colour =\n",
+            "theme = light\n",
+            "",
+        ] {
+            let app = App::from_settings(Settings::parse(text), None);
+            assert_eq!(app.model_colour, None, "{text:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_model_has_the_colour_of_the_look_until_one_is_chosen() {
+        let bits = |colour: [f32; 3]| colour.map(f32::to_bits);
+        let orange = Rgb::new(255, 136, 0);
+        let mut app = App::default();
+        for dark in [true, false] {
+            let palette = Palette::of(dark);
+            let plain = app.plain_colours(palette);
+            // What the window has always drawn, bit for bit.
+            assert_eq!(bits(plain.front), bits(palette.model), "dark: {dark}");
+            assert_eq!(
+                bits(plain.back),
+                bits(crate::viewer::BACK_COLOR),
+                "dark: {dark}"
+            );
+        }
+        app.model_colour = Some(orange);
+        for dark in [true, false] {
+            let plain = app.plain_colours(Palette::of(dark));
+            // The same colour in both looks; the surfaces seen from behind are not touched.
+            assert_eq!(bits(plain.front), bits(orange.unit()), "dark: {dark}");
+            assert_eq!(
+                bits(plain.back),
+                bits(crate::viewer::BACK_COLOR),
+                "dark: {dark}"
+            );
+        }
     }
 
     /// A folder of this test's own, empty.
@@ -2621,7 +2763,14 @@ pub(crate) mod tests {
         let labels: Vec<_> = settings.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(
             labels,
-            ["Theme", "Language", "Surfaces", "-", "Reset settings..."]
+            [
+                "Theme",
+                "Language",
+                "Surfaces",
+                "Model colour",
+                "-",
+                "Reset settings..."
+            ]
         );
 
         // The look: dark is the current one at first.
@@ -2657,6 +2806,43 @@ pub(crate) mod tests {
         assert!(!row(&surfaces, "Recognise and align shapes").checked);
         assert!(!row(&surfaces, "Recognise shapes").checked);
         assert!(!row(&surfaces, "Merge flat faces").checked);
+    }
+
+    #[test]
+    fn the_model_colour_menu_shows_the_colour_in_use_and_the_way_back_to_the_default() {
+        let swatch_of = |rows: &[crate::topbar::Row]| row(rows, "Choose a colour...").swatch;
+        let (dark_default, light_default) = (
+            egui::Color32::from_rgb(0xC2, 0xC9, 0xD9),
+            egui::Color32::from_rgb(0x80, 0x8A, 0x9E),
+        );
+        let mut app = App::default();
+        let path = ["Settings", "Model colour"];
+
+        // At first: no choice. The swatch is the colour of the look and the way back is greyed.
+        let rows = app.menu_rows(0.0, &path);
+        let labels: Vec<_> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["Choose a colour...", "Reset to default colour"]);
+        assert_eq!(swatch_of(&rows), Some(dark_default));
+        assert!(row(&rows, "Choose a colour...").enabled);
+        assert!(!row(&rows, "Reset to default colour").enabled);
+        assert_eq!(row(&rows, "Reset to default colour").swatch, None);
+        // The colour of the default follows the look.
+        app.theme = ThemeChoice::Light;
+        assert_eq!(swatch_of(&app.menu_rows(0.0, &path)), Some(light_default));
+
+        // A colour chosen is what the swatch shows, in either look, and the way back is open.
+        app.model_colour = Some(Rgb::new(255, 136, 0));
+        for theme in [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::System] {
+            app.theme = theme;
+            let rows = app.menu_rows(0.0, &path);
+            assert_eq!(swatch_of(&rows), Some(egui::Color32::from_rgb(255, 136, 0)));
+            assert!(row(&rows, "Reset to default colour").enabled, "{theme:?}");
+        }
+        // And back: the default again, greyed.
+        app.reset_model_colour();
+        let rows = app.menu_rows(0.0, &path);
+        assert_eq!(swatch_of(&rows), Some(dark_default));
+        assert!(!row(&rows, "Reset to default colour").enabled);
     }
 
     #[test]
@@ -2934,9 +3120,77 @@ pub(crate) mod tests {
         // The menus now speak it: the title is Japanese.
         assert_eq!(
             app.menu_rows(0.0, &["設定"]).len(),
-            5,
+            6,
             "the Settings menu is titled 設定"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Chooses `entry` in the submenu `parent` of Settings, as clicks do, in a window of its own
+    /// (egui remembers which submenu was open: the same one twice in a row would close it).
+    fn choose_in_a_new_window(app: &mut App, size: Vec2, parent: &str, entry: &str) {
+        let ctx = context(Theme::Dark, Cjk::first_for(app.lang));
+        frame(&ctx, app, size, 0.0);
+        frame(&ctx, app, size, 0.1);
+        let settings = app
+            .probes
+            .iter()
+            .find(|(n, _)| *n == "menu_settings")
+            .unwrap()
+            .1
+            .center();
+        let out = click_in(&ctx, app, size, settings, 1.0);
+        // The leftmost: the card of the model colour, when it is open, has the same title.
+        let parent = texts(&out)
+            .into_iter()
+            .filter(|t| t.2.trim() == parent)
+            .min_by(|a, b| a.0.left().total_cmp(&b.0.left()))
+            .unwrap_or_else(|| panic!("no {parent:?} in the Settings menu"))
+            .0
+            .center();
+        let out = click_in(&ctx, app, size, parent, 2.0);
+        let entry = texts(&out)
+            .into_iter()
+            .find(|t| t.2.trim() == entry)
+            .unwrap_or_else(|| panic!("no {entry:?} in the submenu"))
+            .0
+            .center();
+        click_in(&ctx, app, size, entry, 3.0);
+    }
+
+    #[test]
+    fn choosing_in_the_model_colour_menu_opens_the_card_and_goes_back_to_the_default() {
+        let dir = scratch_dir("choose_colour");
+        let settings_path = dir.join("settings.txt");
+        let size = Vec2::new(1100.0, 720.0);
+        let mut app = App {
+            settings_path: Some(settings_path.clone()),
+            surfaces: Surfaces::Flat,
+            ..App::default()
+        };
+
+        // Choose a colour... opens the card; chosen again, it closes it.
+        assert!(!app.colour_card.open);
+        choose_in_a_new_window(&mut app, size, "Model colour", "Choose a colour...");
+        assert!(app.colour_card.open);
+        choose_in_a_new_window(&mut app, size, "Model colour", "Choose a colour...");
+        assert!(!app.colour_card.open);
+
+        // Reset to default colour is greyed while the default is in use: a click changes nothing.
+        choose_in_a_new_window(&mut app, size, "Model colour", "Reset to default colour");
+        assert_eq!(app.model_colour, None);
+        assert!(!settings_path.exists(), "nothing was written");
+
+        // With a colour chosen it forgets it, in the window and in the file; the rest stays.
+        app.model_colour = Some(Rgb::new(255, 136, 0));
+        app.save_settings();
+        let text = std::fs::read_to_string(&settings_path).unwrap();
+        assert!(text.contains("model_colour = #FF8800"), "{text}");
+        choose_in_a_new_window(&mut app, size, "Model colour", "Reset to default colour");
+        assert_eq!(app.model_colour, None);
+        let saved = Settings::load_from(&settings_path);
+        assert_eq!(saved.model_colour, None);
+        assert_eq!(saved.surfaces, Surfaces::Flat);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2993,6 +3247,7 @@ pub(crate) mod tests {
                         t(Msg::MenuTheme),
                         t(Msg::Language),
                         t(Msg::MenuSurfaces),
+                        t(Msg::MenuModelColour),
                         t(Msg::MenuReset),
                     ],
                 ),
@@ -3026,6 +3281,16 @@ pub(crate) mod tests {
                         t(Msg::SurfacesMerge),
                         t(Msg::SurfacesTriangles),
                         t(Msg::MenuSurfaces),
+                    ],
+                ),
+                (
+                    "Settings > Model colour",
+                    "menu_settings",
+                    Some(t(Msg::MenuModelColour)),
+                    vec![
+                        t(Msg::ModelColourChoose),
+                        t(Msg::ModelColourReset),
+                        t(Msg::MenuModelColour),
                     ],
                 ),
             ];

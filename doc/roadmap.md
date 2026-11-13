@@ -9,7 +9,7 @@ Part of the [openSTL documentation](../README.md#documentation).
 | Read STL, binary and ASCII (format detected automatically) | Working. A text file written with few digits is read with a tolerance that follows them (see below) |
 | **Read 3MF, OBJ and PLY** (the format is told by the extension): one object per file for 3MF and OBJ (several are refused with their number), the unit a 3MF declares preselects the unit, quads and polygons are cut into triangles, colours and materials are ignored, a PLY may be ASCII or binary in either byte order and a point cloud is refused; the reader of 3MF uses two small crates (`miniz_oxide`, `quick-xml`) | **Working, in the command line and in the window.** Checked with OpenCASCADE **only with files made by the project's scripts** (`scripts/make_3mf.py`, `scripts/make_obj.py`, `scripts/make_ply.py`), the same faces as the STL: no file from a slicer, a scanner, a CAD program or a mesh program has been tried, and none was opened in Fusion |
 | Mesh check: watertightness, holes, flipped triangles, non-manifold edges, degenerate triangles, shells, area, volume | Working |
-| **Repair of meshes that are not closed solids**: cracks, triangles with no area, repeated and turned triangles, holes (closed with triangles between their own corners, no vertex added) and closed pieces that face inwards, after reading, with a note for each kind | **Working, in the command line (`--no-repair` refuses the model instead; `info` says what would be done) and in the window (notices in 17 languages).** Checked with OpenCASCADE on five CAD-like parts damaged six ways (the same faces, volume, area and box as the original, a crack of one unit in the last place within 1.4e-4 in volume) and on damaged 3MF, OBJ and PLY models; the same mesh in every run. Any combination of the faults closes (a repeated triangle used to hide the corners of a crack). Not repaired: edges shared by more than two triangles, thin triangles with a long side, holes of more than 256 corners, cavities. Not opened in Fusion; none of the maintainer's own damaged files tried |
+| **Repair of meshes that are not closed solids**: cracks, triangles with no area (needles and caps: three corners on a line that close a T-junction), repeated and turned triangles, holes (closed with triangles between their own corners, no vertex added) and closed pieces that face inwards, after reading, with a note for each kind | **Working, in the command line (`--no-repair` refuses the model instead; `info` says what would be done) and in the window (notices in 17 languages).** Checked with OpenCASCADE on five CAD-like parts damaged six ways (the same faces, volume, area and box as the original, a crack of one unit in the last place within 1.4e-4 in volume) and on damaged 3MF, OBJ and PLY models; the same mesh in every run. Any combination of the faults closes (a repeated triangle used to hide the corners of a crack). Not repaired: edges shared by more than two triangles, holes of more than 256 corners, a hole made of three corners on a line (a cap that is missing), cavities. **A real file, model A** (225,706 triangles, closed, 563 with no area, 11 of them caps), was refused before the caps were cut and converts now in every mode (2 to 3 s here, 192,669 faces of which about 170,000 are single triangles because its hull is a free surface, a 150 MB STEP file): **Fusion will open it slowly, a known limit** (free-form surfaces stay triangles). Not opened in Fusion; the damaged files of the maintainer other than this one not tried |
 | Command line (`info`, `convert` with `--unit`, `--overwrite`, `--shapes`, `--planar`, `--triangles`, `--no-repair` and `--report`; several files, folders and patterns with `-r`, `--only`, `--out-dir`, `-j`, `--summary`, `-q`, `--report-dir` and `--report-csv`) | Working, on Linux; the batch options and `--report` were never run on Windows or macOS |
 | **STEP export**: a closed mesh becomes a solid, units um/mm/cm/m/in/ft (AP214) | **Working.** Checked with OpenCASCADE and a strict STEP parser; opened in Autodesk Fusion by the maintainer with models of their own: imported correctly |
 | **Planar faces (M2)**: coplanar triangles merged into faces with holes, straight shared edges, exact corners | **Working.** Checked with OpenCASCADE on CAD-like parts (valid, same volume and area, the flat faces of the original found again); opened in Fusion by the maintainer with models of their own: imported correctly |
@@ -30,6 +30,8 @@ Part of the [openSTL documentation](../README.md#documentation).
 | Convert button with its save dialog, unit selector and overwrite confirmation in the window | Working; tried on Windows 11 |
 | Queue for several models, selector Model/Deviation/Shapes with a legend, list of faces (in 17 languages) | Built and tested in memory; **never run on any system**; the translations are machine-made |
 | Window in 17 languages, switched at once from Settings > Language (English by default) | Working; tried on Windows 11. The translations are machine-made and have not been reviewed by native speakers |
+| **Help menu**: Help > Report a problem... and Send a request or feedback..., a card that writes a report (a description, the input and output type, the system, the version with its commit, technical details), previews it, copies it, opens the project's GitHub *new issue* page with the text in the address, and saves a zip with the model and the result if ticked; `scripts/collect_feedback.py` and the issue templates receive them. No networking in the program, no path or name in a report | Built and tested without a display (the card laid out in 17 languages and three sizes, the pure logic with its golden files, the collector with 37 tests); cross-reviewed twice. **Never seen on a screen on any system; nothing of GitHub tried** (the repository is private: the issue page is a 404 for everybody but the maintainer; a reviewer measured how GitHub treats a long address for a visitor who is signed out and read that it takes a `.zip` of up to 25 MB); the 61 texts are machine-made; the card's text field draws Japanese and Chinese beyond the embedded subsets as empty boxes (it says so). Design and hand test: [feedback-design.md](feedback-design.md); how to read the reports: [Building from source](building.md#collecting-the-reports-feedback) |
+| **Model colour**: Settings > Model colour, a card with a colour square, a hue bar, a hex field and R G B fields, live, any colour, a way back to the default, remembered in `settings.txt` (`model_colour = #RRGGBB`); only the Model view uses it, Deviation, Shapes and the orange of surfaces seen from behind keep their colours | Built and tested in memory (the file, the menu, the card in 17 languages and three sizes; the plain shader draws each colour on Mesa); **never seen on a screen on any system**; the three texts are machine-made. Design and hand test: [model-colour-design.md](model-colour-design.md) |
 | Windows | Supported target: the MSVC build is made and used on Windows 11 (window and command line) |
 | Linux | Command line builds, passes its tests and runs. The window builds, lints and passes its portable tests (no display needed); **it has never been run with a display**. A script packs a tarball and has never been run to the end ([Linux study](linux-port-study.md)) |
 | macOS | The window compiles and lints for Apple silicon and Intel; **it has never been run on a Mac**. A script makes the bundle and the zip: it was run to its end only with stand-ins for Apple's tools, never on a Mac ([macOS study](macos-port-study.md)) |
@@ -127,7 +129,7 @@ item 6.
 | **M3.4** | Chamfers that meet at a miter (a cone that ends against a flat face along any straight edge), arcs of flat faces as seeds and cylinders of zigzag triangles: found from a real part, a clip | Done, in the command line and the window; opened in Fusion by the maintainer with the models he tried |
 | **M5.1** | Free-form walls: an outline that is a smooth curve but no circle, as a B-spline swept along a line, with B-spline edges | Done, in the command line and the window; opened in Fusion by the maintainer with the models he tried |
 | **M5.2** | The edge where a plane cuts a cone (the miter of two chamfers) as a B-spline through points of the conic | Done, in the command line and the window; opened in Fusion by the maintainer with the models he tried |
-| **Mesh repair** | Repair a model that is not a closed solid after reading it (cracks, turned and repeated triangles, holes, pieces that face inwards), and say what was done | Done, in the command line and the window; checked with OpenCASCADE, not tried in Fusion |
+| **Mesh repair** | Repair a model that is not a closed solid after reading it (cracks, triangles with no area including the caps of a T-junction, turned and repeated triangles, holes, pieces that face inwards), and say what was done | Done, in the command line and the window; checked with OpenCASCADE, not tried in Fusion |
 | **M5, step 1** | Cylinders cut by another cylinder or a tilted plane (a hole drilled across a shaft, a pin cut at an angle) as cylinders with closed B-spline edges | Done, in the command line and the window; checked with OpenCASCADE, not tried in Fusion |
 | **3MF, OBJ, PLY** | Read 3MF, OBJ and PLY models as input formats, the three the maintainer chose in this order (one object per file for 3MF and OBJ; the unit a 3MF declares) | Done, in the command line and the window; checked with OpenCASCADE with files made by the project's scripts only, none from a real program yet |
 | **Linux and macOS** | The window on Linux (X11 and Wayland) and on macOS, with a tarball and a zip | Built, linted and tested through the portable parts; **never run on a desktop or a Mac**, the packages never made: the hand tests are in the [Linux](linux-port-study.md) and [macOS](macos-port-study.md) studies |
@@ -136,6 +138,8 @@ item 6.
 | **Digits of text files** | Recognise the surfaces of a text file written with few digits (six significant digits, four decimals) with a tolerance that follows them, and close any combination of damage | Done; checked with OpenCASCADE with files made by the project's scripts, none from a real program yet |
 | **Inspect** | Check the result in the tool: a deviation map, a shape map, a list of faces, `--report` | Done in the command line; **the window part was never seen on a screen** |
 | **Batch** | Convert several files, folders and patterns in one command and in a queue in the window | Done in the command line; **the queue was never seen on a screen** |
+| **Help menu** | Report a problem or send feedback from the window, and collect what comes in on GitHub | Done; built and tested without a display, **never seen on a screen, nothing of GitHub tried**, the repository is private |
+| **Model colour** | The person chooses the colour of the model in Settings, and puts the default back | Done; **never seen on a screen** |
 | **M5, the rest** | Other surfaces that meet along curves that are no circle or line (a cone, a sphere or a torus across a cylinder, open and overlapping cuts), organic regions as NURBS patches | Idea |
 
 Later: the hand tests of the window on Windows (the queue and the inspection), Linux and macOS and,
@@ -148,9 +152,9 @@ output.
 ### To try by hand on the Windows PC
 
 The Windows levels of the [status](status.md) stay at 60% ("tests pass") until these are done: the tests last recorded
-on the PC are the 179 of M2, and there are 744 now, and the new functions were never run there. In this order:
+on the PC are the 179 of M2, and there are 895 now, and the new functions were never run there. In this order:
 
-1. **`cargo test --workspace`** (about two minutes): all 744 tests must pass. It is the first thing to run: it says
+1. **`cargo test --workspace`** (about two minutes): all 895 tests must pass. It is the first thing to run: it says
    whether the Windows-only code and the shared code agree.
 2. Start the new `openstl-gui.exe` by a double click; then over a remote desktop session if there is one (the new
    start-up failure: a second start without multisampling, then an English message box that says why; before this it
@@ -169,6 +173,13 @@ on the PC are the 179 of M2, and there are 744 now, and the new functions were n
 9. In Fusion: the files of the newer functions (saddle curves, free-form walls from outlines, the oval as 4 faces, a repaired
    model, a text file with few digits, a 3MF, an OBJ and a PLY), and the file with a spindle torus that the reviewer of the
    conversion kept (`rc6-rt4.step`: written as `TOROIDAL_SURFACE` with the minor radius larger than the major one).
+   Also the model A file (192,669 faces, 150 MB: expect it to open slowly; the point is that it opens and is one solid).
+10. **Settings > Model colour**: the steps are at the end of [model-colour-design.md](model-colour-design.md) (the card, a live change while
+    dragging, the hex field, Escape, the way back to the grey-blue, the line `model_colour = #...` in `%APPDATA%\openSTL\settings.txt`).
+11. **Help > Report a problem...** and **Send a request or feedback...**: the steps are in section 9 of
+    [feedback-design.md](feedback-design.md) (the preview and what is in it, Copy report, Save bundle... and the zip, the issue page signed in, then
+    signed out with addresses of about 2,000, 4,500 and 5,900 bytes, a zip dragged into the text box, a Japanese IME, a path with spaces and accents
+    in the model's folder, the system line on Windows 11).
 
 Before any release the packages must carry the notices of the third-party code (see below).
 
@@ -182,6 +193,92 @@ under the OFL, emoji-icon-font under MIT) and the notices of the crates linked i
 Zlib, ISC, Unicode, BSL-1.0: about 125 crates in the window for Windows, 150 for macOS and 170 for Linux; one,
 `self_cell`, is Apache-2.0 or GPL-2.0 and is used under Apache-2.0). A `THIRD-PARTY-NOTICES.txt` in every archive is the
 way; nothing of this is done yet, and no release has been made.
+## Ideas collected from the review of 2026-11-13
+
+What the reviewers proposed, by area and in the order of value they gave, with the rough size each of them gave (a day is a working
+day of one developer). **Nothing here is decided or started** unless it says *done*; the maintainer chooses. The findings that are
+faults and not ideas are in [Not recognised yet](#not-recognised-yet-and-what-can-go-wrong) and in the
+[changelog](changelog.md#review-of-2026-11-13---what-a-second-team-checked-and-changed).
+
+**The window** (Windows and Linux)
+
+1. Start-up failure handling: a second start without multisampling and a message box (half a day): *done* in the second round.
+2. Progress and a cancel button for a single conversion (1 to 2 days).
+3. A script that checks both OpenGL programs on Mesa (1 hour): *done*, `scripts/check_shaders.py`.
+4. Keyboard shortcuts Ctrl+O, Ctrl+E, Ctrl+W and F for Fit (3 to 4 hours).
+5. "All supported models" in the Import filter, and the model name in the title bar (2 hours).
+6. Say in the window when a drop cannot work (Wayland), and gather a dropped folder on a worker thread (3 hours).
+7. "Save report" and "Copy report" next to Show in folder (4 to 6 hours).
+8. Zoom of the whole window with Ctrl +/- (2 hours), then accessibility with AccessKit (1 day).
+9. Remember the size of the window and the last folders (3 hours).
+10. A measuring tool in the 3D view (2 to 3 days).
+11. A system font as a fallback for Chinese and Japanese file names (half a day to 1 day).
+12. One running instance that takes the files, a Windows file association and "Send to" (1 day).
+
+**macOS and distribution**
+
+1. A cold start from Finder that is safe: the saved patch (branch `macos-cold-start-dev`, `fbce4aa`, not merged) or `openURLs` on the delegate of
+   `winit` (half a day to 1 day, with a Mac; high): apply it only if a Finder double click fails on the first Mac test.
+2. A continuous-integration run on a `macos-14` runner of `package-macos.sh`, `--check-bundle`, `codesign --verify` and the tests (3 hours; high; the
+   maintainer declined GitHub Actions for now).
+3. GitHub Releases with one file per system (`openstl-<version>-<os>-<arch>.zip` or `.tar.gz`), a `.sha256`, a `SHA256SUMS` and the
+   `THIRD-PARTY-NOTICES.txt` that must travel with the binary, pre-releases while it is unstable, the notes taken from the changelog, built by a
+   workflow with a matrix (half a day to 1 day; high).
+4. Command hints in the menus of a Mac, "Quit" instead of "Exit", and guard Cmd+W during a conversion (3 hours; low to medium).
+5. One line on the standard error when an open-document event arrives (minutes).
+6. A Homebrew cask in the project's own tap (2 to 3 hours); a signed `.dmg` (2 hours; low); a "new version" link instead of an updater (1 hour).
+   Notarisation (99 USD a year and half a day; the script has the switches) was declined by the maintainer; the universal build stays.
+
+**Readers and repair**
+
+1. Several objects of a 3MF or OBJ: a slicer's plate is refused today (hours to 1 day for the first form). See the one line at the end.
+2. Cavities as `BREP_WITH_VOIDS` instead of refusing a hollow part (2 to 3 days; it also fixes the three nesting patterns that still export overlapping solids).
+3. Split the shells at non-manifold edges, so that an assembly of touching bodies in one STL is not refused (1 to 2 days).
+4. Read OBJ and PLY as `f64` and move the origin before rounding to `f32` (1 day; the part far from the origin is a known gap).
+5. The digits of the numbers of a 3MF, and a tolerance estimated from the data below six digits (days).
+6. Take out islands of open triangles and bridge gaps wider than the weld tolerance, with a notice (hours to 2 days).
+7. New input formats: OFF (hours), glTF (3 to 4 days), Collada (2 to 3 days), AMF (2 to 3 days, obsolete), 3DS (1 to 2 days, legacy), VRML or X3D (3 to 5 days, low), STEP (low for this goal).
+8. Mutation tests of the readers inside `cargo test` (1 day).
+
+**The command line and the batch**
+
+1. `--dry-run` (3 hours); a memory estimate from the number of triangles and not the size of the file (3 hours).
+2. `info --json` and several inputs for `info` (4 hours).
+3. Clean up on Ctrl-C and SIGTERM and cancel between files (half a day; needs `unsafe` or a dependency, which the lead declined: the sweep of
+   stale temporary files older than 24 hours was done instead).
+4. A progress line on the standard error for a terminal (3 hours).
+5. `--opt=value`, `--`, options before the file, and shell completions (half a day).
+6. `SOURCE_DATE_EPOCH` for a STEP file that is byte for byte the same (1 hour).
+7. A no-clobber that cannot be raced (`hard_link` instead of check-then-rename; 3 hours).
+8. `--watch` and a configuration file (low).
+
+**The conversion**
+
+1. The mitre where two equal fillets meet: open conic arcs between two cylinders (or a cylinder and a cone) that end on planes (days; the most common gap).
+2. **Never write an invalid file**: check the finished B-rep (loops that do not cross, a radius against its neighbours, an uncertainty below the shortest edge),
+   fall back to `--planar` or `--triangles`, try a second finer tolerance (the check alone: hours; with the fall back: 1 to 2 days).
+3. Overlapping holes, keyholes and arcs that end at a concave line against another cylinder (days); then vertex blends, fillets of variable radius, pointed
+   cones and poles of spheres, cavities, snapping to angles other than 0 and 90 degrees, equal distances between faces.
+4. An honest deviation (the distance to the trimmed face), and `DEGENERATE_TOROIDAL_SURFACE` for a torus whose minor radius is the larger, after a test in
+   Fusion (hours).
+5. Align the axes of free-form walls, or relax `verify_step.py` for them (hours): *done* on the side of the script (`--aligned` judges them apart).
+
+**The Help menu** (the reviewers of the report window, and the author's own list in [feedback-design.md](feedback-design.md#12-out-of-scope-proposals-with-their-cost))
+
+1. The face report of the recognition in the bundle, so that the maintainer sees what the recogniser did without the model (hours): **only as an explicit
+   tick, if at all**, because the report holds control points, areas and bounds, which is part of the geometry of the model.
+2. Detect the link to the zip in the body of the issue, so that "model attached: yes" means that it is (hours), and warn when the cap of 1,000 issues is hit.
+3. A system font as a last resort for what the embedded fonts lack (Chinese, Japanese, Arabic, Thai, Hindi; the card only warns today; days). *Done*: the exact
+   hint (`has_glyph`), the *Clear text* link and the title in *Copy report*.
+4. `openstl report` on the command line (1 to 2 days); a screenshot of the window in the bundle, as an opt-in (1 day).
+5. Show what the model file carries (the header of an STL, the name in an ASCII STL, the title and designer of a 3MF) before it is attached, and offer to
+   blank it (a day); a local deny-list of the user name, the home folder and the host name, to warn or redact and never to send (hours).
+6. "Open the page with only the title and the block", the text copied for the person to paste, so that GitHub receives nothing until Submit (hours).
+7. An "About openSTL" window and a "Project page" entry (small); `PRIVATE_EMAIL` for models that must not be public, if the maintainer gives an address.
+
+**Several objects in one file.** Work on it has its own reference branch, `multi-obj-dev`, with two study notes and no code (see
+[Git workflow](git-workflow.md#the-reference-branch-for-several-objects)); it is not part of `sw-dev`.
+
 ## How close to a native CAD file?
 
 The goal is a STEP file that behaves in your CAD as if it had come out of the
