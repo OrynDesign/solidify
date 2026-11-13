@@ -117,8 +117,10 @@ mod cocoa {
     use objc2::rc::Retained;
     use objc2::runtime::NSObject;
     use objc2::{AnyThread as _, MainThreadMarker, define_class, msg_send, sel};
-    use objc2_app_kit::NSApplication;
-    use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager};
+    use objc2_app_kit::{NSApplication, NSApplicationWillFinishLaunchingNotification};
+    use objc2_foundation::{
+        NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter,
+    };
 
     /// The four-character code `aevt`: the core suite of Apple events.
     const CORE_SUITE: u32 = u32::from_be_bytes(*b"aevt");
@@ -140,6 +142,14 @@ mod cocoa {
                 _reply: &NSAppleEventDescriptor,
             ) {
                 super::push(paths_of(event));
+            }
+
+            /// Posted by AppKit during the launch, before it sends the Apple events of the
+            /// launch (the `odoc` of a document that started the program) and after it has made
+            /// its own handlers: Apple's place for installing a handler of one's own.
+            #[unsafe(method(applicationWillFinishLaunching:))]
+            fn application_will_finish_launching(&self, _notification: &NSNotification) {
+                install(self);
             }
         }
     );
@@ -180,6 +190,23 @@ mod cocoa {
         paths
     }
 
+    /// Makes `handler` the one that `NSAppleEventManager` calls for "open documents".
+    fn install(handler: &OpenHandler) {
+        let manager = NSAppleEventManager::sharedAppleEventManager();
+        // SAFETY: the selector is the one `OpenHandler` defines, with the two arguments
+        // `NSAppleEventManager` passes to a handler; the four-character codes are
+        // `AEEventClass` and `AEEventID`, unsigned 32-bit numbers.
+        let _: () = unsafe {
+            msg_send![
+                &*manager,
+                setEventHandler: handler,
+                andSelector: sel!(handleOpenDocuments:withReplyEvent:),
+                forEventClass: CORE_SUITE,
+                andEventID: OPEN_DOCUMENTS
+            ]
+        };
+    }
+
     /// Installs the handler (again).
     pub fn start() {
         if std::env::var_os("SOLIDIFY_NO_OPEN_EVENTS").is_some() {
@@ -192,20 +219,22 @@ mod cocoa {
         let _app = NSApplication::sharedApplication(mtm);
         HANDLER.with(|slot| {
             let mut slot = slot.borrow_mut();
+            let first = slot.is_none();
             let handler = slot.get_or_insert_with(OpenHandler::new);
-            let manager = NSAppleEventManager::sharedAppleEventManager();
-            // SAFETY: the selector is the one `OpenHandler` defines, with the two
-            // arguments `NSAppleEventManager` passes to a handler; the four-character
-            // codes are `AEEventClass` and `AEEventID`, unsigned 32-bit numbers.
-            let _: () = unsafe {
-                msg_send![
-                    &*manager,
-                    setEventHandler: &**handler,
-                    andSelector: sel!(handleOpenDocuments:withReplyEvent:),
-                    forEventClass: CORE_SUITE,
-                    andEventID: OPEN_DOCUMENTS
-                ]
-            };
+            install(handler);
+            if first {
+                // And once more when AppKit says it is about to finish launching.
+                // SAFETY: the selector is the one `OpenHandler` defines for a notification;
+                // the centre does not keep the observer, which `HANDLER` does.
+                unsafe {
+                    NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                        handler,
+                        sel!(applicationWillFinishLaunching:),
+                        Some(NSApplicationWillFinishLaunchingNotification),
+                        None,
+                    );
+                }
+            }
         });
     }
 }
