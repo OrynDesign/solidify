@@ -9,6 +9,7 @@
 #![warn(missing_docs)]
 
 mod bands;
+pub mod batch;
 mod brep;
 pub mod convert;
 mod crossing;

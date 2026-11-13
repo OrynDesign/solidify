@@ -3,10 +3,13 @@
 //! ```text
 //! openstl model.stl                 convert next to the input
 //! openstl convert model.stl -o out.step --unit mm
+//! openstl convert models/ -r --out-dir out      a whole folder
 //! openstl info model.stl            validation report only
 //! openstl convert model.stl --report faces.json   also write what every face became
 //! openstl info model.stl --report faces.csv       the same without converting
 //! ```
+
+mod batch;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -31,7 +34,9 @@ enum Command {
 /// The options of a conversion (and of the face report that `info` writes).
 #[derive(Debug, PartialEq)]
 struct Convert {
-    input: PathBuf,
+    /// Files, folders or patterns. One file is a single conversion; anything else, or
+    /// any option of `batch`, is a batch (decided in `run_convert`, which can look).
+    inputs: Vec<PathBuf>,
     output: Option<PathBuf>,
     /// The unit chosen with `--unit`; without it the unit the file declares, if it
     /// does, and millimetres if not.
@@ -48,6 +53,8 @@ struct Convert {
     no_repair: bool,
     /// Where to write what every face became (JSON, or CSV when the name ends in `.csv`).
     report: Option<PathBuf>,
+    /// What only a batch has.
+    batch: batch::Settings,
 }
 
 /// Why the program stopped.
@@ -60,11 +67,9 @@ enum Failure {
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let result = parse(args)
-        .map_err(Failure::Usage)
-        .and_then(|command| run(command).map_err(Failure::Runtime));
+    let result = parse(args).map_err(Failure::Usage).and_then(run);
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(Failure::Usage(message)) => {
             eprintln!("error: {message}\n\nTry `openstl --help`.");
             ExitCode::from(2)
@@ -95,6 +100,12 @@ fn parse(args: Vec<OsString>) -> Result<Command, String> {
 /// `info` takes the options of `convert` that shape the face report, and only with it.
 fn parse_info(args: Vec<OsString>) -> Result<Command, String> {
     let options = parse_convert(args)?;
+    if options.inputs.len() > 1 {
+        return Err("`info` takes a single input file".into());
+    }
+    if !options.batch.is_default() {
+        return Err("`info` takes a single model and none of the options of a batch".into());
+    }
     if options.output.is_some() {
         return Err(
             "`info` writes no model: `-o` is for `convert` (the face report has `--report`)".into(),
@@ -117,7 +128,8 @@ fn parse_info(args: Vec<OsString>) -> Result<Command, String> {
 }
 
 fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
-    let mut input = None;
+    let mut inputs = Vec::new();
+    let mut batch = batch::Settings::default();
     let mut output = None;
     let mut unit = None;
     let mut overwrite = false;
@@ -158,19 +170,75 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
                     return Err("`--report` given more than once".into());
                 }
             }
+            Some("-r" | "--recursive") => batch.recursive = true,
+            Some("-q" | "--quiet") => batch.quiet = true,
+            Some("--only") => {
+                let value = args
+                    .next()
+                    .ok_or("`--only` needs formats, such as `stl,3mf`")?;
+                let value = value.to_str().ok_or("the formats are not valid text")?;
+                for format in batch::parse_formats(value)? {
+                    if !batch.only.contains(&format) {
+                        batch.only.push(format);
+                    }
+                }
+            }
+            Some("--out-dir") => {
+                let value = args.next().ok_or("`--out-dir` needs a folder")?;
+                if batch.out_dir.replace(PathBuf::from(value)).is_some() {
+                    return Err("`--out-dir` given more than once".into());
+                }
+            }
+            Some("-j" | "--jobs") => {
+                let value = args.next().ok_or("`--jobs` needs a number")?;
+                let value = value.to_str().ok_or("the number is not valid text")?;
+                if batch.jobs.replace(batch::parse_jobs(value)?).is_some() {
+                    return Err("`--jobs` given more than once".into());
+                }
+            }
+            Some("--report-dir") => {
+                let value = args.next().ok_or("`--report-dir` needs a folder")?;
+                if batch.report_dir.replace(PathBuf::from(value)).is_some() {
+                    return Err("`--report-dir` given more than once".into());
+                }
+            }
+            Some("--report-csv") => batch.report_csv = true,
+            Some("--summary") => {
+                let value = args
+                    .next()
+                    .ok_or("`--summary` needs a .json or .csv file")?;
+                let file = PathBuf::from(value);
+                if batch::summary_kind(&file).is_none() {
+                    return Err(format!(
+                        "`--summary` writes JSON or CSV: the file name must end in .json or .csv, \
+                         not `{}`",
+                        file.display()
+                    ));
+                }
+                if batch.summary.replace(file).is_some() {
+                    return Err("`--summary` given more than once".into());
+                }
+            }
             Some(flag) if flag.starts_with('-') => {
                 return Err(format!("unknown option `{flag}`"));
             }
-            _ => {
-                if input.replace(PathBuf::from(&arg)).is_some() {
-                    return Err("only one input file is supported".into());
-                }
-            }
+            _ => inputs.push(PathBuf::from(&arg)),
         }
     }
-    let input = input.ok_or("missing input file")?;
+    if inputs.is_empty() {
+        return Err("missing input file".into());
+    }
+    if batch.report_csv && batch.report_dir.is_none() {
+        return Err("`--report-csv` goes with `--report-dir`: it makes the reports CSV".into());
+    }
+    if report.is_some() && batch.report_dir.is_some() {
+        return Err(
+            "`--report` is for one model and `--report-dir` for several: use one of them".into(),
+        );
+    }
     Ok(Convert {
-        input,
+        inputs,
+        batch,
         output,
         unit,
         overwrite,
@@ -182,29 +250,31 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
     })
 }
 
-fn run(command: Command) -> Result<(), String> {
+fn run(command: Command) -> Result<ExitCode, Failure> {
     match command {
         Command::Help => {
             print!("{}", help());
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Command::Version => {
             println!("openstl {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
-        Command::Info(options) => run_info(options),
+        Command::Info(options) => run_info(options)
+            .map(|()| ExitCode::SUCCESS)
+            .map_err(Failure::Runtime),
         Command::Convert(convert) => run_convert(convert),
     }
 }
 
 fn run_info(options: Convert) -> Result<(), String> {
-    let model = openstl_core::load(&options.input).map_err(|e| e.to_string())?;
+    let model = openstl_core::load(&options.inputs[0]).map_err(|e| e.to_string())?;
     print_report(&model);
     let Some(report) = &options.report else {
         return Ok(());
     };
     // What `convert` would write: the model repaired if it needs it, in the unit it would use.
-    check_report_path(report, &options, None)?;
+    check_report_path(report, &options.inputs[0], &options, None)?;
     let model = repaired(model, &options, false);
     let (unit, _) = choose_unit(options.unit, model.declared_unit);
     let analysis = analyse(&model, face_mode(&options)).map_err(explain)?;
@@ -266,6 +336,7 @@ fn choose_unit(chosen: Option<LengthUnit>, declared: Option<LengthUnit>) -> (Len
 /// model or the converted file, and not exist unless `--overwrite` says it may be replaced.
 fn check_report_path(
     report: &std::path::Path,
+    input: &std::path::Path,
     options: &Convert,
     output: Option<&std::path::Path>,
 ) -> Result<(), String> {
@@ -276,7 +347,7 @@ fn check_report_path(
                 (Ok(a), Ok(b)) if a == b
             )
     };
-    if same(report, &options.input) {
+    if same(report, input) {
         return Err(format!(
             "the report would replace the model {}; choose another name for `--report`",
             report.display()
@@ -321,8 +392,50 @@ fn report_line(analysis: &Analysis, path: &std::path::Path) -> String {
     )
 }
 
-fn run_convert(convert: Convert) -> Result<(), String> {
-    let model = openstl_core::load(&convert.input).map_err(|e| e.to_string())?;
+/// A single conversion or a batch? One name that is a file (or that is nothing, and
+/// then says so) and no option of a batch is a single conversion, with the output,
+/// the unit and the messages it always had. Anything else is a batch.
+fn is_single(convert: &Convert) -> bool {
+    let [input] = convert.inputs.as_slice() else {
+        return false;
+    };
+    convert.batch.is_default()
+        && !input.is_dir()
+        && (input.exists() || !openstl_core::batch::is_pattern(input))
+}
+
+fn run_convert(convert: Convert) -> Result<ExitCode, Failure> {
+    if is_single(&convert) {
+        return run_single(convert)
+            .map(|()| ExitCode::SUCCESS)
+            .map_err(Failure::Runtime);
+    }
+    if convert.output.is_some() {
+        return Err(Failure::Usage(
+            "`-o` names a single file, but several models are being converted: \
+             use `--out-dir` to choose a folder"
+                .into(),
+        ));
+    }
+    if convert.report.is_some() {
+        return Err(Failure::Usage(
+            "`--report` names a single file, but several models are being converted: \
+             use `--report-dir` to choose a folder for one report per model"
+                .into(),
+        ));
+    }
+    let options = openstl_core::batch::Options {
+        unit: convert.unit,
+        faces: face_mode(&convert),
+        repair: !convert.no_repair,
+        overwrite: convert.overwrite,
+    };
+    batch::run(&convert.inputs, &convert.batch, &options).map_err(Failure::Runtime)
+}
+
+fn run_single(convert: Convert) -> Result<(), String> {
+    let input = convert.inputs[0].clone();
+    let model = openstl_core::load(&input).map_err(|e| e.to_string())?;
     println!("{}", summary_line(&model));
     for warning in &model.warnings {
         eprintln!("warning: {warning}");
@@ -333,9 +446,9 @@ fn run_convert(convert: Convert) -> Result<(), String> {
     let output = convert
         .output
         .clone()
-        .unwrap_or_else(|| format.default_output_path(&convert.input, None));
+        .unwrap_or_else(|| format.default_output_path(&input, None));
     if let Some(report) = &convert.report {
-        check_report_path(report, &convert, Some(&output))?;
+        check_report_path(report, &input, &convert, Some(&output))?;
     }
     let (unit, origin) = choose_unit(convert.unit, model.declared_unit);
     let options = ExportOptions {
@@ -508,7 +621,8 @@ fn help() -> String {
          \n\
          USAGE:\n\
          \x20   openstl <INPUT>                        convert INPUT (shorthand for `convert`)\n\
-         \x20   openstl convert <INPUT> [OPTIONS]      convert INPUT to a CAD file\n\
+         \x20   openstl convert <INPUT>... [OPTIONS]   convert INPUT to a CAD file; several files,\n\
+         \x20                                          folders or patterns convert as a batch\n\
          \x20   openstl info <INPUT>                   check a model and print a report\n\
          \x20   openstl --help | --version\n\
          \n\
@@ -533,6 +647,30 @@ fn help() -> String {
          \x20                         options above that shape the faces, and writes the report\n\
          \x20                         without converting. See FACE REPORT below\n\
          \n\
+         BATCH OPTIONS (several INPUTs, a folder, a pattern such as \"scans/*.ply\" or any of these):\n\
+         \x20   -r, --recursive       go into the subfolders of the folders\n\
+         \x20       --only <FORMATS>  which models a folder or a pattern gives: {inputs_lower}\n\
+         \x20                         (comma-separated; default: all). A file named on its own is\n\
+         \x20                         always taken\n\
+         \x20       --out-dir <DIR>   write the results there (made if missing; with -r the\n\
+         \x20                         subfolders are copied); default: next to each model\n\
+         \x20   -j, --jobs <N>        models converted at a time (1 to 64; default: the number of\n\
+         \x20                         cores divided by two, at most 4)\n\
+         \x20       --summary <FILE>  also write the results as a .json or .csv file\n\
+         \x20   -q, --quiet           no line per model while it runs; the table stays\n\
+         \x20       --report-dir <DIR>\n\
+         \x20                         also write the face report of every converted model there,\n\
+         \x20                         named after its result (part-stl.report.json, with the\n\
+         \x20                         subfolders copied as for --out-dir), made from the same faces\n\
+         \x20                         as the STEP file; a model that was not converted has none.\n\
+         \x20                         `--report` is for a single model only\n\
+         \x20       --report-csv      the face reports are CSV, not JSON\n\
+         \x20   Every model is converted on its own, in the unit it declares or else --unit or mm;\n\
+         \x20   one that fails does not stop the others; -o and --report are for a single file only.\n\
+         \x20   A result that exists is left alone (--overwrite replaces it). Two models of one name\n\
+         \x20   (part.stl, part.3mf) give part-stl.step and part-3mf.step. The exit code is 0 when\n\
+         \x20   every model was converted, 1 when not, 2 for a wrong command line.\n\
+         \n\
          FACE REPORT:\n\
          \x20   One entry per face of the STEP file: its kind (plane, cylinder, cone, torus,\n\
          \x20   sphere, free-form, leftover), its numbers (radius, axis, half angle, ...), area,\n\
@@ -553,6 +691,7 @@ fn help() -> String {
          done and what is left.\n",
         version = env!("CARGO_PKG_VERSION"),
         report_version = REPORT_VERSION,
+        inputs_lower = names(InputFormat::ALL.iter().map(|f| f.extensions()[0]).collect()),
         units = names(LengthUnit::ALL.iter().map(|u| u.symbol()).collect()),
         inputs = names(InputFormat::ALL.iter().map(|f| f.name()).collect()),
         outputs = names(OutputFormat::ALL.iter().map(|f| f.name()).collect()),
@@ -569,7 +708,8 @@ mod tests {
 
     fn convert(input: &str) -> Convert {
         Convert {
-            input: input.into(),
+            inputs: vec![input.into()],
+            batch: batch::Settings::default(),
             output: None,
             unit: None,
             overwrite: false,
@@ -679,6 +819,144 @@ mod tests {
     }
 
     #[test]
+    fn several_inputs_and_the_options_of_a_batch_are_read_in_any_order() {
+        let expected = Ok(Command::Convert(Convert {
+            inputs: vec!["a.stl".into(), "dir".into(), "*.ply".into()],
+            unit: Some(LengthUnit::Inch),
+            batch: batch::Settings {
+                recursive: true,
+                only: vec![InputFormat::Stl, InputFormat::Obj],
+                out_dir: Some("out".into()),
+                jobs: Some(3),
+                summary: Some("r.csv".into()),
+                quiet: true,
+                report_dir: Some("rep".into()),
+                report_csv: true,
+            },
+            ..convert("a.stl")
+        }));
+        assert_eq!(
+            parse(args(&[
+                "convert",
+                "a.stl",
+                "--recursive",
+                "dir",
+                "--only",
+                "stl,obj",
+                "--out-dir",
+                "out",
+                "*.ply",
+                "-j",
+                "3",
+                "--summary",
+                "r.csv",
+                "-q",
+                "--report-dir",
+                "rep",
+                "--report-csv",
+                "-u",
+                "in",
+            ])),
+            expected
+        );
+        assert_eq!(
+            parse(args(&[
+                "a.stl",
+                "dir",
+                "*.ply",
+                "-r",
+                "--only",
+                "stl",
+                "--only",
+                "obj",
+                "--out-dir",
+                "out",
+                "--jobs",
+                "3",
+                "--summary",
+                "r.csv",
+                "--quiet",
+                "--report-csv",
+                "--report-dir",
+                "rep",
+                "--unit",
+                "inch",
+            ])),
+            expected
+        );
+    }
+
+    #[test]
+    fn a_batch_option_given_twice_or_without_its_value_is_rejected() {
+        for list in [
+            &["a", "--out-dir"][..],
+            &["a", "--out-dir", "x", "--out-dir", "y"],
+            &["a", "--jobs"],
+            &["a", "--jobs", "0"],
+            &["a", "--jobs", "2", "-j", "3"],
+            &["a", "--only"],
+            &["a", "--only", "dxf"],
+            &["a", "--summary"],
+            &["a", "--summary", "r.xml"],
+            &["a", "--summary", "r.json", "--summary", "r.csv"],
+            &["a", "--report-dir"],
+            &["a", "--report-dir", "x", "--report-dir", "y"],
+            // The CSV is a way of writing the reports of a folder, and a file and a folder
+            // cannot both be asked for.
+            &["a", "--report-csv"],
+            &["a", "--report", "f.json", "--report-dir", "x"],
+        ] {
+            assert!(parse(args(list)).is_err(), "{list:?}");
+        }
+    }
+
+    #[test]
+    fn one_file_without_batch_options_is_the_single_mode_anything_else_a_batch() {
+        let dir = std::env::temp_dir().join(format!("openstl-cli-single-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("exists.stl");
+        std::fs::write(&file, b"").unwrap();
+        let single = |c: &Convert| is_single(c);
+        let one = |path: &str| convert(path);
+        assert!(single(&one(file.to_str().unwrap())));
+        // A name that is nothing is a single conversion too, which says so.
+        assert!(single(&one("nothing-here.stl")));
+        // A pattern, a folder, several names, any option of a batch: a batch.
+        assert!(!single(&one("nothing-*.stl")));
+        assert!(!single(&one(dir.to_str().unwrap())));
+        assert!(!single(&Convert {
+            inputs: vec![file.clone(), file.clone()],
+            ..convert("x")
+        }));
+        for batch in [
+            batch::Settings {
+                recursive: true,
+                ..Default::default()
+            },
+            batch::Settings {
+                quiet: true,
+                ..Default::default()
+            },
+            batch::Settings {
+                out_dir: Some("o".into()),
+                ..Default::default()
+            },
+        ] {
+            assert!(!single(&Convert {
+                batch,
+                ..one(file.to_str().unwrap())
+            }));
+        }
+        // A name that exists wins over its being written like a pattern.
+        let odd = dir.join("odd[1].stl");
+        std::fs::write(&odd, b"").unwrap();
+        assert!(single(&one(odd.to_str().unwrap())));
+        let _ = std::fs::remove_file(&odd);
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
     fn info_needs_exactly_one_input() {
         assert_eq!(
             parse(args(&["info", "a.stl"])),
@@ -686,6 +964,11 @@ mod tests {
         );
         assert!(parse(args(&["info"])).is_err());
         assert!(parse(args(&["info", "a.stl", "b.stl"])).is_err());
+        // Nor the options of a batch.
+        for option in [["-r"], ["-q"]] {
+            let message = parse(args(&["info", "a.stl", option[0]])).unwrap_err();
+            assert!(message.contains("batch"), "{message}");
+        }
     }
 
     #[test]
@@ -773,7 +1056,6 @@ mod tests {
                 .contains("missing input")
         );
         assert!(parse(args(&["convert", "a.stl", "-o"])).is_err());
-        assert!(parse(args(&["convert", "a.stl", "b.stl"])).is_err());
         assert!(parse(args(&["a.stl", "-o", "x", "-o", "y"])).is_err());
         assert!(parse(args(&["convert", "a.stl", "--wat"])).is_err());
         assert!(parse(args(&["a.stl", "--unit"])).is_err());

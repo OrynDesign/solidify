@@ -15,7 +15,7 @@ use crate::i18n::Msg;
 use crate::icons::{self, Icon};
 use crate::theme::{
     CONTROL_HEIGHT, HERO_HEIGHT, HERO_LOGO, HERO_RADIUS, HERO_WIDTH, STAGE_MARGIN, TEXT_BODY,
-    TEXT_HEADING, TEXT_TITLE, semibold,
+    TEXT_HEADING, TEXT_SMALL, TEXT_TITLE, semibold,
 };
 use crate::widgets::{self, palette};
 
@@ -131,6 +131,15 @@ impl App {
                     RichText::new(lang.t(Msg::OrClickToBrowse))
                         .size(TEXT_BODY)
                         .color(p.text_soft),
+                );
+                // Several files or a folder open the queue.
+                ui.add(
+                    Label::new(
+                        RichText::new(lang.t(Msg::DropSeveralHint))
+                            .size(TEXT_SMALL + 0.5)
+                            .color(p.text_faint),
+                    )
+                    .halign(Align::Center),
                 );
             },
         );

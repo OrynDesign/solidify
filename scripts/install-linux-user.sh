@@ -30,7 +30,7 @@ fi
 [ -x "$here/bin/openstl-gui" ] || { echo "install.sh: bin/openstl-gui is not next to this script" >&2; exit 1; }
 mkdir -p "$data/applications" "$data/icons/hicolor"
 # The program is not in the PATH: the entry names it with its whole path.
-sed "s|^Exec=.*|Exec=\"$here/bin/openstl-gui\" %f|" "$here/share/applications/openstl.desktop" > "$entry"
+sed "s|^Exec=.*|Exec=\"$here/bin/openstl-gui\" %F|" "$here/share/applications/openstl.desktop" > "$entry"
 cp -R "$here/share/icons/hicolor/." "$data/icons/hicolor/"
 refresh
 echo "openSTL added to the menu ($entry). Keep this folder where it is."

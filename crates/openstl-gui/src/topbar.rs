@@ -6,7 +6,7 @@
 //! for the current option, a disabled entry greyed, smaller type at each level):
 //!
 //! ```text
-//! File      Import...                       a plain action
+//! File      Import...                       a plain action (one model or several)
 //!           Open Recent >   bracket.stl     the last 8 files, then "Clear menu"
 //!           ----------
 //!           Export as STEP...               the same as the Convert button
@@ -38,6 +38,7 @@ use crate::app::{App, ConvertState, LoadState, file_name, shorten};
 use crate::i18n::{Lang, Msg};
 use crate::icons;
 use crate::menu::{self, Entry, Menu};
+use crate::queue::Queue;
 use crate::reveal;
 use crate::settings::{Os, Surfaces, ThemeChoice};
 use crate::theme::{TEXT_TITLE, TOPBAR_HEIGHT, semibold};
@@ -111,11 +112,15 @@ impl App {
             ));
         }
 
+        // A queue that is running is writing files, as a conversion is.
+        let queue_running = self.queue.as_ref().is_some_and(Queue::is_running);
         let converting = matches!(self.convert, ConvertState::Running(_));
         let loaded = matches!(self.load, LoadState::Loaded(_));
         let can_export = loaded && self.blockers.is_empty() && !converting;
         let can_reveal = self.reveal_target(now).is_some();
-        let can_close = !converting && !matches!(self.load, LoadState::Idle);
+        let can_close = !converting
+            && !queue_running
+            && (!matches!(self.load, LoadState::Idle) || self.queue.is_some());
         let export_label = lang.tf(Msg::MenuExport, &[&self.output_format.name()]);
 
         let look =
@@ -127,7 +132,8 @@ impl App {
             Menu {
                 title: lang.t(Msg::MenuFile),
                 entries: vec![
-                    Entry::action(lang.t(Msg::MenuImport), MenuAction::Import),
+                    Entry::action(lang.t(Msg::MenuImport), MenuAction::Import)
+                        .enabled(!queue_running),
                     Entry::submenu(lang.t(Msg::MenuRecent), recent),
                     Entry::Separator,
                     Entry::action(export_label, MenuAction::Export).enabled(can_export),
@@ -141,7 +147,8 @@ impl App {
                         .enabled(can_close),
                     // A conversion in progress is writing a file: leaving now could
                     // leave a temporary one behind.
-                    Entry::action(lang.t(Msg::MenuExit), MenuAction::Exit).enabled(!converting),
+                    Entry::action(lang.t(Msg::MenuExit), MenuAction::Exit)
+                        .enabled(!converting && !queue_running),
                 ],
             },
             Menu {

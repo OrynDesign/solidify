@@ -1362,3 +1362,944 @@ fn the_help_describes_the_report() {
         text(&out.stderr)
     );
 }
+
+// --- Batch conversion --------------------------------------------------------------------
+
+/// A fresh, empty folder for one test of the batch mode.
+fn batch_dir(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("batch-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Copies the file `source` into `dir` as `relative` (folders are made).
+fn put(dir: &std::path::Path, relative: &str, source: &std::path::Path) -> PathBuf {
+    let path = dir.join(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::copy(source, &path).unwrap();
+    path
+}
+
+fn s(path: &std::path::Path) -> &str {
+    path.to_str().unwrap()
+}
+
+/// The row of the table (or the line) that mentions `name`, whole.
+fn row<'a>(stdout: &'a str, name: &str) -> &'a str {
+    stdout
+        .lines()
+        .rfind(|line| line.contains(name) && !line.starts_with('['))
+        .unwrap_or_else(|| panic!("no row for {name} in\n{stdout}"))
+}
+
+/// The fields of the CSV summary for the file whose name ends with `name`, by column.
+fn csv_row(csv: &str, name: &str) -> std::collections::HashMap<String, String> {
+    let mut lines = csv.lines();
+    let header: Vec<&str> = lines.next().unwrap().split(',').collect();
+    let line = lines
+        .find(|l| l.split(',').next().unwrap().ends_with(name))
+        .unwrap_or_else(|| panic!("no row for {name} in\n{csv}"));
+    let fields: Vec<&str> = line.split(',').collect();
+    header
+        .iter()
+        .zip(fields)
+        .map(|(h, f)| (h.to_string(), f.to_string()))
+        .collect()
+}
+
+#[test]
+fn several_files_of_every_format_are_converted_and_listed_in_a_table() {
+    let dir = batch_dir("every-format");
+    let files = [
+        put(&dir, "a.stl", &write_cube("batch-every-a.stl")),
+        put(
+            &dir,
+            "b.3mf",
+            &write_3mf("batch-every-b.3mf", "millimeter", 1),
+        ),
+        put(&dir, "c.obj", &write_obj("batch-every-c.obj", 1)),
+        put(&dir, "d.ply", &write_ply("batch-every-d.ply", true, 6)),
+    ];
+    let args: Vec<&str> = ["convert"]
+        .into_iter()
+        .chain(files.iter().map(|f| s(f)))
+        .collect();
+    let out = openstl(&args);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{stdout}\n{}", text(&out.stderr));
+    for (name, step) in [
+        ("a", "a.step"),
+        ("b", "b.step"),
+        ("c", "c.step"),
+        ("d", "d.step"),
+    ] {
+        assert!(dir.join(step).is_file(), "{step} is missing\n{stdout}");
+        let line = row(&stdout, &format!("{name}."));
+        assert!(line.contains("converted"), "{line}");
+    }
+    assert!(stdout.contains("Result") && stdout.contains("Loose") && stdout.contains("Deviation"));
+    assert!(stdout.contains("Batch: 4 files: 4 converted."), "{stdout}");
+    // One line per model while it ran, then the table.
+    assert!(stdout.contains("[4/4]"), "{stdout}");
+}
+
+#[test]
+fn a_folder_gives_its_models_and_the_subfolders_only_with_recursive() {
+    let dir = batch_dir("folder");
+    put(&dir, "a.stl", &write_cube("batch-folder-a.stl"));
+    put(&dir, "b.obj", &write_obj("batch-folder-b.obj", 1));
+    put(&dir, "notes.txt", &write_cube("batch-folder-notes.txt"));
+    put(&dir, "sub/c.stl", &write_cube("batch-folder-c.stl"));
+    put(
+        &dir,
+        "sub/deeper/d.ply",
+        &write_ply("batch-folder-d.ply", false, 6),
+    );
+
+    let out = openstl(&["convert", s(&dir)]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(dir.join("a.step").is_file() && dir.join("b.step").is_file());
+    assert!(!dir.join("sub/c.step").exists(), "subfolders are for -r");
+    assert!(text(&out.stdout).contains("Batch: 2 files: 2 converted."));
+
+    let out = openstl(&["convert", s(&dir), "-r", "--overwrite"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(dir.join("sub/c.step").is_file());
+    assert!(dir.join("sub/deeper/d.step").is_file());
+    assert!(!dir.join("notes.step").exists());
+    assert!(text(&out.stdout).contains("Batch: 4 files: 4 converted."));
+}
+
+#[test]
+fn the_shorthand_takes_folders_and_several_files_too() {
+    let dir = batch_dir("shorthand");
+    let a = put(&dir, "a.stl", &write_cube("batch-short-a.stl"));
+    let b = put(&dir, "b.stl", &write_cube("batch-short-b.stl"));
+    let out = openstl(&[s(&a), s(&b)]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(dir.join("a.step").is_file() && dir.join("b.step").is_file());
+    let dir2 = batch_dir("shorthand-folder");
+    put(&dir2, "x.stl", &write_cube("batch-short-x.stl"));
+    let out = openstl(&[s(&dir2)]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(dir2.join("x.step").is_file());
+}
+
+#[test]
+fn only_filters_what_a_folder_gives_but_not_a_file_named_on_its_own() {
+    let dir = batch_dir("only");
+    put(&dir, "a.stl", &write_cube("batch-only-a.stl"));
+    put(&dir, "b.obj", &write_obj("batch-only-b.obj", 1));
+    put(
+        &dir,
+        "c.3mf",
+        &write_3mf("batch-only-c.3mf", "millimeter", 1),
+    );
+    let out = openstl(&["convert", s(&dir), "--only", "OBJ,3mf"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!dir.join("a.step").exists());
+    assert!(dir.join("b.step").is_file() && dir.join("c.step").is_file());
+
+    let out = openstl(&[
+        "convert",
+        s(&dir),
+        s(&dir.join("a.stl")),
+        "--only",
+        "ply",
+        "-q",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "an empty folder is not success");
+    let stdout = text(&out.stdout);
+    assert!(row(&stdout, "a.stl").contains("converted"), "{stdout}");
+    assert!(stdout.contains("no model in the folder"), "{stdout}");
+    assert!(dir.join("a.step").is_file());
+}
+
+#[test]
+fn patterns_are_expanded_by_the_program_not_only_by_the_shell() {
+    let dir = batch_dir("glob");
+    put(&dir, "one.stl", &write_cube("batch-glob-one.stl"));
+    put(&dir, "TWO.STL", &write_cube("batch-glob-two.stl"));
+    put(&dir, "x/three.stl", &write_cube("batch-glob-three.stl"));
+    put(&dir, "x/four.obj", &write_obj("batch-glob-four.obj", 1));
+    let pattern = |tail: &str| format!("{}/{tail}", s(&dir));
+    // Quoted: no shell is in between, as with cmd.exe.
+    let out = openstl(&["convert", &pattern("*.stl")]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(dir.join("one.step").is_file() && dir.join("TWO.step").is_file());
+    assert!(!dir.join("x/three.step").exists());
+
+    let out = openstl(&[
+        "convert",
+        &pattern("**/*.stl"),
+        &pattern("x/*.obj"),
+        "--overwrite",
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(dir.join("x/three.step").is_file() && dir.join("x/four.step").is_file());
+
+    let out = openstl(&["convert", &pattern("*.ply")]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stdout).contains("no model matches the pattern"));
+}
+
+#[test]
+fn the_results_go_to_the_output_folder_with_the_subfolders_copied() {
+    let dir = batch_dir("outdir");
+    let models = dir.join("models");
+    let out_dir = dir.join("out");
+    put(&models, "a.stl", &write_cube("batch-outdir-a.stl"));
+    put(&models, "sub/a.stl", &write_cube("batch-outdir-a2.stl"));
+    put(
+        &models,
+        "sub/deeper/b.ply",
+        &write_ply("batch-outdir-b.ply", true, 6),
+    );
+    let out = openstl(&["convert", s(&models), "-r", "--out-dir", s(&out_dir)]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(out_dir.join("a.step").is_file());
+    assert!(out_dir.join("sub/a.step").is_file());
+    assert!(out_dir.join("sub/deeper/b.step").is_file());
+    assert!(
+        !models.join("a.step").exists(),
+        "nothing next to the models"
+    );
+
+    // Single files go flat into the folder.
+    let flat = dir.join("flat");
+    let out = openstl(&[
+        "convert",
+        s(&models.join("a.stl")),
+        s(&models.join("sub/deeper/b.ply")),
+        "--out-dir",
+        s(&flat),
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(flat.join("a.step").is_file() && flat.join("b.step").is_file());
+}
+
+#[test]
+fn two_models_of_one_name_get_two_names_and_nothing_is_overwritten() {
+    let dir = batch_dir("same-stem");
+    put(&dir, "part.stl", &write_cube("batch-stem-part.stl"));
+    put(
+        &dir,
+        "part.3mf",
+        &write_3mf("batch-stem-part.3mf", "millimeter", 1),
+    );
+    put(&dir, "part.obj", &write_obj("batch-stem-part.obj", 1));
+    put(&dir, "other.stl", &write_cube("batch-stem-other.stl"));
+    let out = openstl(&["convert", s(&dir)]);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{stdout}\n{}", text(&out.stderr));
+    for name in [
+        "part-stl.step",
+        "part-3mf.step",
+        "part-obj.step",
+        "other.step",
+    ] {
+        assert!(dir.join(name).is_file(), "{name} is missing\n{stdout}");
+    }
+    assert!(!dir.join("part.step").exists());
+    // The progress line says where each result went.
+    assert!(stdout.contains("part-3mf.step"), "{stdout}");
+}
+
+#[test]
+fn a_failure_never_stops_the_batch_and_the_exit_code_says_so() {
+    let dir = batch_dir("failures");
+    put(&dir, "1-good.stl", &write_cube("batch-fail-good.stl"));
+    put(
+        &dir,
+        "2-open.stl",
+        &write_tetrahedron_parts("batch-fail-open.stl", 3),
+    );
+    put(
+        &dir,
+        "3-two.3mf",
+        &write_3mf("batch-fail-two.3mf", "millimeter", 2),
+    );
+    std::fs::write(dir.join("4-junk.stl"), b"this is not a mesh").unwrap();
+    put(&dir, "5-good.obj", &write_obj("batch-fail-good.obj", 1));
+    let missing = dir.join("6-missing.stl");
+    let out = openstl(&["convert", s(&dir), s(&missing), "--no-repair"]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(dir.join("1-good.step").is_file() && dir.join("5-good.step").is_file());
+    for name in ["2-open.step", "3-two.step", "4-junk.step", "6-missing.step"] {
+        assert!(!dir.join(name).exists(), "{name} must not exist");
+    }
+    assert!(row(&stdout, "1-good.stl").contains("converted"));
+    assert!(row(&stdout, "2-open.stl").contains("refused"));
+    assert!(row(&stdout, "2-open.stl").contains("boundary edges"));
+    assert!(row(&stdout, "3-two.3mf").contains("refused"));
+    assert!(row(&stdout, "3-two.3mf").contains("2 objects"));
+    assert!(row(&stdout, "4-junk.stl").contains("failed"));
+    assert!(row(&stdout, "6-missing.stl").contains("failed"));
+    assert!(row(&stdout, "6-missing.stl").contains("no such file"));
+    assert!(row(&stdout, "5-good.obj").contains("converted"));
+    assert!(
+        stdout.contains("Batch: 6 files: 2 converted, 2 refused, 2 failed."),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn every_model_is_repaired_on_its_own_and_the_notices_come_after_the_table() {
+    let dir = batch_dir("repair");
+    put(
+        &dir,
+        "a-open.stl",
+        &write_tetrahedron_parts("batch-repair-open.stl", 3),
+    );
+    put(
+        &dir,
+        "b-open.3mf",
+        &write_3mf_with_faces("batch-repair-open.3mf", "inch", 1, 5),
+    );
+    put(
+        &dir,
+        "c-open.obj",
+        &write_obj_with_faces("batch-repair-open.obj", 1, 5),
+    );
+    put(
+        &dir,
+        "d-open.ply",
+        &write_ply("batch-repair-open.ply", false, 5),
+    );
+    put(&dir, "e-closed.stl", &write_cube("batch-repair-closed.stl"));
+    let out = openstl(&["convert", s(&dir), "--summary", s(&dir.join("sum.csv"))]);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{stdout}\n{}", text(&out.stderr));
+    let (table, notices) = stdout
+        .split_once("\nNotices:\n")
+        .expect("a notices section");
+    assert!(table.contains("Result") && !table.contains("repair:"));
+    for name in ["a-open.stl", "b-open.3mf", "c-open.obj", "d-open.ply"] {
+        assert!(
+            notices.contains(&format!("{name}: repair: 1 holes closed")),
+            "{name}\n{notices}"
+        );
+    }
+    assert!(!notices.contains("e-closed"), "{notices}");
+    // The declared unit of one file is that file's unit, whatever the others are.
+    let csv = std::fs::read_to_string(dir.join("sum.csv")).unwrap();
+    assert_eq!(csv_row(&csv, "b-open.3mf")["unit"], "in");
+    assert_eq!(csv_row(&csv, "b-open.3mf")["unit_source"], "declared");
+    assert_eq!(csv_row(&csv, "a-open.stl")["unit_source"], "default");
+
+    // And with --no-repair they are all refused, the closed one is not.
+    let out = openstl(&["convert", s(&dir), "--no-repair", "--overwrite", "-q"]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stdout.contains("Batch: 5 files: 1 converted, 4 refused."),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn results_that_exist_are_left_alone_and_reported_until_overwrite_is_given() {
+    let dir = batch_dir("exists");
+    let a = put(&dir, "a.stl", &write_cube("batch-exists-a.stl"));
+    put(&dir, "b.stl", &write_cube("batch-exists-b.stl"));
+    std::fs::write(dir.join("a.step"), b"precious").unwrap();
+    let out = openstl(&["convert", s(&dir), "-q"]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert_eq!(std::fs::read(dir.join("a.step")).unwrap(), b"precious");
+    assert!(dir.join("b.step").is_file());
+    assert!(row(&stdout, "a.stl").contains("exists"));
+    assert!(row(&stdout, "a.stl").contains("--overwrite"));
+    assert!(stdout.contains("Batch: 2 files: 1 converted, 1 skipped (result exists)."));
+
+    let out = openstl(&["convert", s(&dir), "--overwrite", "-q"]);
+    assert!(out.status.success(), "{}", text(&out.stdout));
+    assert_ne!(std::fs::read(dir.join("a.step")).unwrap(), b"precious");
+    // The shorthand with one file is the single mode: a clear error, as before.
+    let out = openstl(&["convert", s(&a)]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("already exists"));
+}
+
+#[test]
+fn each_file_keeps_the_unit_it_declares_and_the_others_get_the_one_asked_for() {
+    let dir = batch_dir("units");
+    put(
+        &dir,
+        "inches.3mf",
+        &write_3mf("batch-units-in.3mf", "inch", 1),
+    );
+    put(&dir, "plain.stl", &write_cube("batch-units-plain.stl"));
+    put(&dir, "plain.obj", &write_obj("batch-units-plain.obj", 1));
+    let summary = dir.join("units.json");
+    let out = openstl(&["convert", s(&dir), "--unit", "cm", "--summary", s(&summary)]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(row(&stdout, "inches.3mf").contains(" in "), "{stdout}");
+    assert!(row(&stdout, "plain.stl").contains(" cm "), "{stdout}");
+    let json = std::fs::read_to_string(&summary).unwrap();
+    assert!(
+        json.contains(r#""unit": "in", "unit_source": "declared""#),
+        "{json}"
+    );
+    assert_eq!(
+        json.matches(r#""unit": "cm", "unit_source": "chosen""#)
+            .count(),
+        2
+    );
+    let step = std::fs::read_to_string(dir.join("inches.step")).unwrap();
+    assert!(step.contains("INCH"));
+    let step = std::fs::read_to_string(dir.join("plain-stl.step")).unwrap();
+    assert!(step.contains(".CENTI."), "{step}");
+    // No `--unit`: millimetres, said by nobody.
+    let out = openstl(&[
+        "convert",
+        s(&dir.join("plain.stl")),
+        s(&dir.join("plain.obj")),
+        "--overwrite",
+    ]);
+    assert!(out.status.success());
+    assert!(text(&out.stdout).contains(" mm "), "{}", text(&out.stdout));
+}
+
+#[test]
+fn the_summary_is_written_as_json_or_csv_and_is_not_overwritten_unasked() {
+    let dir = batch_dir("summary");
+    put(&dir, "a.stl", &write_cube("batch-summary-a.stl"));
+    put(
+        &dir,
+        "two.3mf",
+        &write_3mf("batch-summary-two.3mf", "millimeter", 2),
+    );
+    let json = dir.join("out/report.json");
+    let csv = dir.join("report.csv");
+    let out = openstl(&["convert", s(&dir), "--summary", s(&json)]);
+    assert_eq!(out.status.code(), Some(1));
+    let text_json = std::fs::read_to_string(&json).unwrap();
+    assert!(text_json.starts_with("{\n  \"files\": ["), "{text_json}");
+    assert!(text_json.contains(r#""result": "converted""#));
+    assert!(text_json.contains(r#""result": "refused""#));
+    assert!(text_json.contains(r#""faces": 6"#));
+    assert!(
+        text_json.contains(r#""totals": {"files": 2, "converted": 1, "exists": 0, "refused": 1"#)
+    );
+    assert!(text(&out.stdout).contains("Summary written to"));
+
+    let out = openstl(&["convert", s(&dir), "--summary", s(&csv), "--overwrite"]);
+    assert_eq!(out.status.code(), Some(1));
+    let text_csv = std::fs::read_to_string(&csv).unwrap();
+    assert!(text_csv.starts_with("file,output,face_report,format,result,reason,unit,"));
+    let fields = csv_row(&text_csv, "a.stl");
+    assert_eq!(fields["result"], "converted");
+    assert_eq!(fields["format"], "STL");
+    assert_eq!(fields["faces"], "6");
+    assert_eq!(fields["loose_faces"], "0");
+    assert_eq!(fields["solids"], "1");
+
+    // A summary that exists is checked before anything is converted.
+    let _ = std::fs::remove_file(dir.join("a.step"));
+    let out = openstl(&[
+        "convert",
+        s(&dir),
+        "--summary",
+        s(&csv),
+        "--overwrite",
+        "--quiet",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let before = std::fs::read_to_string(&csv).unwrap();
+    let _ = std::fs::remove_file(dir.join("a.step"));
+    let out = openstl(&["convert", s(&dir), "--summary", s(&csv)]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("already exists"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!dir.join("a.step").exists(), "nothing was converted");
+    assert_eq!(std::fs::read_to_string(&csv).unwrap(), before);
+}
+
+#[test]
+fn quiet_leaves_the_table_and_hides_the_line_per_model() {
+    let dir = batch_dir("quiet");
+    put(&dir, "a.stl", &write_cube("batch-quiet-a.stl"));
+    put(&dir, "b.stl", &write_cube("batch-quiet-b.stl"));
+    let out = openstl(&["convert", s(&dir), "-q"]);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success());
+    assert!(
+        !stdout.contains("[1/2]") && !stdout.contains("Converting"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Batch: 2 files: 2 converted."));
+    // A single file with an option of a batch is a batch of one.
+    let out = openstl(&["convert", s(&dir.join("a.stl")), "-q", "--overwrite"]);
+    assert!(out.status.success());
+    assert!(text(&out.stdout).contains("Batch: 1 file: 1 converted."));
+}
+
+#[test]
+fn the_same_files_come_out_with_one_job_or_many() {
+    let dir = batch_dir("jobs");
+    let models = dir.join("models");
+    for k in 0..12 {
+        let source = write_pin(&format!("batch-jobs-{k}.stl"), 12 + 2 * k);
+        put(&models, &format!("pin{k:02}.stl"), &source);
+    }
+    put(&models, "cube.stl", &write_cube("batch-jobs-cube.stl"));
+    put(&models, "cube.obj", &write_obj("batch-jobs-cube.obj", 1));
+    let one = dir.join("one");
+    let many = dir.join("many");
+    let out = openstl(&["convert", s(&models), "--out-dir", s(&one), "-j", "1", "-q"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let out = openstl(&[
+        "convert",
+        s(&models),
+        "--out-dir",
+        s(&many),
+        "--jobs",
+        "6",
+        "-q",
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let mut names: Vec<_> = std::fs::read_dir(&one)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 14);
+    // The files are the same but for the time they were written, in the header.
+    let without_time = |path: std::path::PathBuf| -> String {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with("FILE_NAME("))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for name in names {
+        assert_eq!(
+            without_time(one.join(&name)),
+            without_time(many.join(&name)),
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
+fn a_wrong_batch_command_line_exits_with_code_two() {
+    let dir = batch_dir("usage");
+    let a = put(&dir, "a.stl", &write_cube("batch-usage-a.stl"));
+    let b = put(&dir, "b.stl", &write_cube("batch-usage-b.stl"));
+    let usage = |args: &[&str], expect: &str| {
+        let out = openstl(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let stderr = text(&out.stderr);
+        assert!(stderr.contains(expect), "{args:?}: {stderr}");
+    };
+    usage(&["convert", s(&a), s(&b), "-o", "x.step"], "--out-dir");
+    usage(&["convert", s(&dir), "-o", "x.step"], "--out-dir");
+    usage(&["convert", s(&dir), "--jobs", "0"], "--jobs");
+    usage(&["convert", s(&dir), "--jobs"], "--jobs");
+    usage(&["convert", s(&dir), "--only", "dxf"], "dxf");
+    usage(&["convert", s(&dir), "--summary", "r.txt"], ".json or .csv");
+    usage(&["convert", s(&dir), "--out-dir"], "--out-dir");
+    usage(
+        &["convert", s(&dir), "--out-dir", "a", "--out-dir", "b"],
+        "more than once",
+    );
+    // Nothing was converted by any of them.
+    assert!(!dir.join("a.step").exists());
+}
+
+#[test]
+fn the_help_describes_the_batch_options() {
+    let out = openstl(&["--help"]);
+    let stdout = text(&out.stdout);
+    for word in [
+        "--recursive",
+        "--only",
+        "--out-dir",
+        "--jobs",
+        "--summary",
+        "--quiet",
+        "part-stl.step",
+    ] {
+        assert!(stdout.contains(word), "{word}\n{stdout}");
+    }
+}
+
+// --- Face reports in a batch ---------------------------------------------------------------
+
+/// Runs `openstl` with `folder` as the current folder (names are typed relative to it).
+fn openstl_in(folder: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_openstl"))
+        .current_dir(folder)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// The text of a STEP file but for the line that has the time it was written.
+fn step_without_time(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("FILE_NAME("))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A mixed folder `models/` in `base`: a model of each format, an open one that the repair
+/// mends, one with two objects (refused) and one that is not a mesh (failed).
+fn mixed_models(base: &std::path::Path, tag: &str) {
+    let models = base.join("models");
+    put(&models, "a.stl", &write_cube(&format!("batch-{tag}-a.stl")));
+    put(
+        &models,
+        "b.3mf",
+        &write_3mf(&format!("batch-{tag}-b.3mf"), "inch", 1),
+    );
+    put(
+        &models,
+        "c.obj",
+        &write_obj(&format!("batch-{tag}-c.obj"), 1),
+    );
+    put(
+        &models,
+        "d.ply",
+        &write_ply(&format!("batch-{tag}-d.ply"), true, 6),
+    );
+    put(
+        &models,
+        "open.stl",
+        &write_tetrahedron_parts(&format!("batch-{tag}-open.stl"), 3),
+    );
+    put(
+        &models,
+        "two.3mf",
+        &write_3mf(&format!("batch-{tag}-two.3mf"), "millimeter", 2),
+    );
+    std::fs::write(models.join("junk.stl"), b"this is not a mesh").unwrap();
+}
+
+#[test]
+fn a_batch_writes_a_face_report_per_converted_model_that_is_the_one_made_alone() {
+    let dir = batch_dir("report-dir");
+    mixed_models(&dir, "rd");
+    let out = openstl_in(
+        &dir,
+        &[
+            "convert",
+            "models",
+            "--report-dir",
+            "rep",
+            "--summary",
+            "sum.json",
+        ],
+    );
+    let stdout = text(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{stdout}\n{}",
+        text(&out.stderr)
+    );
+    assert!(
+        stdout.contains(
+            "Face reports: 5 written in rep; none for the 2 models that were not converted."
+        ),
+        "{stdout}"
+    );
+
+    // A model that was refused or failed has no report; the others have one.
+    for name in ["two", "junk"] {
+        assert!(!dir.join(format!("rep/{name}.report.json")).exists());
+    }
+    let alone = dir.join("alone");
+    for name in ["a.stl", "b.3mf", "c.obj", "d.ply", "open.stl"] {
+        let stem = name.split('.').next().unwrap();
+        let batch_report = dir.join(format!("rep/{stem}.report.json"));
+        assert!(batch_report.is_file(), "{stem}\n{stdout}");
+        // What `convert --report` gives for that model alone, byte for byte; and the STEP
+        // file is the same too (but for the time in its header).
+        let model = format!("models/{name}");
+        let result = format!("alone/{stem}.step");
+        let report = format!("alone/{stem}.json");
+        std::fs::create_dir_all(&alone).unwrap();
+        let single = openstl_in(
+            &dir,
+            &["convert", &model, "-o", &result, "--report", &report],
+        );
+        assert!(single.status.success(), "{}", text(&single.stderr));
+        assert_eq!(
+            std::fs::read(&batch_report).unwrap(),
+            std::fs::read(dir.join(&report)).unwrap(),
+            "{name}: the report"
+        );
+        assert_eq!(
+            step_without_time(&dir.join(format!("models/{stem}.step"))),
+            step_without_time(&dir.join(&result)),
+            "{name}: the STEP file"
+        );
+    }
+
+    // The summary says where each report is, and that there is none where there is none.
+    let json = std::fs::read_to_string(dir.join("sum.json")).unwrap();
+    assert_eq!(json.matches("\"face_report\": \"rep/").count(), 5, "{json}");
+    assert_eq!(json.matches("\"face_report\": null").count(), 2, "{json}");
+    assert!(
+        stdout.contains("-> models/a.step, rep/a.report.json"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn without_a_report_dir_the_files_are_the_ones_converted_alone_too() {
+    let dir = batch_dir("report-none");
+    mixed_models(&dir, "rn");
+    let out = openstl_in(&dir, &["convert", "models", "--out-dir", "out", "-q"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+    assert!(!text(&out.stdout).contains("Face reports"));
+    assert!(!dir.join("rep").exists());
+    std::fs::create_dir_all(dir.join("alone")).unwrap();
+    for name in ["a.stl", "b.3mf", "c.obj", "d.ply", "open.stl"] {
+        let stem = name.split('.').next().unwrap();
+        let result = format!("alone/{stem}.step");
+        let single = openstl_in(&dir, &["convert", &format!("models/{name}"), "-o", &result]);
+        assert!(single.status.success(), "{}", text(&single.stderr));
+        assert_eq!(
+            step_without_time(&dir.join(format!("out/{stem}.step"))),
+            step_without_time(&dir.join(&result)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_reports_of_a_batch_are_csv_when_asked() {
+    let dir = batch_dir("report-csv");
+    let models = dir.join("models");
+    put(&models, "a.stl", &write_cube("batch-rc-a.stl"));
+    put(&models, "sub/b.obj", &write_obj("batch-rc-b.obj", 1));
+    let out = openstl_in(
+        &dir,
+        &[
+            "convert",
+            "models",
+            "-r",
+            "--report-dir",
+            "rep",
+            "--report-csv",
+            "--out-dir",
+            "out",
+        ],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    // The subfolders are copied, as for the results.
+    for name in ["a", "sub/b"] {
+        let csv = dir.join(format!("rep/{name}.report.csv"));
+        assert!(csv.is_file(), "{name}");
+        assert!(!text(&std::fs::read(&csv).unwrap()).starts_with('{'));
+        let report = format!("alone-{}.csv", name.replace('/', "-"));
+        let source = if name == "a" {
+            "models/a.stl"
+        } else {
+            "models/sub/b.obj"
+        };
+        let single = openstl_in(
+            &dir,
+            &["convert", source, "-o", "alone.step", "--report", &report],
+        );
+        assert!(single.status.success(), "{}", text(&single.stderr));
+        assert_eq!(
+            std::fs::read(&csv).unwrap(),
+            std::fs::read(dir.join(&report)).unwrap()
+        );
+        let _ = std::fs::remove_file(dir.join("alone.step"));
+    }
+}
+
+#[test]
+fn a_report_that_exists_is_not_replaced_without_overwrite() {
+    let dir = batch_dir("report-exists");
+    let models = dir.join("models");
+    put(&models, "a.stl", &write_cube("batch-re-a.stl"));
+    put(&models, "b.stl", &write_cube("batch-re-b.stl"));
+    std::fs::create_dir_all(dir.join("rep")).unwrap();
+    std::fs::write(dir.join("rep/a.report.json"), b"precious").unwrap();
+    let args = ["convert", "models", "--report-dir", "rep", "-q"];
+    let out = openstl_in(&dir, &args);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert_eq!(
+        std::fs::read(dir.join("rep/a.report.json")).unwrap(),
+        b"precious"
+    );
+    assert!(
+        !dir.join("models/a.step").exists(),
+        "nothing of that model is written"
+    );
+    assert!(row(&stdout, "a.stl").contains("exists"), "{stdout}");
+    assert!(
+        row(&stdout, "a.stl").contains("rep/a.report.json already exists"),
+        "{stdout}"
+    );
+    assert!(dir.join("models/b.step").is_file() && dir.join("rep/b.report.json").is_file());
+
+    let out = openstl_in(&dir, &[&args[..], &["--overwrite"]].concat());
+    assert!(out.status.success(), "{}", text(&out.stdout));
+    assert_ne!(
+        std::fs::read(dir.join("rep/a.report.json")).unwrap(),
+        b"precious"
+    );
+}
+
+#[test]
+fn several_models_cannot_share_one_report_file_and_the_options_must_agree() {
+    let dir = batch_dir("report-usage");
+    let a = put(&dir, "a.stl", &write_cube("batch-ru-a.stl"));
+    let b = put(&dir, "b.stl", &write_cube("batch-ru-b.stl"));
+    let usage = |args: &[&str], expect: &str| {
+        let out = openstl(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let stderr = text(&out.stderr);
+        assert!(stderr.contains(expect), "{args:?}: {stderr}");
+    };
+    usage(
+        &["convert", s(&a), s(&b), "--report", "r.json"],
+        "--report-dir",
+    );
+    usage(&["convert", s(&dir), "--report", "r.json"], "--report-dir");
+    usage(
+        &["convert", s(&a), "-q", "--report", "r.json"],
+        "single file",
+    );
+    usage(&["convert", s(&dir), "--report-csv"], "--report-dir");
+    usage(
+        &[
+            "convert",
+            s(&dir),
+            "--report-dir",
+            "r",
+            "--report",
+            "r.json",
+        ],
+        "use one of them",
+    );
+    usage(&["convert", s(&dir), "--report-dir"], "--report-dir");
+    usage(
+        &["convert", s(&dir), "--report-dir", "x", "--report-dir", "y"],
+        "more than once",
+    );
+    usage(&["info", s(&a), "--report-dir", "r"], "batch");
+    // Nothing was converted by any of them.
+    assert!(!dir.join("a.step").exists());
+
+    // One model keeps `--report` as it was: a file, JSON, or CSV by its name.
+    let json = dir.join("one.json");
+    let out = openstl(&["convert", s(&a), "--report", s(&json)]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&std::fs::read(&json).unwrap()).starts_with('{'));
+    // A batch of one model, asked for by a batch option, writes its report in the folder.
+    let out = openstl(&["convert", s(&b), "--report-dir", s(&dir.join("rep"))]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(dir.join("rep/b.report.json").is_file());
+}
+
+/// A pin tilted about a skew axis and moved far from the origin, written as the text of an
+/// STL with `digits` decimals: what a program that prints few digits makes of a round part.
+fn write_tilted_pin_text(name: &str, digits: usize) -> PathBuf {
+    let (axis, angle): ([f64; 3], f64) = ([1.0, 2.0, 3.0], 0.7);
+    let norm = axis.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let [x, y, z] = axis.map(|c| c / norm);
+    let (c, s) = (angle.cos(), angle.sin());
+    let t = 1.0 - c;
+    let rotation = [
+        [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+        [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+        [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
+    ];
+    let place = |p: [f64; 3]| -> [f64; 3] {
+        let offset = [123.4567, -45.6789, 67.891];
+        std::array::from_fn(|i| (0..3).map(|j| rotation[i][j] * p[j]).sum::<f64>() + offset[i])
+    };
+    let sides = 48;
+    let ring = |z: f64| -> Vec<[f64; 3]> {
+        (0..sides)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / sides as f64;
+                [5.0 * a.cos(), 5.0 * a.sin(), z]
+            })
+            .collect()
+    };
+    let (bottom, top) = (ring(0.0), ring(12.0));
+    let mut triangles = Vec::new();
+    for k in 0..sides {
+        let j = (k + 1) % sides;
+        triangles.push([[0.0, 0.0, 12.0], top[k], top[j]]);
+        triangles.push([[0.0, 0.0, 0.0], bottom[j], bottom[k]]);
+        triangles.push([bottom[k], bottom[j], top[j]]);
+        triangles.push([bottom[k], top[j], top[k]]);
+    }
+    let mut text = String::from("solid pin\n");
+    for triangle in triangles {
+        text += "facet normal 0 0 0\n outer loop\n";
+        for corner in triangle {
+            let [x, y, z] = place(corner);
+            text += &format!("  vertex {x:.digits$} {y:.digits$} {z:.digits$}\n");
+        }
+        text += " endloop\nendfacet\n";
+    }
+    text += "endsolid pin\n";
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn text_files_with_few_digits_are_converted_in_a_batch_as_they_are_alone() {
+    let dir = batch_dir("few-digits");
+    put(
+        &dir,
+        "pin4.stl",
+        &write_tilted_pin_text("batch-fd-pin4.stl", 4),
+    );
+    put(
+        &dir,
+        "pin6.stl",
+        &write_tilted_pin_text("batch-fd-pin6.stl", 6),
+    );
+    let out = openstl_in(&dir, &["convert", ".", "--report-dir", "rep", "-q"]);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{stdout}\n{}", text(&out.stderr));
+    for name in ["pin4", "pin6"] {
+        // A round pin is three faces, whatever the digits: two flat ends and a cylinder.
+        let line = row(&stdout, &format!("{name}.stl"));
+        assert!(
+            line.contains("converted") && line.contains("  3  "),
+            "{line}"
+        );
+        let single = openstl_in(
+            &dir,
+            &[
+                "convert",
+                &format!("./{name}.stl"),
+                "-o",
+                "alone.step",
+                "--report",
+                "alone.json",
+                "--overwrite",
+            ],
+        );
+        assert!(single.status.success(), "{}", text(&single.stderr));
+        assert!(text(&single.stdout).contains("3 faces (2 planar, 1 cylindrical)"));
+        // The same report as alone (the model is named the same way in both).
+        let batch = std::fs::read_to_string(dir.join(format!("rep/{name}.report.json"))).unwrap();
+        let alone = std::fs::read_to_string(dir.join("alone.json")).unwrap();
+        assert_eq!(batch, alone, "{name}");
+    }
+}
