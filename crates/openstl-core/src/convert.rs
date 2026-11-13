@@ -194,6 +194,14 @@ impl ExportReport {
             + self.spherical_faces
             + self.extruded_faces
     }
+
+    /// Faces that are a single triangle: what the recognition could not merge into
+    /// a flat or a curved face. The fewer, the better the conversion; with
+    /// [`FaceMode::Triangles`] every face is one.
+    pub fn loose_faces(&self) -> usize {
+        self.faces
+            .saturating_sub(self.planar_faces + self.curved_faces())
+    }
 }
 
 /// Writes `model` to `output` in the given CAD `format`.

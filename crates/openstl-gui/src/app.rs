@@ -38,6 +38,7 @@ use crate::drop::{DropKind, classify, dialog_extensions, dialog_filter_list, uni
 use crate::fonts::{self, Cjk};
 use crate::i18n::{Lang, Msg};
 use crate::inspect::Inspection;
+use crate::queue::Queue;
 use crate::settings::{self, Settings, Surfaces, ThemeChoice};
 use crate::theme::{self, INSPECTOR_WIDTH, STAGE_MARGIN, TOPBAR_HEIGHT};
 use crate::viewer::{View, Viewer};
@@ -71,11 +72,13 @@ fn window_icon() -> IconData {
     }
 }
 
-/// Opens the window; `initial` pre-selects the input file. The look, the language,
+/// Opens the window; `initial` pre-selects the input file, or opens the queue when
+/// there are several (the files that were dropped on the program's icon, or that the
+/// file manager opened it with). The look, the language,
 /// the surfaces and the recent files of the last run come back from the settings
 /// file (see `settings.rs`); without one the window is dark and English, merges flat
 /// faces and has no recent files.
-pub fn run(initial: Option<PathBuf>) -> eframe::Result {
+pub fn run(initial: Vec<PathBuf>) -> eframe::Result {
     let settings_path = settings::path();
     let saved = settings_path
         .as_deref()
@@ -125,8 +128,8 @@ pub fn run(initial: Option<PathBuf>) -> eframe::Result {
             theme::set_look(&cc.egui_ctx, app.theme);
             cc.egui_ctx
                 .set_fonts(fonts::definitions(Cjk::first_for(app.lang)));
-            if let Some(path) = initial {
-                app.accept(&cc.egui_ctx, path);
+            if !initial.is_empty() {
+                app.accept_many(&cc.egui_ctx, initial);
             }
             Ok(Box::new(app))
         }),
@@ -193,6 +196,9 @@ pub(crate) struct App {
     /// Whether `unit` was set by the file that is open and not chosen by the user.
     pub(crate) unit_from_file: bool,
     pub(crate) input: Option<PathBuf>,
+    /// The several models that were dropped, being converted one after the other
+    /// (see `queue.rs`); then there is no single model.
+    pub(crate) queue: Option<Queue>,
     /// Folder of the last file saved, where the next save dialog starts.
     pub(crate) last_save_dir: Option<PathBuf>,
     pub(crate) load: LoadState,
@@ -231,6 +237,7 @@ impl Default for App {
             unit: LengthUnit::default(),
             unit_from_file: false,
             input: None,
+            queue: None,
             last_save_dir: None,
             load: LoadState::Idle,
             blockers: Vec::new(),
@@ -260,11 +267,11 @@ impl App {
     pub(crate) fn probe(&mut self, _name: &'static str, _rect: egui::Rect) {}
 
     /// Uses the paths that the system opened with the program (Finder, the Dock, `open`:
-    /// a Mac only) as dropped files are used: the last model wins, an unsupported file
-    /// gets its note.
+    /// a Mac only) as dropped files are used: one is the model, several are a queue, an
+    /// unsupported file gets its note.
     pub(crate) fn accept_opened(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
-        for path in paths {
-            self.accept(ctx, path);
+        if !paths.is_empty() {
+            self.accept_many(ctx, paths);
         }
     }
 
@@ -273,6 +280,7 @@ impl App {
         match classify(&path) {
             DropKind::Input(format) => {
                 self.notice = None;
+                self.queue = None;
                 self.input_format = format;
                 self.convert = ConvertState::Idle;
                 self.input = Some(path.clone());
@@ -285,7 +293,7 @@ impl App {
         }
     }
 
-    fn refuse(&mut self, ctx: &egui::Context, notice: Notice) {
+    pub(crate) fn refuse(&mut self, ctx: &egui::Context, notice: Notice) {
         self.notice = Some(notice);
         self.notice_since = ctx.input(|i| i.time);
     }
@@ -293,7 +301,8 @@ impl App {
     /// The file dialog that chooses a model. It opens on the files of the input format
     /// the selector shows; the other supported formats are the filters after it.
     pub(crate) fn pick_file(&mut self, ctx: &egui::Context) {
-        if self.dialog.is_some() {
+        // Not while a queue is running: its answer would be ignored (Import is greyed).
+        if self.dialog.is_some() || self.queue.as_ref().is_some_and(Queue::is_running) {
             return;
         }
         let mut dialog = rfd::FileDialog::new().set_title(self.lang.t(Msg::ChooseModelTitle));
@@ -306,7 +315,7 @@ impl App {
     /// Shows a dialog (see `dialogs.rs`: on Linux the window goes on while it is
     /// open) and acts on its answer when it comes, which on the other systems is
     /// before this returns.
-    fn begin_dialog(&mut self, ctx: &egui::Context, kind: Kind, job: Job) {
+    pub(crate) fn begin_dialog(&mut self, ctx: &egui::Context, kind: Kind, job: Job) {
         self.dialog = Some(dialogs::start(ctx, kind, job));
         // The next frame draws the veil, also when nothing else asks for one.
         ctx.request_repaint();
@@ -326,7 +335,8 @@ impl App {
     /// What each dialog is for, once it is closed.
     pub(crate) fn dialog_done(&mut self, ctx: &egui::Context, kind: Kind, outcome: Outcome) {
         match (kind, outcome) {
-            (Kind::Open, Outcome::Path(Some(path))) => self.accept(ctx, path),
+            (Kind::Open, Outcome::Paths(Some(paths))) => self.accept_many(ctx, paths),
+            (Kind::Destination, Outcome::Path(Some(folder))) => self.set_destination(folder),
             (Kind::Save { .. }, Outcome::Path(Some(chosen))) => {
                 // The dialog has already asked about replacing an existing file. If
                 // the name had no extension (not every system adds it) one is added,
@@ -341,6 +351,7 @@ impl App {
             // No dialog on this computer: say so. The result goes where the dialog
             // would have suggested (never over a file that is there).
             (Kind::Open, Outcome::Unavailable) => self.refuse(ctx, Notice::NoOpenDialog),
+            (Kind::Destination, Outcome::Unavailable) => self.refuse(ctx, Notice::NoFolderDialog),
             (Kind::Save { suggested }, Outcome::Unavailable) => {
                 self.refuse(ctx, Notice::NoSaveDialog);
                 self.last_save_dir = suggested.parent().map(Path::to_path_buf);
@@ -438,9 +449,12 @@ impl App {
     /// cancelled this way (its result is simply dropped); it is not offered while a
     /// conversion is writing a file.
     pub(crate) fn close_model(&mut self) {
-        if matches!(self.convert, ConvertState::Running(_)) {
+        if matches!(self.convert, ConvertState::Running(_))
+            || self.queue.as_ref().is_some_and(Queue::is_running)
+        {
             return;
         }
+        self.queue = None;
         self.viewer.set_model(None);
         self.load = LoadState::Idle;
         self.convert = ConvertState::Idle;
@@ -450,7 +464,14 @@ impl App {
 
     /// What File > Show in folder reveals: the STEP saved by the last successful
     /// conversion, otherwise the loaded model; `None` if neither is there (anymore).
+    /// With a queue: the first result it wrote.
     pub(crate) fn reveal_target(&mut self, now: f64) -> Option<PathBuf> {
+        if let Some(queue) = &self.queue {
+            // With a queue: the first result that was written (or was there).
+            return queue
+                .reveal_target()
+                .filter(|path| self.existence.exists(now, path));
+        }
         let converted = match &self.convert {
             ConvertState::Done(report) => Some(report.output.clone()),
             _ => None,
@@ -558,6 +579,7 @@ impl App {
         let ctx = ui.ctx().clone();
         self.poll();
         self.sync_inspection(&ctx);
+        self.poll_queue();
         self.poll_dialog(&ctx);
         if self.follow_desktop && self.theme == ThemeChoice::System {
             self.desktop_look.update(&ctx);
@@ -573,10 +595,8 @@ impl App {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
-        if !waiting {
-            for path in dropped {
-                self.accept(&ctx, path);
-            }
+        if !waiting && !dropped.is_empty() {
+            self.accept_many(&ctx, dropped);
         }
         // Files the system opened (Finder, the Dock: a Mac only), the same way.
         if !waiting {
@@ -619,6 +639,10 @@ impl App {
     ) -> egui::Rect {
         let p = palette(ui);
         widgets::vertical_gradient(ui.painter(), stage, p.stage_top, p.stage_bottom);
+        if self.queue.is_some() {
+            self.queue_view(ui, stage, dropping);
+            return stage;
+        }
         if !matches!(self.load, LoadState::Loaded(_)) {
             self.hero(ui, stage, dropping);
             return stage;
@@ -674,12 +698,12 @@ impl eframe::App for App {
     }
 }
 
-/// Whether a model is being dragged over the window (also when the system hides
-/// the path, in which case it is assumed to be one).
+/// Whether a model, or a folder that may hold some, is being dragged over the window
+/// (also when the system hides the path, in which case it is assumed to be one).
 fn dragging_a_model(ctx: &egui::Context) -> bool {
     ctx.input(|i| {
         i.raw.hovered_files.iter().any(|file| match &file.path {
-            Some(path) => matches!(classify(path), DropKind::Input(_)),
+            Some(path) => matches!(classify(path), DropKind::Input(_) | DropKind::Folder),
             None => true,
         })
     })
@@ -702,8 +726,11 @@ fn dialog_veil(ctx: &egui::Context) {
 
 /// Why a dropped item was ignored, or why a dialog could not be shown.
 pub(crate) enum Notice {
-    /// A folder was dropped.
+    /// A folder was given where a single model is needed (dropped folders go through
+    /// `accept_many`, which takes their models).
     Folder(String),
+    /// A folder with no model in it was dropped.
+    NoModels(String),
     /// A file that is not a supported model was dropped.
     Unsupported(String),
     /// There is no dialog to choose a model (Linux: no portal and no `zenity`).
@@ -712,6 +739,8 @@ pub(crate) enum Notice {
     NoSaveDialog,
     /// There is no dialog to ask the question (no `zenity`); nothing was reset.
     NoMessageDialog,
+    /// There is no dialog to choose a folder; the results go next to the models.
+    NoFolderDialog,
 }
 
 impl Notice {
@@ -725,6 +754,8 @@ impl Notice {
             Notice::NoOpenDialog => lang.t(Msg::NoticeNoOpenDialog).to_string(),
             Notice::NoSaveDialog => lang.t(Msg::NoticeNoSaveDialog).to_string(),
             Notice::NoMessageDialog => lang.t(Msg::NoticeNoMessageDialog).to_string(),
+            Notice::NoModels(name) => lang.tf(Msg::NoticeNoModels, &[name]),
+            Notice::NoFolderDialog => lang.t(Msg::NoticeNoFolderDialog).to_string(),
         }
     }
 }
@@ -796,7 +827,7 @@ pub(crate) fn shorten(text: &str, max: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! The window is drawn without a display: egui lays out and paints into
     //! shapes in memory, which is enough to catch panics (an unregistered font
     //! family, a bad layout) and to check where things end up, in every language,
@@ -808,12 +839,17 @@ mod tests {
     use openstl_core::Warning;
 
     /// One frame of `app` in a window of `size` points.
-    fn frame(ctx: &egui::Context, app: &mut App, size: Vec2, time: f64) -> egui::FullOutput {
+    pub(crate) fn frame(
+        ctx: &egui::Context,
+        app: &mut App,
+        size: Vec2,
+        time: f64,
+    ) -> egui::FullOutput {
         frame_with(ctx, app, size, time, |_| {})
     }
 
     /// Like [`frame`], with a chance to add input (the mouse, a file being dragged).
-    fn frame_with(
+    pub(crate) fn frame_with(
         ctx: &egui::Context,
         app: &mut App,
         size: Vec2,
@@ -857,7 +893,7 @@ mod tests {
     }
 
     /// Where `name` is drawn once `app` has settled (the middle of its probe).
-    fn where_is(theme: Theme, app: &mut App, size: Vec2, name: &str) -> Pos2 {
+    pub(crate) fn where_is(theme: Theme, app: &mut App, size: Vec2, name: &str) -> Pos2 {
         let ctx = context(theme, Cjk::first_for(app.lang));
         for t in [0.0, 0.1, 0.2] {
             frame(&ctx, app, size, t);
@@ -873,7 +909,7 @@ mod tests {
 
     /// The frames of a click at `pos` in `ctx`, from time `t0` on; the last frame
     /// shows the result.
-    fn click_in(
+    pub(crate) fn click_in(
         ctx: &egui::Context,
         app: &mut App,
         size: Vec2,
@@ -890,7 +926,7 @@ mod tests {
     }
 
     /// A click on `name`, in a context of its own.
-    fn click_on(
+    pub(crate) fn click_on(
         theme: Theme,
         app: &mut App,
         size: Vec2,
@@ -902,7 +938,7 @@ mod tests {
         (ctx, out)
     }
 
-    fn context(theme: Theme, cjk: Cjk) -> egui::Context {
+    pub(crate) fn context(theme: Theme, cjk: Cjk) -> egui::Context {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         ctx.set_theme(theme);
@@ -975,7 +1011,7 @@ mod tests {
 
     /// Every piece of text that was painted: its rectangle, the rectangle it is
     /// clipped to, and the text itself.
-    fn texts(out: &egui::FullOutput) -> Vec<(Rect, Rect, String)> {
+    pub(crate) fn texts(out: &egui::FullOutput) -> Vec<(Rect, Rect, String)> {
         fn walk(shape: &egui::Shape, clip: Rect, found: &mut Vec<(Rect, Rect, String)>) {
             match shape {
                 egui::Shape::Text(text) => found.push((
@@ -996,7 +1032,7 @@ mod tests {
 
     /// Problems in the text of one frame: text that spills out sideways from where
     /// it is clipped, and texts that overlap each other.
-    fn text_problems(out: &egui::FullOutput) -> Vec<String> {
+    pub(crate) fn text_problems(out: &egui::FullOutput) -> Vec<String> {
         let found = texts(out);
         let mut problems = Vec::new();
         for (rect, clip, text) in &found {
@@ -1643,7 +1679,7 @@ mod tests {
     }
 
     /// A folder of this test's own, empty.
-    fn scratch_dir(tag: &str) -> PathBuf {
+    pub(crate) fn scratch_dir(tag: &str) -> PathBuf {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir =
@@ -1678,7 +1714,7 @@ mod tests {
     }
 
     /// Writes the cube into `dir` and returns its path.
-    fn write_cube(dir: &Path, name: &str) -> PathBuf {
+    pub(crate) fn write_cube(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(name);
         std::fs::write(&path, cube_stl()).unwrap();
         path
@@ -1720,7 +1756,7 @@ mod tests {
     }
 
     /// Frames of `app` until `done` holds (a worker thread has finished).
-    fn wait_for(
+    pub(crate) fn wait_for(
         ctx: &egui::Context,
         app: &mut App,
         size: Vec2,
@@ -1898,7 +1934,7 @@ mod tests {
     }
 
     /// An OBJ of the cube with only the first `kept` of its six faces: an open model.
-    fn write_obj_cube(dir: &Path, name: &str, kept: usize) -> PathBuf {
+    pub(crate) fn write_obj_cube(dir: &Path, name: &str, kept: usize) -> PathBuf {
         let mut text = String::new();
         for n in 1..=8 {
             let [x, y, z] = cube_corner(n, 1);
@@ -1914,7 +1950,7 @@ mod tests {
 
     /// A 3MF of the cube of edge 2 in `unit`, with only the first `kept` of its six faces.
     /// The package is a ZIP of stored entries, written here.
-    fn write_3mf_cube(dir: &Path, name: &str, unit: &str, kept: usize) -> PathBuf {
+    pub(crate) fn write_3mf_cube(dir: &Path, name: &str, unit: &str, kept: usize) -> PathBuf {
         let mut mesh = String::from("<mesh><vertices>");
         for n in 1..=8 {
             let [x, y, z] = cube_corner(n, 2);
@@ -2019,7 +2055,7 @@ mod tests {
 
     /// A PLY of the cube with only the first `kept` of its six faces, as text or as
     /// little-endian binary (double coordinates, a colour that is not wanted).
-    fn write_ply_cube(dir: &Path, name: &str, binary: bool, kept: usize) -> PathBuf {
+    pub(crate) fn write_ply_cube(dir: &Path, name: &str, binary: bool, kept: usize) -> PathBuf {
         let format = if binary {
             "binary_little_endian"
         } else {
@@ -2680,7 +2716,7 @@ mod tests {
         assert!(notice_is(&app, "message"));
         // A cancelled dialog and a "no" do nothing, not even a notice.
         app.notice = None;
-        app.dialog_done(&ctx, Kind::Open, Outcome::Path(None));
+        app.dialog_done(&ctx, Kind::Open, Outcome::Paths(None));
         app.dialog_done(&ctx, Kind::Reset, Outcome::Answer(false));
         app.dialog_done(
             &ctx,
@@ -2755,7 +2791,9 @@ mod tests {
         ));
 
         // The answer closes it and, for a chosen file, loads it.
-        answer.send(Outcome::Path(Some(cube.clone()))).unwrap();
+        answer
+            .send(Outcome::Paths(Some(vec![cube.clone()])))
+            .unwrap();
         wait_for(&ctx, &mut app, size, 1.0, |a| {
             matches!(a.load, LoadState::Loaded(_))
         });
@@ -2847,13 +2885,19 @@ mod tests {
             assert!(app.notice.is_none(), "{path:?}");
         }
 
-        // Several at once: the last one is the model; a file the program does not read
-        // is refused with a note and leaves the model where it was.
+        // Several at once (Finder gives them all in one go) are a queue, in place of
+        // the model that was open; one file after it is the model again.
         app.accept_opened(&ctx, vec![stl.clone(), obj.clone()]);
+        assert_eq!(app.queue.as_ref().map(|q| q.items.len()), Some(2));
+        assert!(app.input.is_none() && matches!(app.load, LoadState::Idle));
+        app.accept_opened(&ctx, vec![obj.clone()]);
+        assert!(app.queue.is_none());
         assert_eq!(app.input.as_deref(), Some(obj.as_path()));
         wait_for(&ctx, &mut app, size, 10.0, |a| {
             matches!(a.load, LoadState::Loaded(_))
         });
+        // A file the program does not read is refused with a note and leaves the model
+        // where it was.
         let other = dir.join("d.dxf");
         std::fs::write(&other, "0\nSECTION\n").unwrap();
         app.accept_opened(&ctx, vec![other]);

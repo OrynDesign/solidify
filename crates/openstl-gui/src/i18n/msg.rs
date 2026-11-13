@@ -138,6 +138,57 @@ pub enum Msg {
     ErrOutputIsInput,
     /// "The background task stopped unexpectedly."
     ErrWorkerStopped,
+    /// "Models: {0}" (the number of rows of the queue of models)
+    QueueTitle,
+    /// "waiting" (a model of the queue that has not started)
+    QueueWaiting,
+    /// "converting..." (a model of the queue that a worker has)
+    QueueConverting,
+    /// "Done. Faces: {0}. Deviation: up to {1}." (a model of the queue that was converted: its faces and
+    /// how far they are from the vertices, a length with its unit)
+    QueueDone,
+    /// "Refused: {0}" ({0} is why a model of the queue was not converted)
+    QueueRefused,
+    /// "Not converted: {0}" ({0} says that its result exists)
+    QueueNotConverted,
+    /// "cancelled" (a model of the queue that was never started)
+    QueueCancelled,
+    /// "not a supported model file (supported: {0})" ({0} lists the input formats)
+    QueueNotAModel,
+    /// "Convert all"
+    QueueConvertAll,
+    /// "Cancel" (the queue)
+    QueueCancel,
+    /// "Cancelling..." (the files being converted are finished first)
+    QueueCancelling,
+    /// "Close" (the queue)
+    QueueClose,
+    /// "Done: {0} of {1}"
+    QueueProgress,
+    /// "RESULTS" (a heading: where the results go)
+    QueueResults,
+    /// "Next to each model"
+    QueueNextToModels,
+    /// "In a folder"
+    QueueInFolder,
+    /// "Choose folder..."
+    QueueChooseFolder,
+    /// "Replace results that exist"
+    QueueReplace,
+    /// "A file that declares its unit keeps it."
+    QueueUnitsKeep,
+    /// "Converted: {0}. Refused: {1}. Not converted: {2}."
+    QueueSummary,
+    /// "Choose the folder for the results"
+    QueueFolderDialogTitle,
+    /// "No model files in `{0}`. Models in its subfolders are not taken: drop those folders
+    /// too."
+    NoticeNoModels,
+    /// "There is no folder dialog on this computer (install xdg-desktop-portal or
+    /// zenity): the results are saved next to the models."
+    NoticeNoFolderDialog,
+    /// "You can also drop several files or a folder."
+    DropSeveralHint,
     /// "Binary STL"
     BinaryStl,
     /// "ASCII STL"
@@ -395,6 +446,30 @@ impl Msg {
         Msg::ErrOutputExists,
         Msg::ErrOutputIsInput,
         Msg::ErrWorkerStopped,
+        Msg::QueueTitle,
+        Msg::QueueWaiting,
+        Msg::QueueConverting,
+        Msg::QueueDone,
+        Msg::QueueRefused,
+        Msg::QueueNotConverted,
+        Msg::QueueCancelled,
+        Msg::QueueNotAModel,
+        Msg::QueueConvertAll,
+        Msg::QueueCancel,
+        Msg::QueueCancelling,
+        Msg::QueueClose,
+        Msg::QueueProgress,
+        Msg::QueueResults,
+        Msg::QueueNextToModels,
+        Msg::QueueInFolder,
+        Msg::QueueChooseFolder,
+        Msg::QueueReplace,
+        Msg::QueueUnitsKeep,
+        Msg::QueueSummary,
+        Msg::QueueFolderDialogTitle,
+        Msg::NoticeNoModels,
+        Msg::NoticeNoFolderDialog,
+        Msg::DropSeveralHint,
         Msg::BinaryStl,
         Msg::AsciiStl,
         Msg::RowTriangles,

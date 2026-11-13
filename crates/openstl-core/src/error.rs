@@ -53,6 +53,36 @@ pub enum Error {
     OutputIsInput(PathBuf),
 }
 
+/// A copy that says the same: an I/O error is rebuilt with its kind and its text (the
+/// operating system's own code is not kept), which is all that is ever shown.
+impl Clone for Error {
+    fn clone(&self) -> Self {
+        match self {
+            Error::Io { path, source } => Error::Io {
+                path: path.clone(),
+                source: io::Error::new(source.kind(), source.to_string()),
+            },
+            Error::InvalidFile { format, detail } => Error::InvalidFile {
+                format: *format,
+                detail: detail.clone(),
+            },
+            Error::UnsupportedFeature { format, feature } => Error::UnsupportedFeature {
+                format: *format,
+                feature: feature.clone(),
+            },
+            Error::SeveralObjects { format, found } => Error::SeveralObjects {
+                format: *format,
+                found: *found,
+            },
+            Error::UnsupportedFormat(what) => Error::UnsupportedFormat(what.clone()),
+            Error::NotImplemented(what) => Error::NotImplemented(what),
+            Error::Unsuitable(blockers) => Error::Unsuitable(blockers.clone()),
+            Error::OutputExists(path) => Error::OutputExists(path.clone()),
+            Error::OutputIsInput(path) => Error::OutputIsInput(path.clone()),
+        }
+    }
+}
+
 impl Error {
     /// A file of `format` that is not valid, and why.
     pub fn invalid(format: InputFormat, detail: impl Into<String>) -> Self {
@@ -127,6 +157,32 @@ mod tests {
             io::Error::new(io::ErrorKind::NotFound, "missing"),
         );
         assert_eq!(err.to_string(), "model.stl: missing");
+    }
+
+    #[test]
+    fn a_copy_of_an_error_says_the_same() {
+        let errors = [
+            Error::io("a.stl", io::Error::new(io::ErrorKind::NotFound, "gone")),
+            Error::invalid(InputFormat::Obj, "line 3"),
+            Error::UnsupportedFeature {
+                format: InputFormat::ThreeMf,
+                feature: "beams".into(),
+            },
+            Error::SeveralObjects {
+                format: InputFormat::Ply,
+                found: 2,
+            },
+            Error::UnsupportedFormat("dxf".into()),
+            Error::NotImplemented("x"),
+            Error::Unsuitable(vec![Blocker::NoTriangles, Blocker::BoundaryEdges(4)]),
+            Error::OutputExists("a.step".into()),
+            Error::OutputIsInput("a.stl".into()),
+        ];
+        for error in errors {
+            assert_eq!(error.clone().to_string(), error.to_string());
+        }
+        let os = Error::io("b.stl", io::Error::from_raw_os_error(2));
+        assert_eq!(os.clone().to_string(), os.to_string());
     }
 
     #[test]

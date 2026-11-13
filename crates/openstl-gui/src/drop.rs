@@ -272,6 +272,14 @@ mod tests {
             .find_map(|line| line.strip_prefix("MimeType="))
             .expect("the entry has a MimeType line");
         let types: Vec<&str> = mime.split(';').filter(|t| !t.is_empty()).collect();
+        // `%F`, not `%f`: when several files are chosen the file manager hands them
+        // all over, and the program opens its queue.
+        assert!(
+            entry
+                .lines()
+                .any(|l| l.starts_with("Exec=") && l.ends_with(" %F")),
+            "the entry passes all the files that were chosen"
+        );
         for &format in InputFormat::ALL {
             let wanted: &[&str] = match format {
                 InputFormat::Stl => &["model/stl", "model/x.stl-binary", "model/x.stl-ascii"],

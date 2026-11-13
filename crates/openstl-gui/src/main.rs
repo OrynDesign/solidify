@@ -27,6 +27,8 @@ mod menu;
 mod overlay;
 #[cfg(test)]
 mod preview;
+mod queue;
+mod queue_view;
 mod reveal;
 // Starts the window again with gentler settings on Linux and macOS; portable rules.
 #[cfg_attr(not(any(xdg, target_os = "macos")), allow(dead_code))]
@@ -39,10 +41,20 @@ mod topbar;
 mod viewer;
 mod widgets;
 
+/// The models given on the command line: every argument (a file manager or a drop on the
+/// icon of the program gives all the files that were chosen).
+fn initial_paths() -> Vec<std::path::PathBuf> {
+    std::env::args_os()
+        .skip(1)
+        .map(std::path::PathBuf::from)
+        .collect()
+}
+
 #[cfg(not(any(xdg, target_os = "macos")))]
 fn main() -> eframe::Result {
-    // `openstl-gui model.stl` (also: dragging a file onto the .exe) pre-selects the input.
-    let initial = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    // `openstl-gui model.stl` (also: dragging a file onto the .exe) pre-selects the input;
+    // several files (dragging them all onto the .exe) or a folder open the queue.
+    let initial = initial_paths();
     app::run(initial)
 }
 
@@ -52,7 +64,7 @@ fn main() -> eframe::Result {
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {
     macos::start();
-    let initial = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    let initial = initial_paths();
     match app::run(initial) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => session::fail_mac(&error),
@@ -64,7 +76,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(xdg)]
 fn main() -> std::process::ExitCode {
     dialogs::install_diagnostics();
-    let initial = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    let initial = initial_paths();
     match app::run(initial) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => session::fail(&error),

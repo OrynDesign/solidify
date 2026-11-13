@@ -24,8 +24,10 @@ use eframe::egui;
 /// Which dialog is open, with what its answer will be used for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
-    /// Choosing a model.
+    /// Choosing one model or several.
     Open,
+    /// Choosing the folder where the results of a queue go.
+    Destination,
     /// Choosing where to save the result; `suggested` is where it goes when there is
     /// no dialog to ask.
     Save { suggested: PathBuf },
@@ -36,6 +38,7 @@ pub(crate) enum Kind {
 /// A dialog, ready to be shown.
 pub(crate) enum Job {
     Open(rfd::FileDialog),
+    Folder(rfd::FileDialog),
     Save(rfd::FileDialog),
     Reset(rfd::MessageDialog),
 }
@@ -43,7 +46,9 @@ pub(crate) enum Job {
 /// How a dialog ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    /// The file chosen, or `None` if the dialog was cancelled.
+    /// The files chosen to open (one or more), or `None` if the dialog was cancelled.
+    Paths(Option<Vec<PathBuf>>),
+    /// The file or the folder chosen, or `None` if the dialog was cancelled.
     Path(Option<PathBuf>),
     /// The answer to a question.
     Answer(bool),
@@ -98,7 +103,8 @@ pub(crate) fn start(ctx: &egui::Context, kind: Kind, job: Job) -> Pending {
 fn run(job: Job) -> Outcome {
     FAILED.store(false, Ordering::SeqCst);
     let outcome = match job {
-        Job::Open(dialog) => Outcome::Path(dialog.pick_file()),
+        Job::Open(dialog) => Outcome::Paths(dialog.pick_files()),
+        Job::Folder(dialog) => Outcome::Path(dialog.pick_folder()),
         Job::Save(dialog) => Outcome::Path(dialog.save_file()),
         Job::Reset(dialog) => Outcome::Answer(dialog.show() == rfd::MessageDialogResult::Yes),
     };
@@ -109,7 +115,9 @@ fn run(job: Job) -> Outcome {
 /// opened.
 fn judge(outcome: Outcome, failed: bool) -> Outcome {
     match outcome {
-        Outcome::Path(None) | Outcome::Answer(false) if failed => Outcome::Unavailable,
+        Outcome::Path(None) | Outcome::Paths(None) | Outcome::Answer(false) if failed => {
+            Outcome::Unavailable
+        }
         other => other,
     }
 }
@@ -196,6 +204,13 @@ mod tests {
     #[test]
     fn an_empty_answer_after_a_failure_is_no_dialog_and_a_real_answer_stays() {
         assert_eq!(judge(Outcome::Path(None), true), Outcome::Unavailable);
+        assert_eq!(judge(Outcome::Paths(None), true), Outcome::Unavailable);
+        assert_eq!(judge(Outcome::Paths(None), false), Outcome::Paths(None));
+        let several = vec![PathBuf::from("/tmp/a.stl"), PathBuf::from("/tmp/b.obj")];
+        assert_eq!(
+            judge(Outcome::Paths(Some(several.clone())), true),
+            Outcome::Paths(Some(several))
+        );
         assert_eq!(judge(Outcome::Answer(false), true), Outcome::Unavailable);
         assert_eq!(judge(Outcome::Path(None), false), Outcome::Path(None));
         assert_eq!(judge(Outcome::Answer(false), false), Outcome::Answer(false));
@@ -215,8 +230,8 @@ mod tests {
             answer,
         };
         assert_eq!(pending.poll(), None);
-        tx.send(Outcome::Path(None)).unwrap();
-        assert_eq!(pending.poll(), Some(Outcome::Path(None)));
+        tx.send(Outcome::Paths(None)).unwrap();
+        assert_eq!(pending.poll(), Some(Outcome::Paths(None)));
         drop(tx);
         assert_eq!(pending.poll(), Some(Outcome::Unavailable));
     }
