@@ -1,7 +1,8 @@
-//! Decides what a dropped (or picked) path means for the converter.
+//! Decides what a dropped (or picked) path means for the converter, and what the
+//! file dialogs offer.
 //!
 //! Only models are dropped: the destination of the result is chosen in the save
-//! dialog when converting. The rule is kept apart from the window so it can be
+//! dialog when converting. The rules are kept apart from the window so they can be
 //! tested without one.
 
 use std::path::Path;
@@ -28,6 +29,23 @@ pub fn classify(path: &Path) -> DropKind {
         Some(format) => DropKind::Input(format),
         None => DropKind::Unsupported,
     }
+}
+
+/// The extensions a file dialog filters by, each as written and in capitals.
+///
+/// The dialogs of Linux match a pattern such as `*.stl` letter by letter, so a
+/// file called `PART.STL` (what many CAD programs write on Windows) would not be
+/// listed; the dialogs of Windows ignore the case anyway, so nothing changes there.
+pub fn dialog_extensions(extensions: &[&str]) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for extension in extensions {
+        for variant in [extension.to_string(), extension.to_uppercase()] {
+            if !all.contains(&variant) {
+                all.push(variant);
+            }
+        }
+    }
+    all
 }
 
 #[cfg(test)]
@@ -57,5 +75,16 @@ mod tests {
         // A STEP file is what the converter writes, never what it reads.
         assert_eq!(classify(Path::new("result.step")), DropKind::Unsupported);
         assert_eq!(classify(Path::new("noextension")), DropKind::Unsupported);
+    }
+
+    #[test]
+    fn the_dialogs_list_both_cases_of_every_extension_once() {
+        assert_eq!(dialog_extensions(&["stl"]), ["stl", "STL"]);
+        assert_eq!(
+            dialog_extensions(&["step", "stp"]),
+            ["step", "STEP", "stp", "STP"]
+        );
+        // Nothing is repeated when an extension is already in capitals.
+        assert_eq!(dialog_extensions(&["STL", "3mf"]), ["STL", "3mf", "3MF"]);
     }
 }

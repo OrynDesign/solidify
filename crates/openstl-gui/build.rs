@@ -8,12 +8,25 @@
 //! build goes on with a warning and the program simply has no icon in Explorer.
 //! The window itself gets its icon at run time (see `app.rs`).
 //!
-//! Only builds made on Windows embed it. A cross-compiling build (from Linux, with
+//! It also defines the `xdg` configuration for the systems that follow the
+//! freedesktop conventions (Linux and the BSDs: every Unix but macOS), where the
+//! window needs code of its own (X11 or Wayland, the desktop portal, the
+//! desktop's look).
+//!
+//! Only builds made on Windows embed the icon. A cross-compiling build (from Linux, with
 //! `cargo-zigbuild`, say) has no resource compiler and skips this step.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/icons/openstl.ico");
+    println!("cargo:rustc-check-cfg=cfg(xdg)");
+    // The target, not the host, decides: this script runs on the host.
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if std::env::var_os("CARGO_CFG_UNIX").is_some()
+        && !matches!(os.as_str(), "macos" | "ios" | "android")
+    {
+        println!("cargo:rustc-cfg=xdg");
+    }
     embed_windows_resources();
 }
 

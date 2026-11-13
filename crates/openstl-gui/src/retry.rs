@@ -1,0 +1,232 @@
+//! What to do when the window cannot be opened on Linux and the BSDs.
+//!
+//! The window asks for a 24-bit depth buffer, 4x multisampling and an OpenGL core
+//! 3.3 context. A remote X desktop, a virtual machine or an old driver may offer
+//! none of them, and then eframe returns an error before any window is shown. The
+//! event loop of `winit` cannot be created twice in one process, so the program
+//! starts itself again (`exec`, same process id, same arguments) with a gentler
+//! setting, in two steps:
+//!
+//! | `OPENSTL_GL` | Asks for | How it is reached |
+//! |---|---|---|
+//! | 0 (default) | 4x multisampling | the first start |
+//! | 1 | no multisampling | after an OpenGL failure |
+//! | 2 | no multisampling, and Mesa's software renderer (`LIBGL_ALWAYS_SOFTWARE=1`) | after a second OpenGL failure |
+//!
+//! The same variable can be set by hand to begin at a step. When the window was sent
+//! to X11 on the program's own initiative (see `backend.rs`) and neither step 0 nor
+//! step 1 gave a context there, the next start is on native Wayland, from step 0,
+//! and goes down the steps again. A failure to reach X11 at all also ends in a start
+//! on Wayland.
+//!
+//! The rules are data in, data out so that they are tested on every system; the
+//! `exec` itself is in `session.rs`.
+
+use std::ffi::OsString;
+
+use crate::backend::{self, Backend};
+
+/// The variable that holds the step of the table above.
+pub const GL_LEVEL: &str = "OPENSTL_GL";
+/// The highest step.
+pub const LAST_LEVEL: u8 = 2;
+/// The variable of Mesa that turns its software renderer on.
+pub const MESA_SOFTWARE: &str = "LIBGL_ALWAYS_SOFTWARE";
+
+/// Why the window could not be opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// OpenGL: no configuration with the depth buffer and the multisampling asked
+    /// for, no context, or no driver.
+    OpenGl,
+    /// The connection to X11 or Wayland, or the window itself.
+    Display,
+    /// Anything else (the window was open and the program failed later).
+    Other,
+}
+
+/// The step in [`GL_LEVEL`]: 0 when it is missing or not a number, at most
+/// [`LAST_LEVEL`].
+pub fn gl_level(var: &impl Fn(&str) -> Option<OsString>) -> u8 {
+    var(GL_LEVEL)
+        .and_then(|value| value.into_string().ok())
+        .and_then(|text| text.trim().parse::<u8>().ok())
+        .map_or(0, |level| level.min(LAST_LEVEL))
+}
+
+/// The number of samples to ask for at `level`.
+pub fn multisampling(level: u8) -> u16 {
+    if level == 0 { 4 } else { 0 }
+}
+
+/// How to start again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Retry {
+    /// The variables to set for the new start.
+    pub env: Vec<(&'static str, String)>,
+}
+
+/// Whether and how to start again after `failure`, given the environment of the
+/// start that failed.
+pub fn plan(failure: Failure, var: impl Fn(&str) -> Option<OsString>) -> Option<Retry> {
+    // Whether it was this program, not the person, that sent the window to X11 while
+    // a Wayland compositor is there as well (see `backend.rs`): then Wayland is the
+    // other thing to try.
+    let can_try_wayland = backend::requested(&var).is_none()
+        && backend::choose(&var) == Backend::X11
+        && backend::wayland_present(&var);
+    let to_wayland = (backend::OVERRIDE, "wayland".to_string());
+    match failure {
+        Failure::OpenGl => {
+            let level = gl_level(&var);
+            if level == 0 {
+                // First without multisampling, on the same window system.
+                return Some(Retry {
+                    env: vec![(GL_LEVEL, "1".to_string())],
+                });
+            }
+            if can_try_wayland {
+                // XWayland did not give a context (an NVIDIA driver without
+                // modesetting, say): native Wayland, all over again.
+                return Some(Retry {
+                    env: vec![to_wayland, (GL_LEVEL, "0".to_string())],
+                });
+            }
+            let next = level + 1;
+            if next > LAST_LEVEL {
+                return None;
+            }
+            let mut env = vec![(GL_LEVEL, next.to_string())];
+            if next == LAST_LEVEL {
+                env.push((MESA_SOFTWARE, "1".to_string()));
+            }
+            Some(Retry { env })
+        }
+        Failure::Display => can_try_wayland.then(|| Retry {
+            env: vec![to_wayland],
+        }),
+        Failure::Other => None,
+    }
+}
+
+/// What to tell on the console when there is no way to start again.
+pub fn advice(failure: Failure) -> &'static str {
+    match failure {
+        Failure::Display => {
+            "openstl-gui needs a graphical session (X11 or Wayland) and could not reach one. \
+             On a server without a display use the `openstl` command-line tool."
+        }
+        Failure::OpenGl => {
+            "openstl-gui could not get an OpenGL context. It needs a graphics driver with \
+             OpenGL 3.3 (Mesa will do: libEGL and libGL must be installed); on a remote or \
+             virtual desktop try LIBGL_ALWAYS_SOFTWARE=1."
+        }
+        Failure::Other => "openstl-gui stopped because of an error.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+        let map: HashMap<String, OsString> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), OsString::from(v)))
+            .collect();
+        move |name| map.get(name).cloned()
+    }
+
+    #[test]
+    fn the_step_is_read_from_the_environment_and_clamped() {
+        assert_eq!(gl_level(&env(&[])), 0);
+        assert_eq!(gl_level(&env(&[(GL_LEVEL, "1")])), 1);
+        assert_eq!(gl_level(&env(&[(GL_LEVEL, " 2 ")])), 2);
+        assert_eq!(gl_level(&env(&[(GL_LEVEL, "9")])), LAST_LEVEL);
+        assert_eq!(gl_level(&env(&[(GL_LEVEL, "soft")])), 0);
+        assert_eq!(multisampling(0), 4);
+        assert_eq!(multisampling(1), 0);
+        assert_eq!(multisampling(2), 0);
+    }
+
+    #[test]
+    fn an_opengl_failure_steps_down_twice_and_then_gives_up() {
+        // An X11 session, nothing else to try.
+        let x11 = [("DISPLAY", ":0")];
+        let first = plan(Failure::OpenGl, env(&x11)).unwrap();
+        assert_eq!(first.env, [(GL_LEVEL, "1".to_string())]);
+        let mut level1 = x11.to_vec();
+        level1.push((GL_LEVEL, "1"));
+        let second = plan(Failure::OpenGl, env(&level1)).unwrap();
+        assert_eq!(
+            second.env,
+            [
+                (GL_LEVEL, "2".to_string()),
+                (MESA_SOFTWARE, "1".to_string())
+            ]
+        );
+        let mut level2 = x11.to_vec();
+        level2.push((GL_LEVEL, "2"));
+        assert_eq!(plan(Failure::OpenGl, env(&level2)), None);
+    }
+
+    #[test]
+    fn xwayland_without_a_context_is_followed_by_native_wayland_before_software() {
+        let session = [("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")];
+        // Same window system first, without multisampling.
+        let first = plan(Failure::OpenGl, env(&session)).unwrap();
+        assert_eq!(first.env, [(GL_LEVEL, "1".to_string())]);
+        // Then Wayland, from the start.
+        let mut level1 = session.to_vec();
+        level1.push((GL_LEVEL, "1"));
+        let second = plan(Failure::OpenGl, env(&level1)).unwrap();
+        assert_eq!(
+            second.env,
+            [
+                (backend::OVERRIDE, "wayland".to_string()),
+                (GL_LEVEL, "0".to_string())
+            ]
+        );
+        // On Wayland (now the choice) the steps go down as before.
+        let wayland = [
+            ("WAYLAND_DISPLAY", "wayland-0"),
+            ("DISPLAY", ":0"),
+            (backend::OVERRIDE, "wayland"),
+            (GL_LEVEL, "1"),
+        ];
+        let third = plan(Failure::OpenGl, env(&wayland)).unwrap();
+        assert_eq!(
+            third.env,
+            [
+                (GL_LEVEL, "2".to_string()),
+                (MESA_SOFTWARE, "1".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_window_sent_to_x11_by_the_program_falls_back_to_wayland() {
+        let session = [("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")];
+        let retry = plan(Failure::Display, env(&session)).unwrap();
+        assert_eq!(retry.env, [(backend::OVERRIDE, "wayland".to_string())]);
+        // Not when the person chose (the new start has chosen: no loop).
+        let mut chosen = session.to_vec();
+        chosen.push((backend::OVERRIDE, "x11"));
+        assert_eq!(plan(Failure::Display, env(&chosen)), None);
+        let mut wayland = session.to_vec();
+        wayland.push((backend::OVERRIDE, "wayland"));
+        assert_eq!(plan(Failure::Display, env(&wayland)), None);
+        // Not when there was nothing else to try.
+        assert_eq!(plan(Failure::Display, env(&[("DISPLAY", ":0")])), None);
+        assert_eq!(plan(Failure::Display, env(&[])), None);
+    }
+
+    #[test]
+    fn other_failures_are_not_retried() {
+        assert_eq!(plan(Failure::Other, env(&[])), None);
+        for failure in [Failure::OpenGl, Failure::Display, Failure::Other] {
+            assert!(advice(failure).starts_with("openstl-gui"));
+        }
+    }
+}

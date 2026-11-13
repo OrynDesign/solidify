@@ -20,3 +20,8 @@
 *.png binary
 *.ico binary
 *.rgba binary
+
+# Shell scripts and desktop entries are read by Linux, which refuses a CR at the end of
+# a line (a script with CRLF fails with "bad interpreter"), also from a Windows checkout.
+*.sh text eol=lf
+*.desktop text eol=lf

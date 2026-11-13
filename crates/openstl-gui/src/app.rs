@@ -32,7 +32,9 @@ use openstl_core::{
     OutputFormat, export_blockers, export_with,
 };
 
-use crate::drop::{DropKind, classify};
+use crate::desktop_theme::Follower;
+use crate::dialogs::{self, Job, Kind, Outcome, Pending};
+use crate::drop::{DropKind, classify, dialog_extensions};
 use crate::fonts::{self, Cjk};
 use crate::i18n::{Lang, Msg};
 use crate::settings::{self, Settings, Surfaces, ThemeChoice};
@@ -47,6 +49,12 @@ const EXISTENCE_SECONDS: f64 = 2.0;
 const WINDOW_ICON: &[u8] = include_bytes!("../assets/icons/window-64.rgba");
 const WINDOW_ICON_SIZE: u32 = 64;
 const _: () = assert!(WINDOW_ICON.len() == (WINDOW_ICON_SIZE * WINDOW_ICON_SIZE * 4) as usize);
+/// The name the desktops of Linux and the BSDs know the window by: the class of the
+/// X11 window and the application id of the Wayland one. It is the name of the
+/// desktop entry (`openstl.desktop`, see `assets/linux/`), which is what gives the
+/// window its icon in the dock and the task switcher.
+#[cfg(xdg)]
+const APP_ID: &str = "openstl";
 
 /// Opens the window; `initial` pre-selects the input file. The look, the language,
 /// the surfaces and the recent files of the last run come back from the settings
@@ -58,22 +66,29 @@ pub fn run(initial: Option<PathBuf>) -> eframe::Result {
         .as_deref()
         .map(Settings::load_from)
         .unwrap_or_default();
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("openSTL")
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([860.0, 560.0])
-            .with_icon(IconData {
-                rgba: WINDOW_ICON.to_vec(),
-                width: WINDOW_ICON_SIZE,
-                height: WINDOW_ICON_SIZE,
-            })
-            .with_drag_and_drop(true),
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("openSTL")
+        .with_inner_size([1100.0, 720.0])
+        .with_min_inner_size([860.0, 560.0])
+        .with_icon(IconData {
+            rgba: WINDOW_ICON.to_vec(),
+            width: WINDOW_ICON_SIZE,
+            height: WINDOW_ICON_SIZE,
+        })
+        .with_drag_and_drop(true);
+    #[cfg(xdg)]
+    let viewport = viewport.with_app_id(APP_ID);
+    #[cfg_attr(not(xdg), allow(unused_mut))]
+    let mut options = eframe::NativeOptions {
+        viewport,
         // The 3D preview needs a depth buffer; multisampling smooths its edges.
         depth_buffer: 24,
         multisampling: 4,
         ..Default::default()
     };
+    // Linux and the BSDs: X11 or Wayland, and less multisampling after a failure.
+    #[cfg(xdg)]
+    crate::session::configure(&mut options);
     eframe::run_native(
         "openSTL",
         options,
@@ -84,9 +99,14 @@ pub fn run(initial: Option<PathBuf>) -> eframe::Result {
                 surfaces: saved.surfaces,
                 recent: saved.recent,
                 settings_path,
+                follow_desktop: cfg!(xdg),
                 ..App::default()
             };
             theme::apply(&cc.egui_ctx);
+            if app.follow_desktop && app.theme == ThemeChoice::System {
+                // The first frame already has the look of the desktop.
+                app.desktop_look.begin(&cc.egui_ctx);
+            }
             theme::set_look(&cc.egui_ctx, app.theme);
             cc.egui_ctx
                 .set_fonts(fonts::definitions(Cjk::first_for(app.lang)));
@@ -164,6 +184,12 @@ pub(crate) struct App {
     /// Why the last dropped item was ignored, and when (egui's clock, in seconds).
     pub(crate) notice: Option<Notice>,
     pub(crate) notice_since: f64,
+    /// The native dialog that is open, if any (see `dialogs.rs`).
+    pub(crate) dialog: Option<Pending>,
+    /// Whether "PC mode" asks the desktop for its look (Linux and the BSDs, where
+    /// winit cannot tell it); see `desktop_theme.rs`.
+    pub(crate) follow_desktop: bool,
+    pub(crate) desktop_look: Follower,
     /// 3D preview of the loaded model.
     pub(crate) viewer: Viewer,
     /// Where things were drawn in the last frame, for the tests of the layout.
@@ -190,6 +216,9 @@ impl Default for App {
             convert: ConvertState::Idle,
             notice: None,
             notice_since: 0.0,
+            dialog: None,
+            follow_desktop: false,
+            desktop_look: Follower::default(),
             viewer: Viewer::default(),
             #[cfg(test)]
             probes: Vec::new(),
@@ -237,12 +266,64 @@ impl App {
 
     /// The file dialog that chooses a model.
     pub(crate) fn pick_file(&mut self, ctx: &egui::Context) {
-        let picked = rfd::FileDialog::new()
+        if self.dialog.is_some() {
+            return;
+        }
+        let dialog = rfd::FileDialog::new()
             .set_title(self.lang.t(Msg::ChooseModelTitle))
-            .add_filter(self.input_format.name(), self.input_format.extensions())
-            .pick_file();
-        if let Some(path) = picked {
-            self.accept(ctx, path);
+            .add_filter(
+                self.input_format.name(),
+                &dialog_extensions(self.input_format.extensions()),
+            );
+        self.begin_dialog(ctx, Kind::Open, Job::Open(dialog));
+    }
+
+    /// Shows a dialog (see `dialogs.rs`: on Linux the window goes on while it is
+    /// open) and acts on its answer when it comes, which on the other systems is
+    /// before this returns.
+    fn begin_dialog(&mut self, ctx: &egui::Context, kind: Kind, job: Job) {
+        self.dialog = Some(dialogs::start(ctx, kind, job));
+        // The next frame draws the veil, also when nothing else asks for one.
+        ctx.request_repaint();
+        self.poll_dialog(ctx);
+    }
+
+    /// Acts on the answer of the open dialog, if it has come.
+    pub(crate) fn poll_dialog(&mut self, ctx: &egui::Context) {
+        let Some(outcome) = self.dialog.as_ref().and_then(Pending::poll) else {
+            return;
+        };
+        if let Some(pending) = self.dialog.take() {
+            self.dialog_done(ctx, pending.kind, outcome);
+        }
+    }
+
+    /// What each dialog is for, once it is closed.
+    pub(crate) fn dialog_done(&mut self, ctx: &egui::Context, kind: Kind, outcome: Outcome) {
+        match (kind, outcome) {
+            (Kind::Open, Outcome::Path(Some(path))) => self.accept(ctx, path),
+            (Kind::Save { .. }, Outcome::Path(Some(chosen))) => {
+                // The dialog has already asked about replacing an existing file. If
+                // the name had no extension (not every system adds it) one is added,
+                // and then the file that results was not confirmed: do not replace
+                // it silently.
+                let output = self.output_format.ensure_extension(&chosen);
+                let confirmed = output == chosen;
+                self.last_save_dir = output.parent().map(Path::to_path_buf);
+                self.start_convert(ctx, output, confirmed);
+            }
+            (Kind::Reset, Outcome::Answer(true)) => self.apply_defaults(ctx),
+            // No dialog on this computer: say so. The result goes where the dialog
+            // would have suggested (never over a file that is there).
+            (Kind::Open, Outcome::Unavailable) => self.refuse(ctx, Notice::NoOpenDialog),
+            (Kind::Save { suggested }, Outcome::Unavailable) => {
+                self.refuse(ctx, Notice::NoSaveDialog);
+                self.last_save_dir = suggested.parent().map(Path::to_path_buf);
+                self.start_convert(ctx, suggested, false);
+            }
+            (Kind::Reset, Outcome::Unavailable) => self.refuse(ctx, Notice::NoMessageDialog),
+            // Cancelled, or answered no.
+            _ => {}
         }
     }
 
@@ -275,6 +356,7 @@ impl App {
     pub(crate) fn set_theme(&mut self, ctx: &egui::Context, choice: ThemeChoice) {
         self.theme = choice;
         theme::set_look(ctx, choice);
+        self.desktop_look.ask_now();
         self.save_settings();
     }
 
@@ -297,15 +379,15 @@ impl App {
     /// remembered (the file is deleted) and puts the defaults in effect at once:
     /// dark look, English, flat faces merged, no recent files.
     pub(crate) fn reset_settings(&mut self, ctx: &egui::Context) {
-        let answer = rfd::MessageDialog::new()
+        if self.dialog.is_some() {
+            return;
+        }
+        let dialog = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Warning)
             .set_title(self.lang.t(Msg::ResetTitle))
             .set_description(self.lang.t(Msg::ResetQuestion))
-            .set_buttons(rfd::MessageButtons::YesNo)
-            .show();
-        if answer == rfd::MessageDialogResult::Yes {
-            self.apply_defaults(ctx);
-        }
+            .set_buttons(rfd::MessageButtons::YesNo);
+        self.begin_dialog(ctx, Kind::Reset, Job::Reset(dialog));
     }
 
     /// The part of the reset that follows a yes (tested without the dialog).
@@ -364,6 +446,9 @@ impl App {
         let LoadState::Loaded(model) = &self.load else {
             return;
         };
+        if self.dialog.is_some() {
+            return;
+        }
         let suggested = self.output_format.default_output_path(&model.path, None);
         let start_in = self
             .last_save_dir
@@ -374,23 +459,13 @@ impl App {
             .set_title(self.lang.t(Msg::SaveDialogTitle))
             .add_filter(
                 self.lang.t(Msg::StepFilesFilter),
-                self.output_format.extensions(),
+                &dialog_extensions(self.output_format.extensions()),
             )
             .set_file_name(file_name(&suggested));
         if let Some(dir) = start_in.filter(|d| d.is_dir()) {
             dialog = dialog.set_directory(dir);
         }
-        let Some(chosen) = dialog.save_file() else {
-            return;
-        };
-
-        // The dialog has already asked about replacing an existing file. If the
-        // name had no extension (not every system adds it) one is added, and then
-        // the file that results was not confirmed: do not replace it silently.
-        let output = self.output_format.ensure_extension(&chosen);
-        let confirmed = output == chosen;
-        self.last_save_dir = output.parent().map(Path::to_path_buf);
-        self.start_convert(ctx, output, confirmed);
+        self.begin_dialog(ctx, Kind::Save { suggested }, Job::Save(dialog));
     }
 
     fn start_convert(&mut self, ctx: &egui::Context, output: PathBuf, overwrite: bool) {
@@ -449,8 +524,14 @@ impl App {
     fn draw(&mut self, ui: &mut egui::Ui, gl: Option<&eframe::glow::Context>) {
         let ctx = ui.ctx().clone();
         self.poll();
+        self.poll_dialog(&ctx);
+        if self.follow_desktop && self.theme == ThemeChoice::System {
+            self.desktop_look.update(&ctx);
+        }
 
-        // Dropped files are models.
+        // Dropped files are models (not while a dialog is open: its answer is
+        // about the model that was there when it was asked).
+        let waiting = self.dialog.is_some();
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -458,10 +539,12 @@ impl App {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
-        for path in dropped {
-            self.accept(&ctx, path);
+        if !waiting {
+            for path in dropped {
+                self.accept(&ctx, path);
+            }
         }
-        let dropping = dragging_a_model(&ctx);
+        let dropping = !waiting && dragging_a_model(&ctx);
 
         let p = palette(ui);
         egui::Panel::top("top_bar")
@@ -480,6 +563,9 @@ impl App {
             })
             .inner;
         self.notice_toast(&ctx, free);
+        if waiting {
+            dialog_veil(&ctx);
+        }
     }
 
     /// The area under the top bar: the drop area, or the model with its panels.
@@ -557,12 +643,33 @@ fn dragging_a_model(ctx: &egui::Context) -> bool {
     })
 }
 
-/// Why a dropped item was ignored.
+/// A light veil over the whole window while a dialog is open: it shows that the
+/// window waits and keeps the pointer from reaching what is under it.
+fn dialog_veil(ctx: &egui::Context) {
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::new("dialog_veil"))
+        .movable(false)
+        .order(egui::Order::Tooltip)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
+            ui.painter()
+                .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(64));
+        });
+}
+
+/// Why a dropped item was ignored, or why a dialog could not be shown.
 pub(crate) enum Notice {
     /// A folder was dropped.
     Folder(String),
     /// A file that is not a supported model was dropped.
     Unsupported(String),
+    /// There is no dialog to choose a model (Linux: no portal and no `zenity`).
+    NoOpenDialog,
+    /// There is no dialog to choose where to save; the result went next to the model.
+    NoSaveDialog,
+    /// There is no dialog to ask the question (no `zenity`); nothing was reset.
+    NoMessageDialog,
 }
 
 impl Notice {
@@ -573,6 +680,9 @@ impl Notice {
                 let supported: Vec<_> = InputFormat::ALL.iter().map(|f| f.name()).collect();
                 lang.tf(Msg::NoticeUnsupported, &[name, &supported.join(", ")])
             }
+            Notice::NoOpenDialog => lang.t(Msg::NoticeNoOpenDialog).to_string(),
+            Notice::NoSaveDialog => lang.t(Msg::NoticeNoSaveDialog).to_string(),
+            Notice::NoMessageDialog => lang.t(Msg::NoticeNoMessageDialog).to_string(),
         }
     }
 }
@@ -2189,5 +2299,171 @@ mod tests {
         );
         let body = probe("body").expect("the scrolling body is drawn");
         assert!(body.bottom() <= button.top(), "{body:?} {button:?}");
+    }
+
+    #[test]
+    fn a_dialog_that_cannot_be_shown_is_said_and_a_save_goes_next_to_the_model() {
+        let ctx = context(Theme::Dark, Cjk::Chinese);
+        let size = Vec2::new(1100.0, 720.0);
+        let notice_is = |app: &App, wanted: &str| {
+            let text = app.notice.as_ref().map(|n| n.text(Lang::English));
+            let wanted = Lang::English.t(match wanted {
+                "open" => Msg::NoticeNoOpenDialog,
+                "save" => Msg::NoticeNoSaveDialog,
+                _ => Msg::NoticeNoMessageDialog,
+            });
+            text.as_deref() == Some(wanted)
+        };
+
+        // No dialog to choose a model, none to ask a question: a notice, no change.
+        let mut app = App::default();
+        app.dialog_done(&ctx, Kind::Open, Outcome::Unavailable);
+        assert!(notice_is(&app, "open"));
+        assert!(matches!(app.load, LoadState::Idle));
+        app.notice = None;
+        app.dialog_done(&ctx, Kind::Reset, Outcome::Unavailable);
+        assert!(notice_is(&app, "message"));
+        // A cancelled dialog and a "no" do nothing, not even a notice.
+        app.notice = None;
+        app.dialog_done(&ctx, Kind::Open, Outcome::Path(None));
+        app.dialog_done(&ctx, Kind::Reset, Outcome::Answer(false));
+        app.dialog_done(
+            &ctx,
+            Kind::Save {
+                suggested: "x.step".into(),
+            },
+            Outcome::Path(None),
+        );
+        assert!(app.notice.is_none());
+        assert!(matches!(app.convert, ConvertState::Idle));
+
+        // A yes to the reset question applies the defaults at once.
+        app.set_theme(&ctx, ThemeChoice::Light);
+        app.dialog_done(&ctx, Kind::Reset, Outcome::Answer(true));
+        assert_eq!(app.theme, ThemeChoice::Dark);
+
+        // No save dialog: the STEP file is written where the dialog would have
+        // suggested, and a file that is there is not replaced.
+        let dir = scratch_dir("nosave");
+        let cube = write_cube(&dir, "cube.stl");
+        app.accept(&ctx, cube);
+        wait_for(&ctx, &mut app, size, 0.0, |a| {
+            matches!(a.load, LoadState::Loaded(_))
+        });
+        let suggested = dir.join("cube.step");
+        let kind = || Kind::Save {
+            suggested: suggested.clone(),
+        };
+        app.dialog_done(&ctx, kind(), Outcome::Unavailable);
+        assert!(notice_is(&app, "save"));
+        wait_for(&ctx, &mut app, size, 10.0, |a| {
+            matches!(a.convert, ConvertState::Done(_))
+        });
+        assert!(suggested.exists());
+        assert_eq!(app.last_save_dir.as_deref(), Some(dir.as_path()));
+        app.dialog_done(&ctx, kind(), Outcome::Unavailable);
+        wait_for(&ctx, &mut app, size, 20.0, |a| {
+            matches!(a.convert, ConvertState::Failed(_))
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn while_a_dialog_is_open_the_window_goes_on_and_ignores_drops() {
+        let ctx = context(Theme::Dark, Cjk::Chinese);
+        let size = Vec2::new(1100.0, 720.0);
+        let dir = scratch_dir("veil");
+        let cube = write_cube(&dir, "cube.stl");
+        let mut app = App::default();
+        let (answer, pending) = dialogs::open_for_tests(Kind::Open);
+        app.dialog = Some(pending);
+
+        // It draws (with the veil) and a dropped model is not taken.
+        let drop = |input: &mut RawInput| {
+            input.dropped_files.push(egui::DroppedFile {
+                path: Some(cube.clone()),
+                ..Default::default()
+            });
+        };
+        let out = frame_with(&ctx, &mut app, size, 0.0, drop);
+        assert!(!out.shapes.is_empty());
+        assert!(app.dialog.is_some());
+        assert!(matches!(app.load, LoadState::Idle));
+        assert!(app.input.is_none());
+
+        // A second dialog is not started on top of the first.
+        app.pick_file(&ctx);
+        app.reset_settings(&ctx);
+        assert!(matches!(
+            app.dialog.as_ref().map(|d| &d.kind),
+            Some(Kind::Open)
+        ));
+
+        // The answer closes it and, for a chosen file, loads it.
+        answer.send(Outcome::Path(Some(cube.clone()))).unwrap();
+        wait_for(&ctx, &mut app, size, 1.0, |a| {
+            matches!(a.load, LoadState::Loaded(_))
+        });
+        assert!(app.dialog.is_none());
+        assert_eq!(app.input.as_deref(), Some(cube.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_dialog_notices_fit_in_every_language() {
+        let mut failures = Vec::new();
+        for &lang in Lang::ALL {
+            let ctx = context(Theme::Dark, Cjk::first_for(lang));
+            for size in [Vec2::new(860.0, 560.0), Vec2::new(1100.0, 720.0)] {
+                for notice in [
+                    Notice::NoOpenDialog,
+                    Notice::NoSaveDialog,
+                    Notice::NoMessageDialog,
+                ] {
+                    let name = format!("{:?}", std::mem::discriminant(&notice));
+                    let mut welcome = App {
+                        lang,
+                        notice: Some(notice),
+                        ..App::default()
+                    };
+                    let mut loaded = with_model(lang);
+                    loaded.notice = Some(match welcome.notice {
+                        Some(Notice::NoOpenDialog) => Notice::NoOpenDialog,
+                        Some(Notice::NoSaveDialog) => Notice::NoSaveDialog,
+                        _ => Notice::NoMessageDialog,
+                    });
+                    for (state, app) in [("welcome", &mut welcome), ("loaded", &mut loaded)] {
+                        frame(&ctx, app, size, 0.0);
+                        let out = frame(&ctx, app, size, 0.5);
+                        for problem in text_problems(&out) {
+                            failures.push(format!("{lang:?} {state} {name} {size:?}: {problem}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn pc_mode_follows_the_look_the_desktop_reports() {
+        let ctx = context(Theme::Dark, Cjk::Chinese);
+        let size = Vec2::new(1100.0, 720.0);
+        let mut app = App::default();
+        app.set_theme(&ctx, ThemeChoice::System);
+        frame(&ctx, &mut app, size, 0.0);
+        // winit tells nothing on Linux: egui falls back to dark until it is told.
+        assert_eq!(ctx.theme(), Theme::Dark);
+        crate::desktop_theme::apply(&ctx, crate::desktop_theme::Look::Light);
+        frame(&ctx, &mut app, size, 0.1);
+        assert_eq!(ctx.theme(), Theme::Light);
+        crate::desktop_theme::apply(&ctx, crate::desktop_theme::Look::Dark);
+        frame(&ctx, &mut app, size, 0.2);
+        assert_eq!(ctx.theme(), Theme::Dark);
+        // The choice of a fixed look is not touched by what the desktop says.
+        app.set_theme(&ctx, ThemeChoice::Light);
+        crate::desktop_theme::apply(&ctx, crate::desktop_theme::Look::Dark);
+        frame(&ctx, &mut app, size, 0.3);
+        assert_eq!(ctx.theme(), Theme::Light);
     }
 }

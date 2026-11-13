@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=openSTL
+GenericName=STL to CAD converter
+Comment=Convert STL meshes into STEP solids that open and edit in CAD tools
+Keywords=STL;STEP;CAD;mesh;convert;
+Exec=openstl-gui %f
+Icon=openstl
+Terminal=false
+Categories=Graphics;3DGraphics;Engineering;
+MimeType=model/stl;application/sla;
+# The id the window gives itself (`APP_ID` in `src/app.rs`): it ties the window to this
+# file, and so to the icon in the dock, on X11 (the window class) and on Wayland.
+StartupWMClass=openstl
