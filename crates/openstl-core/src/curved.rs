@@ -230,6 +230,25 @@ impl Curved {
         surface
     }
 
+    /// Turns the direction every circle of the surface starts from by `angle` about `axis`, a unit
+    /// direction along the line of the surface's axis (the same one for surfaces whose axes point
+    /// either way along it, so that they turn alike). A wall swept by a free-form curve has no
+    /// such direction to speak of.
+    pub(crate) fn turn_reference(&mut self, axis: [f64; 3], angle: f64) {
+        let (s, c) = angle.sin_cos();
+        let turned = |r: [f64; 3]| -> [f64; 3] {
+            let side = cross(axis, r);
+            std::array::from_fn(|i| c * r[i] + s * side[i])
+        };
+        match self {
+            Curved::Cylinder(x) => x.ref_dir = turned(x.ref_dir),
+            Curved::Cone(x) => x.ref_dir = turned(x.ref_dir),
+            Curved::Torus(x) => x.ref_dir = turned(x.ref_dir),
+            Curved::Sphere(x) => x.ref_dir = turned(x.ref_dir),
+            Curved::Extrusion(_) => {}
+        }
+    }
+
     /// Height along the axis from the origin, and distance from the axis.
     pub(crate) fn profile(&self, p: [f64; 3]) -> (f64, f64) {
         if let Curved::Extrusion(e) = self {

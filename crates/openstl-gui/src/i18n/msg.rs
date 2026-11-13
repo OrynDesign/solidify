@@ -174,7 +174,7 @@ pub enum Msg {
     ExportReady,
     /// "Not possible yet:"
     ExportNotYet,
-    /// "Boundary edges: {0}. The surface has holes and does not enclose a volume (hole repair is not available yet)."
+    /// "Boundary edges: {0}. The surface has holes and does not enclose a volume."
     BlockBoundaryEdges,
     /// "Non-manifold edges: {0}. Each is shared by more than two triangles."
     BlockNonManifoldEdges,
@@ -196,6 +196,16 @@ pub enum Msg {
     WarnTurnedInsideOut,
     /// "Triangles that had collapsed to a line were left out: {0}."
     WarnDroppedTriangles,
+    /// "Repair: corners merged to close cracks: {0}."
+    WarnWeldedVertices,
+    /// "Repair: triangles with no area removed: {0}."
+    WarnRemovedDegenerate,
+    /// "Repair: repeated triangles removed: {0}."
+    WarnRemovedDuplicates,
+    /// "Repair: triangles turned around to face outwards: {0}."
+    WarnFlippedTriangles,
+    /// "Repair: holes closed: {0}. Triangles added: {1}."
+    WarnFilledHoles,
     /// "Convert"
     Convert,
     /// "This model cannot be exported yet: see the panel on the right."
@@ -326,6 +336,11 @@ impl Msg {
         Msg::WarnTrailingBytes,
         Msg::WarnTurnedInsideOut,
         Msg::WarnDroppedTriangles,
+        Msg::WarnWeldedVertices,
+        Msg::WarnRemovedDegenerate,
+        Msg::WarnRemovedDuplicates,
+        Msg::WarnFlippedTriangles,
+        Msg::WarnFilledHoles,
         Msg::Convert,
         Msg::ConvertDisabled,
         Msg::Converting,

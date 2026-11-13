@@ -813,6 +813,8 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
         let mut seam_span: Option<f64> = None;
         // The points the loops of the face run through, loop by loop.
         let mut traced: Vec<Vec<[f64; 3]>> = Vec::new();
+        // A free-form curve on a surface of revolution: where it meets another surface.
+        let mut has_curve = false;
         for (i, &bound) in bounds.iter().enumerate() {
             let expected = if i == 0 {
                 "FACE_OUTER_BOUND"
@@ -979,6 +981,7 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
                     }
                     Curve::Spline { samples } => {
                         has_circle = true;
+                        has_curve |= matches!(surface, Surface::Revolved(_));
                         let mut points: Vec<[f64; 3]> =
                             samples.iter().map(|s| sub(*s, origin)).collect();
                         if !forward {
@@ -1092,6 +1095,11 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
                     .iter()
                     .map(|trace| sphere_patch_volume(face, rev, trace))
                     .sum()
+            }
+            // A cylinder cut by another surface (a hole across it, a tilted plane) has curves
+            // among its loops that are no circles: the whole outline goes into the integral.
+            Surface::Revolved(rev) if rev.shape == Shape::Cylinder && has_curve => {
+                cylinder_loops_volume(face, rev, same_sense, &traced)
             }
             Surface::Revolved(rev) => revolved_volume(face, rev, same_sense, &rings, seam_span),
             Surface::Extruded {
@@ -1225,6 +1233,70 @@ fn extruded_volume(
         if area > 0.0 { "about" } else { "against" }
     );
     volume / 3.0
+}
+
+/// The volume a face on a cylinder contributes when its loops are not just circles: a third of
+/// `p . normal` over the face, as an integral along every loop.
+///
+/// With `p = c + R u(a) + z axis` the integrand over (angle `a`, height `z`) is
+/// `R^2 / 3 + R / 3 c.u(a)` (the same as in [`revolved_volume`] for a profile that is a line
+/// along the axis), and Green's theorem turns the integral over the face into minus the integral
+/// along its loops of what the integrand adds up to from a fixed height, in the direction they
+/// are listed. Each loop is a closed polyline of the points it runs through. The same sum with
+/// the integrand 1 is the area in (angle, height), which is positive when the loops turn about the
+/// normal of the surface, that is when the face agrees with it.
+fn cylinder_loops_volume(
+    face: u64,
+    rev: &Revolved,
+    same_sense: bool,
+    traced: &[Vec<[f64; 3]>],
+) -> f64 {
+    let radius = rev.first;
+    let frame = &rev.frame;
+    let (u, a) = (frame.reference, frame.axis);
+    let v = cross(a, u);
+    let (c_u, c_v) = (dot(frame.location, u), dot(frame.location, v));
+    let places: Vec<Vec<(f64, f64)>> = traced
+        .iter()
+        .map(|trace| {
+            trace
+                .iter()
+                .map(|p| {
+                    let (angle, z, _) = frame.polar(*p);
+                    (angle, z)
+                })
+                .collect()
+        })
+        .collect();
+    let reference = places[0][0].1;
+    let (mut wall, mut unrolled, mut round) = (0.0, 0.0, 0.0);
+    for place in &places {
+        let m = place.len();
+        for k in 0..m {
+            let ((a1, z1), (a2, z2)) = (place[k], place[(k + 1) % m]);
+            let mut step = a2 - a1;
+            if step > std::f64::consts::PI {
+                step -= std::f64::consts::TAU;
+            } else if step <= -std::f64::consts::PI {
+                step += std::f64::consts::TAU;
+            }
+            let a2 = a1 + step;
+            let height = (z1 + z2) / 2.0 - reference;
+            let ends = c_u * (a2.sin() - a1.sin()) - c_v * (a2.cos() - a1.cos());
+            wall -= radius * radius / 3.0 * height * step + radius / 3.0 * height * ends;
+            unrolled -= height * step;
+            round += step;
+        }
+    }
+    assert!(
+        round.abs() < 1e-6,
+        "face #{face}: its loops go {round} round the axis in all"
+    );
+    assert!(
+        (unrolled > 0.0) == same_sense,
+        "face #{face}: its sense does not match the way its loops run"
+    );
+    wall
 }
 
 /// The volume a face on a surface of revolution contributes: a third of

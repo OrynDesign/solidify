@@ -10,6 +10,7 @@
 mod bands;
 mod brep;
 pub mod convert;
+mod crossing;
 mod curved;
 mod cylinder;
 pub mod error;
@@ -18,6 +19,7 @@ pub mod format;
 pub mod mesh;
 mod planar;
 mod regular;
+pub mod repair;
 mod shapes;
 pub mod solid;
 mod spline;
@@ -37,6 +39,7 @@ pub use convert::{
 pub use error::{Error, Result};
 pub use format::{InputFormat, OutputFormat, format_distance, human_size};
 pub use mesh::{Mesh, MeshBuilder};
+pub use repair::{Repaired, Repairs, repair};
 pub use solid::{Blocker, Solid, blockers as export_blockers, prepare};
 pub use stl::{ParsedStl, StlKind};
 pub use unit::LengthUnit;

@@ -236,7 +236,7 @@ fn build(cx: &Context, axis: [f64; 3], scratch: &Scratch, tolerance: f64) -> Opt
         let r = region_of[t as usize];
         (r as usize) < planar && scratch.stamp[r as usize] == epoch
     };
-    let found_ends = boundary(cx, &tris, &in_group, axis, origin, Edges::Wall)?;
+    let found_ends = boundary(cx, &tris, &in_group, axis, origin, Edges::Wall, false)?;
     if found_ends.rings.len() != 2
         || found_ends.rings[1].height - found_ends.rings[0].height <= MIN_HEIGHT * tolerance
     {
@@ -398,6 +398,7 @@ fn build(cx: &Context, axis: [f64; 3], scratch: &Scratch, tolerance: f64) -> Opt
         surface,
         rings,
         sides: Vec::new(),
+        crossed: Vec::new(),
     })
 }
 

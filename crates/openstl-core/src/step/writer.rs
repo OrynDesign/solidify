@@ -1419,4 +1419,169 @@ mod tests {
             found.volume
         );
     }
+
+    /// The volume of the part of a hole of radius `hole` along x that lies inside a pin of radius
+    /// `radius` along z, through both walls: the chord of the hole at each height `y` across it
+    /// is `2 sqrt(hole^2 - y^2)` and the length of the pin along x there is `2 sqrt(radius^2 - y^2)`.
+    fn cross_hole_volume(radius: f64, hole: f64) -> f64 {
+        integral(-hole, hole, |y| {
+            4.0 * (radius * radius - y * y).sqrt() * (hole * hole - y * y).sqrt()
+        })
+    }
+
+    #[test]
+    fn a_hole_across_a_pin_is_two_cylinders_that_meet_along_saddle_curves() {
+        use crate::testutil::pin_with_cross_hole;
+        let (r, h, hole, at) = (6.0, 30.0, 2.5, 15.0);
+        let (text, stats) = write(
+            &pin_with_cross_hole(r, h, hole, at, 48, 64, true),
+            &fixed_time(),
+        );
+        let found = verify(&StepFile::parse(&text));
+        // the two caps, the pin and the wall of the hole: nothing is left as triangles
+        assert_eq!(
+            (found.faces, found.cylinders, found.solids, found.holes),
+            (4, 2, 1, 2)
+        );
+        assert_eq!((stats.planar_faces, stats.cylindrical_faces), (2, 2));
+        // the two rims are one B-spline each, shared by the pin and the wall of the hole
+        assert_eq!(found.splines, 2);
+        let exact = PI * r * r * h - cross_hole_volume(r, hole);
+        assert!(
+            (found.volume - exact).abs() < 1e-6 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+        assert!(stats.max_distance < 1e-4, "{}", stats.max_distance);
+    }
+
+    #[test]
+    fn the_end_of_a_pin_cut_at_an_angle_is_an_ellipse() {
+        use crate::testutil::slanted_pin;
+        let (r, top, slope) = (5.0, 12.0, 0.5);
+        let (text, stats) = write(&slanted_pin(r, top, slope, 48), &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        // the foot, the cut and the wall: the wall is one cylinder with a circle at one end and
+        // the ellipse at the other
+        assert_eq!((found.faces, found.cylinders, found.solids), (3, 1, 1));
+        assert_eq!((found.splines, found.circles), (1, 1));
+        // The reader follows the ellipse as a polygon of 400 points, which is the flat cap
+        // 4e-5 short of its area, and the wall by what it is.
+        let exact = PI * r * r * top;
+        assert!(
+            (found.volume - exact).abs() < 3e-5 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+        assert!(stats.max_distance < 1e-4, "{}", stats.max_distance);
+    }
+
+    #[test]
+    fn a_hole_whose_wall_is_flat_quads_is_found_as_a_strip() {
+        use crate::testutil::pin_with_cross_hole;
+        // Both rims have their points at the same angles: the wall is a ring of flat quads along
+        // the hole, which the search for strips of facets finds, with the pin round it.
+        let (r, h, hole, at) = (6.0, 30.0, 2.5, 15.0);
+        let (text, _) = write(
+            &pin_with_cross_hole(r, h, hole, at, 48, 64, false),
+            &fixed_time(),
+        );
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(
+            (found.faces, found.cylinders, found.splines, found.holes),
+            (4, 2, 2, 2)
+        );
+        let exact = PI * r * r * h - cross_hole_volume(r, hole);
+        assert!(
+            (found.volume - exact).abs() < 1e-6 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn a_hole_across_the_seam_of_a_pin_moves_the_seam() {
+        use crate::testutil::pin_with_cross_hole;
+        // The openings are turned a quarter of a turn about the axis, so that one of them is
+        // where every circle of a cylinder along z starts: the seam would run through it.
+        let pin = pin_with_cross_hole(6.0, 30.0, 2.5, 15.0, 96, 64, true);
+        let turned_pin = turned(&pin, [0.0, 0.0, PI / 2.0], [0.0; 3]);
+        let (text, _) = write(&turned_pin, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(
+            (found.faces, found.cylinders, found.splines, found.holes),
+            (4, 2, 2, 2)
+        );
+        let exact = PI * 36.0 * 30.0 - cross_hole_volume(6.0, 2.5);
+        assert!(
+            (found.volume - exact).abs() < 1e-6 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn a_pin_with_a_hole_across_it_in_any_position_is_the_same_two_cylinders() {
+        use crate::testutil::pin_with_cross_hole;
+        let pin = pin_with_cross_hole(6.0, 30.0, 2.5, 15.0, 96, 64, true);
+        let (text, stats) = write(
+            &turned(&pin, [0.3, -0.5, 0.9], [4.0, -3.0, 2.0]),
+            &fixed_time(),
+        );
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(
+            (found.faces, found.cylinders, found.splines, found.holes),
+            (4, 2, 2, 2)
+        );
+        let exact = PI * 36.0 * 30.0 - cross_hole_volume(6.0, 2.5);
+        // the numbers are rounded to f32 far from the origin
+        assert!(
+            (found.volume - exact).abs() < 1e-5 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+        assert!(stats.max_distance < 1e-4, "{}", stats.max_distance);
+    }
+
+    #[test]
+    fn a_hole_in_a_part_far_from_the_origin_is_still_found() {
+        use crate::testutil::pin_with_cross_hole;
+        // At 1,500 the tolerance of the mesh is 7e-4, and where the rim of a small hole in a big
+        // pin crosses the axis of the hole (it is nearly flat there) a few chords of it lie
+        // level: not a ring, since the rim goes on in both directions.
+        let (r, h, hole, at) = (15.0, 40.0, 2.5, 20.0);
+        let pin = pin_with_cross_hole(r, h, hole, at, 192, 64, true);
+        let (text, stats) = write(
+            &turned(&pin, [0.0; 3], [1500.0, -1200.0, 900.0]),
+            &fixed_time(),
+        );
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(
+            (found.faces, found.cylinders, found.splines, found.holes),
+            (4, 2, 2, 2)
+        );
+        let exact = PI * r * r * h - cross_hole_volume(r, hole);
+        assert!(
+            (found.volume - exact).abs() < 1e-5 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+        assert!(stats.max_distance < 1e-2, "{}", stats.max_distance);
+    }
+
+    #[test]
+    fn a_hole_with_flat_sides_across_a_pin_is_not_a_cylinder() {
+        use crate::testutil::pin_with_cross_hole;
+        // Eight points go round each rim: the walls of an octagonal hole have all their corners
+        // on a circle, but they are flat and each takes up 45 degrees of it.
+        let (text, stats) = write(
+            &pin_with_cross_hole(6.0, 30.0, 2.5, 15.0, 96, 8, true),
+            &fixed_time(),
+        );
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(found.cylinders, 0);
+        assert_eq!(stats.cylindrical_faces, 0);
+        assert_eq!(found.splines, 0);
+        assert!(found.faces > 100, "everything stays flat: {}", found.faces);
+    }
 }

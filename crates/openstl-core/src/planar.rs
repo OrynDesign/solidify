@@ -386,7 +386,7 @@ pub(crate) fn snap_value(value: f64) -> f64 {
 }
 
 /// Eigenvector of the smallest eigenvalue of a symmetric 3x3 matrix (Jacobi).
-fn smallest_eigenvector(mut a: [[f64; 3]; 3]) -> [f64; 3] {
+pub(crate) fn smallest_eigenvector(mut a: [[f64; 3]; 3]) -> [f64; 3] {
     let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     for _ in 0..32 {
         let (mut p, mut q, mut largest) = (0, 1, a[0][1].abs());

@@ -16,7 +16,10 @@
 //! A line parallel to the axis is a cylinder. [`crate::cylinder`] finds those whose
 //! facets are flat regions (long thin quads); an exporter that writes a cylinder as a
 //! strip of triangles zigzagging between rings of points at different angles leaves
-//! nothing coplanar, and the march finds it instead. The facets of a torus are
+//! nothing coplanar, and the march finds it instead. The wall of a hole drilled across a
+//! cylinder has no corner of its own (its triangles are chords between the two rims, whose
+//! corners lie on the cylinder): the march takes it for part of the cylinder, and leaves
+//! it out again when its triangles do not lie on the surface. The facets of a torus are
 //! coplanar in pairs and so already flat regions; those of a cone or a sphere are single
 //! triangles that belong to no region. The march works on *units*, which are regions
 //! and loose triangles alike.
@@ -29,18 +32,18 @@
 //!
 //! What is not found: a ring whose axis is not that of the circle it starts from.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::curved::{Cone, Curved, Sphere, Torus};
 use crate::cylinder::{
-    Context, Cylinder, Edges, Found, PLANE_ANGLE, ROUGH, STRICT, axis_of, boundary, design, finish,
-    fit_circle, frame_of, start_direction,
+    Context, Cylinder, Edges, Found, PLANE_ANGLE, ROUGH, STRICT, analyse_cuts, axis_of, boundary,
+    design, finish, fit_circle, frame_of, start_direction,
 };
 use crate::planar::FREE;
 use crate::validate::{dot, norm, sub};
 
 /// A ring of facets has at least this many units.
-const MIN_UNITS: usize = 8;
+pub(crate) const MIN_UNITS: usize = 8;
 /// A circle of the boundary of a flat face has at least this many corners to start
 /// a band from (fewer is a polygon, which is as likely a design).
 const MIN_LOOP: usize = 8;
@@ -59,6 +62,13 @@ const FIT_EVERY_UNIT: usize = 12;
 /// A circle for a profile needs this many distinct points: three to define it and
 /// two to prove it.
 const MIN_CIRCLE_POINTS: usize = 5;
+/// The centre of a unit of a cylinder is at most this fraction of the radius from the surface
+/// (the sag of a facet that takes up 84 degrees): a unit whose corners lie on the cylinder but
+/// whose middle is farther is a chord across it, not a facet.
+pub(crate) const MAX_SAG: f64 = 0.25;
+/// Of the units of a cylinder that another surface cuts, one in this many may take up more than
+/// a small angle about its axis (the rest are the facets of the circle: a polygon has none).
+const MAX_WIDE_SHARE: usize = 2;
 /// A cone is between these angles from its axis (radians): about half a degree and
 /// eighty-five degrees. A flatter line is a cylinder, a steeper one a plane.
 const MIN_HALF_ANGLE: f64 = 0.008_726_646;
@@ -146,13 +156,13 @@ fn fit_profile(points: &[[f64; 2]], limit: f64) -> Option<Profile> {
 
 /// The units of the model: a region `r` is unit `r`, a triangle that is in no
 /// region is unit `planar + t`.
-struct Units<'a> {
-    cx: &'a Context<'a>,
-    planar: u32,
+pub(crate) struct Units<'a> {
+    pub(crate) cx: &'a Context<'a>,
+    pub(crate) planar: u32,
 }
 
 impl Units<'_> {
-    fn of(&self, t: u32) -> u32 {
+    pub(crate) fn of(&self, t: u32) -> u32 {
         let r = self.cx.regions.region_of[t as usize];
         if r == FREE || r >= self.planar {
             self.planar + t
@@ -161,12 +171,12 @@ impl Units<'_> {
         }
     }
 
-    fn is_region(&self, u: u32) -> bool {
+    pub(crate) fn is_region(&self, u: u32) -> bool {
         u < self.planar
     }
 
     /// Calls `action` with every triangle of the unit.
-    fn each_triangle(&self, u: u32, mut action: impl FnMut(u32)) {
+    pub(crate) fn each_triangle(&self, u: u32, mut action: impl FnMut(u32)) {
         if self.is_region(u) {
             self.cx.tris_of(u).iter().for_each(|&t| action(t));
         } else {
@@ -175,7 +185,7 @@ impl Units<'_> {
     }
 
     /// Calls `action` with every corner of the unit.
-    fn corners(&self, u: u32, mut action: impl FnMut(u32)) {
+    pub(crate) fn corners(&self, u: u32, mut action: impl FnMut(u32)) {
         if self.is_region(u) {
             self.cx.verts_of(u).iter().for_each(|&v| action(v));
         } else {
@@ -185,7 +195,7 @@ impl Units<'_> {
         }
     }
 
-    fn normal(&self, u: u32) -> [f64; 3] {
+    pub(crate) fn normal(&self, u: u32) -> [f64; 3] {
         if self.is_region(u) {
             self.cx.regions.planes[u as usize].normal
         } else {
@@ -757,9 +767,6 @@ fn march_pass(
             let (d_rho, d_h) = (dir[0], dir[1]);
             let angle = d_rho.abs().atan2(d_h.abs());
             if angle < MIN_HALF_ANGLE {
-                if !small_facets(units, &members, seed, tolerance) {
-                    return None;
-                }
                 Curved::Cylinder(Cylinder {
                     origin: seed.origin,
                     axis: a,
@@ -799,7 +806,11 @@ fn march_pass(
 
     // Every corner of every unit must be on it, and the facets must agree about
     // which side of it they face.
-    let mut outward = 0usize;
+    let radius = match &surface {
+        Curved::Cylinder(c) => Some(c.radius),
+        _ => None,
+    };
+    let mut faces_out: Vec<(u32, bool)> = Vec::with_capacity(members.len());
     for &m in &members {
         let mut centroid = [0.0; 3];
         let mut count = 0.0;
@@ -818,11 +829,34 @@ fn march_pass(
         let centroid = centroid.map(|x| x / count);
         let normal = surface.gradient(centroid)?;
         let side = dot(units.normal(m), normal);
-        if side.abs() < 0.5 {
+        // A unit whose corners are all on a cylinder but which is not part of it: the wall of a
+        // hole that crosses it has no corner of its own, its facets are chords between the two
+        // rims, which cross the axis or lie across the surface. They belong to the other surface.
+        let apart = radius.is_some_and(|r| surface.distance(centroid).abs() > MAX_SAG * r);
+        if side.abs() < 0.5 || apart {
+            if radius.is_some() {
+                continue;
+            }
             return None;
         }
-        outward += usize::from(side > 0.0);
+        faces_out.push((m, side > 0.0));
     }
+    if faces_out.len() < members.len() {
+        let kept: Vec<u32> = faces_out.iter().map(|&(m, _)| m).collect();
+        let kept = connected(units, &kept, &seed.starts);
+        let alive: HashSet<u32> = kept.iter().copied().collect();
+        for &m in &members {
+            walk.in_group[m as usize] = alive.contains(&m);
+            // What was left out is another surface's, and may be where a search starts.
+            explored[m as usize] &= alive.contains(&m);
+        }
+        faces_out.retain(|(m, _)| alive.contains(m));
+        members = kept;
+        if members.len() < MIN_UNITS {
+            return None;
+        }
+    }
+    let outward = faces_out.iter().filter(|&&(_, out)| out).count();
     if outward != 0 && outward != members.len() {
         return None;
     }
@@ -848,12 +882,32 @@ fn march_pass(
             Curved::Cylinder(_) => Edges::Strip,
             _ => Edges::Band,
         },
+        radius.is_some(),
     )?;
     let mut rings = ends.rings;
-    let cylinder = matches!(surface, Curved::Cylinder(_));
-    // A cylinder ends at exactly two heights, as `cylinder.rs` demands.
-    if cylinder && rings.len() != 2 || !sphere && (rings.is_empty() || rings.len() > 2) {
+    let cylinder = radius.is_some();
+    // Where another surface cuts a cylinder: the rim of a hole across it, or a tilted plane.
+    let owned = |t: u32| taken[units.of(t) as usize];
+    let loops = analyse_cuts(cx, &ends.cuts, surface.axis(), surface.origin(), &owned)?;
+    // A cylinder ends at exactly two heights, or in curves that go round it, as `cylinder.rs`
+    // demands.
+    if cylinder && rings.len() + loops.winding != 2
+        || !cylinder && !sphere && (rings.is_empty() || rings.len() > 2)
+    {
         return None;
+    }
+    // Its facets are small. Where another surface cuts it, the triangles between the rim and the
+    // rest are long and may take up more (a few of them, round the openings).
+    if cylinder {
+        let cut = ends.cuts.iter().any(|c| !c.fine);
+        let allowed = if cut {
+            members.len() / MAX_WIDE_SHARE
+        } else {
+            0
+        };
+        if wide_facets(units, &members, seed.axis, seed.origin, tolerance) > allowed {
+            return None;
+        }
     }
     // A flat face across a straight edge of a cone is no reason to refuse it: the plane
     // tangent to the cone along a line of it (the chamfer along the edge of a plate whose
@@ -872,7 +926,9 @@ fn march_pass(
             !(flat && (matches!(surface, Curved::Cone(_)) || cylinder && parallel))
         })
         .map(|(t, _)| t)
+        .chain(loops.sides.iter().copied())
         .collect();
+    let crossed = loops.sides;
     let (regions, triangles): (Vec<u32>, Vec<u32>) =
         members.iter().partition(|&&m| units.is_region(m));
     // The numbers of a patch are less sure than those of a whole ring.
@@ -880,7 +936,7 @@ fn march_pass(
         // The origin goes to the lowest ring, and the numbers to round decimals, as for
         // the cylinders of `cylinder.rs`.
         Curved::Cylinder(c) => {
-            let lowest = rings[0].height;
+            let lowest = rings.first().map_or(0.0, |r| r.height);
             for ring in &mut rings {
                 ring.height -= lowest;
             }
@@ -894,35 +950,75 @@ fn march_pass(
         surface,
         rings,
         sides,
+        crossed,
     })
 }
 
-/// Does every unit of the cylinder that the march found take up a small angle about
-/// the axis? A facet of a tessellated circle does (it turns by at most 30 degrees from
-/// the next, as `cylinder.rs` demands); the walls of a prism do not, and a prism with
-/// eight sides has all its corners on a circle too.
-fn small_facets(units: &Units, members: &[u32], seed: &Seed, tolerance: f64) -> bool {
-    let (u, v) = frame_of(seed.axis);
-    members.iter().all(|&m| {
-        let mut angles: Vec<f64> = Vec::new();
-        units.corners(m, |c| {
-            let r = sub(units.cx.positions[c as usize], seed.origin);
-            let h = dot(r, seed.axis);
-            let flat: [f64; 3] = std::array::from_fn(|i| r[i] - h * seed.axis[i]);
-            if norm(flat) > 20.0 * tolerance {
-                angles.push(dot(flat, v).atan2(dot(flat, u)));
+/// The units of `members` that can be reached from one of `starts` through units of `members`.
+fn connected(units: &Units, members: &[u32], starts: &[u32]) -> Vec<u32> {
+    let cx = units.cx;
+    let inside: HashSet<u32> = members.iter().copied().collect();
+    let mut reached: HashSet<u32> = HashSet::new();
+    let mut queue: VecDeque<u32> = VecDeque::new();
+    for &s in starts {
+        if inside.contains(&s) && reached.insert(s) {
+            queue.push_back(s);
+        }
+    }
+    while let Some(x) = queue.pop_front() {
+        units.each_triangle(x, |t| {
+            for side in 0..3 {
+                let e = cx.topology.sides[t as usize][side].0 as usize;
+                let [a, b] = cx.topology.edge_triangles[e];
+                let y = units.of(if a == t { b } else { a });
+                if inside.contains(&y) && reached.insert(y) {
+                    queue.push_back(y);
+                }
             }
         });
-        let Some(&first) = angles.first() else {
-            return true;
-        };
-        let wrapped = angles.iter().map(|&a| {
-            let d = a - first;
-            (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
-        });
-        let (low, high) = wrapped.fold((0.0f64, 0.0f64), |(lo, hi), d| (lo.min(d), hi.max(d)));
-        high - low <= MAX_ARC_TURN
-    })
+    }
+    members
+        .iter()
+        .copied()
+        .filter(|m| reached.contains(m))
+        .collect()
+}
+
+/// How many units of the cylinder that the march found take up more than a small angle about
+/// the axis? A facet of a tessellated circle takes up little (it turns by at most 30 degrees from
+/// the next, as `cylinder.rs` demands); the walls of a prism do not, and a prism with
+/// eight sides has all its corners on a circle too.
+pub(crate) fn wide_facets(
+    units: &Units,
+    members: &[u32],
+    axis: [f64; 3],
+    origin: [f64; 3],
+    tolerance: f64,
+) -> usize {
+    let (u, v) = frame_of(axis);
+    members
+        .iter()
+        .filter(|&&m| {
+            let mut angles: Vec<f64> = Vec::new();
+            units.corners(m, |c| {
+                let r = sub(units.cx.positions[c as usize], origin);
+                let h = dot(r, axis);
+                let flat: [f64; 3] = std::array::from_fn(|i| r[i] - h * axis[i]);
+                if norm(flat) > 20.0 * tolerance {
+                    angles.push(dot(flat, v).atan2(dot(flat, u)));
+                }
+            });
+            let Some(&first) = angles.first() else {
+                return false;
+            };
+            let wrapped = angles.iter().map(|&a| {
+                let d = a - first;
+                (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
+            });
+            let (low, high) = wrapped.fold((0.0f64, 0.0f64), |(lo, hi), d| (lo.min(d), hi.max(d)));
+            high - low > MAX_ARC_TURN
+        })
+        .count()
 }
 
 /// The numbers of the surface as the design most likely had them: the radii, and the

@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 use openstl_core::{
     Error, ExportOptions, FaceMode, InputFormat, LengthUnit, LoadedModel, OutputFormat,
-    export_blockers, export_with, format_distance, human_size,
+    export_blockers, export_with, format_distance, human_size, repair,
 };
 
 /// What the user asked for.
@@ -38,6 +38,8 @@ struct Convert {
     /// Recognise shapes but leave them as they were fitted: do not make them
     /// parallel, perpendicular, coaxial or equal in radius.
     shapes: bool,
+    /// Do not repair a model that is not a closed solid: refuse it.
+    no_repair: bool,
 }
 
 /// Why the program stopped.
@@ -93,6 +95,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
     let mut triangles = false;
     let mut planar = false;
     let mut shapes = false;
+    let mut no_repair = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -115,6 +118,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
             Some("--triangles") => triangles = true,
             Some("--planar") => planar = true,
             Some("--shapes") => shapes = true,
+            Some("--no-repair") => no_repair = true,
             Some(flag) if flag.starts_with('-') => {
                 return Err(format!("unknown option `{flag}`"));
             }
@@ -134,6 +138,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Command, String> {
         triangles,
         planar,
         shapes,
+        no_repair,
     }))
 }
 
@@ -173,6 +178,16 @@ fn run_convert(convert: Convert) -> Result<(), String> {
     for warning in &model.warnings {
         eprintln!("warning: {warning}");
     }
+    // A model that is not a closed solid is repaired first, unless told not to.
+    let model = match (!convert.no_repair).then(|| repair(&model)).flatten() {
+        Some(done) => {
+            for note in done.repairs.warnings() {
+                eprintln!("warning: {note}");
+            }
+            done.model
+        }
+        None => model,
+    };
     let format = OutputFormat::Step;
     let output = convert
         .output
@@ -281,10 +296,29 @@ fn print_report(model: &LoadedModel) {
     let blockers = export_blockers(model);
     if blockers.is_empty() {
         println!("STEP export: possible.");
-    } else {
-        println!("STEP export: not possible yet:");
-        for blocker in blockers {
-            println!("  - {blocker}");
+        return;
+    }
+    println!("STEP export: not possible as it is:");
+    for blocker in blockers {
+        println!("  - {blocker}");
+    }
+    // What `convert` would do about it (it repairs unless told not to).
+    match repair(model) {
+        None => println!("Repair: nothing that can be done automatically."),
+        Some(done) => {
+            println!("Repair (done by `convert`, `--no-repair` turns it off):");
+            for note in done.repairs.warnings() {
+                println!("  - {note}");
+            }
+            let left = export_blockers(&done.model);
+            if left.is_empty() {
+                println!("  Afterwards the STEP export is possible.");
+            } else {
+                println!("  Still not possible afterwards:");
+                for blocker in left {
+                    println!("  - {blocker}");
+                }
+            }
         }
     }
 }
@@ -315,12 +349,16 @@ fn help() -> String {
          \x20                         face, but do not recognise cylinders (holes, bosses,\n\
          \x20                         fillets stay rings of small flat faces)\n\
          \x20       --triangles       write one face per triangle, merging nothing\n\
+         \x20       --no-repair       do not repair a model that is not a closed solid: refuse it\n\
          \n\
          SUPPORTED FORMATS:\n\
          \x20   input : {inputs}\n\
          \x20   output: {outputs} (a solid: flat regions and cylinders become faces, the rest stays triangles)\n\
          \n\
-         The model must be a closed surface without holes; `openstl info` tells whether it is.\n",
+         A model that is not a closed surface is repaired first when that can be done (cracks\n\
+         welded, repeated triangles removed, triangles turned to agree, holes closed with triangles\n\
+         between their own corners: nothing is added or moved); `openstl info` says what would be\n\
+         done and what is left.\n",
         version = env!("CARGO_PKG_VERSION"),
         units = names(LengthUnit::ALL.iter().map(|u| u.symbol()).collect()),
         inputs = names(InputFormat::ALL.iter().map(|f| f.name()).collect()),
@@ -345,6 +383,7 @@ mod tests {
             triangles: false,
             planar: false,
             shapes: false,
+            no_repair: false,
         }
     }
 
@@ -418,6 +457,17 @@ mod tests {
             parse(args(&["a.stl", "--shapes"])),
             Ok(Command::Convert(Convert {
                 shapes: true,
+                ..convert("a.stl")
+            }))
+        );
+    }
+
+    #[test]
+    fn no_repair_asks_to_refuse_models_that_are_not_closed() {
+        assert_eq!(
+            parse(args(&["a.stl", "--no-repair"])),
+            Ok(Command::Convert(Convert {
+                no_repair: true,
                 ..convert("a.stl")
             }))
         );

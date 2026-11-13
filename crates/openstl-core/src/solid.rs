@@ -108,8 +108,7 @@ impl fmt::Display for Blocker {
         match self {
             Blocker::BoundaryEdges(n) => write!(
                 f,
-                "{n} boundary edges: the surface has holes and does not enclose a volume \
-                 (hole repair is not available yet)"
+                "{n} boundary edges: the surface has holes and does not enclose a volume"
             ),
             Blocker::NonManifoldEdges(n) => {
                 write!(

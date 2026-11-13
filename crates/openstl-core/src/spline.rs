@@ -60,8 +60,15 @@ impl BSpline {
 
         // The tangents (derivatives with respect to the parameter) at the two ends.
         let (d0, dn) = if closed {
-            let span = u[1] + 1.0 - u[n - 1];
-            let d: [f64; 3] = std::array::from_fn(|i| (through[1][i] - through[n - 1][i]) / span);
+            // The parabola through the start and its two neighbours, one on each side (the one
+            // before it at a parameter below 0): the same tangent at both ends, and right to
+            // the second order where the points are not evenly spaced (the difference of the
+            // neighbours is only right to the first).
+            let d = end_tangent(
+                &[through[0], through[1], through[n - 1]],
+                &[0.0, u[1], u[n - 1] - 1.0],
+                [0, 1, 2],
+            );
             (d, d)
         } else {
             (
@@ -379,6 +386,37 @@ mod tests {
             let (_, c) = curve.closest(*p);
             assert!(distance(c, *p) < 1e-9, "{}", distance(c, *p));
         }
+    }
+
+    #[test]
+    fn a_closed_curve_through_points_that_are_not_evenly_spaced_stays_on_its_circle() {
+        // The points of a mesh lie where the mesher put them: the steps round the circle are
+        // short in one place and long in another, and the curve closes with the tangent that a
+        // parabola through the start and its two neighbours gives, not the difference of the
+        // neighbours (which is wrong at the start by the difference of the steps there, and
+        // moved the curve by 1e-4 of a radius of 2.5 with steps of 0.1).
+        let radius = 2.5;
+        let steps: Vec<f64> = (0..120)
+            .map(|k| 0.04 + 0.08 * (0.5 + 0.5 * (k as f64 * 0.7).sin()))
+            .collect();
+        let total: f64 = steps.iter().sum();
+        let mut angle = 0.0;
+        let mut points: Vec<[f64; 3]> = vec![[radius, 0.0, 0.0]];
+        for step in &steps[..steps.len() - 1] {
+            angle += step / total * std::f64::consts::TAU;
+            points.push([radius * angle.cos(), radius * angle.sin(), 0.0]);
+        }
+        // The first step is the shortest and the last the longest, as at a seam.
+        points.push(points[0]);
+        let curve = BSpline::interpolate(&points).expect("a curve");
+        assert!(curve.is_closed());
+        let worst = (0..=4000)
+            .map(|k| {
+                let p = curve.point(k as f64 / 4000.0);
+                (p[0].hypot(p[1]) - radius).abs()
+            })
+            .fold(0.0, f64::max);
+        assert!(worst < 2e-6, "{worst}");
     }
 
     #[test]

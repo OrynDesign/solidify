@@ -8,10 +8,13 @@
 //! lies across its circles: a circle is the edge of exactly two faces, so a
 //! cylinder that ends against a ring of facets is a face only if that ring is a
 //! face too. [`resolve`] keeps the candidates whose neighbours are flat or kept, and
-//! the rest go back to being flat regions.
+//! the rest go back to being flat regions. The wall of a hole drilled across a cylinder
+//! has no ring to start from: it is looked for beyond the rim of the cylinder it cuts
+//! ([`crate::crossing`]).
 
 use crate::Mesh;
 use crate::bands;
+use crate::crossing;
 use crate::curved::Curved;
 use crate::cylinder::{self, Cylinder, Found, ROUGH};
 use crate::extrusion;
@@ -49,6 +52,8 @@ pub(crate) fn find(mesh: &Mesh, topology: &Topology, regions: &mut Regions) {
         let bands = bands::candidates(&cx, &found, &mut taken);
         found.extend(walls);
         found.extend(bands);
+        // The surfaces that cut the ones found (the wall of a hole drilled across a cylinder).
+        crossing::complete(&cx, &mut found, &mut taken);
         resolve(&cx, mesh.triangles.len(), &mut found);
         merge_cylinders(&cx, mesh.triangles.len(), &mut found, tolerance);
         found
@@ -78,14 +83,17 @@ pub(crate) fn find(mesh: &Mesh, topology: &Topology, regions: &mut Regions) {
     }
 }
 
-/// The cylinders that are on one surface and meet along a ring become one.
+/// The cylinders that are on one surface and touch become one.
 ///
 /// A bore of a tall part is meshed in strips: flat facets in one, zigzag triangles in the
 /// next, and the searches take what each of them can (the strips of facets, the march over
 /// the triangles). The ring between two such strips is no edge of the part, and a cylinder
-/// that is three faces in the file is a bore that cannot be edited as one. Two cylinders
-/// are one when they have the same axis and radius and one of the rings of the one has the
-/// other across it; two bores on one axis that a groove separates stay two.
+/// that is three faces in the file is a bore that cannot be edited as one. The same goes for
+/// the wall of a pin round the openings of the holes across it: tall quads in places and
+/// triangles round the rims, which meet along edges that run along the axis or slant. Two
+/// cylinders are one when they have the same axis and radius and a triangle of the one has a
+/// triangle of the other across an edge; two bores on one axis that a groove separates stay
+/// two.
 fn merge_cylinders(
     cx: &cylinder::Context,
     triangles: usize,
@@ -118,9 +126,19 @@ fn merge_cylinders(
             let Curved::Cylinder(ca) = &a.surface else {
                 continue;
             };
-            for ring in &a.rings {
-                for &t in &ring.neighbours {
-                    let j = owner[t as usize];
+            // Across a ring, or across any other edge: two parts of one surface that touch
+            // have no edge between them, whatever found each (a strip of flat facets, the march
+            // over triangles).
+            let triangles = a
+                .members
+                .iter()
+                .flat_map(|&m| cx.tris_of(m).iter().copied())
+                .chain(a.triangles.iter().copied());
+            for t in triangles {
+                for side in 0..3 {
+                    let e = cx.topology.sides[t as usize][side].0 as usize;
+                    let [x, y] = cx.topology.edge_triangles[e];
+                    let j = owner[(if x == t { y } else { x }) as usize];
                     if j == u32::MAX || j as usize <= i {
                         continue;
                     }
@@ -184,4 +202,43 @@ fn resolve(cx: &cylinder::Context, triangles: usize, found: &mut Vec<Found>) {
     }
     let mut keep = alive.into_iter();
     found.retain(|_| keep.next().unwrap_or(false));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MeshBuilder;
+    use crate::planar::grow;
+    use crate::testutil::{polygon, prism};
+
+    #[test]
+    fn cylinders_of_one_surface_that_touch_along_any_edge_are_one() {
+        let mut builder = MeshBuilder::new();
+        for t in prism(&polygon(32, 5.0, [0.0, 0.0], 0.0), 0.0, 10.0) {
+            builder.push_triangle(t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let regions = grow(&mesh, &topology);
+        let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+        let cx = cylinder::build_context(&mesh, &topology, &positions, &regions, regions.tolerance);
+        let mut found = cylinder::candidates(&cx, mesh.vertices.len());
+        assert_eq!(found.len(), 1, "the pin is one cylinder");
+        // Two halves of it, as two searches may find them: they meet along two lines of the
+        // cylinder, not along a ring.
+        let whole = found.pop().expect("a cylinder");
+        let (first, second) = whole.members.split_at(whole.members.len() / 2);
+        let part = |members: &[u32]| Found {
+            members: members.to_vec(),
+            triangles: Vec::new(),
+            surface: whole.surface.clone(),
+            rings: Vec::new(),
+            sides: Vec::new(),
+            crossed: Vec::new(),
+        };
+        let mut parts = vec![part(first), part(second)];
+        merge_cylinders(&cx, mesh.triangles.len(), &mut parts, regions.tolerance);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].members.len(), whole.members.len());
+    }
 }

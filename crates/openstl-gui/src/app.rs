@@ -29,7 +29,7 @@ use std::thread;
 use eframe::egui::{self, IconData, Margin, Sense, pos2};
 use openstl_core::{
     Blocker, Error, ExportOptions, ExportReport, FaceMode, InputFormat, LengthUnit, LoadedModel,
-    OutputFormat, export_blockers, export_with,
+    OutputFormat, export_blockers, export_with, repair,
 };
 
 use crate::desktop_theme::Follower;
@@ -249,6 +249,9 @@ impl App {
                 self.blockers.clear();
                 self.load = LoadState::Loading(spawn(ctx, move || {
                     openstl_core::load(&path).map(|model| {
+                        // A model that is not a closed solid is repaired when it can
+                        // be; what was done is among its warnings.
+                        let model = repair(&model).map_or(model, |done| done.model);
                         let blockers = export_blockers(&model);
                         (model, blockers)
                     })

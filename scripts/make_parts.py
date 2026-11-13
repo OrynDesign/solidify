@@ -33,6 +33,12 @@ cylinders and eight spheres), combo (a plate with rounded corners and a chamfere
 top edge, a boss with a rounded base and four countersunk holes: every kind
 of surface at once) and oval (an oval plate with an oval hole: walls swept by a curve that is no circle;
 the facets of an ellipse are partly cylinders and partly free-form walls).
+The curves where two surfaces meet that are neither circles nor lines: tee (a pipe with a
+branch fused onto its side and a hole across it along y, which crosses the seam of the pipe),
+blind (a pin with a hole drilled from the side that stops in the pin: a cylinder with one end
+against a plane and the other against another cylinder), slanted (a pin whose top is cut by a
+tilted plane and which has a tilted bore through it: ellipses against planes) and
+drilled (the shaft with two crossing holes through the same wall).
 """
 import math
 import sys
@@ -221,6 +227,37 @@ def shaft():
     return cut(part, sideways)
 
 
+def along(point, direction, radius, height):
+    """A cylinder from `point` along `direction`."""
+    return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(*point), gp_Dir(*direction)), radius, height).Shape()
+
+
+def tee():
+    part = fuse(cylinder(0, 0, 0, 8.0, 40.0), along((0, 0, 28), (1, 0, 0), 4.0, 26.0))
+    return cut(part, along((0, -20, 10), (0, 1, 0), 2.0, 40.0))
+
+
+def blind():
+    part = cylinder(0, 0, 0, 10.0, 30.0)
+    return cut(part, along((20, 0, 15), (-1, 0, 0), 3.0, 25.0))
+
+
+def slanted():
+    part = cylinder(0, 0, 0, 9.0, 30.0)
+    turn = gp_Trsf()
+    turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 24), gp_Dir(0, 1, 0)), math.radians(30))
+    cutter = BRepBuilderAPI_Transform(box(-30, -30, 24, 60, 60, 30), turn, True).Shape()
+    part = cut(part, cutter)
+    tilt = math.radians(15)
+    return cut(part, along((-8 * math.sin(tilt), 0, -8 * math.cos(tilt)), (math.sin(tilt), 0, math.cos(tilt)), 2.5, 60.0))
+
+
+def drilled():
+    part = cylinder(0, 0, 0, 10.0, 40.0)
+    part = cut(part, along((-20, 0, 12), (1, 0, 0), 2.5, 40.0))
+    return cut(part, along((-20, 0, 28), (1, 0, 0), 3.0, 40.0))
+
+
 def chamfered():
     part = fuse(box(0, 0, 0, 60, 40, 10), cylinder(45, 20, 10, 10.0, 8.0))
     part = cut(part, cylinder(15, 20, -1, 6.0, 12))
@@ -324,6 +361,10 @@ PARTS = {
     "rounded_box": rounded_box,
     "combo": combo,
     "oval": oval,
+    "tee": tee,
+    "blind": blind,
+    "slanted": slanted,
+    "drilled": drilled,
 }
 
 

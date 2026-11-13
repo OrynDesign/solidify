@@ -14,6 +14,23 @@ pub enum Warning {
     TurnedInsideOut,
     /// This many triangles that had collapsed to a line were left out of the export.
     DroppedTriangles(usize),
+    /// The repair merged this many corners with another one a hair away (a crack).
+    WeldedVertices(usize),
+    /// The repair removed this many triangles that had no area.
+    RemovedDegenerateTriangles(usize),
+    /// The repair removed this many repeated triangles, or triangles that cancel
+    /// out (the same triangle facing both ways).
+    RemovedDuplicateTriangles(usize),
+    /// The repair turned this many triangles around so that neighbours agree on
+    /// which side is outside.
+    FlippedTriangles(usize),
+    /// The repair closed holes with triangles between their own corners.
+    FilledHoles {
+        /// Holes that were closed.
+        holes: usize,
+        /// Triangles added to close them.
+        triangles: usize,
+    },
 }
 
 impl fmt::Display for Warning {
@@ -31,6 +48,21 @@ impl fmt::Display for Warning {
                     f,
                     "{n} triangles that had collapsed to a line were left out"
                 )
+            }
+            Warning::WeldedVertices(n) => {
+                write!(f, "repair: {n} corners merged with a neighbour a hair away")
+            }
+            Warning::RemovedDegenerateTriangles(n) => {
+                write!(f, "repair: {n} triangles with no area removed")
+            }
+            Warning::RemovedDuplicateTriangles(n) => {
+                write!(f, "repair: {n} repeated triangles removed")
+            }
+            Warning::FlippedTriangles(n) => {
+                write!(f, "repair: {n} triangles turned around to face outwards")
+            }
+            Warning::FilledHoles { holes, triangles } => {
+                write!(f, "repair: {holes} holes closed with {triangles} triangles")
             }
         }
     }

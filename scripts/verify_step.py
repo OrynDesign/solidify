@@ -9,6 +9,7 @@ Setup (once):   python3 -m venv venv && venv/bin/pip install cadquery-ocp
 Usage:          venv/bin/python scripts/verify_step.py model.stl model.step [--unit mm|cm|m|in]
                                                          [--solids N] [--faces N] [--cylinders N]
                                                          [--cones N] [--tori N] [--spheres N] [--extrusions N]
+                                                         [--splines N]
 
 Checks: the STEP is read without errors; it holds the expected number of solids
 (and of faces, when --faces is given) and only planes, cylinders, cones, tori and
@@ -32,13 +33,17 @@ import struct
 import sys
 
 from OCP.Bnd import Bnd_Box
-from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepGProp import BRepGProp
 from OCP.GeomAbs import (
+    GeomAbs_BezierCurve,
+    GeomAbs_BSplineCurve,
+    GeomAbs_Circle,
     GeomAbs_Cone,
     GeomAbs_Cylinder,
+    GeomAbs_Line,
     GeomAbs_Plane,
     GeomAbs_Sphere,
     GeomAbs_SurfaceOfExtrusion,
@@ -124,6 +129,7 @@ def main():
     parser.add_argument("--tori", type=int, help="expected number of toroidal faces")
     parser.add_argument("--spheres", type=int, help="expected number of spherical faces")
     parser.add_argument("--extrusions", type=int, help="expected number of free-form walls (surfaces of extrusion)")
+    parser.add_argument("--splines", type=int, help="expected number of B-spline edges")
     parser.add_argument(
         "--aligned",
         action="store_true",
@@ -156,6 +162,17 @@ def main():
     if args.faces is not None:
         check("faces", faces == args.faces, f"{faces} (expected {args.faces})")
     shapes = [TopoDS.Face(face) for face in face_list]
+    edge_kinds = {}
+    for edge in unique(shape, TopAbs_EDGE):
+        kind = BRepAdaptor_Curve(TopoDS.Edge(edge)).GetType()
+        edge_kinds[kind] = edge_kinds.get(kind, 0) + 1
+    splines = edge_kinds.get(GeomAbs_BSplineCurve, 0) + edge_kinds.get(GeomAbs_BezierCurve, 0)
+    print(
+        f"  edges: {edge_kinds.get(GeomAbs_Line, 0)} lines, {edge_kinds.get(GeomAbs_Circle, 0)} circles, "
+        f"{splines} B-splines, {edges - sum(edge_kinds.get(k, 0) for k in (GeomAbs_Line, GeomAbs_Circle)) - splines} other"
+    )
+    if args.splines is not None:
+        check("B-spline edges", splines == args.splines, f"{splines} (expected {args.splines})")
     holed = sum(count(face, TopAbs_WIRE) > 1 for face in shapes)
     big = sum(count(face, TopAbs_WIRE) > 1 or len(unique(face, TopAbs_EDGE)) > 4 for face in shapes)
     print(f"  faces with a hole: {holed}; with a hole or more than four edges: {big}")

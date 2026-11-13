@@ -931,3 +931,231 @@ pub fn chamfered_zigzag_holed_prism(
     }
     triangles
 }
+
+/// Turns the triangle `t` so that it faces away from `inside` (a point on its side of the surface).
+fn face_away(mut t: Tri, inside: [f64; 3]) -> Tri {
+    let [a, b, c] = t.map(|v| v.map(f64::from));
+    let n = cross(sub(b, a), sub(c, a));
+    let middle: [f64; 3] = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0);
+    if dot(n, sub(middle, inside)) < 0.0 {
+        t.swap(1, 2);
+    }
+    t
+}
+
+/// A pin of `radius` standing on z = 0, `height` tall, with a hole of radius `hole` drilled
+/// across it along the x axis at the height `at`, through both walls, meshed the way a CAD
+/// exporter writes it: the wall of the pin is tall flat quads except round the two openings,
+/// where it is triangles between the corners of the quads and the rim (no two of them coplanar,
+/// no corner of their own inside the face); the wall of the hole is a strip of triangles that
+/// zigzag between its two rims, which are rows of points at different angles about the axis of
+/// the hole (with `staggered` false they are at the same angles, and the wall is a strip of flat
+/// quads along the hole). `columns` quads go round the pin (a multiple of 4), `nodes` points go
+/// round each rim.
+///
+/// The rims are the saddle curves where the two cylinders cross, and every corner of the mesh
+/// lies on one of the two surfaces (to the noise of `f32`).
+pub fn pin_with_cross_hole(
+    radius: f64,
+    height: f64,
+    hole: f64,
+    at: f64,
+    columns: usize,
+    nodes: usize,
+    staggered: bool,
+) -> Vec<Tri> {
+    use std::f64::consts::{PI, TAU};
+    /// Points along the vertical edge where a zone meets the quads beside it, so that the
+    /// triangles of the zone can reach the rim without crossing the opening.
+    const SIDE_NODES: usize = 9;
+    let (n, m) = (columns, nodes);
+    assert!(n % 4 == 0 && n >= 16 && m >= 6 && hole < radius);
+    let step = TAU / n as f64;
+    // A point of the pin at the column `j` (its index, so that the corners that columns share
+    // are the same numbers) and height `z`.
+    let on_pin = |j: usize, z: f64| -> [f32; 3] {
+        let theta = (j % n) as f64 * step;
+        [
+            (radius * theta.cos()) as f32,
+            (radius * theta.sin()) as f32,
+            z as f32,
+        ]
+    };
+    let side_height = |i: usize| height * (i + 1) as f64 / (SIDE_NODES + 1) as f64;
+    let saddle = |side: f64, phi: f64| -> [f32; 3] {
+        let y = hole * phi.cos();
+        [
+            (side * (radius * radius - y * y).sqrt()) as f32,
+            y as f32,
+            (at + hole * phi.sin()) as f32,
+        ]
+    };
+    // How many columns each side of the centre of an opening its zone takes: the footprint of
+    // the hole on the pin, and two more.
+    let half = ((hole / radius).asin() / step).ceil() as usize + 2;
+    // The far rim has its points half a step off the near one's, or at the same angles.
+    let offset = if staggered { 0.5 } else { 0.0 };
+    let rims: [Vec<[f32; 3]>; 2] = [
+        (0..m)
+            .map(|k| saddle(1.0, k as f64 * TAU / m as f64))
+            .collect(),
+        (0..m)
+            .map(|k| saddle(-1.0, (k as f64 + offset) * TAU / m as f64))
+            .collect(),
+    ];
+    let mut triangles: Vec<Tri> = Vec::new();
+
+    // The columns outside the zones are quads from end to end (with more points on the side
+    // that a zone is on); the caps are fans.
+    let centres = [0usize, n / 2];
+    let in_zone = |j: usize| centres.iter().any(|&c| (j + n + half - c) % n < 2 * half);
+    // Is column `j` the one beside a zone on its left (the zone ends where the column starts)
+    // or on its right?
+    let zone_on_left = |j: usize| centres.iter().any(|&c| (c + half) % n == j);
+    let zone_on_right = |j: usize| centres.iter().any(|&c| (c + n - half) % n == (j + 1) % n);
+    let radial = |t: Tri| {
+        let z = t.iter().map(|v| f64::from(v[2])).sum::<f64>() / 3.0;
+        face_away(t, [0.0, 0.0, z])
+    };
+    for j in 0..n {
+        if !in_zone(j) {
+            let (a, b) = (on_pin(j, 0.0), on_pin(j + 1, 0.0));
+            let (c, d) = (on_pin(j + 1, height), on_pin(j, height));
+            if zone_on_left(j) {
+                // a fan from the far foot over the points up the near side
+                let side: Vec<[f32; 3]> =
+                    (0..SIDE_NODES).map(|i| on_pin(j, side_height(i))).collect();
+                triangles.push(radial([b, c, d]));
+                let mut up = vec![d];
+                up.extend(side.iter().rev());
+                up.push(a);
+                for w in up.windows(2) {
+                    triangles.push(radial([b, w[0], w[1]]));
+                }
+            } else if zone_on_right(j) {
+                let side: Vec<[f32; 3]> = (0..SIDE_NODES)
+                    .map(|i| on_pin(j + 1, side_height(i)))
+                    .collect();
+                let mut up = vec![b];
+                up.extend(side.iter());
+                up.push(c);
+                for w in up.windows(2) {
+                    triangles.push(radial([a, w[0], w[1]]));
+                }
+                triangles.push(radial([a, c, d]));
+            } else {
+                triangles.push(radial([a, b, c]));
+                triangles.push(radial([a, c, d]));
+            }
+        }
+        triangles.push(face_away(
+            [[0.0, 0.0, 0.0], on_pin(j, 0.0), on_pin(j + 1, 0.0)],
+            [0.0, 0.0, height],
+        ));
+        triangles.push(face_away(
+            [
+                [0.0, 0.0, height as f32],
+                on_pin(j, height),
+                on_pin(j + 1, height),
+            ],
+            [0.0, 0.0, 0.0],
+        ));
+    }
+
+    // Round each opening: the triangles between the boundary of its zone and its rim, merged
+    // by their angle about the centre of the opening.
+    for (zone, &c) in centres.iter().enumerate() {
+        let c_theta = c as f64 * step;
+        let polar = |u: f64, z: f64| (z - at).atan2(u);
+        // The boundary of the zone: along the foot, up the two sides (with their points) and
+        // along the top, in the order of their angle about the centre of the opening.
+        let mut outer: Vec<(f64, [f32; 3])> = Vec::new();
+        for z in [0.0, height] {
+            for k in 0..=2 * half {
+                outer.push((
+                    polar((k as f64 - half as f64) * step * radius, z),
+                    on_pin(c + n + k - half, z),
+                ));
+            }
+        }
+        for k in [0, 2 * half] {
+            for i in 0..SIDE_NODES {
+                let z = side_height(i);
+                outer.push((
+                    polar((k as f64 - half as f64) * step * radius, z),
+                    on_pin(c + n + k - half, z),
+                ));
+            }
+        }
+        let rim = &rims[zone];
+        let mut inner: Vec<(f64, [f32; 3])> = rim
+            .iter()
+            .map(|p| {
+                let theta = f64::from(p[1]).atan2(f64::from(p[0]));
+                let relative = (theta - c_theta + PI).rem_euclid(TAU) - PI;
+                (polar(relative * radius, f64::from(p[2])), *p)
+            })
+            .collect();
+        outer.sort_by(|a, b| a.0.total_cmp(&b.0));
+        inner.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (first_outer, first_inner) = (outer[0], inner[0]);
+        outer.push((first_outer.0 + TAU, first_outer.1));
+        inner.push((first_inner.0 + TAU, first_inner.1));
+        for t in zigzag_strip(&outer, &inner) {
+            triangles.push(radial(t));
+        }
+    }
+
+    // The wall of the hole, facing its axis.
+    let row = |side: usize, offset: f64| -> Vec<(f64, [f32; 3])> {
+        let mut row: Vec<(f64, [f32; 3])> = (0..m)
+            .map(|k| ((k as f64 + offset) * TAU / m as f64, rims[side][k]))
+            .collect();
+        row.push((TAU + offset * TAU / m as f64, rims[side][0]));
+        row
+    };
+    for t in zigzag_strip(&row(0, 0.0), &row(1, offset)) {
+        let middle: [f64; 3] =
+            std::array::from_fn(|i| t.iter().map(|v| f64::from(v[i])).sum::<f64>() / 3.0);
+        // the wall faces the axis of the hole
+        let on_axis = [middle[0], 0.0, at];
+        let [a, b, c] = t.map(|v| v.map(f64::from));
+        let normal = cross(sub(b, a), sub(c, a));
+        let mut t = t;
+        if dot(normal, sub(middle, on_axis)) > 0.0 {
+            t.swap(1, 2);
+        }
+        triangles.push(t);
+    }
+    triangles
+}
+
+/// A pin of `radius` standing on z = 0 whose top is cut by a plane that is not perpendicular to
+/// its axis: `z = top + slope x`. The wall is `sides` quads, the cap a fan in the cutting plane.
+pub fn slanted_pin(radius: f64, top: f64, slope: f64, sides: usize) -> Vec<Tri> {
+    let step = std::f64::consts::TAU / sides as f64;
+    // The corner at column `j`, by its index so that the last column meets the first.
+    let point = |j: usize, up: bool| -> [f32; 3] {
+        let theta = (j % sides) as f64 * step;
+        let (x, y) = (radius * theta.cos(), radius * theta.sin());
+        [
+            x as f32,
+            y as f32,
+            if up { top + slope * x } else { 0.0 } as f32,
+        ]
+    };
+    let (bottom, cap) = ([0.0f32, 0.0, 0.0], [0.0f32, 0.0, top as f32]);
+    let mut triangles = Vec::new();
+    for j in 0..sides {
+        let (a, b) = (j, j + 1);
+        for t in [
+            [point(a, false), point(b, false), point(b, true)],
+            [point(a, false), point(b, true), point(a, true)],
+            [bottom, point(b, false), point(a, false)],
+            [cap, point(a, true), point(b, true)],
+        ] {
+            triangles.push(face_away(t, [0.0, 0.0, top / 2.0]));
+        }
+    }
+    triangles
+}

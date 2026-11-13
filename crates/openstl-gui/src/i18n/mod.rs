@@ -150,6 +150,13 @@ impl Lang {
             Warning::TrailingBytes(n) => self.tf(Msg::WarnTrailingBytes, &[n]),
             Warning::TurnedInsideOut => self.t(Msg::WarnTurnedInsideOut).to_string(),
             Warning::DroppedTriangles(n) => self.tf(Msg::WarnDroppedTriangles, &[n]),
+            Warning::WeldedVertices(n) => self.tf(Msg::WarnWeldedVertices, &[n]),
+            Warning::RemovedDegenerateTriangles(n) => self.tf(Msg::WarnRemovedDegenerate, &[n]),
+            Warning::RemovedDuplicateTriangles(n) => self.tf(Msg::WarnRemovedDuplicates, &[n]),
+            Warning::FlippedTriangles(n) => self.tf(Msg::WarnFlippedTriangles, &[n]),
+            Warning::FilledHoles { holes, triangles } => {
+                self.tf(Msg::WarnFilledHoles, &[holes, triangles])
+            }
         }
     }
 
@@ -340,6 +347,10 @@ mod tests {
         let warnings = [
             Warning::TrailingBytes(1234),
             Warning::DroppedTriangles(1234),
+            Warning::WeldedVertices(1234),
+            Warning::RemovedDegenerateTriangles(1234),
+            Warning::RemovedDuplicateTriangles(1234),
+            Warning::FlippedTriangles(1234),
         ];
         for &lang in Lang::ALL {
             let sentences = issues
@@ -351,6 +362,13 @@ mod tests {
                 assert!(text.contains("1234"), "{lang:?}: {text}");
                 assert!(!text.contains(['{', '}']), "{lang:?}: {text}");
             }
+
+            let holes = lang.warning(&Warning::FilledHoles {
+                holes: 7,
+                triangles: 1234,
+            });
+            assert!(holes.contains('7') && holes.contains("1234"), "{holes}");
+            assert!(!holes.contains(['{', '}']), "{holes}");
 
             let shells = lang.blocker(&Blocker::InwardShells {
                 inward: 3,

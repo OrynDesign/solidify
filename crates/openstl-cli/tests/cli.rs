@@ -329,10 +329,10 @@ fn an_explicit_output_path_is_used() {
 }
 
 #[test]
-fn a_model_with_holes_is_refused_with_the_reason_and_writes_nothing() {
+fn a_model_with_holes_is_refused_when_repair_is_off_and_writes_nothing() {
     let file = write_tetrahedron_parts("open.stl", 3);
     let step = fresh(&file.with_extension("step"));
-    let out = openstl(&["convert", file.to_str().unwrap()]);
+    let out = openstl(&["convert", file.to_str().unwrap(), "--no-repair"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = text(&out.stderr);
     assert!(stderr.contains("cannot be exported as a solid"), "{stderr}");
@@ -341,7 +341,21 @@ fn a_model_with_holes_is_refused_with_the_reason_and_writes_nothing() {
 }
 
 #[test]
-fn info_says_whether_the_model_can_be_exported() {
+fn a_model_with_a_hole_is_repaired_by_default_and_says_so() {
+    let file = write_tetrahedron_parts("open_repaired.stl", 3);
+    let step = fresh(&file.with_extension("step"));
+    let out = openstl(&["convert", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("repair: 1 holes closed with 1 triangles"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(step.exists());
+}
+
+#[test]
+fn info_says_whether_the_model_can_be_exported_and_what_the_repair_would_do() {
     let good = write_tetrahedron("export_ok.stl");
     assert!(
         text(&openstl(&["info", good.to_str().unwrap()]).stdout).contains("STEP export: possible.")
@@ -349,7 +363,12 @@ fn info_says_whether_the_model_can_be_exported() {
     let open = write_tetrahedron_parts("export_blocked.stl", 3);
     let stdout = text(&openstl(&["info", open.to_str().unwrap()]).stdout);
     assert!(
-        stdout.contains("STEP export: not possible yet:"),
+        stdout.contains("STEP export: not possible as it is:"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("repair: 1 holes closed"), "{stdout}");
+    assert!(
+        stdout.contains("Afterwards the STEP export is possible."),
         "{stdout}"
     );
 }
