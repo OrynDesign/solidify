@@ -39,7 +39,7 @@ pub enum Msg {
     SurfacesTriangles,
     /// "Reset settings..."
     MenuReset,
-    /// "Reset settings"
+    /// "Reset settings" (the title of the card that asks, and the button that confirms)
     ResetTitle,
     /// "Go back to the defaults (dark look, English) and forget the recent files?"
     ResetQuestion,
@@ -114,9 +114,6 @@ pub enum Msg {
     /// "There is no save dialog on this computer (install xdg-desktop-portal or
     /// zenity): the result is saved next to the model."
     NoticeNoSaveDialog,
-    /// "There is no message dialog on this computer (install zenity): the settings
-    /// were not reset."
-    NoticeNoMessageDialog,
     /// "Reading and checking the model..."
     ReadingModel,
     /// "Cannot access {0}: {1}"
@@ -157,7 +154,7 @@ pub enum Msg {
     QueueNotAModel,
     /// "Convert all"
     QueueConvertAll,
-    /// "Cancel" (the queue)
+    /// "Cancel" (the queue, and the card that asks before the settings are reset)
     QueueCancel,
     /// "Cancelling..." (the files being converted are finished first)
     QueueCancelling,
@@ -567,7 +564,6 @@ impl Msg {
         Msg::NoticeUnsupported,
         Msg::NoticeNoOpenDialog,
         Msg::NoticeNoSaveDialog,
-        Msg::NoticeNoMessageDialog,
         Msg::ReadingModel,
         Msg::ErrCannotAccess,
         Msg::ErrInvalidFile,

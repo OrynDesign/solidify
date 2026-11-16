@@ -52,7 +52,6 @@ translations! {
     NoticeUnsupported => "`{0}` はサポートされていない入力ファイルです（対応形式：{1}）",
     NoticeNoOpenDialog => "このコンピューターにはファイルのダイアログがありません。xdg-desktop-portal か zenity をインストールするか、モデルのパスを指定してプログラムを起動してください。",
     NoticeNoSaveDialog => "このコンピューターには保存のダイアログがありません（xdg-desktop-portal か zenity をインストールしてください）：結果はモデルの隣に保存されます。",
-    NoticeNoMessageDialog => "このコンピューターにはメッセージのダイアログがありません（zenity をインストールしてください）：設定は初期化されませんでした。",
     ReadingModel => "モデルを読み込んで確認しています...",
     ErrCannotAccess => "{0} にアクセスできません：{1}",
     ErrInvalidFile => "有効な {0} ファイルではありません：{1}",

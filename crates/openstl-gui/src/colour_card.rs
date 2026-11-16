@@ -137,10 +137,12 @@ impl App {
             // The square and the bar above a field were drawn before it was changed.
             ctx.request_repaint();
         }
-        // Escape closes the card, unless a menu, the window of the Help menu or a dialog has the
-        // key (a click on the 3D view does not close it: the model is being looked at).
+        // Escape closes the card, unless a menu, the window of the Help menu, the question of
+        // Reset settings... or a dialog has the key (a click on the 3D view does not close it:
+        // the model is being looked at).
         if !menu_was_open
             && !self.feedback.open
+            && !self.reset_card.open
             && self.dialog.is_none()
             && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         {

@@ -908,13 +908,23 @@ fn grow_group(
         return None; // the edges and the normals disagree
     }
 
-    let mut widths: Vec<f64> = members
+    // The facets are alike in width, to within a factor of three of the median: a wide wall beside
+    // narrow facets is not one of them. The facets at the two ends of an arc may be narrower: the
+    // angle of an arc is rarely a whole number of the steps an exporter cuts it in, and it ends with
+    // what is left (the turn between the facets is told by the circle, see `turns_like_a_circle`).
+    let widths: Vec<(f64, bool)> = members
         .iter()
-        .map(|&m| facet_width(cx, m, fit.axis))
+        .zip(&degrees)
+        .map(|(&m, &degree)| (facet_width(cx, m, fit.axis), !ring && degree <= 1))
         .collect();
-    widths.sort_by(f64::total_cmp);
-    let median = widths[widths.len() / 2];
-    if median <= 0.0 || widths.iter().any(|&w| w > 3.0 * median || w < median / 3.0) {
+    let mut sorted: Vec<f64> = widths.iter().map(|&(w, _)| w).collect();
+    sorted.sort_by(f64::total_cmp);
+    let median = sorted[sorted.len() / 2];
+    if median <= 0.0
+        || widths
+            .iter()
+            .any(|&(w, end)| w > 3.0 * median || (w < median / 3.0 && !end))
+    {
         return None;
     }
 
@@ -1618,6 +1628,71 @@ mod tests {
             .filter(|&&r| regions.is_curved(r))
             .count();
         assert_eq!(facets, 12); // six quads
+    }
+
+    /// A plate 20 by 20 and 10 high whose upper right corner is an arc of radius 5 with a corner of
+    /// the outline at each of `angles` (degrees, from 0 to 90).
+    fn plate_with_arc_at(angles: &[f64]) -> Vec<Tri> {
+        let (side, radius) = (20.0, 5.0);
+        let c = side - radius;
+        let mut profile = vec![[0.0, 0.0], [side as f32, 0.0]];
+        for a in angles {
+            let a = a.to_radians();
+            profile.push([(c + radius * a.cos()) as f32, (c + radius * a.sin()) as f32]);
+        }
+        profile.push([0.0, side as f32]);
+        prism(&profile, 0.0, 10.0)
+    }
+
+    #[test]
+    fn the_facets_at_the_ends_of_an_arc_may_be_short() {
+        // The angle of an arc is rarely a whole number of the steps an exporter cuts it in: steps of
+        // 8 degrees end in a facet of 2, a quarter of the others (a third is the limit inside an arc).
+        let mut angles: Vec<f64> = (0..=11).map(|k| 8.0 * f64::from(k)).collect();
+        angles.push(90.0);
+        let regions = regions_of(&plate_with_arc_at(&angles));
+        assert_eq!(regions.curved.len(), 1);
+        let c = cylinder_at(&regions, 0);
+        assert!((c.radius - 5.0).abs() < 1e-5, "{}", c.radius);
+        assert!((c.origin[0] - 15.0).abs() < 1e-5 && (c.origin[1] - 15.0).abs() < 1e-5);
+        // Both ends short, and the cylinder takes every facet.
+        let angles = [
+            0.0, 2.0, 10.0, 18.0, 26.0, 34.0, 42.0, 50.0, 58.0, 66.0, 74.0, 82.0, 88.0, 90.0,
+        ];
+        let regions = regions_of(&plate_with_arc_at(&angles));
+        assert_eq!(regions.curved.len(), 1);
+        let taken = regions
+            .region_of
+            .iter()
+            .filter(|&&r| regions.is_curved(r))
+            .count();
+        assert_eq!(taken, 2 * (angles.len() - 1));
+    }
+
+    #[test]
+    fn a_narrow_facet_inside_an_arc_still_refuses_it() {
+        // Eight degrees all along but a facet of 2 in the middle: that is not a tessellated circle.
+        let found = |angles: &[f64]| -> usize {
+            let mut builder = MeshBuilder::new();
+            for t in plate_with_arc_at(angles) {
+                builder.push_triangle(t);
+            }
+            let mesh = builder.finish();
+            let topology = Topology::build(&mesh).unwrap();
+            let regions = grow_planes(&mesh, &topology);
+            let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+            let cx = build_context(&mesh, &topology, &positions, &regions, regions.tolerance);
+            candidates(&cx, mesh.vertices.len()).len()
+        };
+        let inside = [
+            0.0, 8.0, 16.0, 24.0, 32.0, 40.0, 42.0, 50.0, 58.0, 66.0, 74.0, 82.0, 90.0,
+        ];
+        assert_eq!(found(&inside), 0);
+        // The same facets with the narrow one at the end are the arc.
+        let end = [
+            0.0, 8.0, 16.0, 24.0, 32.0, 40.0, 48.0, 56.0, 64.0, 72.0, 80.0, 88.0, 90.0,
+        ];
+        assert_eq!(found(&end), 1);
     }
 
     #[test]

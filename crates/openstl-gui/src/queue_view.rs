@@ -703,6 +703,11 @@ pub(crate) fn secondary_button(
         Stroke::new(1.0, p.hairline),
         StrokeKind::Inside,
     );
+    // The ring of the keyboard focus, as the main button has it (a button of this kind that has
+    // the focus, and the card of `reset_card.rs` gives it to one, must show which).
+    if response.has_focus() {
+        widgets::focus_ring(&painter, p, rect, BUTTON_RADIUS);
+    }
     let color = if enabled { p.text } else { p.text_faint };
     let spinner = if busy { 16.0 + 8.0 } else { 0.0 };
     let galley = widgets::truncated(
@@ -738,7 +743,8 @@ mod tests {
 
     use super::*;
     use crate::app::tests::{
-        click_on, context, frame, frame_with, scratch_dir, text_problems, wait_for, write_cube,
+        click_on, context, frame, frame_with, rings, scratch_dir, text_problems, wait_for,
+        write_cube,
     };
     use crate::app::{LoadState, Notice};
     use crate::dialogs::{Kind, Outcome};
@@ -1340,5 +1346,38 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn a_secondary_button_that_has_the_keyboard_focus_wears_the_ring_of_the_main_one() {
+        let ctx = context(Theme::Dark, Cjk::Chinese);
+        let p = Palette::of_context(&ctx);
+        let mut button = Rect::NOTHING;
+        let mut draw = |time: f64, ask_for_focus: bool| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SMALL)),
+                time: Some(time),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                let response = secondary_button(ui, p, "Cancel", true, false);
+                if ask_for_focus {
+                    response.request_focus();
+                }
+                button = response.rect;
+            })
+        };
+        // The first frame installs the fonts: look at the second, and at the one after the
+        // keyboard was given to the button.
+        draw(0.0, false);
+        let before = draw(0.1, false);
+        assert!(rings(&before, p).is_empty(), "no ring without the focus");
+        draw(0.2, true);
+        let after = draw(0.3, false);
+        assert_eq!(
+            rings(&after, p),
+            [button.expand(3.0)],
+            "the ring is drawn around the button that has the focus"
+        );
     }
 }

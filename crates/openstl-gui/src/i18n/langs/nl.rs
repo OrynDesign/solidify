@@ -52,7 +52,6 @@ translations! {
     NoticeUnsupported => "`{0}` is geen ondersteund invoerbestand (ondersteund: {1})",
     NoticeNoOpenDialog => "Op deze computer is geen bestandsdialoog beschikbaar. Installeer xdg-desktop-portal of zenity, of start het programma met het pad van het model.",
     NoticeNoSaveDialog => "Op deze computer is geen opslagdialoog beschikbaar (installeer xdg-desktop-portal of zenity): het resultaat wordt naast het model opgeslagen.",
-    NoticeNoMessageDialog => "Op deze computer is geen berichtvenster beschikbaar (installeer zenity): de instellingen zijn niet hersteld.",
     ReadingModel => "Model wordt gelezen en gecontroleerd...",
     ErrCannotAccess => "Geen toegang tot {0}: {1}",
     ErrInvalidFile => "Dit is geen geldig {0}-bestand: {1}",

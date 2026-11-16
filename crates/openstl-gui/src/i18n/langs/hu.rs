@@ -52,7 +52,6 @@ translations! {
     NoticeUnsupported => "A(z) `{0}` nem támogatott bemeneti fájl (támogatott: {1})",
     NoticeNoOpenDialog => "Ezen a számítógépen nincs fájlpárbeszédablak. Telepítsd az xdg-desktop-portalt vagy a zenityt, vagy indítsd a programot a modell elérési útjával.",
     NoticeNoSaveDialog => "Ezen a számítógépen nincs mentési párbeszédablak (telepítsd az xdg-desktop-portalt vagy a zenityt): az eredmény a modell mellé kerül.",
-    NoticeNoMessageDialog => "Ezen a számítógépen nincs üzenetablak (telepítsd a zenityt): a beállítások nem lettek visszaállítva.",
     ReadingModel => "A modell beolvasása és ellenőrzése...",
     ErrCannotAccess => "Nem érhető el: {0}: {1}",
     ErrInvalidFile => "Ez nem érvényes {0}-fájl: {1}",

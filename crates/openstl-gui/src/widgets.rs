@@ -60,7 +60,7 @@ pub fn glass(painter: &Painter, p: &Palette, rect: Rect, radius: u8, lift: f32) 
 }
 
 /// The ring that shows which control has the keyboard focus.
-fn focus_ring(painter: &Painter, p: &Palette, rect: Rect, radius: u8) {
+pub(crate) fn focus_ring(painter: &Painter, p: &Palette, rect: Rect, radius: u8) {
     painter.rect_stroke(
         rect.expand(3.0),
         CornerRadius::same(radius.saturating_add(3)),

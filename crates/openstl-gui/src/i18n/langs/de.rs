@@ -52,7 +52,6 @@ translations! {
     NoticeUnsupported => "`{0}` ist keine unterstützte Eingabedatei (unterstützt: {1})",
     NoticeNoOpenDialog => "Auf diesem Computer gibt es keinen Dateidialog. Installieren Sie xdg-desktop-portal oder zenity, oder starten Sie das Programm mit dem Pfad des Modells.",
     NoticeNoSaveDialog => "Auf diesem Computer gibt es keinen Speichern-Dialog (xdg-desktop-portal oder zenity installieren): Das Ergebnis wird neben dem Modell gespeichert.",
-    NoticeNoMessageDialog => "Auf diesem Computer gibt es keinen Meldungsdialog (zenity installieren): Die Einstellungen wurden nicht zurückgesetzt.",
     ReadingModel => "Modell wird gelesen und geprüft...",
     ErrCannotAccess => "Zugriff auf {0} nicht möglich: {1}",
     ErrInvalidFile => "Das ist keine gültige {0}-Datei: {1}",

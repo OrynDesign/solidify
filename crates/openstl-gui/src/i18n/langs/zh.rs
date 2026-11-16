@@ -52,7 +52,6 @@ translations! {
     NoticeUnsupported => "`{0}` 不是受支持的输入文件（支持：{1}）",
     NoticeNoOpenDialog => "这台电脑没有文件对话框。请安装 xdg-desktop-portal 或 zenity，或在启动程序时给出模型的路径。",
     NoticeNoSaveDialog => "这台电脑没有保存对话框（请安装 xdg-desktop-portal 或 zenity）：结果将保存在模型旁边。",
-    NoticeNoMessageDialog => "这台电脑没有消息对话框（请安装 zenity）：设置未被重置。",
     ReadingModel => "正在读取并检查模型...",
     ErrCannotAccess => "无法访问 {0}：{1}",
     ErrInvalidFile => "这不是有效的 {0} 文件：{1}",

@@ -52,7 +52,6 @@ translations! {
     NoticeUnsupported => "`{0}` não é um ficheiro de entrada suportado (suportados: {1})",
     NoticeNoOpenDialog => "Este computador não tem uma janela de diálogo de ficheiros. Instale xdg-desktop-portal ou zenity, ou inicie o programa com o caminho do modelo.",
     NoticeNoSaveDialog => "Este computador não tem uma janela para guardar (instale xdg-desktop-portal ou zenity): o resultado é guardado junto ao modelo.",
-    NoticeNoMessageDialog => "Este computador não tem uma janela de mensagem (instale zenity): as definições não foram repostas.",
     ReadingModel => "A ler e a verificar o modelo...",
     ErrCannotAccess => "Não é possível aceder a {0}: {1}",
     ErrInvalidFile => "Este não é um ficheiro {0} válido: {1}",

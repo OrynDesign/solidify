@@ -52,7 +52,6 @@ translations! {
     NoticeUnsupported => "`{0}` is not a supported input file (supported: {1})",
     NoticeNoOpenDialog => "There is no file dialog on this computer. Install xdg-desktop-portal or zenity, or start the program with the model's path.",
     NoticeNoSaveDialog => "There is no save dialog on this computer (install xdg-desktop-portal or zenity): the result is saved next to the model.",
-    NoticeNoMessageDialog => "There is no message dialog on this computer (install zenity): the settings were not reset.",
     ReadingModel => "Reading and checking the model...",
     ErrCannotAccess => "Cannot access {0}: {1}",
     ErrInvalidFile => "This is not a valid {0} file: {1}",

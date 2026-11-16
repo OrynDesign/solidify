@@ -425,12 +425,12 @@ fn circle_seeds(units: &Units, r: u32, taken: &[bool]) -> Vec<Seed> {
 }
 
 /// An arc of consecutive corners of a closed outline that lie on a circle.
-struct Run {
+pub(crate) struct Run {
     /// The outline is walked from corner `cut`: the arc runs from the `first`-th corner
     /// after it to the `last`-th (the corner `n` is the corner `0` again).
-    cut: usize,
-    first: usize,
-    last: usize,
+    pub(crate) cut: usize,
+    pub(crate) first: usize,
+    pub(crate) last: usize,
     /// Centre and radius of the circle, in the coordinates of the points given.
     circle: (f64, f64, f64),
 }
@@ -441,19 +441,29 @@ struct Run {
 /// does that; a polygon, a free curve and a straight edge with a few extra corners do
 /// not. The outline is cut where it turns most (a real corner, never inside an arc) and
 /// the arcs are found greedily from there, so the work is linear in the corners.
-fn circular_runs(points: &[[f64; 2]], limit: f64) -> Vec<Run> {
+pub(crate) fn circular_runs(points: &[[f64; 2]], limit: f64) -> Vec<Run> {
+    circular_runs_from(points, limit, None)
+}
+
+/// [`circular_runs`] with the outline cut at corner `cut`, where the caller knows one that is not
+/// inside an arc (an outline that is smooth all round has no real corner to cut at: the turn
+/// that is greatest may be in the middle of an arc, which is then found in two pieces).
+pub(crate) fn circular_runs_from(points: &[[f64; 2]], limit: f64, cut: Option<usize>) -> Vec<Run> {
     let n = points.len();
     let turn_at = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| -> f64 {
         let (d, e) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
         (d[0] * e[1] - d[1] * e[0]).atan2(d[0] * e[0] + d[1] * e[1])
     };
-    let cut = (0..n)
-        .max_by(|&i, &j| {
-            let sharp =
-                |k: usize| turn_at(points[(k + n - 1) % n], points[k], points[(k + 1) % n]).abs();
-            sharp(i).total_cmp(&sharp(j))
-        })
-        .unwrap_or(0);
+    let cut = cut.unwrap_or_else(|| {
+        (0..n)
+            .max_by(|&i, &j| {
+                let sharp = |k: usize| {
+                    turn_at(points[(k + n - 1) % n], points[k], points[(k + 1) % n]).abs()
+                };
+                sharp(i).total_cmp(&sharp(j))
+            })
+            .unwrap_or(0)
+    });
     let at = |k: usize| points[(cut + k) % n];
     // The turn at corner `k`, between the one before it and the one after.
     let turn = |k: usize| turn_at(at(k + n - 1), at(k), at(k + 1));

@@ -1,4 +1,4 @@
-//! The native dialogs (open, save, question), run so that the window does not freeze.
+//! The native dialogs (open and save), run so that the window does not freeze.
 //!
 //! `rfd` shows a dialog and returns when it is closed. Called on the UI thread that
 //! stops the event loop for as long as the dialog is open. Windows does not mind
@@ -14,6 +14,11 @@
 //! portal and without `zenity` it logs an error and returns "cancelled". The program
 //! installs a logger that notices that error, so the window can say so
 //! ([`Outcome::Unavailable`]) instead of doing nothing.
+//!
+//! Only the questions that the system must answer are here (which file, which folder). A
+//! question that the window can ask itself is a card of the window: Reset settings... is
+//! (`reset_card.rs`), which needs no dialog and so no `zenity`. The start-up error box of
+//! `session.rs` is native on purpose: it appears before any window exists.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,8 +36,6 @@ pub(crate) enum Kind {
     /// Choosing where to save the result; `suggested` is where it goes when there is
     /// no dialog to ask.
     Save { suggested: PathBuf },
-    /// Asking whether to reset the settings.
-    Reset,
     /// Choosing where to save the zip of a report; `suggested` is where it goes when there is
     /// no dialog to ask.
     Bundle { suggested: PathBuf },
@@ -45,7 +48,6 @@ pub(crate) enum Job {
     Open(rfd::FileDialog),
     Folder(rfd::FileDialog),
     Save(rfd::FileDialog),
-    Reset(rfd::MessageDialog),
 }
 
 /// How a dialog ended.
@@ -55,8 +57,6 @@ pub(crate) enum Outcome {
     Paths(Option<Vec<PathBuf>>),
     /// The file or the folder chosen, or `None` if the dialog was cancelled.
     Path(Option<PathBuf>),
-    /// The answer to a question.
-    Answer(bool),
     /// The system has no dialog to show (no portal, no `zenity`).
     Unavailable,
 }
@@ -111,7 +111,6 @@ fn run(job: Job) -> Outcome {
         Job::Open(dialog) => Outcome::Paths(dialog.pick_files()),
         Job::Folder(dialog) => Outcome::Path(dialog.pick_folder()),
         Job::Save(dialog) => Outcome::Path(dialog.save_file()),
-        Job::Reset(dialog) => Outcome::Answer(dialog.show() == rfd::MessageDialogResult::Yes),
     };
     judge(outcome, FAILED.load(Ordering::SeqCst))
 }
@@ -120,9 +119,7 @@ fn run(job: Job) -> Outcome {
 /// opened.
 fn judge(outcome: Outcome, failed: bool) -> Outcome {
     match outcome {
-        Outcome::Path(None) | Outcome::Paths(None) | Outcome::Answer(false) if failed => {
-            Outcome::Unavailable
-        }
+        Outcome::Path(None) | Outcome::Paths(None) if failed => Outcome::Unavailable,
         other => other,
     }
 }
@@ -216,15 +213,12 @@ mod tests {
             judge(Outcome::Paths(Some(several.clone())), true),
             Outcome::Paths(Some(several))
         );
-        assert_eq!(judge(Outcome::Answer(false), true), Outcome::Unavailable);
         assert_eq!(judge(Outcome::Path(None), false), Outcome::Path(None));
-        assert_eq!(judge(Outcome::Answer(false), false), Outcome::Answer(false));
         let file = PathBuf::from("/tmp/a.stl");
         assert_eq!(
             judge(Outcome::Path(Some(file.clone())), true),
             Outcome::Path(Some(file))
         );
-        assert_eq!(judge(Outcome::Answer(true), true), Outcome::Answer(true));
     }
 
     #[test]

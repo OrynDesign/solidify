@@ -52,7 +52,6 @@ translations! {
     NoticeUnsupported => "`{0}` n'est pas un fichier d'entrée pris en charge (pris en charge : {1})",
     NoticeNoOpenDialog => "Cet ordinateur n'a pas de boîte de dialogue de fichiers. Installez xdg-desktop-portal ou zenity, ou lancez le programme avec le chemin du modèle.",
     NoticeNoSaveDialog => "Cet ordinateur n'a pas de boîte de dialogue d'enregistrement (installez xdg-desktop-portal ou zenity) : le résultat est enregistré à côté du modèle.",
-    NoticeNoMessageDialog => "Cet ordinateur n'a pas de boîte de message (installez zenity) : les réglages n'ont pas été réinitialisés.",
     ReadingModel => "Lecture et vérification du modèle...",
     ErrCannotAccess => "Impossible d'accéder à {0} : {1}",
     ErrInvalidFile => "Ce n'est pas un fichier {0} valide : {1}",

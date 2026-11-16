@@ -395,6 +395,37 @@ mod tests {
     use crate::analyze;
     use crate::testutil::{Tri, cube, model_of, unit_cube};
 
+    /// A pin with a hemisphere on it, turned about a skew axis and moved along x (and a little
+    /// along y) to `x`, as an exporter far from the origin writes it: the rows of the dome next
+    /// to the cylinder leave a thin triangle above every other facet, flat with the facet to
+    /// within 4e-5 and no closer, which is the geometry of the mesh and not noise.
+    fn turned_pin_with_slivers_at(x: f64) -> Vec<Tri> {
+        use crate::testutil::{pin_with_sliver_dome, turned};
+        let pin = pin_with_sliver_dome(96, 5.0, 20.0, 12, 4e-5, &|k| k % 2 == 0);
+        turned(&pin, [0.3, -0.5, 0.9], [x, 0.1 * x, 2.0])
+    }
+
+    #[test]
+    fn a_part_with_slivers_at_its_fillets_comes_to_the_same_faces_wherever_it_sits() {
+        // The sliver was held to half of the tolerance, which grows with the distance from the
+        // origin: at 200 mm that is 4.9e-5, the sliver was taken into the facet beside it and a
+        // pin of three faces (the base, the cylinder and the dome) came to 2,258 flat ones.
+        for x in [0.0, 100.0, 200.0] {
+            let model = model_of(&turned_pin_with_slivers_at(x));
+            let brep = prepare(&model).unwrap().brep(true, true, true).unwrap();
+            assert_eq!(
+                (
+                    brep.faces.len(),
+                    brep.planar_faces,
+                    brep.cylindrical_faces,
+                    brep.spherical_faces
+                ),
+                (3, 1, 1, 1),
+                "at x = {x}"
+            );
+        }
+    }
+
     fn reasons(model: &LoadedModel) -> String {
         match prepare(model) {
             Err(Error::Unsuitable(r)) => r

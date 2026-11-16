@@ -43,6 +43,7 @@ use crate::i18n::{Lang, Msg};
 use crate::inspect::Inspection;
 use crate::model_colour::{self, PlainColours, Rgb};
 use crate::queue::Queue;
+use crate::reset_card::ResetCard;
 use crate::settings::{self, Settings, Surfaces, ThemeChoice};
 use crate::theme::{self, INSPECTOR_WIDTH, STAGE_MARGIN, TOPBAR_HEIGHT};
 use crate::viewer::{View, Viewer};
@@ -235,6 +236,8 @@ pub(crate) struct App {
     pub(crate) feedback: Feedback,
     /// The card that picks the colour of the model (`colour_card.rs`).
     pub(crate) colour_card: ColourCard,
+    /// The card that asks before the settings are reset (`reset_card.rs`).
+    pub(crate) reset_card: ResetCard,
     /// Where things were drawn in the last frame, for the tests of the layout.
     #[cfg(test)]
     pub(crate) probes: Vec<(&'static str, egui::Rect)>,
@@ -271,6 +274,7 @@ impl Default for App {
             inspection: Inspection::default(),
             feedback: Feedback::default(),
             colour_card: ColourCard::default(),
+            reset_card: ResetCard::default(),
             #[cfg(test)]
             probes: Vec::new(),
         }
@@ -384,7 +388,6 @@ impl App {
                 self.last_save_dir = output.parent().map(Path::to_path_buf);
                 self.start_convert(ctx, output, confirmed);
             }
-            (Kind::Reset, Outcome::Answer(true)) => self.apply_defaults(ctx),
             (
                 Kind::Bundle { suggested },
                 outcome @ (Outcome::Path(Some(_)) | Outcome::Unavailable),
@@ -401,8 +404,7 @@ impl App {
                 self.last_save_dir = suggested.parent().map(Path::to_path_buf);
                 self.start_convert(ctx, suggested, false);
             }
-            (Kind::Reset, Outcome::Unavailable) => self.refuse(ctx, Notice::NoMessageDialog),
-            // Cancelled, or answered no.
+            // Cancelled.
             _ => {}
         }
     }
@@ -471,23 +473,19 @@ impl App {
         self.save_settings();
     }
 
-    /// Settings > Reset settings...: after a question, forgets everything that was
-    /// remembered (the file is deleted) and puts the defaults in effect at once:
-    /// dark look, English, flat faces merged, the model in the colour of the look, no
-    /// recent files.
-    pub(crate) fn reset_settings(&mut self, ctx: &egui::Context) {
-        if self.dialog.is_some() {
+    /// Settings > Reset settings...: opens the card that asks (`reset_card.rs`: a card of the
+    /// window, not a native box). After a yes it forgets everything that was remembered (the
+    /// file is deleted) and puts the defaults in effect at once: dark look, English, flat faces
+    /// merged, the model in the colour of the look, no recent files. Not while a dialog or the
+    /// window of the Help menu is open: one question at a time.
+    pub(crate) fn reset_settings(&mut self) {
+        if self.dialog.is_some() || self.feedback.open {
             return;
         }
-        let dialog = rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Warning)
-            .set_title(self.lang.t(Msg::ResetTitle))
-            .set_description(self.lang.t(Msg::ResetQuestion))
-            .set_buttons(rfd::MessageButtons::YesNo);
-        self.begin_dialog(ctx, Kind::Reset, Job::Reset(dialog));
+        self.reset_card.ask();
     }
 
-    /// The part of the reset that follows a yes (tested without the dialog).
+    /// The part of the reset that follows a yes (tested without the card).
     pub(crate) fn apply_defaults(&mut self, ctx: &egui::Context) {
         if let Some(path) = &self.settings_path {
             let _ = std::fs::remove_file(path);
@@ -681,9 +679,10 @@ impl App {
 
         // Dropped files are models (not while a dialog is open: its answer is
         // about the model that was there when it was asked; not while the report
-        // window is open either: it is about the model that is there).
+        // window is open either: it is about the model that is there; nor while the
+        // card that asks about the reset is open: it has the window's attention).
         let waiting = self.dialog.is_some();
-        let modal = waiting || self.feedback.open;
+        let modal = waiting || self.feedback.open || self.reset_card.open;
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -699,7 +698,7 @@ impl App {
             self.accept_opened(&ctx, crate::macos::take());
         }
         #[cfg(target_os = "macos")]
-        if !self.feedback.open {
+        if !self.feedback.open && !self.reset_card.open {
             self.mac_shortcuts(&ctx);
         }
         let dropping = !modal && dragging_a_model(&ctx);
@@ -728,6 +727,9 @@ impl App {
         self.colour_card(&ctx, menu_was_open);
         // The window of the Help menu, over everything but the veil of a dialog.
         self.feedback_card(&ctx);
+        // The question of Reset settings..., over the rest as well (it is never open together
+        // with the window of the Help menu: the menus are out of reach while either is).
+        self.reset_card(&ctx);
         if waiting {
             dialog_veil(&ctx);
         }
@@ -848,8 +850,6 @@ pub(crate) enum Notice {
     NoOpenDialog,
     /// There is no dialog to choose where to save; the result went next to the model.
     NoSaveDialog,
-    /// There is no dialog to ask the question (no `zenity`); nothing was reset.
-    NoMessageDialog,
     /// There is no dialog to choose a folder; the results go next to the models.
     NoFolderDialog,
 }
@@ -864,7 +864,6 @@ impl Notice {
             }
             Notice::NoOpenDialog => lang.t(Msg::NoticeNoOpenDialog).to_string(),
             Notice::NoSaveDialog => lang.t(Msg::NoticeNoSaveDialog).to_string(),
-            Notice::NoMessageDialog => lang.t(Msg::NoticeNoMessageDialog).to_string(),
             Notice::NoModels(name) => lang.tf(Msg::NoticeNoModels, &[name]),
             Notice::NoFolderDialog => lang.t(Msg::NoticeNoFolderDialog).to_string(),
         }
@@ -1137,6 +1136,27 @@ pub(crate) mod tests {
         let mut found = Vec::new();
         for clipped in &out.shapes {
             walk(&clipped.shape, clipped.clip_rect, &mut found);
+        }
+        found
+    }
+
+    /// The rings of the keyboard focus that a frame painted: the strokes of two points in the
+    /// soft accent that `widgets::focus_ring` draws around a control.
+    pub(crate) fn rings(out: &egui::FullOutput, p: &Palette) -> Vec<Rect> {
+        fn walk(shape: &egui::Shape, p: &Palette, found: &mut Vec<Rect>) {
+            match shape {
+                egui::Shape::Rect(rect)
+                    if rect.stroke.width == 2.0 && rect.stroke.color == p.accent_soft =>
+                {
+                    found.push(rect.rect);
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, p, found)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for clipped in &out.shapes {
+            walk(&clipped.shape, p, &mut found);
         }
         found
     }
@@ -3372,24 +3392,20 @@ pub(crate) mod tests {
             let text = app.notice.as_ref().map(|n| n.text(Lang::English));
             let wanted = Lang::English.t(match wanted {
                 "open" => Msg::NoticeNoOpenDialog,
-                "save" => Msg::NoticeNoSaveDialog,
-                _ => Msg::NoticeNoMessageDialog,
+                _ => Msg::NoticeNoSaveDialog,
             });
             text.as_deref() == Some(wanted)
         };
 
-        // No dialog to choose a model, none to ask a question: a notice, no change.
+        // No dialog to choose a model: a notice, no change. (The question of Reset settings
+        // is a card of the window and needs no dialog: see `reset_card.rs`.)
         let mut app = App::default();
         app.dialog_done(&ctx, Kind::Open, Outcome::Unavailable);
         assert!(notice_is(&app, "open"));
         assert!(matches!(app.load, LoadState::Idle));
-        app.notice = None;
-        app.dialog_done(&ctx, Kind::Reset, Outcome::Unavailable);
-        assert!(notice_is(&app, "message"));
-        // A cancelled dialog and a "no" do nothing, not even a notice.
+        // A cancelled dialog does nothing, not even a notice.
         app.notice = None;
         app.dialog_done(&ctx, Kind::Open, Outcome::Paths(None));
-        app.dialog_done(&ctx, Kind::Reset, Outcome::Answer(false));
         app.dialog_done(
             &ctx,
             Kind::Save {
@@ -3399,11 +3415,6 @@ pub(crate) mod tests {
         );
         assert!(app.notice.is_none());
         assert!(matches!(app.convert, ConvertState::Idle));
-
-        // A yes to the reset question applies the defaults at once.
-        app.set_theme(&ctx, ThemeChoice::Light);
-        app.dialog_done(&ctx, Kind::Reset, Outcome::Answer(true));
-        assert_eq!(app.theme, ThemeChoice::Dark);
 
         // No save dialog: the STEP file is written where the dialog would have
         // suggested, and a file that is there is not replaced.
@@ -3454,13 +3465,15 @@ pub(crate) mod tests {
         assert!(matches!(app.load, LoadState::Idle));
         assert!(app.input.is_none());
 
-        // A second dialog is not started on top of the first.
+        // A second dialog is not started on top of the first, and the question of Reset
+        // settings is not asked while a dialog has the window's attention.
         app.pick_file(&ctx);
-        app.reset_settings(&ctx);
+        app.reset_settings();
         assert!(matches!(
             app.dialog.as_ref().map(|d| &d.kind),
             Some(Kind::Open)
         ));
+        assert!(!app.reset_card.open);
 
         // The answer closes it and, for a chosen file, loads it.
         answer
@@ -3480,11 +3493,7 @@ pub(crate) mod tests {
         for &lang in Lang::ALL {
             let ctx = context(Theme::Dark, Cjk::first_for(lang));
             for size in [Vec2::new(860.0, 560.0), Vec2::new(1100.0, 720.0)] {
-                for notice in [
-                    Notice::NoOpenDialog,
-                    Notice::NoSaveDialog,
-                    Notice::NoMessageDialog,
-                ] {
+                for notice in [Notice::NoOpenDialog, Notice::NoSaveDialog] {
                     let name = format!("{:?}", std::mem::discriminant(&notice));
                     let mut welcome = App {
                         lang,
@@ -3494,8 +3503,7 @@ pub(crate) mod tests {
                     let mut loaded = with_model(lang);
                     loaded.notice = Some(match welcome.notice {
                         Some(Notice::NoOpenDialog) => Notice::NoOpenDialog,
-                        Some(Notice::NoSaveDialog) => Notice::NoSaveDialog,
-                        _ => Notice::NoMessageDialog,
+                        _ => Notice::NoSaveDialog,
                     });
                     for (state, app) in [("welcome", &mut welcome), ("loaded", &mut loaded)] {
                         frame(&ctx, app, size, 0.0);

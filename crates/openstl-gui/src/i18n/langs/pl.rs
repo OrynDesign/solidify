@@ -52,7 +52,6 @@ translations! {
     NoticeUnsupported => "`{0}` nie jest obsługiwanym plikiem wejściowym (obsługiwane: {1})",
     NoticeNoOpenDialog => "Na tym komputerze nie ma okna dialogowego plików. Zainstaluj xdg-desktop-portal lub zenity albo uruchom program ze ścieżką do modelu.",
     NoticeNoSaveDialog => "Na tym komputerze nie ma okna zapisu (zainstaluj xdg-desktop-portal lub zenity): wynik zostanie zapisany obok modelu.",
-    NoticeNoMessageDialog => "Na tym komputerze nie ma okna komunikatu (zainstaluj zenity): ustawienia nie zostały zresetowane.",
     ReadingModel => "Wczytywanie i sprawdzanie modelu...",
     ErrCannotAccess => "Brak dostępu do {0}: {1}",
     ErrInvalidFile => "To nie jest poprawny plik {0}: {1}",

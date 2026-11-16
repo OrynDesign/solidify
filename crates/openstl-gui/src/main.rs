@@ -32,6 +32,7 @@ mod overlay;
 mod preview;
 mod queue;
 mod queue_view;
+mod reset_card;
 mod reveal;
 // Starts the window again with gentler settings on Linux, macOS and Windows; portable rules.
 #[cfg_attr(not(any(xdg, target_os = "macos", windows)), allow(dead_code))]

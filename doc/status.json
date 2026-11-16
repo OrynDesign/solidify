@@ -1,7 +1,7 @@
 {
   "_help": "The single source of the status block at the top of README.md and of the badges in doc/status/. Edit the facts here, run `python scripts/make_status.py`, commit the three together. `--check` fails when they are out of date. A level is named by its key from `scales` (at the end of this file); to add a file format, add one entry to `formats`; to list the surface kinds a format carries, give it `parts`, each with its own level. The percentage of an item is the `percent` of its level in `scales`: change that table, not the code, to use other steps.",
 
-  "as_of": "2026-11-13, after the inspection of the result, batch conversion, the digits of text files, free-form walls from outlines (M5 step 2), the recognition on real meshes (M5 step 3) and the repair of any combination of damage",
+  "as_of": "2026-11-16, after the maintainer's first hand tests of the window on Windows and of seven real models (build 6330180: the model colour and the Help menu tried, six real STL files and one 3MF converted or refused)",
 
   "formats": [
     {
@@ -16,14 +16,14 @@
       "direction": "in",
       "detail": "one object per file",
       "level": "occ",
-      "today": "Reads one object (several are refused, with their number); the unit it declares preselects the unit; colours and materials are ignored; a damaged model is repaired like an STL. Checked in OpenCASCADE only with files made by the project's scripts: none from a slicer or CAD program yet."
+      "today": "Reads one object (several are refused, with their number); the unit it declares preselects the unit; colours and materials are ignored; a damaged model is repaired like an STL. Checked in OpenCASCADE only with files made by the project's scripts. The one real 3MF tried (a Bambu Studio file, by the maintainer on 2026-11-14) is refused, and not because of the format: it holds a small closed void (a cavity), and solids with voids are not supported yet."
     },
     {
       "name": "OBJ",
       "direction": "in",
-      "detail": "polygons cut into triangles",
+      "detail": "polygons cut into triangles; on hold, never tried with a real file",
       "level": "occ",
-      "today": "Reads one object (several are refused, with their number) and cuts quads and polygons into triangles; free-form surfaces are refused; an OBJ declares no unit, so you say which; a damaged model is repaired like an STL, and a file with few digits is read with a tolerance that follows them (as for an STL). Checked in OpenCASCADE only with files made by the project's scripts: none from a slicer or CAD program yet."
+      "today": "On hold since 2026-11-16 (the maintainer's decision): nobody works on it and nobody has tried a real OBJ file. Reads one object (several are refused, with their number) and cuts quads and polygons into triangles; free-form surfaces are refused; an OBJ declares no unit, so you say which; a damaged model is repaired like an STL, and a file with few digits is read with a tolerance that follows them (as for an STL). Checked in OpenCASCADE only with files made by the project's scripts: none from a slicer or CAD program yet."
     },
     {
       "name": "PLY",
@@ -110,7 +110,7 @@
     {
       "name": "Window on Windows 11",
       "state": "partly",
-      "how": "Run by the maintainer on his own PC, with an MSVC build: all the functions it had then work. The queue, the inspection (maps, legend, faces list) and the dialogs for several files and a folder were never run there, nor were the start-up failure handling (a second start without multisampling, an English message box), closing the window during a conversion (it waits at most 3 s and removes the temporary files) and the greyed Import and Open Recent. The tests last recorded on the PC are the 179 of M2: `cargo test --workspace` has 895 now and is the first thing to run there (see the hand tests in `doc/roadmap.md`)."
+      "how": "Run by the maintainer on his own PC, with an MSVC build: all the functions it had then work. The queue, the inspection (maps, legend, faces list) and the dialogs for several files and a folder were never run there, nor were the start-up failure handling (a second start without multisampling, an English message box), closing the window during a conversion (it waits at most 3 s and removes the temporary files) and the greyed Import and Open Recent. On 2026-11-14 he also tried the build 6330180 for some functions (see the colour and Help checks, and the real models): they worked, and the confirmation of Reset settings... looks like an old Windows message box, not like the app. The tests last recorded on the PC are the 179 of M2: `cargo test --workspace` has 895 now and is the first thing to run there (see the hand tests in `doc/roadmap.md`)."
     },
     {
       "name": "Command line on Windows 11",
@@ -143,14 +143,19 @@
       "how": "Counted by the reviewers on the repro files, before and after: a box with rounded edges meshed finely 32,377 faces to 26, a domed pin 31,807 to 29, the same box written with six digits 9,062 to 26, a coarse `combo` 69 to 29, the oval 14 to 4 (59 to 4 turned); the oval is a valid solid in OpenCASCADE with the faces of the original part; the tests pass (687 at `7fcadf8`, 744 at `57a97f4`, 895 at `6330180`). Reported and not repeated: 44 parts in both modes valid. Corrected by the review: 72 of the 88 conversions are identical to the build before (not 84), 16 differ (the oval, squircle, tab and dee: same faces for the last three, other B-spline control points; 18 of 22 plain parts tried). Not opened in Fusion, none of the maintainer's own files tried; files rounded to five digits and meshes with noise still fail."
     },
     {
+      "name": "Real STL models from real projects",
+      "state": "partly",
+      "how": "Six STL files of real projects (and the 3MF above) were converted by the maintainer in the window on 2026-11-14 and are kept in `samples/real-world/`. Everything converts except one (`model-c.stl`, a void again), but the recognition is poor: in the measurement by `scripts/real_world_report.py` (2026-11-16) 5% to 62% of the triangles of a model are in a real face, almost all the planar faces have only two triangles (the facets of curved surfaces that no recogniser took), and the STEP files weigh about 800 bytes per face (150 MB for the model A, 59 MB for the model E). Nothing of it was opened in Fusion. The work to recognise these surfaces, to make the files lighter and to read the voids is under way."
+    },
+    {
       "name": "Text files with few digits from real programs",
       "state": "not-yet",
       "how": "Files written with six significant digits (`%g`) and with four decimals were made by the project's scripts from the bracket, the combo, the shaft, the squircle and the tab and come out with the faces of their binary twin; a tilted cube with five digits too. The logic works from six significant digits or four decimals; with five digits the bracket is 48 faces and the combo 10,482, and below that only the axis-aligned parts come out right (tried with the current build). No file from a real program was tried, a file rounded more coarsely (the tolerance is never more than a thousandth of the size of the model) stays flat triangles, and scans with noise are out of scope."
     },
     {
       "name": "3MF, OBJ and PLY from real programs",
-      "state": "not-yet",
-      "how": "Only files written by the project's own scripts (`scripts/make_3mf.py`, `scripts/make_obj.py`, `scripts/make_ply.py`) were read and checked in OpenCASCADE; none from a slicer, a CAD program, a modeller, a scanner or a mesh program."
+      "state": "partly",
+      "how": "Files written by the project's own scripts (`scripts/make_3mf.py`, `scripts/make_obj.py`, `scripts/make_ply.py`) were read and checked in OpenCASCADE. One real 3MF, from Bambu Studio, was tried by the maintainer on 2026-11-14 in the window and refused: a closed void inside one of its pieces (solids with voids are not supported yet; a sample, `samples/real-world/model-b.3mf`, keeps it for the work). No real PLY was tried. OBJ is on hold and not tested."
     },
     {
       "name": "Batch conversion in the command line",
@@ -164,13 +169,13 @@
     },
     {
       "name": "Model colour in the window",
-      "state": "not-yet",
-      "how": "Settings > Model colour (a swatch in the menu, a card with a saturation and value square, a hue bar, a hex field and R G B fields, the way back to the default colour, remembered in `settings.txt` as `model_colour = #RRGGBB` and cleared by Reset settings...) is tested without a display (the file, the menu and the card laid out in memory in 17 languages and three sizes; the colour reaches the shader by value) and the plain OpenGL program draws each colour on Mesa (`scripts/check_shaders.py`, 80 checks). Never seen on a screen on any system: the look of the square and the bar, the live change while dragging, the mouse over the card not turning the model; the three new texts are machine-made. The hand test is in `doc/model-colour-design.md`."
+      "state": "partly",
+      "how": "Settings > Model colour (a swatch in the menu, a card with a saturation and value square, a hue bar, a hex field and R G B fields, the way back to the default colour, remembered in `settings.txt` as `model_colour = #RRGGBB` and cleared by Reset settings...) is tested without a display (the file, the menu and the card laid out in memory in 17 languages and three sizes; the colour reaches the shader by value) and the plain OpenGL program draws each colour on Mesa (`scripts/check_shaders.py`, 80 checks). Tried by the maintainer on Windows on 2026-11-14: choosing a colour works perfectly, it is remembered and the reset puts the default back (the confirmation of Reset settings... looks like an old Windows box, not like the app: an in-app card is being made). Never seen on Linux or macOS; the three new texts are machine-made. The hand test is in `doc/model-colour-design.md`."
     },
     {
       "name": "Help menu: reporting a problem and feedback",
-      "state": "not-yet",
-      "how": "Help > Report a problem... and Send a request or feedback... open a card that writes a report (a description, the input and output type, the system, the version with its commit, technical details), previews it, copies it, opens the project's GitHub new-issue page with the text in the address (no networking in the program: GitHub receives the text when the page opens) and saves a zip with the model and the result when ticked. Tested without a display (the card laid out in memory in 17 languages and three sizes, the scrub, the address, the zip against Python and unzip, the collector with 37 tests) and cross-reviewed twice. Never seen on a screen on any system, and nothing of GitHub was tried signed in or with a real attachment (the repository is private: the issue page is a 404 for everybody but the maintainer); the registry, `cmd`, `sw_vers` and `sysctl` lookups and `build.rs` never ran on Windows or macOS; the 61 new texts are machine-made; Japanese and Chinese beyond the embedded subsets are empty boxes in the text field. The hand test is in section 9 of `doc/feedback-design.md`."
+      "state": "partly",
+      "how": "Help > Report a problem... and Send a request or feedback... open a card that writes a report (a description, the input and output type, the system, the version with its commit, technical details), previews it, copies it, opens the project's GitHub new-issue page with the text in the address (no networking in the program: GitHub receives the text when the page opens) and saves a zip with the model and the result when ticked. Tested without a display (the card laid out in memory in 17 languages and three sizes, the scrub, the address, the zip against Python and unzip, the collector with 37 tests) and cross-reviewed twice. Tried by the maintainer on Windows on 2026-11-14: the report card works and redirects correctly to the issue page (the repository is private: the page is a 404 for everybody but him); never seen on Linux or macOS, and no model or result was attached on GitHub; the registry, `cmd`, `sw_vers` and `sysctl` lookups and `build.rs` never ran on Windows or macOS; the 61 new texts are machine-made; Japanese and Chinese beyond the embedded subsets are empty boxes in the text field. The hand test is in section 9 of `doc/feedback-design.md`."
     },
     {
       "name": "Window on Linux and macOS",

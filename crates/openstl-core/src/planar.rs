@@ -12,11 +12,16 @@
 //! The plane is refitted as the region grows (least squares over the area of
 //! its triangles) and once more at the end, when every corner is checked again.
 //!
+//! A small triangle (a sliver of the neighbouring surface that lies along the edge of the
+//! region) is held to a stricter distance than the tolerance, and that one follows the noise
+//! of the numbers ([`precision::noise_bound`]) and not the tolerance: see [`SLIVER_NOISE`].
+//!
 //! The plane keeps the values the design most likely had: a coordinate that is
 //! the `f32` rounding of a round decimal (`25.4`) is written back as that decimal.
 
 use crate::Mesh;
 use crate::curved::Curved;
+use crate::precision;
 use crate::step::format::snap;
 use crate::topology::Topology;
 use crate::validate::{cross, dot, norm, sub};
@@ -49,6 +54,22 @@ const SLIVER_AREA: f64 = 0.05;
 /// origin it comes inside the full tolerance and takes the facet it touches with it: the
 /// facet then has a corner on another surface and is no facet of a cylinder.
 const SLIVER_DISTANCE: f64 = 0.5;
+/// ...and no farther than this many times the noise of the numbers ([`Regions::noise`]), whatever
+/// the tolerance. Half of the tolerance follows how far from the origin the part sits, because
+/// the tolerance does, while the sliver of the next surface is off the plane by the geometry: the
+/// same few hundredths of a millimetre wherever the part is. It was rejected at the origin,
+/// taken in between 90 and 240 mm and rejected again beyond, and a part of fillets and spheres
+/// came to 29 faces or to 8,700 according to where it sat. What tells a flat corner from a
+/// sliver is the noise: the corner of a flat face is off its plane by the rounding of its
+/// numbers, at most one bound, and the fitted plane by as much again, so twice the bound keeps
+/// every flat corner. The noise is that of the whole mesh and not of the triangle: a program that
+/// turns and moves a mesh in `f32` leaves every vertex off by the rounding at the size of the largest
+/// numbers, also those that end near the origin.
+const SLIVER_NOISE: f64 = 2.0;
+/// The noise of the numbers of a text file written with few digits, as a fraction of the step
+/// the digits were rounded to: a corner is off by half a step along each axis and by up to
+/// `sqrt(3) / 2` of it along the normal of a plane.
+const RESOLUTION_NOISE: f64 = 0.87;
 
 /// A plane `normal · x = offset` with a unit normal.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -82,6 +103,10 @@ pub(crate) struct Regions {
     pub original: Vec<u32>,
     /// How far from its surface a corner of a region may lie.
     pub tolerance: f64,
+    /// How far from its surface a corner can lie only because of the rounding of its numbers
+    /// (see [`noise`]): what tells noise from geometry, which the tolerance, a multiple of
+    /// it, does not.
+    pub noise: f64,
 }
 
 impl Regions {
@@ -93,6 +118,7 @@ impl Regions {
             curved: Vec::new(),
             original: Vec::new(),
             tolerance: 0.0,
+            noise: 0.0,
         }
     }
 
@@ -169,6 +195,13 @@ pub(crate) fn tolerance(mesh: &Mesh) -> f64 {
     (ULPS * f64::from(f32::EPSILON) * largest).min(MAX_FRACTION_OF_SIZE * size)
 }
 
+/// The most a corner of this mesh can lie off its surface only because of the rounding of its
+/// numbers: that of the `f32` numbers as they are stored ([`precision::noise_bound`]), or of
+/// the digits of the text they were read from when that was coarser ([`Mesh::resolution`]).
+pub(crate) fn noise(mesh: &Mesh) -> f64 {
+    precision::noise_bound(&mesh.vertices).max(RESOLUTION_NOISE * mesh.resolution)
+}
+
 /// How many tolerances of a vertex off its surface the rounding of the numbers to a step
 /// of [`Mesh::resolution`] is worth: a coordinate is off by half of the step, a corner in
 /// three dimensions by up to 0.87 of it, and the margin keeps the faces that are exactly
@@ -219,10 +252,13 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
         curved: Vec::new(),
         original: Vec::new(),
         tolerance,
+        noise: noise(mesh),
     };
     if count == 0 || tolerance <= 0.0 {
         return regions;
     }
+    // How far a small triangle may be from the plane of its region (see `SLIVER_NOISE`).
+    let sliver_limit = (SLIVER_DISTANCE * tolerance).min(SLIVER_NOISE * regions.noise);
 
     let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
     let corners = |t: usize| mesh.triangles[t].map(|i| positions[i as usize]);
@@ -323,7 +359,7 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
                 .map(|&p| plane.distance(p).abs())
                 .fold(0.0, f64::max);
             let small = areas[t as usize] < SLIVER_AREA * region_area;
-            let close = worst <= tolerance && !(small && worst > SLIVER_DISTANCE * tolerance);
+            let close = worst <= tolerance && !(small && worst > sliver_limit);
             if close {
                 members[kept] = t;
                 kept += 1;
@@ -657,9 +693,81 @@ mod tests {
         let (_, regions) = regions_of(&slab_with_a_strip((0.9 * tolerance) as f32));
         assert!((regions.tolerance - tolerance).abs() < 1e-9);
         assert_eq!(top(&regions), 2, "{:?}", sizes(&regions));
-        // The same strip falling 0.2 tolerances is as flat as the noise: the face keeps it.
-        let (_, regions) = regions_of(&slab_with_a_strip((0.2 * tolerance) as f32));
+        // The same strip falling 0.15 tolerances is as flat as the noise: the face keeps it.
+        let (_, regions) = regions_of(&slab_with_a_strip((0.15 * tolerance) as f32));
         assert_eq!(top(&regions), 4, "{:?}", sizes(&regions));
+    }
+
+    #[test]
+    fn a_sliver_is_held_to_twice_the_noise_of_the_numbers_not_to_half_the_tolerance() {
+        let tolerance = 4.0 * f64::from(f32::EPSILON) * 110.0;
+        let top = |regions: &Regions| {
+            let r = regions
+                .planes
+                .iter()
+                .position(|p| p.normal[2] > 0.99999)
+                .expect("a top face") as u32;
+            regions.region_of.iter().filter(|&&x| x == r).count()
+        };
+        // The numbers at 110 mm are rounded to 7.6e-6, so a corner is off its plane by 5.4e-6 at the
+        // most (`noise`) and the limit of a sliver is twice that, 1.1e-5; the tolerance is 5.2e-5 and
+        // half of it was the limit. A strip that falls 0.4 tolerances (2.1e-5) is off by four times what
+        // rounding does: it is geometry, and it was taken into the face.
+        let (mesh, regions) = regions_of(&slab_with_a_strip((0.4 * tolerance) as f32));
+        assert!((noise(&mesh) - 5.4e-6).abs() < 2e-7, "{}", noise(&mesh));
+        assert!((regions.noise - noise(&mesh)).abs() < 1e-18);
+        assert_eq!(top(&regions), 2, "{:?}", sizes(&regions));
+        // One that falls 0.15 tolerances (7.9e-6) is within what rounding explains: the face keeps it.
+        let (_, regions) = regions_of(&slab_with_a_strip((0.15 * tolerance) as f32));
+        assert_eq!(top(&regions), 4, "{:?}", sizes(&regions));
+    }
+
+    #[test]
+    fn the_sliver_of_a_dome_is_left_out_of_the_facet_beside_it_wherever_the_part_sits() {
+        use crate::testutil::{pin_with_sliver_dome, turned};
+        // 96 facets of two triangles, and a thin triangle of the dome flat with every other one to
+        // within 4e-5: the facets must stay what they are at the origin and at 200 mm.
+        let pin = pin_with_sliver_dome(96, 5.0, 20.0, 12, 4e-5, &|k| k % 2 == 0);
+        for x in [0.0, 100.0, 200.0] {
+            let part = turned(&pin, [0.3, -0.5, 0.9], [x, 0.1 * x, 2.0]);
+            let (_, regions) = regions_of(&part);
+            let sizes = sizes(&regions);
+            assert!(!sizes.contains(&3), "at x = {x}: {sizes:?}");
+            assert_eq!(sizes.iter().filter(|&&n| n == 2).count(), 96, "at x = {x}");
+        }
+    }
+
+    #[test]
+    fn a_sliver_that_is_flat_with_the_facet_to_the_noise_of_the_numbers_stays_in_it() {
+        use crate::testutil::{pin_with_sliver_dome, turned};
+        // The same pin whose slivers lie in the plane of the facet to the last digit: the 48 facets
+        // that have one are three triangles at every position, with the noise of the numbers there.
+        let pin = pin_with_sliver_dome(96, 5.0, 20.0, 12, 0.0, &|k| k % 2 == 0);
+        for x in [0.0, 100.0, 200.0, 600.0] {
+            let part = turned(&pin, [0.3, -0.5, 0.9], [x, 0.1 * x, 2.0]);
+            let (_, regions) = regions_of(&part);
+            let sizes = sizes(&regions);
+            assert_eq!(sizes.iter().filter(|&&n| n == 3).count(), 48, "at x = {x}");
+        }
+    }
+
+    #[test]
+    fn the_noise_is_that_of_the_f32_grid_or_of_the_digits_of_a_text_file_whichever_is_coarser() {
+        // 100 to 110 mm along x (spacing 7.6e-6), 0 to 10 along y and z (9.5e-7).
+        let mut mesh = mesh_of(&cube([100.0, 0.0, 0.0], 10.0, false));
+        let grid = 0.5 * (7.63e-6f64.powi(2) + 2.0 * 9.54e-7f64.powi(2)).sqrt();
+        assert!((noise(&mesh) - grid).abs() < 1e-8, "{}", noise(&mesh));
+        // A step finer than the grid does not make the noise smaller...
+        mesh.resolution = 1e-7;
+        assert_eq!(
+            noise(&mesh),
+            noise(&mesh_of(&cube([100.0, 0.0, 0.0], 10.0, false)))
+        );
+        // ...and one coarser makes it a corner off by up to 0.87 of a step.
+        mesh.resolution = 1e-3;
+        assert!((noise(&mesh) - 0.87e-3).abs() < 1e-12, "{}", noise(&mesh));
+        // What was never put in the right place has no noise to speak of.
+        assert_eq!(noise(&Mesh::default()), 0.0);
     }
 
     #[test]

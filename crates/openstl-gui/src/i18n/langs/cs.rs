@@ -52,7 +52,6 @@ translations! {
     NoticeUnsupported => "`{0}` není podporovaný vstupní soubor (podporováno: {1})",
     NoticeNoOpenDialog => "V tomto počítači není dialog pro soubory. Nainstalujte xdg-desktop-portal nebo zenity, nebo při spuštění programu zadejte cestu k modelu.",
     NoticeNoSaveDialog => "V tomto počítači není dialog pro uložení (nainstalujte xdg-desktop-portal nebo zenity): výsledek se uloží vedle modelu.",
-    NoticeNoMessageDialog => "V tomto počítači není okno se zprávou (nainstalujte zenity): nastavení nebylo obnoveno.",
     ReadingModel => "Načítání a kontrola modelu...",
     ErrCannotAccess => "Nelze přistoupit k {0}: {1}",
     ErrInvalidFile => "Toto není platný soubor {0}: {1}",

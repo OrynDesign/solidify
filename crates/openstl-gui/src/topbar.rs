@@ -85,7 +85,7 @@ enum MenuAction {
     ChooseModelColour,
     /// Settings > Model colour > Reset to default colour.
     ResetModelColour,
-    /// Settings > Reset settings...
+    /// Settings > Reset settings... (opens the card that asks: `reset_card.rs`).
     Reset,
     /// Help > Report a problem...
     ReportProblem,
@@ -284,7 +284,7 @@ impl App {
             Some(MenuAction::Surfaces(surfaces)) => self.set_surfaces(surfaces),
             Some(MenuAction::ChooseModelColour) => self.colour_card.toggle(),
             Some(MenuAction::ResetModelColour) => self.reset_model_colour(),
-            Some(MenuAction::Reset) => self.reset_settings(&ctx),
+            Some(MenuAction::Reset) => self.reset_settings(),
             Some(MenuAction::ReportProblem) => self.open_feedback(&ctx, ReportKind::Problem),
             Some(MenuAction::SendFeedback) => self.open_feedback(&ctx, ReportKind::Request),
             None => {}

@@ -52,7 +52,6 @@ translations! {
     NoticeUnsupported => "`{0}` är inte en indatafil som stöds (stöds: {1})",
     NoticeNoOpenDialog => "Det finns ingen filruta på den här datorn. Installera xdg-desktop-portal eller zenity, eller starta programmet med modellens sökväg.",
     NoticeNoSaveDialog => "Det finns ingen sparruta på den här datorn (installera xdg-desktop-portal eller zenity): resultatet sparas bredvid modellen.",
-    NoticeNoMessageDialog => "Det finns ingen meddelanderuta på den här datorn (installera zenity): inställningarna återställdes inte.",
     ReadingModel => "Läser och kontrollerar modellen...",
     ErrCannotAccess => "Kan inte komma åt {0}: {1}",
     ErrInvalidFile => "Det här är inte en giltig {0}-fil: {1}",

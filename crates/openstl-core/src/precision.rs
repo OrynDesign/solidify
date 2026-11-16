@@ -106,6 +106,44 @@ pub(crate) fn largest_coordinate(vertices: &[[f32; 3]]) -> f64 {
         .fold(0.0f64, |m, &c| m.max(f64::from(c).abs()))
 }
 
+/// The distance from `x` to the next `f32` number away from zero: the unit in the last place,
+/// twice the most that rounding a number of this size to an `f32` can be off by.
+pub(crate) fn spacing(x: f32) -> f64 {
+    let size = x.abs();
+    if !size.is_finite() {
+        return 0.0;
+    }
+    let next = f64::from(f32::from_bits(size.to_bits() + 1));
+    if next.is_finite() {
+        next - f64::from(size)
+    } else {
+        0.0
+    }
+}
+
+/// How far from the surface it came from a vertex can lie only because its coordinates are
+/// `f32` numbers: each coordinate is off by at most half the spacing of the `f32` numbers
+/// where it lies, and along the normal of any surface the three of them add up to at most the
+/// length of the vector of the three halves (Cauchy-Schwarz), taken here at the largest
+/// coordinate of each axis. A part exported at the origin has a bound of a millionth or less;
+/// the same part 600 mm away has one of thirty millionths, because that is how coarse the numbers
+/// are there. The bound follows the numbers as they are stored: a file that a program moved
+/// towards the origin without rounding (by a power of two) keeps the noise it was written with
+/// and this bound cannot know it.
+pub(crate) fn noise_bound(vertices: &[[f32; 3]]) -> f64 {
+    if vertices.is_empty() {
+        return 0.0;
+    }
+    let mut largest = [0.0f32; 3];
+    for vertex in vertices {
+        for (axis, &c) in vertex.iter().enumerate() {
+            largest[axis] = largest[axis].max(c.abs());
+        }
+    }
+    let [x, y, z] = largest.map(spacing);
+    0.5 * (x * x + y * y + z * z).sqrt()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,6 +217,39 @@ mod tests {
             digits.see(word);
         }
         assert_eq!(digits.seen, 0);
+    }
+
+    #[test]
+    fn the_spacing_of_the_f32_numbers_doubles_with_every_power_of_two() {
+        assert_eq!(spacing(1.0), f64::from(f32::EPSILON));
+        assert_eq!(spacing(-1.0), spacing(1.0));
+        assert_eq!(spacing(1.999_999_9), spacing(1.0));
+        assert_eq!(spacing(2.0), 2.0 * spacing(1.0));
+        assert_eq!(spacing(100.0), 2.0f64.powi(-17));
+        assert_eq!(spacing(600.0), 2.0f64.powi(-14));
+        // zero and what is no number have no noise worth speaking of
+        assert!(spacing(0.0) < 1e-44);
+        assert_eq!(spacing(f32::INFINITY), 0.0);
+        assert_eq!(spacing(f32::NAN), 0.0);
+        assert_eq!(spacing(f32::MAX), 0.0);
+    }
+
+    #[test]
+    fn the_noise_bound_follows_the_coarsest_axis_and_the_size_of_the_numbers() {
+        // One axis at 100 mm: half of its spacing, the others hardly count.
+        let along_x = noise_bound(&[[100.0, 0.5, 0.5], [-3.0, 0.25, 1.0]]);
+        assert!((along_x - 0.5 * 2.0f64.powi(-17)).abs() < 1e-8, "{along_x}");
+        // The same part 500 mm further on: the numbers are coarser four times over.
+        let far = noise_bound(&[[600.0, 0.5, 0.5], [497.0, 0.25, 1.0]]);
+        assert!((far / along_x - 8.0).abs() < 0.01, "{far} {along_x}");
+        // Three axes add as the sides of a right angle, whatever the sign or the order.
+        let all = noise_bound(&[[100.0, 100.0, 100.0]]);
+        assert!((all - 0.5 * 3.0f64.sqrt() * 2.0f64.powi(-17)).abs() < 1e-12);
+        assert_eq!(
+            noise_bound(&[[-100.0, 100.0, -100.0], [1.0, 2.0, 3.0]]),
+            noise_bound(&[[1.0, 2.0, 3.0], [100.0, -100.0, 100.0]])
+        );
+        assert_eq!(noise_bound(&[]), 0.0);
     }
 
     #[test]

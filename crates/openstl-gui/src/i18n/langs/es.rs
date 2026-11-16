@@ -52,7 +52,6 @@ translations! {
     NoticeUnsupported => "`{0}` no es un archivo de entrada compatible (compatibles: {1})",
     NoticeNoOpenDialog => "Este equipo no tiene un cuadro de diálogo de archivos. Instala xdg-desktop-portal o zenity, o inicia el programa con la ruta del modelo.",
     NoticeNoSaveDialog => "Este equipo no tiene un cuadro de diálogo para guardar (instala xdg-desktop-portal o zenity): el resultado se guarda junto al modelo.",
-    NoticeNoMessageDialog => "Este equipo no tiene un cuadro de mensaje (instala zenity): no se restablecieron los ajustes.",
     ReadingModel => "Leyendo y comprobando el modelo...",
     ErrCannotAccess => "No se puede acceder a {0}: {1}",
     ErrInvalidFile => "Este no es un archivo {0} válido: {1}",

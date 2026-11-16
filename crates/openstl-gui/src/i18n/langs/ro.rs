@@ -52,7 +52,6 @@ translations! {
     NoticeUnsupported => "`{0}` nu este un fișier de intrare acceptat (acceptate: {1})",
     NoticeNoOpenDialog => "Pe acest calculator nu există o fereastră de dialog pentru fișiere. Instalează xdg-desktop-portal sau zenity ori pornește programul cu calea modelului.",
     NoticeNoSaveDialog => "Pe acest calculator nu există o fereastră de salvare (instalează xdg-desktop-portal sau zenity): rezultatul se salvează lângă model.",
-    NoticeNoMessageDialog => "Pe acest calculator nu există o fereastră de mesaje (instalează zenity): setările nu au fost resetate.",
     ReadingModel => "Se citește și se verifică modelul...",
     ErrCannotAccess => "Nu se poate accesa {0}: {1}",
     ErrInvalidFile => "Acesta nu este un fișier {0} valid: {1}",

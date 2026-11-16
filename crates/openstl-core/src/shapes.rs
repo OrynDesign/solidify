@@ -96,7 +96,7 @@ fn search(
     // The walls of free-form outlines (not circles) that start from the outline of a flat face,
     // whatever the facets are like: before the cylinders, which an ellipse has a few of where
     // its curvature is stationary, and which would cut its wall into pieces.
-    let outlines = extrusion::outline_walls(&cx, &mut taken);
+    let (outlines, deferred) = extrusion::outline_walls(&cx, &mut taken);
     let (mut found, trims) =
         cylinder::candidates_and_trims(&cx, mesh.vertices.len(), &taken[..planar]);
     for group in &found {
@@ -104,6 +104,8 @@ fn search(
             taken[m as usize] = true;
         }
     }
+    // The outlines that are arcs and flats were left to the cylinders; what they did not take.
+    let late = extrusion::late_outline_walls(&cx, &mut taken, deferred);
     // Then the strips of facets that are left; then the bands.
     let walls = extrusion::candidates(&cx, &taken[..planar]);
     for group in &walls {
@@ -113,6 +115,7 @@ fn search(
     }
     let bands = bands::candidates(&cx, &found, &mut taken);
     found.extend(outlines);
+    found.extend(late);
     found.extend(walls);
     found.extend(bands);
     // The surfaces that cut the ones found (the wall of a hole drilled across a cylinder).

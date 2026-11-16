@@ -29,11 +29,17 @@
 //! corners, seen along the axis, lie on the curve through the corners of that boundary, and
 //! the curve is then made again through every corner of the wall (hundreds of points on it
 //! instead of the few of the edge).
+//!
+//! An outline that is arcs of circles and the straight chords between them (a slot, a flat
+//! tangent to a rounded corner) is what a designer draws with lines and arcs, and what a CAD system
+//! edits as planes and cylinders: a B-spline through it would round off what the numbers say is
+//! exact. [`outline_walls`] leaves such a run to the search for cylinders and [`late_outline_walls`]
+//! takes whatever that search did not take.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use crate::bands::{Loop, Units, boundary_loops, connected};
+use crate::bands::{Loop, Units, boundary_loops, circular_runs_from, connected};
 use crate::curved::{Curved, Extrusion};
 use crate::cylinder::{
     AXIS_ANGLE, Context, Edges, Found, Link, PLANE_ANGLE, ROUGH, Ring, STRICT, axis_of, boundary,
@@ -226,14 +232,23 @@ fn runs_of(cx: &Context, lp: &Loop) -> Vec<Run> {
         .collect()
 }
 
+/// A run of the outline of a flat face that is arcs of circles and the chords between them, set
+/// aside by [`outline_walls`] for [`late_outline_walls`].
+pub(crate) struct Deferred {
+    cap: u32,
+    run: Run,
+}
+
 /// The free-form walls that start from the outline of a flat face: its boundary has runs that
 /// bend smoothly and are no circle, and across them there are triangles whose corners, seen along
 /// the plane's normal, lie on the curve through the run's corners. `taken` marks the units
-/// (flat regions, then loose triangles) that a surface has already.
-pub(crate) fn outline_walls(cx: &Context, taken: &mut [bool]) -> Vec<Found> {
+/// (flat regions, then loose triangles) that a surface has already. The runs that are arcs and
+/// straight chords are not marched over: they are returned apart, for [`late_outline_walls`].
+pub(crate) fn outline_walls(cx: &Context, taken: &mut [bool]) -> (Vec<Found>, Vec<Deferred>) {
     let planar = cx.regions.planes.len() as u32;
     let units = Units { cx, planar };
     let mut found = Vec::new();
+    let mut deferred = Vec::new();
     for cap in 0..planar {
         if taken[cap as usize] || cx.verts_of(cap).len() < MIN_FACETS {
             continue;
@@ -243,19 +258,96 @@ pub(crate) fn outline_walls(cx: &Context, taken: &mut [bool]) -> Vec<Found> {
                 if run.across.iter().all(|&u| taken[u as usize]) {
                     continue;
                 }
-                for wall in march(&units, cap, &run, taken) {
-                    for &m in &wall.members {
-                        taken[m as usize] = true;
-                    }
-                    for &t in &wall.triangles {
-                        taken[(planar + t) as usize] = true;
-                    }
-                    found.push(wall);
+                if made_of_arcs(cx, cap, &run) {
+                    deferred.push(Deferred { cap, run });
+                    continue;
                 }
+                take_walls(march(&units, cap, &run, taken), taken, planar, &mut found);
             }
         }
     }
+    (found, deferred)
+}
+
+/// The walls over the runs that [`outline_walls`] set aside, once the cylinders have taken what
+/// they take: what is left of such a run is a free-form wall after all (an exporter that writes
+/// its arcs as triangles that are no flat facets leaves the cylinders nothing to find).
+pub(crate) fn late_outline_walls(
+    cx: &Context,
+    taken: &mut [bool],
+    deferred: Vec<Deferred>,
+) -> Vec<Found> {
+    let planar = cx.regions.planes.len() as u32;
+    let units = Units { cx, planar };
+    let mut found = Vec::new();
+    for Deferred { cap, run } in deferred {
+        if run.across.iter().all(|&u| taken[u as usize]) {
+            continue;
+        }
+        take_walls(march(&units, cap, &run, taken), taken, planar, &mut found);
+    }
     found
+}
+
+/// Marks the units of `walls` as taken and adds them to `found`.
+fn take_walls(walls: Vec<Found>, taken: &mut [bool], planar: u32, found: &mut Vec<Found>) {
+    for wall in walls {
+        for &m in &wall.members {
+            taken[m as usize] = true;
+        }
+        for &t in &wall.triangles {
+            taken[(planar + t) as usize] = true;
+        }
+        found.push(wall);
+    }
+}
+
+/// Is the run made of circular arcs: is every corner of it on an arc (a stretch of at least
+/// eight corners within the rough tolerance of one circle, see [`circular_runs_from`]), or, in an open
+/// run, the far corner of a chord at one of its ends?
+///
+/// The chords between the arcs are straight lines then (a flat tangent to a rounded corner, the
+/// flats of a slot), and the arcs the facets of cylinders. A free curve is no such thing: an
+/// ellipse has no stretch of eight corners that lies on a circle to within the noise of the
+/// numbers, so it is not taken for arcs, and a run that is one circle altogether is left to
+/// the cylinders by [`march`] already.
+fn made_of_arcs(cx: &Context, cap: u32, run: &Run) -> bool {
+    let Some(axis) = axis_of(cx.regions.planes[cap as usize].normal) else {
+        return false;
+    };
+    let origin = cx.positions[run.corners[0] as usize];
+    let (u, v) = frame_of(axis);
+    let flat: Vec<[f64; 2]> = run
+        .corners
+        .iter()
+        .map(|&c| {
+            let r = sub(cx.positions[c as usize], origin);
+            [dot(r, u), dot(r, v)]
+        })
+        .collect();
+    let n = flat.len();
+    // The outline is cut where the longest chord ends: a flat between two arcs. A run that is smooth
+    // all round has no corner to cut at, and a cut inside an arc would find it in two pieces. (The
+    // chord that closes an open run, from its last corner to its first, is its longest: the walk
+    // starts at the first corner.)
+    let chord = |k: usize| {
+        let (a, b) = (flat[k], flat[(k + 1) % n]);
+        (b[0] - a[0]).hypot(b[1] - a[1])
+    };
+    let longest = (0..n)
+        .max_by(|&i, &j| chord(i).total_cmp(&chord(j)))
+        .unwrap_or(0);
+    let mut on_arc = vec![false; n];
+    for arc in circular_runs_from(&flat, ROUGH * cx.tolerance, Some((longest + 1) % n)) {
+        for k in arc.first..=arc.last {
+            on_arc[(arc.cut + k) % n] = true;
+        }
+    }
+    if run.closed {
+        on_arc.iter().all(|&on| on)
+    } else {
+        (0..n).all(|k| on_arc[k] || (k == 0 && on_arc[1]) || (k + 1 == n && on_arc[n - 2]))
+    }
 }
 
 /// What came of looking at one piece of what a march found.
@@ -1057,6 +1149,7 @@ mod tests {
     use crate::planar::grow as grow_planes;
     use crate::testutil::{Tri, ellipse, holed_prism, polygon, prism};
     use crate::topology::Topology;
+    use std::f64::consts::FRAC_PI_2;
 
     fn walls(triangles: &[Tri]) -> (crate::planar::Regions, Vec<Found>) {
         walls_after(triangles, true)
@@ -1167,6 +1260,120 @@ mod tests {
             unreachable!()
         };
         assert!(!wall.profile.is_closed(), "the chain is open at the spike");
+    }
+
+    /// A slot: two half circles of `radius`, each cut in `steps` facets, joined by two flats of
+    /// length `flat` (a few facets long, so that no edge of the outline stands out as straight by
+    /// its length), counter-clockwise. The outline is smooth all round.
+    fn slot(radius: f64, flat: f64, steps: usize) -> Vec<[f32; 2]> {
+        let mut profile = Vec::new();
+        for (x, from) in [(flat / 2.0, -FRAC_PI_2), (-flat / 2.0, FRAC_PI_2)] {
+            for k in 0..=steps {
+                let angle = from + std::f64::consts::PI * k as f64 / steps as f64;
+                profile.push([
+                    (x + radius * angle.cos()) as f32,
+                    (radius * angle.sin()) as f32,
+                ]);
+            }
+        }
+        profile
+    }
+
+    /// A plate 20 by 7 whose lower right corner is a quarter circle of radius 4 in 8 facets that
+    /// goes on in a flat of 3 mm (a few facets long) up to a real corner: an open run of the eight
+    /// chords of the arc and a straight one, between two long flats.
+    fn paddle() -> Vec<[f32; 2]> {
+        let mut profile = vec![[0.0, 0.0]];
+        for k in 0..=8 {
+            let angle = -FRAC_PI_2 + FRAC_PI_2 * f64::from(k) / 8.0;
+            profile.push([
+                (16.0 + 4.0 * angle.cos()) as f32,
+                (4.0 + 4.0 * angle.sin()) as f32,
+            ]);
+        }
+        profile.extend([[20.0, 7.0], [0.0, 7.0]]);
+        profile
+    }
+
+    /// The surfaces that `shapes::find` makes of a prism of `profile`: their kinds and, for a
+    /// cylinder, its radius.
+    fn surfaces_of(profile: &[[f32; 2]]) -> Vec<(Kind, f64)> {
+        let mut builder = MeshBuilder::new();
+        for t in prism(profile, 0.0, 6.0) {
+            builder.push_triangle(t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let mut regions = grow_planes(&mesh, &topology);
+        crate::shapes::find(&mesh, &topology, &mut regions);
+        regions
+            .curved
+            .iter()
+            .map(|c| match c {
+                Curved::Cylinder(cylinder) => (Kind::Cylinder, cylinder.radius),
+                other => (other.kind(), 0.0),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_slot_with_short_flats_is_two_cylinders_not_one_spline() {
+        // The flats are three facets long: not long enough to be cut off from the curve, so the
+        // outline is one smooth closed chain, and a B-spline through it is neither what the
+        // designer drew (two half circles and two lines) nor what a CAD system edits.
+        let surfaces = surfaces_of(&slot(5.0, 3.0, 16));
+        assert_eq!(surfaces.len(), 2, "{surfaces:?}");
+        for (kind, radius) in surfaces {
+            assert_eq!(kind, Kind::Cylinder);
+            assert!((radius - 5.0).abs() < 1e-5, "{radius}");
+        }
+    }
+
+    #[test]
+    fn an_arc_with_a_short_flat_tangent_to_it_is_a_cylinder_and_a_plane_not_a_spline() {
+        // An open run: the arc and its flat end at real corners, and a long flat on the other side.
+        let surfaces = surfaces_of(&paddle());
+        assert_eq!(surfaces.len(), 1, "{surfaces:?}");
+        assert_eq!(surfaces[0].0, Kind::Cylinder);
+        assert!((surfaces[0].1 - 4.0).abs() < 1e-5, "{}", surfaces[0].1);
+    }
+
+    #[test]
+    fn arcs_and_flats_wait_for_the_cylinders_and_are_a_wall_if_they_take_nothing() {
+        let mut builder = MeshBuilder::new();
+        for t in prism(&paddle(), 0.0, 6.0) {
+            builder.push_triangle(t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let regions = grow_planes(&mesh, &topology);
+        let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+        let cx = crate::cylinder::build_context(
+            &mesh,
+            &topology,
+            &positions,
+            &regions,
+            regions.tolerance,
+        );
+        let units = regions.planes.len() + mesh.triangles.len();
+        // Nothing is marched over yet: the run is set aside.
+        let mut taken = vec![false; units];
+        let (found, deferred) = outline_walls(&cx, &mut taken);
+        // One for each of the two caps, which both have the outline.
+        assert!(found.is_empty() && deferred.len() == 2, "{}", found.len());
+        // If nobody takes its facets (an exporter whose arcs are no flat facets) it is a wall...
+        let late = late_outline_walls(&cx, &mut taken, deferred);
+        assert_eq!(late.len(), 1);
+        assert_eq!(late[0].surface.kind(), Kind::Extrusion);
+        // ...and if the cylinders have taken them, nothing is left for it.
+        let mut taken = vec![false; units];
+        let (_, deferred) = outline_walls(&cx, &mut taken);
+        for group in crate::cylinder::candidates(&cx, mesh.vertices.len()) {
+            for &m in &group.members {
+                taken[m as usize] = true;
+            }
+        }
+        assert!(late_outline_walls(&cx, &mut taken, deferred).is_empty());
     }
 
     #[test]

@@ -1762,3 +1762,68 @@ pub fn staggered_d_plate(a: f64, b: f64, heights: &[f64], nodes: usize) -> Vec<T
     }
     triangles
 }
+
+/// A pin of `radius` and `height` standing on z = 0 with a hemisphere on it, meshed like
+/// [`pin_with_staggered_dome`] (`n` facets all round, the dome in `rows` staggered rows), whose
+/// first dome triangle above the facets `k` for which `with_sliver(k)` has its apex `sag` outside
+/// the plane of the facet: on the sphere, a sliver that is flat with the facet to within `sag` and no more, the
+/// way an exporter that meshes a sphere finely leaves the row of nodes next to the circle where
+/// it meets a fillet. The other facets have the triangle that leans away from them. With `sag`
+/// below the noise of the numbers the sliver is the facet's as far as any rule can tell, above
+/// it the sliver is the dome's.
+pub fn pin_with_sliver_dome(
+    n: usize,
+    radius: f64,
+    height: f64,
+    rows: usize,
+    sag: f64,
+    with_sliver: &dyn Fn(usize) -> bool,
+) -> Vec<Tri> {
+    use std::f64::consts::{FRAC_PI_2, TAU};
+    let step = TAU / n as f64;
+    // The first node above facet `k` is at the middle angle of the facet, so its distance from the
+    // plane of the facet (which is `radius * cos(step / 2)` from the axis) is
+    // `radius * cos(latitude) - radius * cos(step / 2)`.
+    let sliver = ((step / 2.0).cos() + sag / radius).acos();
+    let latitude = |m: usize, k: usize| -> f64 {
+        match m {
+            0 => 0.0,
+            1 if with_sliver(k % n) => sliver,
+            1 => 2.2 * step / 2.0,
+            _ => FRAC_PI_2 * ((m - 1) as f64 / (rows - 1) as f64).max(0.01),
+        }
+    };
+    let at = |m: usize, k: usize| -> [f32; 3] {
+        let (angle, phi) = ((k as f64 + m as f64 / 2.0) * step, latitude(m, k));
+        [
+            (radius * phi.cos() * angle.cos()) as f32,
+            (radius * phi.cos() * angle.sin()) as f32,
+            (height + radius * phi.sin()) as f32,
+        ]
+    };
+    let foot = |k: usize| -> [f32; 3] {
+        let angle = k as f64 * step;
+        [
+            (radius * angle.cos()) as f32,
+            (radius * angle.sin()) as f32,
+            0.0,
+        ]
+    };
+    let pole = [0.0, 0.0, (height + radius) as f32];
+    let mut triangles: Vec<Tri> = Vec::new();
+    for k in 0..n {
+        let next = (k + 1) % n;
+        triangles.push([[0.0; 3], foot(next), foot(k)]);
+        triangles.push([foot(k), foot(next), at(0, next)]);
+        triangles.push([foot(k), at(0, next), at(0, k)]);
+        for m in 0..rows - 1 {
+            triangles.push([at(m, k), at(m, next), at(m + 1, k)]);
+            triangles.push([at(m, next), at(m + 1, next), at(m + 1, k)]);
+        }
+        triangles.push([at(rows - 1, k), at(rows - 1, next), pole]);
+    }
+    for t in &mut triangles {
+        *t = face_away(*t, [0.0, 0.0, (height / 2.0)]);
+    }
+    triangles
+}
