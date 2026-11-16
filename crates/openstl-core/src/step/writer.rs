@@ -23,6 +23,7 @@ use std::io::{self, Write};
 use super::format::{real, string, timestamp, write_derived, write_real};
 use crate::brep::{Brep, Curve, Face, Surface};
 use crate::curved::Curved;
+use crate::nesting::Role;
 use crate::solid::Solid;
 use crate::spline::BSpline;
 use crate::unit::LengthUnit;
@@ -97,8 +98,10 @@ pub struct StepStats {
     pub spherical_faces: usize,
     /// Faces on a free-form wall.
     pub extruded_faces: usize,
-    /// Separate solids.
+    /// Separate solids. A solid with cavities is one (a `BREP_WITH_VOIDS`).
     pub solids: usize,
+    /// Cavities (voids) of those solids.
+    pub voids: usize,
     /// Size of the file in bytes.
     pub bytes: u64,
     /// The largest distance between a vertex of the mesh and the result, in the
@@ -116,7 +119,8 @@ struct Ids {
     edge: u64,
     /// The faces, each as many entities as it needs (see [`face_entities`]).
     face: u64,
-    /// Two per solid: `CLOSED_SHELL`, `MANIFOLD_SOLID_BREP`.
+    /// The solids (see [`plan_solids`]): a `CLOSED_SHELL` and a `MANIFOLD_SOLID_BREP` for each
+    /// solid without cavities, and for each cavity a `CLOSED_SHELL` and an `ORIENTED_CLOSED_SHELL`.
     shell: u64,
 }
 
@@ -228,7 +232,6 @@ pub(crate) fn write_brep<W: Write>(
     out: W,
 ) -> io::Result<StepStats> {
     let vertices = brep.points.len() as u64;
-    let solids = brep.shells as u64;
 
     // Where the entities of every edge start, relative to the first edge.
     let mut edge_start = Vec::with_capacity(brep.edges.len());
@@ -263,6 +266,7 @@ pub(crate) fn write_brep<W: Write>(
         face,
         shell: face + faces_total,
     };
+    let solids = plan_solids(brep, ids.shell);
     let mut w = Counting {
         inner: out,
         bytes: 0,
@@ -270,7 +274,7 @@ pub(crate) fn write_brep<W: Write>(
 
     let uncertainty = MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * brep.deviation);
     write_header(&mut w, options)?;
-    write_product(&mut w, options, &ids, solids, uncertainty)?;
+    write_product(&mut w, options, &solids, uncertainty)?;
 
     // Points and vertices.
     for (v, (c, &moved)) in brep.points.iter().zip(&brep.moved).enumerate() {
@@ -487,23 +491,12 @@ pub(crate) fn write_brep<W: Write>(
         }
     }
 
-    // One closed shell, and one solid, per separate piece of the model.
+    // The solids: each is its outer shell and the shells of its cavities.
     let mut faces_of_shell: Vec<Vec<u64>> = vec![Vec::new(); brep.shells];
     for (f, face) in brep.faces.iter().enumerate() {
         faces_of_shell[face.shell as usize].push(ids.face + face_start[f]);
     }
-    for (s, face_ids) in faces_of_shell.iter().enumerate() {
-        let shell_id = ids.shell + 2 * s as u64;
-        write!(w, "#{shell_id}=CLOSED_SHELL('',(")?;
-        write_references(&mut w, face_ids.iter().copied())?;
-        w.write_all(b"));\n")?;
-        writeln!(
-            w,
-            "#{}=MANIFOLD_SOLID_BREP({},#{shell_id});",
-            shell_id + 1,
-            string(&options.name)
-        )?;
-    }
+    write_solids(&mut w, &options.name, &solids, &faces_of_shell)?;
 
     w.write_all(b"ENDSEC;\nEND-ISO-10303-21;\n")?;
     w.flush()?;
@@ -517,11 +510,110 @@ pub(crate) fn write_brep<W: Write>(
         toroidal_faces: brep.toroidal_faces,
         spherical_faces: brep.spherical_faces,
         extruded_faces: brep.extruded_faces,
-        solids: brep.shells,
+        solids: solids.len(),
+        voids: brep.shells - solids.len(),
         bytes: w.bytes,
         max_distance: brep.max_distance,
         mean_distance: brep.mean_distance,
     })
+}
+
+/// One solid of the file and where its entities are: the `CLOSED_SHELL` of its outer shell, then
+/// for each cavity a `CLOSED_SHELL` and the `ORIENTED_CLOSED_SHELL` that turns it, then the solid
+/// itself (`MANIFOLD_SOLID_BREP`, or `BREP_WITH_VOIDS` with cavities). A solid without cavities
+/// takes two entities, the same two as ever.
+struct SolidPlan {
+    /// The outer shell (a number of [`Brep::roles`]).
+    outer: u32,
+    /// The cavities, as shell numbers.
+    voids: Vec<u32>,
+    /// The number of the first entity.
+    first: u64,
+}
+
+impl SolidPlan {
+    /// The entity of the solid.
+    fn id(&self) -> u64 {
+        self.first + 1 + 2 * self.voids.len() as u64
+    }
+
+    /// The `CLOSED_SHELL` of cavity `k`, and the `ORIENTED_CLOSED_SHELL` that uses it.
+    fn cavity(&self, k: usize) -> (u64, u64) {
+        let first = self.first + 1 + 2 * k as u64;
+        (first, first + 1)
+    }
+}
+
+/// The solids of `brep`, in the order of their outer shells, from the entity number `first`.
+fn plan_solids(brep: &Brep, first: u64) -> Vec<SolidPlan> {
+    let mut solids: Vec<SolidPlan> = Vec::new();
+    let mut at = first;
+    let mut place_of = vec![usize::MAX; brep.shells];
+    for (shell, role) in brep.roles.iter().enumerate() {
+        if *role == Role::Solid {
+            place_of[shell] = solids.len();
+            solids.push(SolidPlan {
+                outer: shell as u32,
+                voids: Vec::new(),
+                first: 0,
+            });
+        }
+    }
+    for (shell, role) in brep.roles.iter().enumerate() {
+        if let Role::Void { of } = role {
+            solids[place_of[*of as usize]].voids.push(shell as u32);
+        }
+    }
+    for solid in &mut solids {
+        solid.first = at;
+        at += 2 + 2 * solid.voids.len() as u64;
+    }
+    solids
+}
+
+/// Writes the shells and the solids. The shell of a cavity is written like the shell of any
+/// solid, its faces facing away from the space it encloses (into the material: the B-rep has
+/// them so), and the oriented shell turns it the other way with `.F.`, which is what the
+/// standard asks of a void (ISO 10303-42: every `orientation` of `brep_with_voids.voids` is
+/// false) and what OpenCASCADE's own writer does.
+fn write_solids<W: Write>(
+    w: &mut W,
+    name: &str,
+    solids: &[SolidPlan],
+    faces_of_shell: &[Vec<u64>],
+) -> io::Result<()> {
+    for solid in solids {
+        write!(w, "#{}=CLOSED_SHELL('',(", solid.first)?;
+        write_references(w, faces_of_shell[solid.outer as usize].iter().copied())?;
+        w.write_all(b"));\n")?;
+        for (k, &shell) in solid.voids.iter().enumerate() {
+            let (closed, oriented) = solid.cavity(k);
+            write!(w, "#{closed}=CLOSED_SHELL('',(")?;
+            write_references(w, faces_of_shell[shell as usize].iter().copied())?;
+            w.write_all(b"));\n")?;
+            writeln!(w, "#{oriented}=ORIENTED_CLOSED_SHELL('',*,#{closed},.F.);")?;
+        }
+        if solid.voids.is_empty() {
+            writeln!(
+                w,
+                "#{}=MANIFOLD_SOLID_BREP({},#{});",
+                solid.id(),
+                string(name),
+                solid.first
+            )?;
+        } else {
+            write!(
+                w,
+                "#{}=BREP_WITH_VOIDS({},#{},(",
+                solid.id(),
+                string(name),
+                solid.first
+            )?;
+            write_references(w, (0..solid.voids.len()).map(|k| solid.cavity(k).1))?;
+            w.write_all(b"));\n")?;
+        }
+    }
+    Ok(())
 }
 
 /// A unit vector in the plane with this normal, along `along` as far as that
@@ -609,8 +701,7 @@ fn write_header<W: Write>(w: &mut W, options: &StepOptions) -> io::Result<()> {
 fn write_product<W: Write>(
     w: &mut W,
     options: &StepOptions,
-    ids: &Ids,
-    solids: u64,
+    solids: &[SolidPlan],
     uncertainty: f64,
 ) -> io::Result<()> {
     let name = string(&options.name);
@@ -633,8 +724,8 @@ fn write_product<W: Write>(
         "#9=PRODUCT_DEFINITION_CONTEXT('part definition',#2,'design');"
     )?;
     write!(w, "#10=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11")?;
-    for s in 0..solids {
-        write!(w, ",#{}", ids.shell + 2 * s + 1)?;
+    for solid in solids {
+        write!(w, ",#{}", solid.id())?;
     }
     writeln!(w, "),#16);")?;
     writeln!(w, "#11=AXIS2_PLACEMENT_3D('',#12,#13,#14);")?;
