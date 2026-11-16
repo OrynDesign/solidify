@@ -35,6 +35,7 @@ use crate::convert::{
     solid_warnings, step_options, write_atomically,
 };
 use crate::curved::{Curved, Kind};
+use crate::nesting::Role;
 use crate::solid::{Solid, prepare};
 use crate::step::write_brep;
 use crate::unit::LengthUnit;
@@ -302,6 +303,7 @@ pub fn analyse(model: &LoadedModel, faces: FaceMode) -> Result<Analysis> {
         flipped,
         dropped_triangles,
         topology,
+        ..
     } = solid;
     let patch_of = leftover_patches(&brep, &topology);
     Ok(Analysis::new(
@@ -477,12 +479,25 @@ impl Analysis {
                 let face = &brep.faces[number];
                 let sum = &sums[slot];
                 let length = (sum.height_max - sum.height_min).max(0.0);
+                // The faces of a cavity are built from its shell turned round, the way STEP
+                // writes it (see `Solid::brep`); the face report says what the material sees,
+                // so a plane's normal points out of the material, into the cavity, and a
+                // cylinder that bounds a cavity is concave, like a hole.
+                let void = matches!(brep.roles[face.shell as usize], Role::Void { .. });
                 let geometry = match face.surface {
                     Surface::Plane => {
                         let point = brep.points[face.origin as usize];
-                        Geometry::Plane {
-                            normal: face.normal,
-                            offset: dot(face.normal, point),
+                        let offset = dot(face.normal, point);
+                        if void {
+                            Geometry::Plane {
+                                normal: face.normal.map(|x| 0.0 - x),
+                                offset: 0.0 - offset,
+                            }
+                        } else {
+                            Geometry::Plane {
+                                normal: face.normal,
+                                offset,
+                            }
                         }
                     }
                     Surface::Curved(i) => match &brep.curved[i as usize] {
@@ -491,33 +506,33 @@ impl Analysis {
                             axis: c.axis,
                             radius: c.radius,
                             length,
-                            concave: c.concave,
+                            concave: c.concave != void,
                         },
                         Curved::Cone(c) => Geometry::Cone {
                             apex: c.apex,
                             axis: c.axis,
                             half_angle: c.half_angle.to_degrees(),
                             length,
-                            concave: c.concave,
+                            concave: c.concave != void,
                         },
                         Curved::Torus(t) => Geometry::Torus {
                             centre: t.centre,
                             axis: t.axis,
                             major: t.major,
                             minor: t.minor,
-                            concave: t.concave,
+                            concave: t.concave != void,
                         },
                         Curved::Sphere(s) => Geometry::Sphere {
                             centre: s.centre,
                             radius: s.radius,
-                            concave: s.concave,
+                            concave: s.concave != void,
                         },
                         Curved::Extrusion(e) => Geometry::FreeForm {
                             origin: e.origin,
                             axis: e.axis,
                             control_points: e.profile.points.len(),
                             length,
-                            concave: e.material_outside(),
+                            concave: e.material_outside() != void,
                         },
                     },
                 };
@@ -1224,6 +1239,12 @@ mod tests {
                 ),
             ),
             ("sphere", uv_sphere(24, 48, 10.0)),
+            ("a hollow cube with a ball in its cavity", {
+                let mut part = cube([0.0; 3], 20.0, false);
+                part.extend(cube([5.0; 3], 10.0, true));
+                part.extend(cube([8.0; 3], 4.0, false));
+                part
+            }),
         ]
         .into_iter()
         .chain(free_form_parts())
@@ -1715,6 +1736,62 @@ mod tests {
         assert!(concave);
         assert!((radius - 4.0).abs() < 1e-4 && (length - 5.0).abs() < 1e-4);
         assert_eq!(analysis.totals().of(FaceKind::Plane).faces, 6);
+    }
+
+    #[test]
+    fn the_faces_of_a_cavity_are_reported_as_the_material_sees_them() {
+        use crate::testutil::{cube, polygon, prism};
+        // A block with a drum-shaped cavity (32 sides, radius 3, from z = 3 to z = 7).
+        let mut part = cube([0.0; 3], 10.0, false);
+        let drum = prism(&polygon(32, 3.0, [5.0, 5.0], 0.0), 3.0, 7.0);
+        part.extend(drum.iter().map(|t| [t[0], t[2], t[1]]));
+        let analysis = analyse(&model_of(&part), FaceMode::Aligned).unwrap();
+        assert_eq!(analysis.faces().len(), 9);
+        // The wall of the drum is a hole as far as the material is concerned.
+        let wall = analysis
+            .faces()
+            .iter()
+            .find(|f| f.kind == FaceKind::Cylinder)
+            .expect("the drum");
+        let Geometry::Cylinder {
+            radius, concave, ..
+        } = wall.geometry
+        else {
+            unreachable!()
+        };
+        assert!(
+            concave,
+            "a cavity is bounded by a surface the material lies outside of"
+        );
+        assert!((radius - 3.0).abs() < 1e-4);
+        // The floor and the ceiling of the cavity face into it; the faces of the block, out.
+        for face in analysis
+            .faces()
+            .iter()
+            .filter(|f| f.kind == FaceKind::Plane)
+        {
+            let Geometry::Plane { normal, offset } = face.geometry else {
+                unreachable!()
+            };
+            let z = face.bounds[0][2];
+            let flat = face.bounds[0][2] == face.bounds[1][2];
+            let inside = flat && ((z - 3.0).abs() < 1e-6 || (z - 7.0).abs() < 1e-6);
+            if inside {
+                let into_the_cavity = if (z - 3.0).abs() < 1e-6 { 1.0 } else { -1.0 };
+                assert_eq!(normal, [0.0, 0.0, into_the_cavity], "z = {z}");
+                assert!((offset - into_the_cavity * z).abs() < 1e-6);
+            } else {
+                // a face of the block: the normal points away from the middle of the block
+                let middle = [5.0, 5.0, 5.0];
+                let at = [
+                    (face.bounds[0][0] + face.bounds[1][0]) / 2.0,
+                    (face.bounds[0][1] + face.bounds[1][1]) / 2.0,
+                    (face.bounds[0][2] + face.bounds[1][2]) / 2.0,
+                ];
+                let away: f64 = (0..3).map(|i| normal[i] * (at[i] - middle[i])).sum();
+                assert!(away > 0.0, "{normal:?} at {at:?}");
+            }
+        }
     }
 
     #[test]

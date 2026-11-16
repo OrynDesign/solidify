@@ -327,6 +327,8 @@ pub(crate) struct Verified {
     pub edges: usize,
     pub vertices: usize,
     pub solids: usize,
+    /// Cavities: the oriented shells that are voids of a solid.
+    pub voids: usize,
     /// Loops that are holes of a face.
     pub holes: usize,
     /// Faces on a cylinder.
@@ -343,7 +345,8 @@ pub(crate) struct Verified {
     pub circles: usize,
     /// Edges that are B-splines.
     pub splines: usize,
-    /// Volume enclosed by all the solids, rebuilt from the faces in the file.
+    /// Volume enclosed by all the solids, rebuilt from the faces in the file: for each solid the
+    /// volume its outer shell encloses minus those of its cavities.
     pub volume: f64,
 }
 
@@ -607,8 +610,16 @@ fn nearest_on_profile(profile: &[[f64; 3]], axis: [f64; 3], p: [f64; 3]) -> (f64
 /// `p(angle, s) = c + rho(s) u(angle) + z(s) axis`, a third of `p . normal` over the
 /// face, which Green's theorem turns into a sum over the circles that bound it.
 pub(crate) fn verify(file: &StepFile) -> Verified {
+    verify_with(file, 1.0)
+}
+
+/// [`verify`], allowing a vertex to lie `leeway` times the uncertainty the file declares from its
+/// surface or curve. A real mesh has noise that the declared uncertainty (4 times the largest
+/// distance of a vertex from its plane) does not always cover on circles: the model C of the
+/// maintainer has a circle whose end vertex is 2.9e-4 mm off it against a declared 2.7e-4.
+pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
     // The uncertainty the file declares: how far a vertex may lie from a surface.
-    let uncertainty = {
+    let uncertainty = leeway * {
         let measure = file.ids_named("UNCERTAINTY_MEASURE_WITH_UNIT");
         assert_eq!(measure.len(), 1, "one uncertainty expected");
         let args = file.args(measure[0]);
@@ -732,7 +743,24 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
     // Faces.
     let origin = file.vertex_position(vertices[0]);
     let faces = file.ids_named("ADVANCED_FACE");
-    let mut volume = 0.0;
+    // The closed shell every face belongs to, and what each shell adds up to: the faces of a
+    // shell, as written, enclose its volume (positive when their normals point away from it).
+    let mut shell_of_face: HashMap<u64, u64> = HashMap::new();
+    for shell in file.ids_named("CLOSED_SHELL") {
+        for face in file.refs_of(shell) {
+            assert_eq!(file.entities[&face].name, "ADVANCED_FACE");
+            assert!(
+                shell_of_face.insert(face, shell).is_none(),
+                "face #{face} is in two shells"
+            );
+        }
+    }
+    assert_eq!(
+        shell_of_face.len(),
+        faces.len(),
+        "every face must belong to a shell"
+    );
+    let mut shell_volume: HashMap<u64, f64> = HashMap::new();
     let mut holes = 0;
     let (mut cylinders, mut cones, mut tori, mut spheres, mut extrusions) = (0, 0, 0, 0, 0);
     for &face in &faces {
@@ -1034,15 +1062,21 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
                     // The outer loop turns the way the normal points (right-hand
                     // rule); a hole turns the other way. Every corner lies in the
                     // plane.
+                    // The corners of a face of a real mesh lie on its plane to within the
+                    // uncertainty the file declares, which turns the loop's area vector away from
+                    // the normal by about that over the size of the face: 1e-9 of the length
+                    // for exact numbers, more for a face the noise of the mesh has touched.
                     let along = dot(*normal, area);
+                    let size = length(area).sqrt().max(f64::MIN_POSITIVE);
+                    let bend = 1e-9 + (4.0 * uncertainty / size).powi(2);
                     if i == 0 {
                         assert!(
-                            along > length(area) * (1.0 - 1e-9),
+                            along > length(area) * (1.0 - bend),
                             "face #{face}: the plane's normal must follow the outer loop"
                         );
                     } else {
                         assert!(
-                            along < -length(area) * (1.0 - 1e-9),
+                            along < -length(area) * (1.0 - bend),
                             "face #{face}: hole {i} must turn against the normal"
                         );
                     }
@@ -1081,7 +1115,7 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
             traced.push(trace);
         }
 
-        volume += match &surface {
+        let contribution = match &surface {
             // A third of the distance of the plane from the origin times the
             // area of the face (outer loop minus holes).
             Surface::Plane { point, normal } => dot(*normal, *point) * dot(*normal, total) / 6.0,
@@ -1101,31 +1135,118 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
             Surface::Revolved(rev) if rev.shape == Shape::Cylinder && has_curve => {
                 cylinder_loops_volume(face, rev, same_sense, &traced)
             }
-            Surface::Revolved(rev) => revolved_volume(face, rev, same_sense, &rings, seam_span),
+            Surface::Revolved(rev) => {
+                revolved_volume(face, rev, same_sense, &rings, seam_span, uncertainty)
+            }
             Surface::Extruded {
                 axis,
                 profile,
                 closed,
             } => extruded_volume(face, *axis, profile, *closed, same_sense, &traced),
         };
+        *shell_volume.entry(shell_of_face[&face]).or_insert(0.0) += contribution;
     }
 
-    // Shells and solids.
-    let mut face_in_shell = HashSet::new();
-    for shell in file.ids_named("CLOSED_SHELL") {
-        for face in file.refs_of(shell) {
-            assert_eq!(file.entities[&face].name, "ADVANCED_FACE");
-            assert!(face_in_shell.insert(face), "face #{face} is in two shells");
+    // Shells and solids. A solid is a `MANIFOLD_SOLID_BREP` over one closed shell, or a
+    // `BREP_WITH_VOIDS` over an outer closed shell and `ORIENTED_CLOSED_SHELL`s that hold its
+    // cavities. ISO 10303-42 says that every void is oriented FALSE: the closed shell it refers to
+    // is written like the shell of a solid, with its normals pointing away from the space it
+    // encloses, and the flag turns it round to face into the cavity, away from the material. The
+    // volume of a solid is therefore that of its outer shell minus those of its voids, each
+    // taken as the volume the shell encloses (positive), and a void written the wrong way, or
+    // with the wrong flag, is found out here: OpenCASCADE does not tell (it turns the shells of
+    // the voids by itself).
+    let shells = file.ids_named("CLOSED_SHELL");
+    let simple = file.ids_named("MANIFOLD_SOLID_BREP");
+    let with_voids = file.ids_named("BREP_WITH_VOIDS");
+    let oriented = file.ids_named("ORIENTED_CLOSED_SHELL");
+    let mut shell_use: HashMap<u64, &str> = HashMap::new();
+    let mut claim = |shell: u64, what: &'static str| {
+        assert_eq!(
+            file.entities[&shell].name, "CLOSED_SHELL",
+            "#{shell} must be a closed shell"
+        );
+        assert!(
+            shell_use.insert(shell, what).is_none(),
+            "closed shell #{shell} is used twice"
+        );
+    };
+    let mut solid_volume: Vec<(u64, f64)> = Vec::new();
+    let enclosed = |shell: u64| shell_volume.get(&shell).copied().unwrap_or(0.0);
+    for &solid in &simple {
+        let r = file.refs_of(solid);
+        assert_eq!(r.len(), 1, "solid #{solid}");
+        claim(r[0], "solid");
+        assert!(
+            enclosed(r[0]) > 0.0,
+            "the shell of solid #{solid} must enclose a positive volume: its normals point away \
+             from the material ({})",
+            enclosed(r[0])
+        );
+        solid_volume.push((solid, enclosed(r[0])));
+    }
+    let mut voids = 0;
+    let mut turned: HashSet<u64> = HashSet::new();
+    for &solid in &with_voids {
+        let r = file.refs_of(solid);
+        assert!(
+            r.len() >= 2,
+            "a solid with voids has an outer shell and voids"
+        );
+        claim(r[0], "solid");
+        assert!(
+            enclosed(r[0]) > 0.0,
+            "the outer shell of solid #{solid} must enclose a positive volume ({})",
+            enclosed(r[0])
+        );
+        let mut net = enclosed(r[0]);
+        for &void in &r[1..] {
+            assert_eq!(
+                file.entities[&void].name, "ORIENTED_CLOSED_SHELL",
+                "a void of #{solid} must be an oriented closed shell"
+            );
+            assert!(turned.insert(void), "void #{void} is used twice");
+            let parts = fields(file.args(void));
+            assert_eq!(parts.len(), 4, "the fields of void #{void}");
+            // ISO 10303-42, brep_with_voids WR1: every void is oriented FALSE.
+            assert_eq!(
+                parts[3].trim_end_matches(')'),
+                ".F.",
+                "void #{void} must be oriented FALSE"
+            );
+            let element = file.refs_of(void);
+            assert_eq!(element.len(), 1, "void #{void}");
+            claim(element[0], "void");
+            let hollow = enclosed(element[0]);
+            assert!(
+                hollow > 0.0,
+                "the shell of void #{void} must be written like a solid, its normals pointing \
+                 away from the cavity and into the material (it encloses {hollow}); the flag turns \
+                 it round"
+            );
+            net -= hollow;
+            voids += 1;
         }
+        assert!(
+            net > 0.0,
+            "solid #{solid}: its voids ({}) are not smaller than its outer shell ({})",
+            enclosed(r[0]) - net,
+            enclosed(r[0])
+        );
+        solid_volume.push((solid, net));
     }
     assert_eq!(
-        face_in_shell.len(),
-        faces.len(),
-        "every face must belong to a shell"
+        turned.len(),
+        oriented.len(),
+        "every oriented closed shell must be a void of a solid"
     );
-    let solids = file.ids_named("MANIFOLD_SOLID_BREP");
-    let shells = file.ids_named("CLOSED_SHELL");
-    assert_eq!(solids.len(), shells.len());
+    assert_eq!(
+        shell_use.len(),
+        shells.len(),
+        "every closed shell is the shell of a solid or of a void"
+    );
+    let solids: Vec<u64> = solid_volume.iter().map(|(id, _)| *id).collect();
+    let volume: f64 = solid_volume.iter().map(|(_, v)| v).sum();
     let representation = file.ids_named("ADVANCED_BREP_SHAPE_REPRESENTATION");
     assert_eq!(representation.len(), 1);
     let items = file.refs_of(representation[0]);
@@ -1141,6 +1262,7 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
         edges: edge_curves.len(),
         vertices: vertices.len(),
         solids: solids.len(),
+        voids,
         holes,
         cylinders,
         cones,
@@ -1313,6 +1435,7 @@ fn revolved_volume(
     same_sense: bool,
     rings: &[Ring],
     seam_span: Option<f64>,
+    uncertainty: f64,
 ) -> f64 {
     assert!(
         matches!(rings.len(), 1 | 2),
@@ -1333,8 +1456,14 @@ fn revolved_volume(
         // of the profile.
         if rev.period().is_some() {
             let span = seam_span.unwrap_or_else(|| panic!("face #{face}: it has no seam"));
+            // The seam and the face agree to 1e-6 of a turn for exact numbers, and to about the
+            // uncertainty over the radius of the profile for a face the noise of a mesh touched.
+            let round = match rev.shape {
+                Shape::Torus => rev.second,
+                _ => rev.first,
+            };
             assert!(
-                (span - (s[1] - s[0]).abs()).abs() < 1e-6,
+                (span - (s[1] - s[0]).abs()).abs() < 1e-6 + 4.0 * uncertainty / round,
                 "face #{face}: its seam goes {span} round the profile, the face {}",
                 (s[1] - s[0]).abs()
             );

@@ -5,10 +5,15 @@
 //! changing the model (triangles that collapsed to a line, a mesh that is
 //! entirely inside out) and refuses the rest with the reasons. [`blockers`]
 //! lists those reasons for a user interface.
+//!
+//! A mesh may hold several closed pieces (shells). A piece that faces outwards is a solid; one
+//! that faces inwards inside a solid is a cavity of it, and what lies in a cavity is a solid of
+//! its own: the rule is in `nesting.rs`.
 
 use std::fmt;
 
 use crate::brep::{self, Brep};
+use crate::nesting::{self, Refusal, Role};
 use crate::planar::{self, Regions};
 use crate::topology::Topology;
 use crate::validate::{DEGENERATE_RATIO, cross, dot, norm, sub};
@@ -22,19 +27,33 @@ const FLAT_VOLUME: f64 = 1e-12;
 /// A mesh ready to be written as one or more STEP solids.
 #[derive(Debug)]
 pub struct Solid {
-    /// Triangles over welded vertices, counter-clockwise seen from outside.
+    /// Triangles over welded vertices, counter-clockwise seen from outside. A cavity is a shell
+    /// whose triangles face into it, as in the file.
     pub mesh: Mesh,
     /// True when every normal of the input pointed inwards and was turned around.
     pub flipped: bool,
     /// Triangles that repeated a corner (so had no area) and were left out.
     pub dropped_triangles: usize,
     pub(crate) topology: Topology,
+    /// What every shell is: a solid, or a cavity of one.
+    pub(crate) roles: Vec<Role>,
 }
 
 impl Solid {
-    /// Number of separate solids (shells).
+    /// Number of separate pieces (shells), solids and cavities together.
     pub fn shells(&self) -> usize {
         self.topology.shells
+    }
+
+    /// Number of solids: the shells that face outwards. A solid may have cavities, and a
+    /// cavity may hold solids of their own.
+    pub fn solids(&self) -> usize {
+        self.roles.iter().filter(|r| **r == Role::Solid).count()
+    }
+
+    /// Number of cavities (voids): the shells that face inwards inside a solid.
+    pub fn voids(&self) -> usize {
+        self.shells() - self.solids()
     }
 
     /// Number of edges shared between neighbouring triangles.
@@ -48,55 +67,113 @@ impl Solid {
     /// every triangle is a face of its own. With `align` the planes and the
     /// surfaces that the numbers cannot tell apart are made parallel,
     /// perpendicular, coaxial and equal in radius (see [`crate::regular`]).
+    ///
+    /// The cavities are built turned the other way, as the shells round the empty space that
+    /// the STEP file wants (see [`Solid::with_cavities_turned`]), so every shell is recognised
+    /// like a solid.
     pub(crate) fn brep(
         &self,
         merge_planes: bool,
         cylinders: bool,
         align: bool,
     ) -> std::result::Result<Brep, String> {
-        let recognise = |tolerance: f64| {
-            let mut regions = planar::grow_at(&self.mesh, &self.topology, tolerance);
-            if cylinders {
-                shapes::find(&self.mesh, &self.topology, &mut regions);
-            }
-            regions
+        self.brep_with(merge_planes, cylinders, align, true)
+    }
+
+    /// [`Solid::brep`], with the cavities left facing the way the file has them when
+    /// `turn_cavities` is false: a B-rep that the STEP standard does not accept, which only
+    /// the tests ask for, to see that its check fails.
+    pub(crate) fn brep_with(
+        &self,
+        merge_planes: bool,
+        cylinders: bool,
+        align: bool,
+        turn_cavities: bool,
+    ) -> std::result::Result<Brep, String> {
+        let turned = if turn_cavities && self.voids() > 0 {
+            Some(self.with_cavities_turned()?)
+        } else {
+            None
         };
-        let finish = |mut regions: Regions| {
-            if merge_planes && align {
-                regular::align(&self.mesh, &mut regions);
-            }
-            brep::build(&self.mesh, &self.topology, regions)
+        let (mesh, topology) = match &turned {
+            Some((mesh, topology)) => (mesh, topology),
+            None => (&self.mesh, &self.topology),
         };
-        if !merge_planes {
-            return finish(Regions::none(self.mesh.triangles.len()));
+        let mut brep = build_faces(mesh, topology, merge_planes, cylinders, align)?;
+        brep.roles.clone_from(&self.roles);
+        Ok(brep)
+    }
+
+    /// The mesh and its topology with the triangles of every cavity turned around. A cavity
+    /// faces into the empty space it encloses, which is how the file has it and how the
+    /// material sees it; STEP writes the same closed shell the way a solid is written, its
+    /// normals pointing away from the space it encloses, and turns it with a flag
+    /// (`ORIENTED_CLOSED_SHELL` with `.F.`).
+    fn with_cavities_turned(&self) -> std::result::Result<(Mesh, Topology), String> {
+        let mut mesh = self.mesh.clone();
+        for (t, corners) in mesh.triangles.iter_mut().enumerate() {
+            if matches!(
+                self.roles[self.topology.shell_of[t] as usize],
+                Role::Void { .. }
+            ) {
+                corners.swap(1, 2);
+            }
         }
-        let exact = recognise(planar::tolerance(&self.mesh));
-        // The numbers of a text file written with few digits are not flat to the precision of
-        // an `f32`: the surfaces are looked for again with a tolerance that follows the
-        // digits, if that finds clearly fewer regions.
-        let rounded = planar::rounded_tolerance(&self.mesh).and_then(|tolerance| {
-            let coarse = recognise(tolerance);
-            ((coarse.faces() as f64) <= planar::MIN_GAIN * exact.faces() as f64)
-                .then_some((coarse, tolerance))
-        });
-        let Some((coarse, tolerance)) = rounded else {
-            return finish(exact);
-        };
-        // ...and it is kept only if what is built from it is clearly fewer faces and none
-        // of the vertices is farther from them than the tolerance allows: the regions of a
-        // fine curved mesh, or of a file rounded more coarsely than the cap, count fewer
-        // and still build into more faces, or into faces that are far from the mesh.
-        match (finish(exact), finish(coarse)) {
-            (Ok(exact), Ok(coarse))
-                if (coarse.faces.len() as f64) <= planar::MIN_GAIN * exact.faces.len() as f64
-                    && coarse.max_distance <= tolerance =>
-            {
-                Ok(coarse)
-            }
-            (Ok(exact), _) => Ok(exact),
-            (Err(_), Ok(coarse)) => Ok(coarse),
-            (Err(error), Err(_)) => Err(error),
+        let topology = Topology::build(&mesh)?;
+        Ok((mesh, topology))
+    }
+}
+
+/// Recognises the surfaces of the closed shells of `mesh` and builds their faces.
+fn build_faces(
+    mesh: &Mesh,
+    topology: &Topology,
+    merge_planes: bool,
+    cylinders: bool,
+    align: bool,
+) -> std::result::Result<Brep, String> {
+    let recognise = |tolerance: f64| {
+        let mut regions = planar::grow_at(mesh, topology, tolerance);
+        if cylinders {
+            shapes::find(mesh, topology, &mut regions);
         }
+        regions
+    };
+    let finish = |mut regions: Regions| {
+        if merge_planes && align {
+            regular::align(mesh, &mut regions);
+        }
+        brep::build(mesh, topology, regions)
+    };
+    if !merge_planes {
+        return finish(Regions::none(mesh.triangles.len()));
+    }
+    let exact = recognise(planar::tolerance(mesh));
+    // The numbers of a text file written with few digits are not flat to the precision of
+    // an `f32`: the surfaces are looked for again with a tolerance that follows the
+    // digits, if that finds clearly fewer regions.
+    let rounded = planar::rounded_tolerance(mesh).and_then(|tolerance| {
+        let coarse = recognise(tolerance);
+        ((coarse.faces() as f64) <= planar::MIN_GAIN * exact.faces() as f64)
+            .then_some((coarse, tolerance))
+    });
+    let Some((coarse, tolerance)) = rounded else {
+        return finish(exact);
+    };
+    // ...and it is kept only if what is built from it is clearly fewer faces and none
+    // of the vertices is farther from them than the tolerance allows: the regions of a
+    // fine curved mesh, or of a file rounded more coarsely than the cap, count fewer
+    // and still build into more faces, or into faces that are far from the mesh.
+    match (finish(exact), finish(coarse)) {
+        (Ok(exact), Ok(coarse))
+            if (coarse.faces.len() as f64) <= planar::MIN_GAIN * exact.faces.len() as f64
+                && coarse.max_distance <= tolerance =>
+        {
+            Ok(coarse)
+        }
+        (Ok(exact), _) => Ok(exact),
+        (Err(_), Ok(coarse)) => Ok(coarse),
+        (Err(error), Err(_)) => Err(error),
     }
 }
 
@@ -116,9 +193,10 @@ pub enum Blocker {
     DegenerateTriangles(usize),
     /// Nothing is left to export.
     NoTriangles,
-    /// Some shells face inwards while others face outwards: cavities or flipped parts.
+    /// Shells that face inwards although they are no cavity of any solid (they lie inside no
+    /// shell, or inside another cavity) while others face outwards: flipped parts.
     InwardShells {
-        /// Shells that face inwards.
+        /// Shells that face inwards and are no cavity.
         inward: usize,
         /// All shells.
         total: usize,
@@ -157,8 +235,8 @@ impl fmt::Display for Blocker {
             Blocker::NoTriangles => f.write_str("the model has no usable triangles"),
             Blocker::InwardShells { inward, total } => write!(
                 f,
-                "{inward} of {total} shells face inwards while the others face outwards: \
-                 cavities and flipped parts are not supported yet"
+                "{inward} of {total} shells face inwards but are not a cavity of any solid (they lie \
+                 inside no solid): flipped parts are not supported"
             ),
             Blocker::FlatShells { flat, total } => {
                 write!(f, "{flat} of {total} shells are flat and enclose no volume")
@@ -222,19 +300,39 @@ pub fn prepare(model: &LoadedModel) -> Result<Solid> {
     if flat > 0 {
         return Err(Error::Unsuitable(vec![Blocker::FlatShells { flat, total }]));
     }
-    if inward > 0 && outward > 0 {
-        return Err(Error::Unsuitable(vec![Blocker::InwardShells {
-            inward,
-            total,
-        }]));
-    }
     if inward == 0 {
+        // Every piece faces outwards: separate solids, which may touch or overlap (nothing
+        // says which part of the overlap is wrong, and no boolean operation is made).
         return Ok(Solid {
             mesh,
             flipped: false,
             dropped_triangles: dropped,
             topology,
+            roles: vec![Role::Solid; total],
         });
+    }
+    if outward > 0 {
+        // Some pieces face inwards and others outwards: cavities of the solids, or flipped
+        // parts. See `nesting` for how they are told apart.
+        let signed: Vec<f64> = volumes.iter().map(|v| v.volume).collect();
+        return match nesting::classify(&mesh, &topology, &signed) {
+            Ok(roles) => Ok(Solid {
+                mesh,
+                flipped: false,
+                dropped_triangles: dropped,
+                topology,
+                roles,
+            }),
+            Err(Refusal::Flipped { inward }) => {
+                Err(Error::Unsuitable(vec![Blocker::InwardShells {
+                    inward,
+                    total,
+                }]))
+            }
+            Err(Refusal::Together(reason)) => {
+                Err(Error::Unsuitable(vec![Blocker::Topology(reason)]))
+            }
+        };
     }
 
     // Everything faces inwards: the whole model is inside out. Turn it around.
@@ -247,6 +345,7 @@ pub fn prepare(model: &LoadedModel) -> Result<Solid> {
         flipped: true,
         dropped_triangles: dropped,
         topology,
+        roles: vec![Role::Solid; total],
     })
 }
 
@@ -474,11 +573,43 @@ mod tests {
     }
 
     #[test]
-    fn a_cavity_is_refused_for_now() {
+    fn a_cavity_is_a_void_of_the_solid_around_it() {
         let mut triangles = cube([0.0; 3], 10.0, false);
         triangles.extend(cube([3.0, 3.0, 3.0], 3.0, true)); // hollow inside
+        let model = model_of(&triangles);
+        assert!(blockers(&model).is_empty());
+        let solid = prepare(&model).unwrap();
+        assert_eq!((solid.shells(), solid.solids(), solid.voids()), (2, 1, 1));
+        assert!(!solid.flipped);
+        assert_eq!(solid.roles, [Role::Solid, Role::Void { of: 0 }]);
+    }
+
+    #[test]
+    fn a_piece_that_faces_inwards_and_is_in_no_solid_is_still_refused() {
+        let mut triangles = cube([0.0; 3], 10.0, false);
+        triangles.extend(cube([30.0, 0.0, 0.0], 3.0, true)); // a flipped part beside it
         let message = reasons(&model_of(&triangles));
-        assert!(message.contains("cavities"), "{message}");
+        assert!(message.contains("not a cavity of any solid"), "{message}");
+        assert!(!message.contains("cavities"), "{message}");
+    }
+
+    #[test]
+    fn a_cavity_that_crosses_the_wall_is_refused_with_the_reason() {
+        let mut triangles = cube([0.0; 3], 10.0, false);
+        triangles.extend(cube([6.0, 3.0, 3.0], 8.0, true)); // half in, half out
+        let message = reasons(&model_of(&triangles));
+        assert!(message.contains("boolean"), "{message}");
+    }
+
+    #[test]
+    fn solids_and_cavities_are_counted_apart() {
+        // a hollow part with a ball in the cavity, and a separate piece beside it
+        let mut triangles = cube([0.0; 3], 40.0, false);
+        triangles.extend(cube([5.0; 3], 30.0, true));
+        triangles.extend(cube([12.0; 3], 10.0, false));
+        triangles.extend(cube([60.0, 0.0, 0.0], 5.0, false));
+        let solid = prepare(&model_of(&triangles)).unwrap();
+        assert_eq!((solid.shells(), solid.solids(), solid.voids()), (4, 3, 1));
     }
 
     #[test]
@@ -553,10 +684,10 @@ mod tests {
         open.truncate(10);
         assert_eq!(blockers(&model_of(&open)), [Blocker::BoundaryEdges(4)]);
 
-        let mut cavity = cube([0.0; 3], 10.0, false);
-        cavity.extend(cube([3.0; 3], 3.0, true));
+        let mut flipped = cube([0.0; 3], 10.0, false);
+        flipped.extend(cube([30.0, 0.0, 0.0], 3.0, true));
         assert_eq!(
-            blockers(&model_of(&cavity)),
+            blockers(&model_of(&flipped)),
             [Blocker::InwardShells {
                 inward: 1,
                 total: 2

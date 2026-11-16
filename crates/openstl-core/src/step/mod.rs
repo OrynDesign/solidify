@@ -10,6 +10,8 @@ mod writer;
 
 #[cfg(test)]
 pub(crate) mod testkit;
+#[cfg(test)]
+mod void_tests;
 
 pub(crate) use writer::write_brep;
 pub use writer::{StepOptions, StepStats, write_step};

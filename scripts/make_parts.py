@@ -44,11 +44,18 @@ neighbouring facets): squircle (a plate whose outline and hole are B-splines thr
 a squircle), tab (three straight sides and a free-form end: only part of the outline is a
 free-form wall) and dee (half an ellipse that is a B-spline and the straight side between its
 ends: the flat faces have two edges).
+Solids with cavities (a shell inside a shell, which an exporter writes with the inner shell facing into
+the cavity; STEP calls it a `BREP_WITH_VOIDS`): hollow (a block with a closed box inside it), hollow2 (two
+cavities, a box and a drum), captive (a pin that is loose in a cylindrical cavity: a solid lying in a
+void), thin (a slit of 0.05 mm inside a block), nested (a hollow box in the cavity of a hollow box, with a
+small block in the cavity of that one: four shells deep) and knife (a wedge-shaped cavity, 0 at one end and
+0.01 mm thick at the other, 3 mm long: a knife edge).
 """
 import math
 import sys
 from pathlib import Path
 
+from OCP.BRep import BRep_Builder
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepBuilderAPI import (
@@ -74,7 +81,7 @@ from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCP.StlAPI import StlAPI_Writer
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
 from OCP.TopExp import TopExp_Explorer
-from OCP.TopoDS import TopoDS
+from OCP.TopoDS import TopoDS, TopoDS_Compound
 
 
 def box(x, y, z, dx, dy, dz):
@@ -421,6 +428,58 @@ def dee():
     return BRepPrimAPI_MakePrism(outline(0.0), gp_Vec(0, 0, 6)).Shape()
 
 
+def compound(*shapes):
+    """The shapes side by side in one compound: several solids that do not touch."""
+    builder = BRep_Builder()
+    result = TopoDS_Compound()
+    builder.MakeCompound(result)
+    for shape in shapes:
+        builder.Add(result, shape)
+    return result
+
+
+def hollow():
+    """A block with one closed cavity (a box inside it): a solid of two shells, the inner one facing
+    into the cavity. Volume 24000 - 2240."""
+    return cut(box(0, 0, 0, 40, 30, 20), box(10, 8, 6, 20, 14, 8))
+
+
+def hollow2():
+    """Two cavities in one block: a box and a drum."""
+    part = cut(box(0, 0, 0, 60, 30, 20), box(8, 8, 6, 14, 14, 8))
+    return cut(part, cylinder(42, 15, 6, 6.0, 8.0))
+
+
+def captive():
+    """A pin that is loose in a cylindrical cavity of a block: a solid lying in a void."""
+    block = cut(box(0, 0, 0, 40, 40, 30), cylinder(20, 20, 8, 10.0, 14.0))
+    return compound(block, cylinder(20, 20, 11, 5.0, 8.0))
+
+
+def thin():
+    """A block with a slit of 0.05 mm inside it."""
+    return cut(box(0, 0, 0, 30, 20, 10), box(5, 5, 4.975, 20, 10, 0.05))
+
+
+def nested():
+    """A hollow box in the cavity of a hollow box, and a small block in the cavity of that one."""
+    outer = cut(box(0, 0, 0, 50, 50, 40), box(5, 5, 5, 40, 40, 30))
+    middle = cut(box(10, 10, 10, 30, 30, 20), box(15, 15, 15, 20, 20, 10))
+    return compound(outer, middle, box(20, 20, 18, 10, 10, 4))
+
+
+def knife():
+    """A block with a wedge-shaped cavity: its cross-section is the triangle (0,0) (3,0) (3,0.01),
+    extruded 3 mm, so it is nothing at one end and 0.01 mm thick at the other (a knife edge)."""
+    outline = BRepBuilderAPI_MakePolygon()
+    for x, y in ((8.0, 10.0), (11.0, 10.0), (11.0, 10.01)):
+        outline.Add(gp_Pnt(x, y, 8.0))
+    outline.Close()
+    face = BRepBuilderAPI_MakeFace(outline.Wire()).Face()
+    wedge = BRepPrimAPI_MakePrism(face, gp_Vec(0, 0, 3.0)).Shape()
+    return cut(box(0, 0, 0, 20, 20, 20), wedge)
+
+
 PARTS = {
     "bracket": bracket,
     "stepped": stepped,
@@ -444,6 +503,12 @@ PARTS = {
     "blind": blind,
     "slanted": slanted,
     "drilled": drilled,
+    "hollow": hollow,
+    "hollow2": hollow2,
+    "captive": captive,
+    "thin": thin,
+    "nested": nested,
+    "knife": knife,
 }
 
 

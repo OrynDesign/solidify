@@ -23,8 +23,10 @@
 //!    hole of its own, and is taken out together with the triangle that closed it. A
 //!    cap that was waiting for a triangle that the hole lacked is cut then.
 //! 7. **Pieces.** A closed piece that faces inwards, and that is not inside another
-//!    one, is turned around. (Cavities stay as they are: they need another kind
-//!    of solid.)
+//!    one, is turned around, and so is a piece that faces inwards inside a cavity
+//!    (it is a solid in the cavity). A cavity (a piece that faces inwards inside
+//!    a solid) stays as it is: the export writes it as a void. The rule is the one
+//!    of the export (see `nesting.rs`).
 //!
 //! A mesh that is already a valid solid is never touched, and what cannot be
 //! repaired (edges shared by more than two triangles, caps whose neighbour is not
@@ -33,6 +35,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::nesting;
 use crate::solid::blockers;
 use crate::validate::{DEGENERATE_RATIO, DisjointSets, analyze, cross, dot, norm, sub};
 use crate::{LoadedModel, Mesh, Warning};
@@ -53,8 +56,6 @@ const FLAT_VOLUME: f64 = 1e-9;
 /// Smallest area, as a fraction of the squared size of a hole, for a triangle
 /// that closes it.
 const EAR_AREA: f64 = 1e-9;
-/// A direction that no edge of a model is likely to lie along.
-const RAY: [f64; 3] = [0.577_350_3, 0.371_103_4, 0.731_728_9];
 
 /// What a repair changed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -921,17 +922,19 @@ fn in_triangle(p: [f64; 3], [a, b, c]: [[f64; 3]; 3], normal: [f64; 3]) -> bool 
         .all(|(from, to)| dot(cross(sub(to, from), sub(p, from)), normal) >= 0.0)
 }
 
-/// Turns around the closed pieces that face inwards, unless they are inside
-/// another piece (a cavity), and what a piece that was turned holds. Does nothing when
-/// no closed piece faces outwards: a whole model that faces inwards is turned around by
-/// the export itself.
+/// Turns around the closed pieces that face the wrong way, from the outside in, by the rule
+/// of the export (see `nesting`): a piece that is inside no other must face outwards; a piece
+/// inside a cavity (a piece that faces inwards) must face outwards, since it is a solid in the
+/// cavity; a piece inside a solid keeps the way it faces, inwards for a cavity and outwards for
+/// an overlapping solid. Does nothing when no closed piece faces outwards: a whole model that
+/// faces inwards is turned around by the export itself.
 ///
 /// A piece that is turned was inside out, and so may be what is inside it: a hollow part
 /// with every normal reversed has its outer wall facing inwards and its cavity facing
 /// outwards. Turning the wall alone made the cavity a solid inside a solid, with the
-/// volume of both added and no word said; every piece in the wall faces the way its depth
-/// asks (outwards at an even depth, inwards at an odd one, counted from the wall), which
-/// makes the part what it was, a hollow one that the export refuses like any other.
+/// volume of both added and no word said; every piece in a wall that was turned faces the way
+/// its depth asks (outwards at an even depth, inwards at an odd one, counted from the wall),
+/// which makes the part what it was, a hollow one.
 fn orient_shells(vertices: &[[f32; 3]], tris: &mut [Tri]) {
     let uses = edge_uses(tris);
     let mut pieces = DisjointSets::new(tris.len());
@@ -971,10 +974,12 @@ fn orient_shells(vertices: &[[f32; 3]], tris: &mut [Tri]) {
     let size = norm(sub(max, min));
     let corners = |tri: &Tri| tri.corners.map(|c| sub(point(vertices, c), origin));
 
-    // The closed pieces that enclose a volume, and which way each faces.
+    // The closed pieces that enclose a volume (the others are left alone), and which way each faces.
     let mut faces_out: Vec<Option<bool>> = vec![None; shells.len()];
-    let mut inward = Vec::new();
     let mut outward = 0;
+    let mut volumes: Vec<f64> = Vec::new();
+    let mut numbered: Vec<usize> = Vec::new();
+    let mut shell_of = vec![nesting::NO_SHELL; tris.len()];
     for (shell, (_, members)) in shells.iter().enumerate() {
         if members.iter().any(|&t| open[t]) {
             continue;
@@ -991,110 +996,81 @@ fn orient_shells(vertices: &[[f32; 3]], tris: &mut [Tri]) {
             continue;
         }
         faces_out[shell] = Some(volume > 0.0);
-        if volume > 0.0 {
-            outward += 1;
-        } else {
-            inward.push(shell);
+        outward += usize::from(volume > 0.0);
+        for &t in members {
+            shell_of[t] = numbered.len() as u32;
         }
+        numbered.push(shell);
+        volumes.push(volume);
     }
     if outward == 0 {
         return;
     }
 
-    // How many times the ray from `start` crosses the triangles of `shell`: odd when
-    // `start` is inside it.
-    let crossings = |start: [f64; 3], shell: usize| -> usize {
-        shells[shell]
-            .1
-            .iter()
-            .filter(|&&t| ray_hits(start, tris[t].corners.map(|c| point(vertices, c)), size))
-            .count()
+    // Which piece is inside which: the innermost container of every closed piece.
+    let mesh = Mesh {
+        vertices: vertices.to_vec(),
+        triangles: tris.iter().map(|t| t.corners).collect(),
+        ..Mesh::default()
     };
-    let start_of = |shell: usize| point(vertices, tris[shells[shell].1[0]].corners[0]);
+    let nesting::Arrangement {
+        container,
+        crossing,
+    } = nesting::arrange(&mesh, &shell_of, &volumes);
+    let depth_of = |mut piece: usize| {
+        let mut depth = 0;
+        while let Some(parent) = container[piece] {
+            depth += 1;
+            piece = parent;
+        }
+        depth
+    };
+    let mut order: Vec<usize> = (0..numbered.len()).collect();
+    order.sort_by_key(|&p| (depth_of(p), p));
 
-    // A piece that faces inwards and is inside no other (or inside two) is no cavity.
-    let mut turn = vec![false; shells.len()];
-    for &shell in &inward {
-        let start = start_of(shell);
-        let total: usize = (0..shells.len())
-            .filter(|&other| other != shell)
-            .map(|other| crossings(start, other))
-            .sum();
-        turn[shell] = total.is_multiple_of(2);
-    }
-
-    // What a turned piece holds faces the way its depth in it asks.
-    let turned: Vec<usize> = (0..shells.len()).filter(|&s| turn[s]).collect();
-    if !turned.is_empty() {
-        let bounds: Vec<([f64; 3], [f64; 3])> = shells
-            .iter()
-            .map(|(_, members)| {
-                let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-                for &t in members {
-                    for corner in tris[t].corners {
-                        let p = point(vertices, corner);
-                        for axis in 0..3 {
-                            low[axis] = low[axis].min(p[axis]);
-                            high[axis] = high[axis].max(p[axis]);
-                        }
+    // From the outside in: `faces` is how each piece will face, `wall` the piece that was turned
+    // for being inside out and in nothing, which everything inside it follows, and how deep it lies there.
+    let mut turn = vec![false; numbered.len()];
+    let mut faces: Vec<bool> = volumes.iter().map(|&v| v > 0.0).collect();
+    let mut wall: Vec<Option<usize>> = vec![None; numbered.len()];
+    for &piece in &order {
+        let out = faces[piece];
+        match container[piece] {
+            None => {
+                // A piece that faces inwards and is in nothing is a flipped part, unless it
+                // pokes out of a solid it is partly in: that is a cavity open to the outside,
+                // which is no flipped part and which the export refuses.
+                if !out && !crossing[piece] {
+                    turn[piece] = true;
+                    faces[piece] = true;
+                    wall[piece] = Some(0);
+                }
+            }
+            Some(parent) => {
+                let want = match wall[parent] {
+                    // Inside a wall that was turned: outwards at an even depth, inwards at an odd one.
+                    Some(depth) => {
+                        wall[piece] = Some(depth + 1);
+                        (depth + 1) % 2 == 0
                     }
-                }
-                (low, high)
-            })
-            .collect();
-        // Whether the piece `inner` lies inside the piece `outer`.
-        let lies_in = |inner: usize, outer: usize| -> bool {
-            let start = start_of(inner);
-            let (low, high) = bounds[outer];
-            (0..3).all(|axis| low[axis] <= start[axis] && start[axis] <= high[axis])
-                && crossings(start, outer) % 2 == 1
-        };
-        for &wall in &turned {
-            let held: Vec<usize> = (0..shells.len())
-                .filter(|&x| x != wall && faces_out[x].is_some() && lies_in(x, wall))
-                .collect();
-            for &x in &held {
-                // The pieces that face inwards were dealt with above.
-                if faces_out[x] != Some(true) {
-                    continue;
-                }
-                let depth = held.iter().filter(|&&y| y != x && lies_in(x, y)).count();
-                if depth.is_multiple_of(2) {
-                    turn[x] = true;
+                    // Inside a cavity: a solid in it, so outwards. Inside a solid: as it is.
+                    None => out || !faces[parent],
+                };
+                if want != out {
+                    turn[piece] = true;
+                    faces[piece] = want;
                 }
             }
         }
     }
 
-    for (shell, (_, members)) in shells.iter().enumerate() {
-        if turn[shell] {
-            for &t in members {
+    for (piece, &shell) in numbered.iter().enumerate() {
+        if turn[piece] {
+            for &t in &shells[shell].1 {
                 tris[t].turn();
             }
         }
     }
-}
-
-/// True if the ray from `start` along [`RAY`] crosses the triangle.
-fn ray_hits(start: [f64; 3], [a, b, c]: [[f64; 3]; 3], size: f64) -> bool {
-    let (e1, e2) = (sub(b, a), sub(c, a));
-    let h = cross(RAY, e2);
-    let det = dot(e1, h);
-    if det.abs() < 1e-30 {
-        return false;
-    }
-    let f = 1.0 / det;
-    let s = sub(start, a);
-    let u = f * dot(s, h);
-    if !(0.0..=1.0).contains(&u) {
-        return false;
-    }
-    let q = cross(s, e1);
-    let v = f * dot(RAY, q);
-    if v < 0.0 || u + v > 1.0 {
-        return false;
-    }
-    f * dot(e2, q) > 1e-9 * size
 }
 
 /// The mesh of the surviving triangles, with the vertices they use.
@@ -1395,11 +1371,11 @@ mod tests {
         assert_eq!(done.repairs.flipped_triangles, 12);
         assert!((volume_of(&done.model) - 2.0).abs() < 1e-9);
 
-        // a small cube inside a big one, inside out: a cavity
+        // a small cube inside a big one, inside out: a cavity, which the export takes as it is
         let mut hollow = cube([0.0; 3], 10.0, false);
         hollow.extend(cube([4.0, 4.0, 4.0], 2.0, true));
         let model = model_of(&hollow);
-        assert!(!blockers(&model).is_empty());
+        assert!(blockers(&model).is_empty());
         assert!(repair(&model).is_none(), "a cavity is not repaired");
     }
 
@@ -1407,32 +1383,24 @@ mod tests {
     fn a_hollow_part_that_is_inside_out_is_turned_whole_not_left_as_two_solids() {
         // Every normal reversed: the outer wall faces inwards and the cavity outwards.
         // Turning only the wall made a solid inside a solid (volume 9000 for a hollow
-        // box of 7000, and no word said); the part the right way round is refused for
-        // its cavity, and so is this one now.
+        // box of 7000, and no word said); the part is turned whole and is the hollow part
+        // the right way round, a solid with a void.
         let mut broken = cube([0.0; 3], 20.0, true);
         broken.extend(cube([5.0; 3], 10.0, false));
         let done = repair(&model_of(&broken)).expect("the wall is turned");
         assert!((volume_of(&done.model) - 7000.0).abs() < 1e-6);
         assert_eq!(done.repairs.flipped_triangles, 24);
-        assert_eq!(
-            blockers(&done.model),
-            vec![Blocker::InwardShells {
-                inward: 1,
-                total: 2
-            }]
-        );
+        assert!(blockers(&done.model).is_empty());
+        let solid = prepare(&done.model).unwrap();
+        assert_eq!((solid.solids(), solid.voids()), (1, 1));
         // with a ball in the cavity, turned like the rest (the wall, the cavity, the ball)
         broken.extend(cube([8.0; 3], 4.0, true));
         let done = repair(&model_of(&broken)).expect("everything is turned");
         assert!((volume_of(&done.model) - 7064.0).abs() < 1e-6);
         assert_eq!(done.repairs.flipped_triangles, 36);
-        assert_eq!(
-            blockers(&done.model),
-            vec![Blocker::InwardShells {
-                inward: 1,
-                total: 3
-            }]
-        );
+        assert!(blockers(&done.model).is_empty());
+        let solid = prepare(&done.model).unwrap();
+        assert_eq!((solid.solids(), solid.voids()), (2, 1));
     }
 
     #[test]
@@ -1450,6 +1418,95 @@ mod tests {
         let done = repair(&model_of(&part)).expect("the loose piece is turned");
         assert_eq!(done.repairs.flipped_triangles, 12);
         assert!((volume_of(&done.model) - 8000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_hollow_part_with_a_hole_in_the_wall_or_in_the_cavity_is_closed_and_keeps_its_cavity() {
+        // A triangle missing from the wall, then from the cavity: the hole is closed with the
+        // triangle it lacks and the cavity stays a cavity (an inward piece in an outward one).
+        for (wall_missing, cavity_missing) in [(true, false), (false, true), (true, true)] {
+            let mut wall = cube([0.0; 3], 10.0, false);
+            if wall_missing {
+                wall.remove(3);
+            }
+            let mut cavity = cube([3.0; 3], 4.0, true);
+            if cavity_missing {
+                cavity.remove(7);
+            }
+            wall.extend(cavity);
+            let model = model_of(&wall);
+            assert!(!blockers(&model).is_empty());
+            let done = repair(&model).expect("the holes are closed");
+            assert!(blockers(&done.model).is_empty());
+            let solid = prepare(&done.model).unwrap();
+            assert_eq!((solid.solids(), solid.voids()), (1, 1));
+            assert!((volume_of(&done.model) - 936.0).abs() < 1e-6);
+            assert_eq!(done.repairs.flipped_triangles, 0);
+        }
+    }
+
+    #[test]
+    fn cavities_that_overlap_or_poke_through_the_wall_are_not_turned_into_solids() {
+        // Two cavities that overlap, and a cavity half out of the wall: no flipped part, nothing to
+        // turn (turning one made a solid of what the file says is empty), so the export refuses
+        // them with the reason.
+        let mut overlapping = cube([0.0; 3], 30.0, false);
+        overlapping.extend(cube([5.0; 3], 10.0, true));
+        overlapping.extend(cube([10.0; 3], 10.0, true));
+        let mut poking = cube([0.0; 3], 10.0, false);
+        poking.extend(cube([6.0, 3.0, 3.0], 8.0, true));
+        for (what, triangles, why) in [
+            ("two cavities that overlap", overlapping, "overlap"),
+            ("a cavity half out of the wall", poking, "crosses"),
+        ] {
+            let model = model_of(&triangles);
+            assert!(repair(&model).is_none(), "{what}: nothing to repair");
+            match blockers(&model).as_slice() {
+                [Blocker::Topology(reason)] => assert!(reason.contains(why), "{what}: {reason}"),
+                other => panic!("{what}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_eight_ways_to_face_a_hollow_part_with_a_ball_in_its_cavity() {
+        // The wall (20), its cavity (10) and a ball in the cavity (4), each facing outwards (o) or
+        // inwards (i). The right way round is (o, i, o): a solid with a void, and a solid in the void.
+        // The rule is the orientation: an inward piece in an outward one is a cavity of it, an
+        // outward piece in anything is a solid, and an inward piece that is in no solid or in
+        // another cavity is a flipped part, which the repair turns (with what it holds).
+        // (solids, voids, volume) of what the export gets, for each of the eight.
+        let wall_cavity_ball = |wall: bool, cavity: bool, ball: bool| {
+            let mut part = cube([0.0; 3], 20.0, !wall);
+            part.extend(cube([5.0; 3], 10.0, !cavity));
+            part.extend(cube([8.0; 3], 4.0, !ball));
+            part
+        };
+        let hollow = (2, 1, 7064.0); // the right part: 8000 - 1000 + 64
+        let overlapping = (3, 0, 9064.0); // three solids, one inside the other: 8000 + 1000 + 64
+        let nested = (2, 1, 8936.0); // a solid and, overlapping it, one with a void: 8000 + 1000 - 64
+        for (faces, want) in [
+            ((true, false, true), hollow),
+            ((true, false, false), hollow), // the ball turned the wrong way
+            ((false, false, true), hollow), // the wall turned the wrong way
+            ((false, true, false), hollow), // all three turned
+            ((false, true, true), hollow),  // the wall and the cavity turned
+            ((true, true, true), overlapping), // the cavity turned alone: nothing says which is wrong
+            ((true, true, false), nested),     // the cavity and the ball turned
+            ((false, false, false), overlapping), // all three inward: the whole model is turned
+        ] {
+            let triangles = wall_cavity_ball(faces.0, faces.1, faces.2);
+            let model = model_of(&triangles);
+            let model = repair(&model).map_or(model, |done| done.model);
+            let solid = prepare(&model).unwrap_or_else(|e| panic!("{faces:?}: {e}"));
+            assert_eq!(
+                (solid.solids(), solid.voids()),
+                (want.0, want.1),
+                "{faces:?}"
+            );
+            let volume = crate::analyze(&solid.mesh).signed_volume;
+            assert!((volume - want.2).abs() < 1e-6, "{faces:?}: {volume}");
+        }
     }
 
     /// The unit cube whose bottom face has a corner `m` in the middle of the edge it shares

@@ -39,6 +39,7 @@
 use crate::Mesh;
 use crate::curved::{Curved, Extrusion, Kind};
 use crate::cylinder::{axis_of, design};
+use crate::nesting::Role;
 use crate::planar::{FREE, Plane, Regions};
 use crate::spline::{self, BSpline};
 use crate::step::format::snap;
@@ -134,8 +135,13 @@ pub(crate) struct Brep {
     pub faces: Vec<Face>,
     pub loops: Vec<Loop>,
     pub oriented: Vec<Oriented>,
-    /// Number of shells (separate solids).
+    /// Number of shells: the separate pieces, solids and cavities together.
     pub shells: usize,
+    /// What every shell is: a solid, or a cavity of one. `build` makes every shell a solid;
+    /// [`crate::Solid::brep`] says which are cavities. The faces of a cavity are those of a
+    /// shell turned the other way, as STEP writes the shell of a void: their normals point away
+    /// from the empty space the shell encloses (into the material).
+    pub roles: Vec<Role>,
     /// Flat faces made of more than one triangle.
     pub planar_faces: usize,
     /// Faces on a cylinder.
@@ -1739,6 +1745,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         loops,
         oriented,
         shells: topology.shells,
+        roles: vec![Role::Solid; topology.shells],
         planar_faces,
         cylindrical_faces,
         conical_faces,

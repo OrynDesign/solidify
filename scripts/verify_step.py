@@ -7,16 +7,21 @@ STL, the file is sound. This is a development tool, not part of the program.
 
 Setup (once):   python3 -m venv venv && venv/bin/pip install cadquery-ocp
 Usage:          venv/bin/python scripts/verify_step.py model.stl model.step [--unit um|mm|cm|m|in|ft]
-                                                         [--solids N] [--faces N] [--cylinders N]
+                                                         [--solids N] [--voids N] [--faces N] [--cylinders N]
                                                          [--cones N] [--tori N] [--spheres N] [--extrusions N]
                                                          [--splines N]
 
 Checks: the STEP is read without errors; it holds the expected number of solids
-(and of faces, when --faces is given) and only planes, cylinders, cones, tori and
+(and of cavities, the shells of a solid beyond its outer one, when --voids is given; and of faces,
+when --faces is given) and only planes, cylinders, cones, tori and
 spheres (their numbers are checked when --cylinders, --cones, --tori or --spheres
 is given, and their sizes are listed); the shape is valid for OpenCASCADE; its bounding box, volume and area match
 the STL (the box to the precision of an f32, 1.5e-7 of its value; volume and area to
-1e-5 relative). With cylinders the match is looser, because a true cylinder is rounder
+1e-5 relative; the volume of a solid with cavities is its outer shell's minus theirs, which is what the
+signed volume of the mesh adds up to). OpenCASCADE reads a cavity whichever way its shell was written
+(it turns the shells of the voids by itself), so it cannot judge the orientation convention of the
+`BREP_WITH_VOIDS` that the file has: that is judged by the independent reader of the test suite
+(`step/testkit.rs`). With cylinders the match is looser, because a true cylinder is rounder
 than the facets of its mesh, whose corners lie on it: volume and area to 1e-3, the box
 by the sagitta of a facet of 0.1 radian (the usual angular deflection of an exporter),
 0.00125 of the largest radius. The volume of a shape with free-form walls (surfaces of
@@ -56,7 +61,15 @@ from OCP.GeomAbs import (
 from OCP.GProp import GProp_GProps
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPControl import STEPControl_Reader
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_SOLID, TopAbs_VERTEX, TopAbs_WIRE
+from OCP.TopAbs import (
+    TopAbs_EDGE,
+    TopAbs_FACE,
+    TopAbs_REVERSED,
+    TopAbs_SHELL,
+    TopAbs_SOLID,
+    TopAbs_VERTEX,
+    TopAbs_WIRE,
+)
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
@@ -156,6 +169,11 @@ def main():
     parser.add_argument("step")
     parser.add_argument("--unit", default="mm", choices=MM_PER_UNIT)
     parser.add_argument("--solids", type=int, default=1, help="expected number of solids")
+    parser.add_argument(
+        "--voids",
+        type=int,
+        help="expected number of cavities: the shells of the solids beyond their outer shell",
+    )
     parser.add_argument("--faces", type=int, help="expected number of faces")
     parser.add_argument("--cylinders", type=int, help="expected number of cylindrical faces")
     parser.add_argument("--cones", type=int, help="expected number of conical faces")
@@ -192,6 +210,9 @@ def main():
     edges, vertices = len(unique(shape, TopAbs_EDGE)), len(unique(shape, TopAbs_VERTEX))
     print(f"{args.step}: {solids} solid(s), {faces} faces, {edges} edges, {vertices} vertices")
     check("solids", solids == args.solids, f"{solids} (expected {args.solids})")
+    if args.voids is not None:
+        voids = sum(count(solid, TopAbs_SHELL) - 1 for solid in unique(shape, TopAbs_SOLID))
+        check("voids", voids == args.voids, f"{voids} (expected {args.voids})")
     if args.faces is not None:
         check("faces", faces == args.faces, f"{faces} (expected {args.faces})")
     shapes = [TopoDS.Face(face) for face in face_list]
