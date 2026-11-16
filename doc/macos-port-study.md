@@ -52,7 +52,7 @@ Versions studied (the ones in `Cargo.lock`, read from the Cargo registry): `efra
 | `windows_subsystem` (no console), `winresource` (icon and version of the `.exe`) | `main.rs`, `build.rs` | Windows only. A Mac gets its icon and version from the bundle (3.10) |
 | Static C runtime | `.cargo/config.toml` | MSVC only; nothing to do: macOS programs link `libSystem` dynamically, as they must |
 | `xdg` code: X11/Wayland choice, retry through Mesa, the desktop's look, the logger of `rfd` failures, `.desktop` entry | `backend.rs`, `session.rs`, `desktop_theme.rs`, `dialogs.rs` | Not used: a Mac has one window system, the system tells its look to `winit`, and its dialogs cannot be missing. `session.rs` and `retry.rs` are shared for the one retry that makes sense |
-| Dialogs run on a worker thread | `dialogs.rs`, `cfg!(xdg)` | **Inline**, like Windows: `NSOpenPanel` and `NSAlert` run their own loop and the system does not call the window unresponsive. `rfd` also hops to the main thread by itself (3.3) |
+| Dialogs run on a worker thread | `dialogs.rs`, `cfg!(xdg)` | **Inline**, like Windows: `NSOpenPanel` and `NSSavePanel` run their own loop and the system does not call the window unresponsive. `rfd` also hops to the main thread by itself (3.3) |
 | Settings file | `settings.rs`: `~/Library/Application Support/openSTL/settings.txt` | **Already portable**, tested as data for the three systems (it follows the convention of the Mac) |
 | "Show in folder" | `reveal.rs`: `open -R <file>`; the entry reads **"Reveal in Finder"** on a Mac | Written and tested as data, never run (3.8) |
 | Fonts | `fonts.rs` | Embedded: the same everywhere |
@@ -71,7 +71,7 @@ Versions studied (the ones in `Cargo.lock`, read from the Cargo registry): `efra
 | Convert: save dialog, suggested name, folder, extension, overwrite question | `NSSavePanel` through `rfd`; it adds the extension of the chosen type and asks about replacing a file itself. The window's own check for a name without extension stays as a second line |
 | Result card, units, surfaces, 17 languages, CJK fonts | Yes: nothing of it depends on the system |
 | Menus (File, Settings, Help), "?" popover | Drawn inside the window, as on every system. The menu bar of the system holds the application menu that `winit` makes: About, Services, Hide, Hide Others, Show All, Quit (Cmd+Q) |
-| Settings, recent files, Reset settings | Yes. The question of the reset is an `NSAlert` |
+| Settings, recent files, Reset settings | Yes. The question of the reset is a card of the window (`reset_card.rs`, 2026-11-16), drawn by the program like the Help card: no `NSAlert` and nothing from the system |
 | Show in folder | "Reveal in Finder": `open -R` (Finder shows the file selected) |
 | Dark, light, "PC mode" | `winit` reports the system appearance and its changes on macOS: PC mode follows it with no code of ours; the title bar takes the window's appearance |
 | 3D preview: rotate, pan, wheel, fit, up axis | If the OpenGL context is there (3.2). Trackpad: two-finger scroll zooms, a pinch zooms (`zoom_delta`, already in `viewer.rs`), two-finger click or Shift+drag pans |
@@ -94,7 +94,7 @@ verified** = needs a Mac. Nothing of the window has been seen on a Mac.
 | Drop on the window | not verified | `winit`'s drop code read; same code as Windows |
 | File > Import, Cmd+O, Open Recent, several files to the queue | lint+tests | flow tested with injected answers; `NSOpenPanel` through `rfd` 0.18 read (filters joined as extensions) |
 | Convert and its save dialog | lint+tests | injected answers; `NSSavePanel` read: `setAllowedContentTypes` from the extension, the added `.step` is a hand test |
-| Reset settings (`NSAlert`) | lint+tests | injected answer |
+| Reset settings (a card of the window, no `NSAlert` since 2026-11-16) | lint+tests | 13 tests of the card drawn in memory (Cancel, Escape, the confirm button, the keyboard, the dimmed area); the look and the keys on a Mac are a hand test |
 | Dialogs run inline in the frame (nested modal loop in `winit`) | read only | `winit` 0.30.13 ignores redraws and queues events while its handler is in use (3.3) |
 | Cmd+O, Cmd+W, Cmd+M | read only | `mac_shortcuts` and egui's `Modifiers::COMMAND`; Cmd+Q, Cmd+H, About come from `winit`'s application menu (read) |
 | Closing during a conversion or a queue (Cmd+W, the red button, Cmd+Q) | read only | `App::on_exit` stops a queue, waits at most 3 s and removes the temporary files of the writes that did not end; Cmd+W and the button reach it through the close request, Cmd+Q through `applicationWillTerminate:` and `LoopExiting` (`eframe`'s `exiting` says so for Cmd+Q); Import, Open Recent and Cmd+O are greyed or ignored while writing (tests on Linux) |
@@ -193,7 +193,8 @@ Linux build). Facts from its sources:
 
 ### 3.3 Dialogs
 
-`rfd` 0.18 uses `NSOpenPanel`, `NSSavePanel` and `NSAlert` natively. The file types of a
+`rfd` 0.18 uses `NSOpenPanel`, `NSSavePanel` and `NSAlert` natively (the program uses the first two: the
+question of Reset settings was an `NSAlert` until 2026-11-16 and is a card of the window now). The file types of a
 filter become `UTType`s (`typeWithFilenameExtension`), which links the
 **UniformTypeIdentifiers framework: macOS 11** is the oldest the program runs on, whatever
 the Rust target says (that is why `LSMinimumSystemVersion` is 11.0). Without a parent
@@ -543,7 +544,8 @@ Console.app, and a screenshot.
    name without extension gets `.step`; choosing an existing file asks and then replaces
    it. File > **Reveal in Finder** (the entry's name on a Mac) opens Finder with the file selected.
 5. Settings: language (a few, then Chinese and Japanese), the surfaces, Reset settings
-   (an alert; after Yes the window is dark and English); quit and start again: they are
+   (a card of the window, not an alert: Cancel and Escape change nothing, the keyboard starts on Cancel; after the
+   confirm button the window is dark and English); quit and start again: they are
    remembered in `~/Library/Application Support/openSTL/settings.txt`; recent models.
 6. Appearance: System Settings > Appearance, Light then Dark: with "PC mode" the window
    and its title bar follow at once; Dark mode and Light mode stay as chosen. Try
@@ -619,7 +621,7 @@ Intel half is worth its build time in the long run.
 | The Apple event handler: that it does not crash, that `odoc` reaches it, and in time for a cold start | Needs AppKit | Section 6 B item 10 |
 | OpenGL on a Mac: the pixel format, the shaders under Apple's GLSL, 4x multisampling, Retina | Needs a Mac | Section 6 A item 2 |
 | The retry without multisampling (`exec` on a Mac) | Needs a Mac without sampled formats | Section 6 C |
-| `NSOpenPanel`, `NSSavePanel`, `NSAlert` through `rfd`, the filters with `UTType` | Needs a Mac | Section 6 A item 4 |
+| `NSOpenPanel` and `NSSavePanel` through `rfd` (no `NSAlert` since the reset card), the filters with `UTType` | Needs a Mac | Section 6 A item 4 |
 | "Show in folder" (`open -R`) and the settings path | Written from the manuals, tested as data | Section 6 A items 4, 5 |
 | "PC mode" and the title bar following the system | Read from `winit`'s source | Section 6 A item 6 |
 | The Cmd shortcuts, the application menu | Needs a Mac | Section 6 A items 2, 7 |

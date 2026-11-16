@@ -117,7 +117,7 @@ translations! {
     BlockInconsistentEdges => "Muchii la care triunghiurile vecine sunt orientate în sensuri opuse: {0} (triunghiuri inversate).",
     BlockDegenerateTriangles => "Triunghiuri degenerate cu arie (aproape) zero: {0}.",
     BlockNoTriangles => "Modelul nu are triunghiuri utilizabile.",
-    BlockInwardShells => "Învelișuri orientate spre interior: {0} din {1}. Celelalte sunt orientate spre exterior: cavitățile și părțile inversate nu sunt încă acceptate.",
+    BlockInwardShells => "Învelișuri orientate spre interior care nu se află în niciun solid: {0} din {1}. Nu sunt nici solide, nici cavități (părți inversate).",
     BlockFlatShells => "Învelișuri plate care nu înconjoară niciun volum: {0} din {1}.",
     BlockTopology => "Verificarea internă a eșuat: {0}",
     WarnTrailingBytes => "Octeți ignorați după ultimul triunghi: {0}.",

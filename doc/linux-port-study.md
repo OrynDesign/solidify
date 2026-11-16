@@ -42,7 +42,7 @@ registry.
 | Static C runtime | `.cargo/config.toml`, only for `x86_64-pc-windows-msvc` | MSVC only. On Linux the program is dynamic against glibc (3.11) |
 | Settings file | `settings.rs`: `%APPDATA%\openSTL\settings.txt`, `~/Library/Application Support/openSTL/`, `$XDG_CONFIG_HOME/openstl/` or `~/.config/openstl/` | **Already portable**, tested for the three systems (an empty or relative `XDG_CONFIG_HOME` is ignored, as the XDG rules say). Paths in the file are raw text, one per line; a Linux path that is not valid UTF-8 is left out of the file |
 | "Show in folder" | `reveal.rs` | **Done**: Linux selects the file through `FileManager1.ShowItems`, else opens the folder (3.10). Never run with a file manager |
-| File dialogs and message boxes | `app.rs` through `rfd` | **Done**: off the UI thread on Linux, a note when none exists, a fall-back save (3.3) |
+| File dialogs | `app.rs` through `rfd` | **Done**: off the UI thread on Linux, a note when none exists, a fall-back save (3.3). The question of Reset settings is not a dialog any more: it is a card of the window (`reset_card.rs`, 2026-11-16), which needs nothing from the system |
 | Window icon | `app.rs`: `with_icon` with 64x64 RGBA | X11 and Windows: yes. macOS: eframe sets the Dock icon. Wayland: winit ignores it, so the desktop entry and the application id give the icon (3.9) |
 | Drag and drop of a model | `winit` | X11: yes. Wayland: not in winit 0.30. **Done**: the window opens on X11 under Wayland (3.1, 3.4) |
 | "PC mode" (follow the system look) | `theme.rs`, `winit` | **Done**: asks the desktop (3.8) |
@@ -63,7 +63,7 @@ registry.
 | Convert: save dialog with the suggested name and folder, extension added when missing, no silent overwrite | Yes; without any dialog it saves next to the model and says so |
 | Result card, units, surfaces, languages (17), fonts, CJK | Yes: embedded fonts, nothing from the system |
 | Menus (File, Settings, Help), "?" popover | Drawn inside the window: the same |
-| Settings and recent files, Reset settings | Yes: `~/.config/openstl/settings.txt`; the reset question needs `zenity` |
+| Settings and recent files, Reset settings | Yes: `~/.config/openstl/settings.txt`; the reset question is a card of the window and needs nothing (it needed `zenity` as a message box until 2026-11-16; never run on a desktop) |
 | Show in folder | Yes: selects the file where the file manager supports `ShowItems` |
 | Dark, light, PC mode | Yes: PC mode asks the desktop every three seconds |
 | 3D preview: rotate, pan (right or middle button, Shift+drag), wheel, fit, up axis | Yes if the driver gives OpenGL 3.1 or more; otherwise the window says so and goes on |
@@ -218,7 +218,7 @@ default (`xdg-portal` plus `wayland`).
 
 | Back end | Build needs | Run needs | Notes |
 |---|---|---|---|
-| **`xdg-portal` (default, kept)** | nothing | `libdbus-1.so.3` (opened at run time), an XDG desktop portal implementation (`xdg-desktop-portal` with the `-gtk`, `-gnome` or `-kde` back end; **not** the `-wlr` one, which has no file chooser), `zenity` (message boxes, and files if the portal fails) | The dialog is the desktop's own (GTK or Qt). If libdbus or the portal is missing `rfd` falls back to `zenity`; **message boxes always use `zenity`** (there is no portal for them) |
+| **`xdg-portal` (default, kept)** | nothing | `libdbus-1.so.3` (opened at run time), an XDG desktop portal implementation (`xdg-desktop-portal` with the `-gtk`, `-gnome` or `-kde` back end; **not** the `-wlr` one, which has no file chooser), `zenity` (the file dialogs, if the portal fails; the message box of the reset question is gone) | The dialog is the desktop's own (GTK or Qt). If libdbus or the portal is missing `rfd` falls back to `zenity`; **message boxes always use `zenity`** (there is no portal for them) |
 | `gtk3` | `libgtk-3-dev` 3.24 or newer (`gtk-sys` asks for `v3_24`; this server has 3.22.30, so it would **not** build here), `pkg-config` | GTK 3 (linked, not opened at run time: the program does not start without it) | Rejected: breaks the "no installation" and "build with nothing" properties |
 | `gtk4` | `libgtk-4-dev` | GTK 4, linked | Same objection |
 
@@ -226,9 +226,9 @@ Consequences, from the `rfd` sources:
 
 - **No dialog backend at all** (no portal and no `zenity`): the file dialogs return
   "cancelled". Open does nothing, and **Convert does nothing**, because the
-  destination is only chosen in the save dialog. The reset-settings question counts
-  as "no". A fallback (for instance "save next to the model" when no dialog can be
-  shown) would remove the dead end.
+  destination is only chosen in the save dialog. (The reset-settings question used to count
+  as "no" here; it is a card of the window now and does not depend on a dialog.) A fallback
+  (for instance "save next to the model" when no dialog can be shown) would remove the dead end.
 - **No parent window is given** to the dialogs (`rfd` `set_parent` is unused), so the
   portal dialog is not attached to the window: it may open behind it or not be modal.
   `eframe::Frame` implements `HasWindowHandle` and `HasDisplayHandle`, which is what
@@ -257,9 +257,9 @@ a dialog is open the window shows a light veil, ignores the pointer and dropped 
 and starts no second dialog. On Windows and macOS the dialog runs where it always did.
 `rfd` logs an error and returns "cancelled" when there is neither a portal nor `zenity`;
 a logger (`log`, now a direct dependency, no new crate) recognises the failure of
-`zenity`, and the window then says so in a note (new texts, 17 languages): Open and the
-reset question only say it, Convert saves next to the model (never over a file that is
-there). Not done: a parent window for the dialogs (the Windows dialogs have none either,
+`zenity`, and the window then says so in a note (new texts, 17 languages): Open only says
+it, Convert saves next to the model (never over a file that is there). The reset question
+used to say it too; it is a card of the window now (the notice for it was removed). Not done: a parent window for the dialogs (the Windows dialogs have none either,
 and the veil keeps the window quiet), and an Open dialog that starts in the folder of
 the last model (Windows keeps its own memory; the portal does what the desktop does).
 
@@ -521,7 +521,8 @@ $XDG_CURRENT_DESKTOP`, the graphics driver (`glxinfo -B` or `eglinfo -B`), and a
    folder** opens the file manager with the file selected (Nautilus, Dolphin, Nemo) or at
    least the folder.
 7. Settings: language (a few, and Chinese and Japanese), the surfaces, Reset settings (asks
-   with a message box: needs `zenity`; after Yes the window is dark and English). Quit and
+   in a card of the window, which needs no `zenity`: Cancel and Escape change nothing, and the
+   keyboard starts on Cancel; after the confirm button the window is dark and English). Quit and
    start again: the language and look are remembered; `~/.config/openstl/settings.txt` exists
    (or under `$XDG_CONFIG_HOME`). Recent models are listed.
 8. HiDPI: at 100%, 150% and 200% scale, on X11-under-Wayland (default) and with
@@ -542,8 +543,9 @@ $XDG_CURRENT_DESKTOP`, the graphics driver (`glxinfo -B` or `eglinfo -B`), and a
 
 11. No dialog at all: `PATH=/nonexistent DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
     ./bin/openstl-gui part.stl`. Import says in a note that there is no file dialog;
-    Convert saves `part.step` next to the model and says so; Reset settings says there is no
-    message dialog and changes nothing. The console shows the errors of the library.
+    Convert saves `part.step` next to the model and says so; Reset settings still asks in its
+    card, which needs no dialog (it used to say that there was no message dialog). The console
+    shows the errors of the library.
 12. OpenGL: `OPENSTL_GL=1 ./bin/openstl-gui` works (jagged edges); `LIBGL_ALWAYS_SOFTWARE=1
     ./bin/openstl-gui` works with software rendering. On a remote desktop (Xvnc, X2Go, xrdp)
     or a virtual machine without 3D: start it and read the console. It either opens (perhaps

@@ -117,7 +117,7 @@ translations! {
     BlockInconsistentEdges => "Edges where neighbouring triangles face opposite ways: {0} (flipped triangles).",
     BlockDegenerateTriangles => "Degenerate triangles with (almost) no area: {0}.",
     BlockNoTriangles => "The model has no usable triangles.",
-    BlockInwardShells => "Shells facing inwards: {0} of {1}. The others face outwards: cavities and flipped parts are not supported yet.",
+    BlockInwardShells => "Shells facing inwards that lie inside no solid: {0} of {1}. They are neither solids nor cavities (flipped parts).",
     BlockFlatShells => "Flat shells that enclose no volume: {0} of {1}.",
     BlockTopology => "Internal check failed: {0}",
     WarnTrailingBytes => "Bytes ignored after the last triangle: {0}.",

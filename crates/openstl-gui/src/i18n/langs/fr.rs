@@ -117,7 +117,7 @@ translations! {
     BlockInconsistentEdges => "Arêtes où des triangles voisins sont orientés en sens opposés : {0} (triangles retournés).",
     BlockDegenerateTriangles => "Triangles dégénérés d'aire (presque) nulle : {0}.",
     BlockNoTriangles => "Le modèle ne contient aucun triangle utilisable.",
-    BlockInwardShells => "Coques tournées vers l'intérieur : {0} sur {1}. Les autres sont tournées vers l'extérieur : les cavités et les parties retournées ne sont pas encore prises en charge.",
+    BlockInwardShells => "Coques tournées vers l'intérieur qui ne sont dans aucun solide : {0} sur {1}. Ce ne sont ni des solides ni des cavités (parties retournées).",
     BlockFlatShells => "Coques plates qui ne délimitent aucun volume : {0} sur {1}.",
     BlockTopology => "Échec d'une vérification interne : {0}",
     WarnTrailingBytes => "Octets ignorés après le dernier triangle : {0}.",

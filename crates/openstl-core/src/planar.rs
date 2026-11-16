@@ -21,7 +21,7 @@
 
 use crate::Mesh;
 use crate::curved::Curved;
-use crate::precision;
+use crate::precision::{self, RESOLUTION_MARGIN};
 use crate::step::format::snap;
 use crate::topology::Topology;
 use crate::validate::{cross, dot, norm, sub};
@@ -101,8 +101,15 @@ pub(crate) struct Regions {
     /// For a triangle in a curved surface, the planar region (or [`FREE`]) it
     /// belonged to before; empty when there are none.
     pub original: Vec<u32>,
-    /// How far from its surface a corner of a region may lie.
+    /// How far from its surface a corner of a region may lie when it is inside the surface: the
+    /// tolerance of the interior, which every corner of a surface that is judged without being
+    /// told where it is has to meet.
     pub tolerance: f64,
+    /// How far from a surface a corner may lie when it is on the edge it shares with another surface or
+    /// on the curve where two of them cross ([`precision::boundary_limit`]): wider than `tolerance`,
+    /// and the same wherever the part sits. It is read where a corner on a boundary is judged: the
+    /// march over the units of a cone, a torus or a sphere (`bands::march_pass`).
+    pub boundary_tolerance: f64,
     /// How far from its surface a corner can lie only because of the rounding of its numbers
     /// (see [`noise`]): what tells noise from geometry, which the tolerance, a multiple of
     /// it, does not.
@@ -118,6 +125,7 @@ impl Regions {
             curved: Vec::new(),
             original: Vec::new(),
             tolerance: 0.0,
+            boundary_tolerance: 0.0,
             noise: 0.0,
         }
     }
@@ -202,11 +210,6 @@ pub(crate) fn noise(mesh: &Mesh) -> f64 {
     precision::noise_bound(&mesh.vertices).max(RESOLUTION_NOISE * mesh.resolution)
 }
 
-/// How many tolerances of a vertex off its surface the rounding of the numbers to a step
-/// of [`Mesh::resolution`] is worth: a coordinate is off by half of the step, a corner in
-/// three dimensions by up to 0.87 of it, and the margin keeps the faces that are exactly
-/// there from being split by the noise.
-const RESOLUTION_MARGIN: f64 = 2.0;
 /// The result of the coarser tolerance of a mesh whose numbers were rounded is kept when
 /// it comes to at most this share of the faces that the finer one comes to: a mesh whose
 /// numbers are only round (a design on a grid) comes to the same faces at both.
@@ -252,6 +255,11 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
         curved: Vec::new(),
         original: Vec::new(),
         tolerance,
+        boundary_tolerance: if tolerance > 0.0 {
+            precision::boundary_limit(tolerance, size_of(mesh), mesh.resolution)
+        } else {
+            0.0
+        },
         noise: noise(mesh),
     };
     if count == 0 || tolerance <= 0.0 {
@@ -749,6 +757,31 @@ mod tests {
             let sizes = sizes(&regions);
             assert_eq!(sizes.iter().filter(|&&n| n == 3).count(), 48, "at x = {x}");
         }
+    }
+
+    #[test]
+    fn the_regions_carry_the_limit_of_the_interior_and_the_wider_one_of_the_boundary() {
+        // A cube of 100 at 100 mm from the origin: a tolerance of 5e-5, a diagonal of 173 mm.
+        let (mesh, regions) = regions_of(&cube([100.0, 100.0, 100.0], 100.0, false));
+        assert_eq!(regions.tolerance, tolerance(&mesh));
+        assert_eq!(regions.boundary_tolerance, 1e-3);
+        // Moved a hundred times further the interior tolerance is two orders larger and the boundary
+        // limit is what it was.
+        let far = cube([10_000.0, 100.0, 100.0], 100.0, false);
+        let (_, away) = regions_of(&far);
+        assert!(
+            away.tolerance > 50.0 * regions.tolerance,
+            "{}",
+            away.tolerance
+        );
+        assert_eq!(away.boundary_tolerance, away.tolerance.max(1e-3));
+        // A part of 5 mm has the ceiling of its size, and none of the numbers is wider than the tolerance.
+        let (small, tiny) = regions_of(&cube([1.0, 1.0, 1.0], 5.0, false));
+        assert!((tiny.boundary_tolerance - 3e-5 * 5.0 * 3.0f64.sqrt()).abs() < 1e-12);
+        assert!(tiny.boundary_tolerance >= tiny.tolerance && tiny.tolerance == tolerance(&small));
+        // A region set that nothing was grown for has neither.
+        let none = Regions::none(3);
+        assert_eq!((none.tolerance, none.boundary_tolerance), (0.0, 0.0));
     }
 
     #[test]

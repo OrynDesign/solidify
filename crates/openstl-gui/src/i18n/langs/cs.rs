@@ -117,7 +117,7 @@ translations! {
     BlockInconsistentEdges => "Hrany, kde sousední trojúhelníky směřují opačně: {0} (převrácené trojúhelníky).",
     BlockDegenerateTriangles => "Degenerované trojúhelníky s (téměř) nulovou plochou: {0}.",
     BlockNoTriangles => "Model neobsahuje žádné použitelné trojúhelníky.",
-    BlockInwardShells => "Skořepiny směřující dovnitř: {0} z {1}. Ostatní směřují ven: dutiny a převrácené části zatím nejsou podporovány.",
+    BlockInwardShells => "Skořepiny směřující dovnitř, které neleží uvnitř žádného tělesa: {0} z {1}. Nejsou to ani tělesa, ani dutiny (převrácené části).",
     BlockFlatShells => "Ploché skořepiny, které neohraničují žádný objem: {0} z {1}.",
     BlockTopology => "Interní kontrola selhala: {0}",
     WarnTrailingBytes => "Ignorované bajty za posledním trojúhelníkem: {0}.",

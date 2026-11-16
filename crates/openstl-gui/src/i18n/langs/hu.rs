@@ -117,7 +117,7 @@ translations! {
     BlockInconsistentEdges => "Élek, ahol a szomszédos háromszögek ellentétes irányba néznek: {0} (megfordított háromszögek).",
     BlockDegenerateTriangles => "(Majdnem) nulla területű elfajult háromszögek: {0}.",
     BlockNoTriangles => "A modellben nincs használható háromszög.",
-    BlockInwardShells => "Befelé néző héjak: {0} / {1}. A többi kifelé néz: az üregek és a megfordított részek még nem támogatottak.",
+    BlockInwardShells => "Befelé néző héjak, amelyek egyetlen testben sincsenek: {0} / {1}. Nem testek és nem üregek (megfordított részek).",
     BlockFlatShells => "Lapos héjak, amelyek nem zárnak körül térfogatot: {0} / {1}.",
     BlockTopology => "A belső ellenőrzés sikertelen: {0}",
     WarnTrailingBytes => "Az utolsó háromszög után figyelmen kívül hagyott bájtok: {0}.",

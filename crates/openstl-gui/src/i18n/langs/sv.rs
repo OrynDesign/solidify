@@ -117,7 +117,7 @@ translations! {
     BlockInconsistentEdges => "Kanter där angränsande trianglar vetter åt motsatta håll: {0} (vända trianglar).",
     BlockDegenerateTriangles => "Degenererade trianglar med (nästan) ingen yta: {0}.",
     BlockNoTriangles => "Modellen har inga användbara trianglar.",
-    BlockInwardShells => "Skal som vetter inåt: {0} av {1}. De andra vetter utåt: hålrum och vända delar stöds ännu inte.",
+    BlockInwardShells => "Skal som vetter inåt och inte ligger i någon kropp: {0} av {1}. De är varken kroppar eller hålrum (vända delar).",
     BlockFlatShells => "Platta skal som inte omsluter någon volym: {0} av {1}.",
     BlockTopology => "Intern kontroll misslyckades: {0}",
     WarnTrailingBytes => "Ignorerade byte efter den sista triangeln: {0}.",

@@ -1,0 +1,203 @@
+//! Meshes for the tests of this module (compiled for tests only).
+
+/// A pseudo-random number in `[0, 1)` that depends on nothing but the seed (a 64-bit linear
+/// congruential generator), so that a test mesh is the same on every machine and every run.
+pub(crate) struct Lcg(pub u64);
+
+impl Lcg {
+    pub(crate) fn next(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((self.0 >> 33) as f64) / (1u64 << 31) as f64
+    }
+}
+
+/// A grid of `(nx + 1) * (ny + 1)` vertices at the points `f(i / nx, j / ny)`, each quad cut
+/// along its shorter diagonal. Vertex `(i, j)` is number `i * (ny + 1) + j`.
+pub(crate) fn grid(
+    nx: usize,
+    ny: usize,
+    f: impl Fn(f64, f64) -> [f64; 3],
+) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+    let mut positions = Vec::new();
+    for i in 0..=nx {
+        for j in 0..=ny {
+            positions.push(f(i as f64 / nx as f64, j as f64 / ny as f64));
+        }
+    }
+    let at = |i: usize, j: usize| (i * (ny + 1) + j) as u32;
+    let distance = |a: u32, b: u32| {
+        let (p, q) = (positions[a as usize], positions[b as usize]);
+        (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)
+    };
+    let mut triangles = Vec::new();
+    for i in 0..nx {
+        for j in 0..ny {
+            let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            if distance(a, c) <= distance(b, d) {
+                triangles.push([a, b, c]);
+                triangles.push([a, c, d]);
+            } else {
+                triangles.push([a, b, d]);
+                triangles.push([b, c, d]);
+            }
+        }
+    }
+    (positions, triangles)
+}
+
+/// A flat ring of `slices` vertices per circle and `rings + 1` circles from `inner` to `outer`
+/// (ring `k` starts at vertex `k * slices`).
+pub(crate) fn annulus(
+    slices: usize,
+    rings: usize,
+    inner: f64,
+    outer: f64,
+) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+    let mut positions = Vec::new();
+    for k in 0..=rings {
+        let r = inner + (outer - inner) * k as f64 / rings as f64;
+        for s in 0..slices {
+            let a = std::f64::consts::TAU * s as f64 / slices as f64;
+            positions.push([r * a.cos(), r * a.sin(), 0.0]);
+        }
+    }
+    let at = |k: usize, s: usize| (k * slices + s % slices) as u32;
+    let mut triangles = Vec::new();
+    for k in 0..rings {
+        for s in 0..slices {
+            triangles.push([at(k, s), at(k, s + 1), at(k + 1, s)]);
+            triangles.push([at(k, s + 1), at(k + 1, s + 1), at(k + 1, s)]);
+        }
+    }
+    (positions, triangles)
+}
+
+/// The height of the bump of the test plate at `(x, y)` over a plate of size `(w, h)`: a gentle
+/// hill and a ripple, smooth and with no symmetry.
+pub(crate) fn bump(x: f64, y: f64, w: f64, h: f64) -> f64 {
+    let (u, v) = (x / w, y / h);
+    3.0 + 1.6 * (-((u - 0.5).powi(2) * w * w + (v - 0.47).powi(2) * h * h) / 60.0).exp()
+        + 0.5 * (x / 4.0).sin() * (y / 5.0).cos()
+        + 0.002 * x
+}
+
+/// A closed plate `w` by `h` whose top is `z = bump(x, y)` over a grid of nodes moved a little in
+/// the plane (`jitter` of a cell), with a flat bottom at `z = 0` and four straight walls: the part
+/// a CAD makes of a free-form top, meshed so that every vertex lies on the true surface. The
+/// triangles of the solid, in the form the readers give (corners are `f32`).
+pub(crate) fn bumped_plate(
+    nx: usize,
+    ny: usize,
+    (w, h): (f64, f64),
+    jitter: f64,
+    seed: u64,
+) -> Vec<[[f32; 3]; 3]> {
+    let mut rng = Lcg(seed);
+    // Node positions in the plane: the edges of the plate stay straight.
+    let mut xy = Vec::new();
+    for i in 0..=nx {
+        for j in 0..=ny {
+            let mut x = w * i as f64 / nx as f64;
+            let mut y = h * j as f64 / ny as f64;
+            if i > 0 && i < nx {
+                x += (rng.next() - 0.5) * jitter * w / nx as f64;
+            }
+            if j > 0 && j < ny {
+                y += (rng.next() - 0.5) * jitter * h / ny as f64;
+            }
+            xy.push([x, y]);
+        }
+    }
+    let at = |i: usize, j: usize| i * (ny + 1) + j;
+    let top = |i: usize, j: usize| {
+        let [x, y] = xy[at(i, j)];
+        [x as f32, y as f32, bump(x, y, w, h) as f32]
+    };
+    let bottom = |i: usize, j: usize| {
+        let [x, y] = xy[at(i, j)];
+        [x as f32, y as f32, 0.0f32]
+    };
+    let mut all: Vec<[[f32; 3]; 3]> = Vec::new();
+    let sq = |p: [f32; 3], q: [f32; 3]| {
+        (0..3)
+            .map(|k| (f64::from(p[k]) - f64::from(q[k])).powi(2))
+            .sum::<f64>()
+    };
+    // The top first: seen from above the grid runs counter-clockwise, so these point up.
+    for i in 0..nx {
+        for j in 0..ny {
+            let (a, b, c, d) = (top(i, j), top(i + 1, j), top(i + 1, j + 1), top(i, j + 1));
+            if sq(a, c) <= sq(b, d) {
+                all.push([a, b, c]);
+                all.push([a, c, d]);
+            } else {
+                all.push([a, b, d]);
+                all.push([b, c, d]);
+            }
+        }
+    }
+    let tops = all.len();
+    for i in 0..nx {
+        for j in 0..ny {
+            let (a, b, c, d) = (
+                bottom(i, j),
+                bottom(i + 1, j),
+                bottom(i + 1, j + 1),
+                bottom(i, j + 1),
+            );
+            if sq(a, c) <= sq(b, d) {
+                all.push([a, b, c]);
+                all.push([a, c, d]);
+            } else {
+                all.push([a, b, d]);
+                all.push([b, c, d]);
+            }
+        }
+    }
+    // The four walls: a quad between each top edge on the outline and the bottom one under it.
+    let mut wall = |p: [usize; 2], q: [usize; 2]| {
+        let (a, b) = (top(p[0], p[1]), top(q[0], q[1]));
+        let (c, d) = (bottom(q[0], q[1]), bottom(p[0], p[1]));
+        all.push([a, b, c]);
+        all.push([a, c, d]);
+    };
+    for i in 0..nx {
+        wall([i, 0], [i + 1, 0]);
+        wall([i + 1, ny], [i, ny]);
+    }
+    for j in 0..ny {
+        wall([nx, j], [nx, j + 1]);
+        wall([0, j + 1], [0, j]);
+    }
+    // The bottom and the walls are flat and square to the axes: turn each so that its normal
+    // points away from the middle of the solid.
+    let middle = [w as f32 / 2.0, h as f32 / 2.0, 1.5f32];
+    for t in &mut all[tops..] {
+        let n = [
+            (t[1][1] - t[0][1]) * (t[2][2] - t[0][2]) - (t[1][2] - t[0][2]) * (t[2][1] - t[0][1]),
+            (t[1][2] - t[0][2]) * (t[2][0] - t[0][0]) - (t[1][0] - t[0][0]) * (t[2][2] - t[0][2]),
+            (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0]),
+        ];
+        let c = [
+            (t[0][0] + t[1][0] + t[2][0]) / 3.0 - middle[0],
+            (t[0][1] + t[1][1] + t[2][1]) / 3.0 - middle[1],
+            (t[0][2] + t[1][2] + t[2][2]) / 3.0 - middle[2],
+        ];
+        if n[0] * c[0] + n[1] * c[1] + n[2] * c[2] < 0.0 {
+            t.swap(1, 2);
+        }
+    }
+    all
+}
+
+/// The mesh of `positions` and `triangles`, with the corners rounded to `f32` as a reader does.
+pub(crate) fn mesh_of(positions: &[[f64; 3]], triangles: &[[u32; 3]]) -> crate::Mesh {
+    crate::Mesh {
+        vertices: positions.iter().map(|p| p.map(|c| c as f32)).collect(),
+        triangles: triangles.to_vec(),
+        resolution: 0.0,
+    }
+}

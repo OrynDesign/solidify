@@ -250,7 +250,7 @@ pub enum Msg {
     BlockDegenerateTriangles,
     /// "The model has no usable triangles."
     BlockNoTriangles,
-    /// "Shells facing inwards: {0} of {1}. The others face outwards: cavities and flipped parts are not supported yet."
+    /// "Shells facing inwards that lie inside no solid: {0} of {1}. They are neither solids nor cavities (flipped parts)."
     BlockInwardShells,
     /// "Flat shells that enclose no volume: {0} of {1}."
     BlockFlatShells,

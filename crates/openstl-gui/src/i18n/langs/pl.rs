@@ -117,7 +117,7 @@ translations! {
     BlockInconsistentEdges => "Krawędzie, na których sąsiednie trójkąty są zwrócone przeciwnie: {0} (odwrócone trójkąty).",
     BlockDegenerateTriangles => "Zdegenerowane trójkąty o (prawie) zerowym polu: {0}.",
     BlockNoTriangles => "Model nie zawiera użytecznych trójkątów.",
-    BlockInwardShells => "Powłoki zwrócone do wewnątrz: {0} z {1}. Pozostałe są zwrócone na zewnątrz: wnęki i odwrócone części nie są jeszcze obsługiwane.",
+    BlockInwardShells => "Powłoki zwrócone do wewnątrz, które nie leżą wewnątrz żadnej bryły: {0} z {1}. To nie są ani bryły, ani wnęki (odwrócone części).",
     BlockFlatShells => "Płaskie powłoki, które nie zamykają żadnej objętości: {0} z {1}.",
     BlockTopology => "Wewnętrzna kontrola nie powiodła się: {0}",
     WarnTrailingBytes => "Pominięte bajty po ostatnim trójkącie: {0}.",

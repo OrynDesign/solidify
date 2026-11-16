@@ -15,31 +15,37 @@
 //! are derived from those values, so the file is consistent with itself and keeps
 //! the model's dimensions.
 //!
-//! Entity numbers are computed from indices instead of being kept in a table:
-//! the file is streamed in one pass, however large the model.
+//! The file is streamed in one pass, however large the model, through a
+//! [`Sink`](super::sink::Sink): it numbers the entities as they are written (children before
+//! parents, so every reference points back, except in the product part) and writes the geometry that
+//! repeats once. The order of the file is: the header, the product part (`#1` to `#20`, with the
+//! representation `#10` left for the end, since it names the solids), the vertices, the edges, the
+//! faces, the shells and solids and `#10`. `edges.rs`, `faces.rs` and `shells.rs` write each of
+//! them; `contract.md` of the work on the writer says how to add an entity.
 
 use std::io::{self, Write};
 
-use super::format::{real, string, timestamp, write_derived, write_real};
-use crate::brep::{Brep, Curve, Face, Surface};
-use crate::curved::Curved;
-use crate::nesting::Role;
+use super::edges::write_edge;
+use super::faces::Faces;
+use super::format::{DERIVED_DECIMALS, real, string, timestamp};
+use super::shells::{write_representation, write_solids};
+use super::sink::{Digits, Id, Sink, invalid};
+use crate::brep::{Brep, Curve};
 use crate::solid::Solid;
-use crate::spline::BSpline;
 use crate::unit::LengthUnit;
-use crate::validate::{cross, dot, norm, sub};
+use crate::validate::{dot, norm, sub};
 
 /// Smallest uncertainty written into the file, in the file's length unit.
 const MIN_UNCERTAINTY: f64 = 1e-7;
-/// The uncertainty is this many times the largest distance of a vertex from the
-/// planes of its faces.
+/// The uncertainty is this many times the largest distance of a vertex from what it should lie on:
+/// the surfaces of its faces ([`Brep::deviation`]) and the curves of its edges ([`edge_mismatch`]).
 const UNCERTAINTY_MARGIN: f64 = 4.0;
+/// A computed position is rounded by at most this share of the uncertainty the file declares.
+const POSITION_ROUNDING: f64 = 1e-3;
 /// Entities of the fixed part of the file that do not depend on the unit.
 const FIXED_ENTITIES: u64 = 20;
 /// Extra entities that define the inch or the foot in terms of the millimetre.
 const CONVERSION_UNIT_ENTITIES: u64 = 3;
-/// References per line in long lists.
-const REFERENCES_PER_LINE: usize = 8;
 
 /// What to say in the file besides the geometry.
 #[derive(Debug, Clone)]
@@ -61,6 +67,27 @@ pub struct StepOptions {
     /// Make the faces that the numbers cannot tell apart parallel, perpendicular,
     /// coaxial and equal in radius (it needs `merge_planes`).
     pub align: bool,
+    /// Variants of the entities that make the file smaller and that a CAD system may read
+    /// differently from the usual ones: off unless asked for.
+    pub compact: Compact,
+}
+
+/// Ways of writing the same solid in fewer bytes that change the entities a CAD system reads,
+/// not what they say. **Nobody has opened a file written with them in Fusion**, so they stay off
+/// until the maintainer has tried them; `step_options` in `convert.rs` leaves them at their default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Compact {
+    /// A straight edge is a `POLYLINE` through its two end points instead of a `LINE` with a
+    /// `VECTOR` and a `DIRECTION` of its own (about 18% of the bytes of the models of
+    /// `samples/real-world`). OpenCASCADE reads such an edge as a B-spline of degree 1, so a CAD
+    /// system may no longer treat it as a straight line.
+    pub polyline_edges: bool,
+    /// The placement of a plane has no reference direction (`$`: the standard makes it optional
+    /// and the reader chooses one, which a plane does not care about). It saves a `DIRECTION` per
+    /// face of several triangles and, with `polyline_edges`, one per triangle (a triangle borrows
+    /// the direction of its first edge, which a polyline does not have: without this switch the
+    /// polylines save little).
+    pub omit_plane_reference: bool,
 }
 
 impl Default for StepOptions {
@@ -73,6 +100,7 @@ impl Default for StepOptions {
             merge_planes: true,
             cylinders: true,
             align: true,
+            compact: Compact::default(),
         }
     }
 }
@@ -111,111 +139,56 @@ pub struct StepStats {
     pub mean_distance: f64,
 }
 
-/// First entity number of every group of entities.
-struct Ids {
-    point: u64,
-    vertex: u64,
-    /// Four entities per edge: `EDGE_CURVE`, `LINE`, `VECTOR`, `DIRECTION`.
-    edge: u64,
-    /// The faces, each as many entities as it needs (see [`face_entities`]).
-    face: u64,
-    /// The solids (see [`plan_solids`]): a `CLOSED_SHELL` and a `MANIFOLD_SOLID_BREP` for each
-    /// solid without cavities, and for each cavity a `CLOSED_SHELL` and an `ORIENTED_CLOSED_SHELL`.
-    shell: u64,
+/// How the writer says things: the variants asked for and the digits of the positions it computed.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Style {
+    pub compact: Compact,
+    pub positions: Digits,
 }
 
-/// Entities of a face: the face itself, a bound and a loop for each of its loops
-/// with one oriented edge for each edge, and its surface. A plane has a
-/// placement and a normal; a face of several triangles has a direction of its own
-/// for the reference of the placement (the direction of an edge only lies in the
-/// plane up to the noise of the coordinates), while a triangle borrows the
-/// direction of its first edge, which lies in its plane exactly. A cylinder, a
-/// cone, a torus or a sphere has the surface, a placement, a point of the axis and
-/// two directions.
-fn face_entities(brep: &Brep, face: &Face) -> u64 {
-    let loops: u64 = brep
-        .loops_of(face)
-        .iter()
-        .map(|l| 2 + u64::from(l.len))
-        .sum();
-    match face.surface {
-        Surface::Plane => 4 + u64::from(face.merged) + loops,
-        Surface::Curved(i) => match &brep.curved[i as usize] {
-            // The face, the surface, its curve with a point for each control point, a vector
-            // and a direction.
-            Curved::Extrusion(e) => 5 + e.profile.points.len() as u64 + loops,
-            _ => 6 + loops,
-        },
-    }
+/// The decimals that a computed position keeps: the fewest that round it by at most
+/// [`POSITION_ROUNDING`] of the uncertainty. Rounding to `d` decimals moves a coordinate by half a
+/// unit of the last one at most, and a point by the square root of three times that.
+fn position_digits(uncertainty: f64) -> Digits {
+    let decimals = (0.5 * 3f64.sqrt() / (POSITION_ROUNDING * uncertainty))
+        .log10()
+        .ceil();
+    Digits::Fixed(decimals.clamp(3.0, f64::from(DERIVED_DECIMALS)) as u8)
 }
 
-/// Entities of an edge: the edge and its curve. A line has a vector and a
-/// direction; a circle has a placement, a centre and two directions.
-fn edge_entities(brep: &Brep, curve: &Curve) -> u64 {
-    match curve {
-        Curve::Line => 4,
-        Curve::Circle { .. } => 6,
-        // The edge, the curve and a point for each of its control points.
-        Curve::Spline(i) => 2 + brep.splines[*i as usize].points.len() as u64,
-    }
-}
-
-/// Writes `curve` as a `B_SPLINE_CURVE_WITH_KNOTS` with the number `id`, followed by its
-/// control points (one `CARTESIAN_POINT` each, from the number `id + 1`).
-fn write_bspline<W: Write>(w: &mut W, id: u64, curve: &BSpline) -> io::Result<()> {
-    let n = curve.points.len() as u64;
-    write!(
-        w,
-        "#{id}=B_SPLINE_CURVE_WITH_KNOTS('',{},(",
-        crate::spline::DEGREE
-    )?;
-    write_references(w, (0..n).map(|k| id + 1 + k))?;
-    let (multiplicities, knots) = curve.knot_list();
-    write!(
-        w,
-        "),.UNSPECIFIED.,{},.F.,\n  (",
-        if curve.is_closed() { ".T." } else { ".F." }
-    )?;
-    for (k, m) in multiplicities.iter().enumerate() {
-        if k > 0 {
-            w.write_all(b",")?;
-        }
-        write!(w, "{m}")?;
-    }
-    w.write_all(b"),\n  (")?;
-    for (k, knot) in knots.iter().enumerate() {
-        if k > 0 {
-            w.write_all(b",")?;
-            if k % 8 == 0 {
-                w.write_all(b"\n   ")?;
+/// The largest distance of an end vertex of a circle or a free-form curve from its curve. A line is
+/// written from vertex to vertex and has none; [`Brep::deviation`] is the distance of a vertex from
+/// the surfaces of its faces and does not say how well the circle of a ring passes through the
+/// corners that the surfaces put on it (the model C of the real-world models has one 2.9e-4 mm off
+/// against the 2.7e-4 that four times the deviation declared).
+fn edge_mismatch(brep: &Brep) -> f64 {
+    let mut worst = 0.0f64;
+    for (e, &[from, to]) in brep.edges.iter().enumerate() {
+        let (a, b) = (brep.points[from as usize], brep.points[to as usize]);
+        match brep.curves[e] {
+            Curve::Line => {}
+            Curve::Circle {
+                centre,
+                axis,
+                radius,
+                ..
+            } => {
+                for p in [a, b] {
+                    let from_centre = sub(p, centre);
+                    let along = dot(from_centre, axis);
+                    let round = norm(sub(from_centre, axis.map(|x| x * along)));
+                    worst = worst.max(along.hypot(round - radius));
+                }
+            }
+            Curve::Spline(i) => {
+                let curve = &brep.splines[i as usize];
+                worst = worst
+                    .max(norm(sub(curve.point(0.0), a)))
+                    .max(norm(sub(curve.point(1.0), b)));
             }
         }
-        write_derived(w, *knot)?;
     }
-    w.write_all(b"),.UNSPECIFIED.);\n")?;
-    for (k, point) in curve.points.iter().enumerate() {
-        write!(w, "#{}=CARTESIAN_POINT('',(", id + 1 + k as u64)?;
-        write_triple(w, *point, write_derived)?;
-        w.write_all(b"));\n")?;
-    }
-    Ok(())
-}
-
-struct Counting<W> {
-    inner: W,
-    bytes: u64,
-}
-
-impl<W: Write> Write for Counting<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let written = self.inner.write(buf)?;
-        self.bytes += written as u64;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
+    worst
 }
 
 /// Writes `solid` as a STEP file.
@@ -231,275 +204,80 @@ pub(crate) fn write_brep<W: Write>(
     options: &StepOptions,
     out: W,
 ) -> io::Result<StepStats> {
-    let vertices = brep.points.len() as u64;
+    write_brep_with(brep, options, out, true)
+}
 
-    // Where the entities of every edge start, relative to the first edge.
-    let mut edge_start = Vec::with_capacity(brep.edges.len());
-    let mut edges_total = 0u64;
-    for curve in &brep.curves {
-        edge_start.push(edges_total);
-        edges_total += edge_entities(brep, curve);
-    }
-
-    // Where the entities of every face start, relative to the first face.
-    let mut face_start = Vec::with_capacity(brep.faces.len() + 1);
-    let mut faces_total = 0u64;
-    for face in &brep.faces {
-        face_start.push(faces_total);
-        faces_total += face_entities(brep, face);
-    }
-
+/// [`write_brep`], with the choice of sharing what repeats (the tests compare the two).
+pub(crate) fn write_brep_with<W: Write>(
+    brep: &Brep,
+    options: &StepOptions,
+    out: W,
+    share: bool,
+) -> io::Result<StepStats> {
+    let mut sink = Sink::new(out, share);
+    let uncertainty =
+        MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * brep.deviation.max(edge_mismatch(brep)));
+    let style = Style {
+        compact: options.compact,
+        positions: position_digits(uncertainty),
+    };
+    write_header(&mut sink, options)?;
+    write_product(&mut sink, options, uncertainty)?;
     let fixed = FIXED_ENTITIES
         + if options.unit.conversion_based().is_some() {
             CONVERSION_UNIT_ENTITIES
         } else {
             0
         };
-    let point = fixed + 1;
-    let vertex = point + vertices;
-    let edge = vertex + vertices;
-    let face = edge + edges_total;
-    let ids = Ids {
-        point,
-        vertex,
-        edge,
-        face,
-        shell: face + faces_total,
-    };
-    let solids = plan_solids(brep, ids.shell);
-    let mut w = Counting {
-        inner: out,
-        bytes: 0,
-    };
-
-    let uncertainty = MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * brep.deviation);
-    write_header(&mut w, options)?;
-    write_product(&mut w, options, &solids, uncertainty)?;
+    sink.reserve_to(fixed as Id);
+    // at most: a corner for each vertex, a direction for each edge and each face (and a few for the
+    // curved surfaces), a placement for each face
+    sink.reserve(
+        brep.points.len(),
+        brep.edges.len() + brep.faces.len() + 2 * brep.curved.len(),
+        brep.faces.len(),
+    );
 
     // Points and vertices.
-    for (v, (c, &moved)) in brep.points.iter().zip(&brep.moved).enumerate() {
-        write!(w, "#{}=CARTESIAN_POINT('',(", ids.point + v as u64)?;
-        write_triple(&mut w, *c, if moved { write_derived } else { write_real })?;
-        w.write_all(b"));\n")?;
-    }
-    for v in 0..vertices {
-        writeln!(
-            w,
-            "#{}=VERTEX_POINT('',#{});",
-            ids.vertex + v,
-            ids.point + v
+    let mut points: Vec<Id> = Vec::with_capacity(brep.points.len());
+    let mut vertices: Vec<Id> = Vec::with_capacity(brep.points.len());
+    for (c, &moved) in brep.points.iter().zip(&brep.moved) {
+        let point = sink.point(
+            *c,
+            if moved {
+                style.positions
+            } else {
+                Digits::Exact
+            },
         )?;
+        points.push(point);
+        vertices.push(sink.entity("VERTEX_POINT", |a| {
+            a.label();
+            a.reference(point);
+        })?);
     }
 
     // Edges: a line or a circle from the first to the second vertex, shared by two faces.
-    for (e, &[from, to]) in brep.edges.iter().enumerate() {
-        let id = ids.edge + edge_start[e];
-        writeln!(
-            w,
-            "#{id}=EDGE_CURVE('',#{},#{},#{},.T.);",
-            ids.vertex + u64::from(from),
-            ids.vertex + u64::from(to),
-            id + 1
-        )?;
-        match brep.curves[e] {
-            Curve::Line => {
-                let delta = sub(brep.points[to as usize], brep.points[from as usize]);
-                let length = norm(delta);
-                if length <= 0.0 || !length.is_finite() {
-                    return Err(invalid(format!("edge {e} has no length")));
-                }
-                writeln!(
-                    w,
-                    "#{}=LINE('',#{},#{});",
-                    id + 1,
-                    ids.point + u64::from(from),
-                    id + 2
-                )?;
-                writeln!(w, "#{}=VECTOR('',#{},1.);", id + 2, id + 3)?;
-                write!(w, "#{}=DIRECTION('',(", id + 3)?;
-                write_triple(&mut w, delta.map(|x| x / length), write_derived)?;
-                w.write_all(b"));\n")?;
-            }
-            Curve::Circle {
-                centre,
-                axis,
-                ref_dir,
-                radius,
-            } => {
-                writeln!(w, "#{}=CIRCLE('',#{},", id + 1, id + 2)?;
-                write!(w, "  ")?;
-                write_derived(&mut w, radius)?;
-                w.write_all(b");\n")?;
-                writeln!(
-                    w,
-                    "#{}=AXIS2_PLACEMENT_3D('',#{},#{},#{});",
-                    id + 2,
-                    id + 3,
-                    id + 4,
-                    id + 5
-                )?;
-                write!(w, "#{}=CARTESIAN_POINT('',(", id + 3)?;
-                write_triple(&mut w, centre, write_derived)?;
-                w.write_all(b"));\n")?;
-                write!(w, "#{}=DIRECTION('',(", id + 4)?;
-                write_triple(&mut w, axis, write_derived)?;
-                w.write_all(b"));\n")?;
-                write!(w, "#{}=DIRECTION('',(", id + 5)?;
-                write_triple(&mut w, ref_dir, write_derived)?;
-                w.write_all(b"));\n")?;
-            }
-            Curve::Spline(i) => write_bspline(&mut w, id + 1, &brep.splines[i as usize])?,
-        }
+    let mut edges: Vec<Id> = Vec::with_capacity(brep.edges.len());
+    for e in 0..brep.edges.len() {
+        edges.push(write_edge(&mut sink, brep, e, &points, &vertices, style)?);
     }
 
     // Faces: a plane each, its normal pointing out of the solid, bounded by an
     // outer loop and one loop for each hole.
-    let mut bounds: Vec<u64> = Vec::new();
-    for (f, face) in brep.faces.iter().enumerate() {
-        let id = ids.face + face_start[f];
-        let loops = brep.loops_of(face);
-        bounds.clear();
-        let mut at = id + 1;
-        for l in loops {
-            bounds.push(at);
-            at += 2 + u64::from(l.len);
-        }
-        let plane = at;
-
-        write!(w, "#{id}=ADVANCED_FACE('',(")?;
-        write_references(&mut w, bounds.iter().copied())?;
-        writeln!(
-            w,
-            "),#{plane},{});",
-            if face.same_sense { ".T." } else { ".F." }
-        )?;
-        for (i, l) in loops.iter().enumerate() {
-            let bound = bounds[i];
-            let kind = if i == 0 {
-                "FACE_OUTER_BOUND"
-            } else {
-                "FACE_BOUND"
-            };
-            writeln!(w, "#{bound}={kind}('',#{},.T.);", bound + 1)?;
-            write!(w, "#{}=EDGE_LOOP('',(", bound + 1)?;
-            write_references(&mut w, (0..u64::from(l.len)).map(|k| bound + 2 + k))?;
-            writeln!(w, "));")?;
-            for (k, o) in brep.edges_of(l).iter().enumerate() {
-                writeln!(
-                    w,
-                    "#{}=ORIENTED_EDGE('',*,*,#{},{});",
-                    bound + 2 + k as u64,
-                    ids.edge + edge_start[o.edge as usize],
-                    if o.forward { ".T." } else { ".F." }
-                )?;
-            }
-        }
-        if let Surface::Curved(index) = face.surface {
-            let surface = &brep.curved[index as usize];
-            if let Curved::Extrusion(e) = surface {
-                // The curve that is swept, and the direction it is swept in.
-                let after = plane + 2 + e.profile.points.len() as u64;
-                writeln!(
-                    w,
-                    "#{plane}=SURFACE_OF_LINEAR_EXTRUSION('',#{},#{after});",
-                    plane + 1
-                )?;
-                write_bspline(&mut w, plane + 1, &e.profile)?;
-                writeln!(w, "#{after}=VECTOR('',#{},1.);", after + 1)?;
-                write!(w, "#{}=DIRECTION('',(", after + 1)?;
-                write_triple(&mut w, e.axis, write_derived)?;
-                w.write_all(b"));\n")?;
-                continue;
-            }
-            // The point the surface is placed at, and the numbers that go with it.
-            let (location, sizes): ([f64; 3], Vec<f64>) = match surface {
-                Curved::Cylinder(c) => {
-                    write!(w, "#{plane}=CYLINDRICAL_SURFACE('',#{},", plane + 1)?;
-                    (c.origin, vec![c.radius])
-                }
-                Curved::Cone(c) => {
-                    write!(w, "#{plane}=CONICAL_SURFACE('',#{},", plane + 1)?;
-                    let at = std::array::from_fn(|i| c.apex[i] + c.base * c.axis[i]);
-                    (at, vec![c.base * c.half_angle.tan(), c.half_angle])
-                }
-                Curved::Torus(t) => {
-                    write!(w, "#{plane}=TOROIDAL_SURFACE('',#{},", plane + 1)?;
-                    (t.centre, vec![t.major, t.minor])
-                }
-                Curved::Sphere(s) => {
-                    write!(w, "#{plane}=SPHERICAL_SURFACE('',#{},", plane + 1)?;
-                    (s.centre, vec![s.radius])
-                }
-                Curved::Extrusion(_) => unreachable!("written above"),
-            };
-            for (k, size) in sizes.iter().enumerate() {
-                if k > 0 {
-                    w.write_all(b",")?;
-                }
-                write_derived(&mut w, *size)?;
-            }
-            w.write_all(b");\n")?;
-            writeln!(
-                w,
-                "#{}=AXIS2_PLACEMENT_3D('',#{},#{},#{});",
-                plane + 1,
-                plane + 2,
-                plane + 3,
-                plane + 4
-            )?;
-            write!(w, "#{}=CARTESIAN_POINT('',(", plane + 2)?;
-            write_triple(&mut w, location, write_derived)?;
-            w.write_all(b"));\n")?;
-            write!(w, "#{}=DIRECTION('',(", plane + 3)?;
-            write_triple(&mut w, surface.axis(), write_derived)?;
-            w.write_all(b"));\n")?;
-            write!(w, "#{}=DIRECTION('',(", plane + 4)?;
-            write_triple(&mut w, surface.ref_dir(), write_derived)?;
-            w.write_all(b"));\n")?;
-            continue;
-        }
-        writeln!(w, "#{plane}=PLANE('',#{});", plane + 1)?;
-        // The plane's reference direction is the direction of the first edge,
-        // which lies in the plane.
-        let first = brep.edges_of(&loops[0])[0];
-        let reference = if face.merged {
-            plane + 3
-        } else {
-            ids.edge + edge_start[first.edge as usize] + 3
-        };
-        writeln!(
-            w,
-            "#{}=AXIS2_PLACEMENT_3D('',#{},#{},#{});",
-            plane + 1,
-            ids.point + u64::from(face.origin),
-            plane + 2,
-            reference
-        )?;
-        write!(w, "#{}=DIRECTION('',(", plane + 2)?;
-        write_triple(&mut w, face.normal, write_derived)?;
-        w.write_all(b"));\n")?;
-        if face.merged {
-            let [from, to] = brep.edges[first.edge as usize];
-            let along = sub(brep.points[to as usize], brep.points[from as usize]);
-            write!(w, "#{}=DIRECTION('',(", plane + 3)?;
-            write_triple(
-                &mut w,
-                in_plane_direction(along, face.normal),
-                write_derived,
-            )?;
-            w.write_all(b"));\n")?;
-        }
+    let mut faces = Faces::new(brep, &edges, &points, style);
+    let mut faces_of_shell: Vec<Vec<Id>> = vec![Vec::new(); brep.shells];
+    for face in &brep.faces {
+        let id = faces.write(&mut sink, face)?;
+        faces_of_shell[face.shell as usize].push(id);
     }
 
     // The solids: each is its outer shell and the shells of its cavities.
-    let mut faces_of_shell: Vec<Vec<u64>> = vec![Vec::new(); brep.shells];
-    for (f, face) in brep.faces.iter().enumerate() {
-        faces_of_shell[face.shell as usize].push(ids.face + face_start[f]);
-    }
-    write_solids(&mut w, &options.name, &solids, &faces_of_shell)?;
+    let solids = write_solids(&mut sink, brep, &options.name, &faces_of_shell)?;
+    write_representation(&mut sink, &solids)?;
 
-    w.write_all(b"ENDSEC;\nEND-ISO-10303-21;\n")?;
-    w.flush()?;
+    sink.write_all(b"ENDSEC;\nEND-ISO-10303-21;\n")?;
+    sink.flush()?;
     Ok(StepStats {
         vertices: brep.points.len(),
         edges: brep.edges.len(),
@@ -512,167 +290,10 @@ pub(crate) fn write_brep<W: Write>(
         extruded_faces: brep.extruded_faces,
         solids: solids.len(),
         voids: brep.shells - solids.len(),
-        bytes: w.bytes,
+        bytes: sink.bytes(),
         max_distance: brep.max_distance,
         mean_distance: brep.mean_distance,
     })
-}
-
-/// One solid of the file and where its entities are: the `CLOSED_SHELL` of its outer shell, then
-/// for each cavity a `CLOSED_SHELL` and the `ORIENTED_CLOSED_SHELL` that turns it, then the solid
-/// itself (`MANIFOLD_SOLID_BREP`, or `BREP_WITH_VOIDS` with cavities). A solid without cavities
-/// takes two entities, the same two as ever.
-struct SolidPlan {
-    /// The outer shell (a number of [`Brep::roles`]).
-    outer: u32,
-    /// The cavities, as shell numbers.
-    voids: Vec<u32>,
-    /// The number of the first entity.
-    first: u64,
-}
-
-impl SolidPlan {
-    /// The entity of the solid.
-    fn id(&self) -> u64 {
-        self.first + 1 + 2 * self.voids.len() as u64
-    }
-
-    /// The `CLOSED_SHELL` of cavity `k`, and the `ORIENTED_CLOSED_SHELL` that uses it.
-    fn cavity(&self, k: usize) -> (u64, u64) {
-        let first = self.first + 1 + 2 * k as u64;
-        (first, first + 1)
-    }
-}
-
-/// The solids of `brep`, in the order of their outer shells, from the entity number `first`.
-fn plan_solids(brep: &Brep, first: u64) -> Vec<SolidPlan> {
-    let mut solids: Vec<SolidPlan> = Vec::new();
-    let mut at = first;
-    let mut place_of = vec![usize::MAX; brep.shells];
-    for (shell, role) in brep.roles.iter().enumerate() {
-        if *role == Role::Solid {
-            place_of[shell] = solids.len();
-            solids.push(SolidPlan {
-                outer: shell as u32,
-                voids: Vec::new(),
-                first: 0,
-            });
-        }
-    }
-    for (shell, role) in brep.roles.iter().enumerate() {
-        if let Role::Void { of } = role {
-            solids[place_of[*of as usize]].voids.push(shell as u32);
-        }
-    }
-    for solid in &mut solids {
-        solid.first = at;
-        at += 2 + 2 * solid.voids.len() as u64;
-    }
-    solids
-}
-
-/// Writes the shells and the solids. The shell of a cavity is written like the shell of any
-/// solid, its faces facing away from the space it encloses (into the material: the B-rep has
-/// them so), and the oriented shell turns it the other way with `.F.`, which is what the
-/// standard asks of a void (ISO 10303-42: every `orientation` of `brep_with_voids.voids` is
-/// false) and what OpenCASCADE's own writer does.
-fn write_solids<W: Write>(
-    w: &mut W,
-    name: &str,
-    solids: &[SolidPlan],
-    faces_of_shell: &[Vec<u64>],
-) -> io::Result<()> {
-    for solid in solids {
-        write!(w, "#{}=CLOSED_SHELL('',(", solid.first)?;
-        write_references(w, faces_of_shell[solid.outer as usize].iter().copied())?;
-        w.write_all(b"));\n")?;
-        for (k, &shell) in solid.voids.iter().enumerate() {
-            let (closed, oriented) = solid.cavity(k);
-            write!(w, "#{closed}=CLOSED_SHELL('',(")?;
-            write_references(w, faces_of_shell[shell as usize].iter().copied())?;
-            w.write_all(b"));\n")?;
-            writeln!(w, "#{oriented}=ORIENTED_CLOSED_SHELL('',*,#{closed},.F.);")?;
-        }
-        if solid.voids.is_empty() {
-            writeln!(
-                w,
-                "#{}=MANIFOLD_SOLID_BREP({},#{});",
-                solid.id(),
-                string(name),
-                solid.first
-            )?;
-        } else {
-            write!(
-                w,
-                "#{}=BREP_WITH_VOIDS({},#{},(",
-                solid.id(),
-                string(name),
-                solid.first
-            )?;
-            write_references(w, (0..solid.voids.len()).map(|k| solid.cavity(k).1))?;
-            w.write_all(b"));\n")?;
-        }
-    }
-    Ok(())
-}
-
-/// A unit vector in the plane with this normal, along `along` as far as that
-/// lies in the plane: its component along the normal is taken out, so the
-/// result is exactly perpendicular to the normal. When `along` is (nearly)
-/// parallel to the normal, any direction of the plane will do.
-fn in_plane_direction(along: [f64; 3], normal: [f64; 3]) -> [f64; 3] {
-    let lift = dot(along, normal);
-    let flat = [
-        along[0] - lift * normal[0],
-        along[1] - lift * normal[1],
-        along[2] - lift * normal[2],
-    ];
-    let length = norm(flat);
-    if length > 1e-3 * norm(along) && length > 0.0 {
-        return flat.map(|x| x / length);
-    }
-    // Cross the normal with the axis it is least aligned with.
-    let axis = (0..3)
-        .min_by(|&i, &j| normal[i].abs().total_cmp(&normal[j].abs()))
-        .expect("three axes");
-    let mut unit = [0.0; 3];
-    unit[axis] = 1.0;
-    let perpendicular = cross(normal, unit);
-    let length = norm(perpendicular);
-    perpendicular.map(|x| x / length)
-}
-
-fn invalid(message: String) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-fn write_triple<W: Write>(
-    w: &mut W,
-    values: [f64; 3],
-    write_value: fn(&mut W, f64) -> io::Result<()>,
-) -> io::Result<()> {
-    for (i, value) in values.into_iter().enumerate() {
-        if i > 0 {
-            w.write_all(b",")?;
-        }
-        write_value(w, value)?;
-    }
-    Ok(())
-}
-
-/// Writes `#1,#2,#3...`, starting a new line every few references so no line
-/// gets enormous.
-fn write_references<W: Write>(w: &mut W, ids: impl Iterator<Item = u64>) -> io::Result<()> {
-    for (i, id) in ids.enumerate() {
-        if i > 0 {
-            w.write_all(b",")?;
-            if i % REFERENCES_PER_LINE == 0 {
-                w.write_all(b"\n  ")?;
-            }
-        }
-        write!(w, "#{id}")?;
-    }
-    Ok(())
 }
 
 fn write_header<W: Write>(w: &mut W, options: &StepOptions) -> io::Result<()> {
@@ -697,13 +318,8 @@ fn write_header<W: Write>(w: &mut W, options: &StepOptions) -> io::Result<()> {
     )
 }
 
-/// The fixed part: product, shape representation, units and uncertainty.
-fn write_product<W: Write>(
-    w: &mut W,
-    options: &StepOptions,
-    solids: &[SolidPlan],
-    uncertainty: f64,
-) -> io::Result<()> {
+/// The fixed part: product, shape representation, units and uncertainty (but for `#10`).
+fn write_product<W: Write>(w: &mut W, options: &StepOptions, uncertainty: f64) -> io::Result<()> {
     let name = string(&options.name);
     writeln!(
         w,
@@ -723,11 +339,7 @@ fn write_product<W: Write>(
         w,
         "#9=PRODUCT_DEFINITION_CONTEXT('part definition',#2,'design');"
     )?;
-    write!(w, "#10=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11")?;
-    for solid in solids {
-        write!(w, ",#{}", solid.id())?;
-    }
-    writeln!(w, "),#16);")?;
+    // `#10`, the representation that names the solids, is written last (`shells.rs`).
     writeln!(w, "#11=AXIS2_PLACEMENT_3D('',#12,#13,#14);")?;
     writeln!(w, "#12=CARTESIAN_POINT('',(0.,0.,0.));")?;
     writeln!(w, "#13=DIRECTION('',(0.,0.,1.));")?;
@@ -799,12 +411,14 @@ mod tests {
     use super::*;
     use crate::analyze;
     use crate::solid::prepare;
+    use crate::step::faces::in_plane_direction;
     use crate::step::testkit::{StepFile, verify};
     use crate::testutil::{
         arc, cube, ellipse, holed_prism, model_of, polygon, prism, revolution, rounded_box,
         rounded_square, slab_with_top_edge, square_with_round_hole, turned, unit_cube, uv_sphere,
         voxels,
     };
+    use crate::validate::norm;
 
     fn write(triangles: &[crate::testutil::Tri], options: &StepOptions) -> (String, StepStats) {
         let solid = prepare(&model_of(triangles)).expect("a valid solid");
@@ -1607,6 +1221,127 @@ mod tests {
         assert!(stats.max_distance < 1e-4, "{}", stats.max_distance);
     }
 
+    /// A plate 20 by 20 whose upper right corner is a quarter circle of radius 5 in 12 facets, with
+    /// its top cut by the plane `z = 10 + 0.3 x` and its bottom by `z = -0.2 x`: the walls stay
+    /// vertical, and the arc ends in an arc of an ellipse at each end.
+    fn plate_with_a_corner_cut_by_tilted_planes() -> Vec<crate::testutil::Tri> {
+        prism(&rounded_square(20.0, 5.0, 12), 0.0, 10.0)
+            .into_iter()
+            .map(|t| {
+                t.map(|p| {
+                    let z = if p[2] == 0.0 {
+                        -0.2 * f64::from(p[0])
+                    } else {
+                        10.0 + 0.3 * f64::from(p[0])
+                    };
+                    [p[0], p[1], z as f32]
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_arc_that_ends_against_tilted_planes_is_a_cylinder_with_two_arcs_of_ellipses() {
+        let (text, stats) = write(&plate_with_a_corner_cut_by_tilted_planes(), &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        // the two caps, four walls and the arc: nothing is left as triangles
+        assert_eq!((found.faces, found.cylinders, found.solids), (7, 1, 1));
+        assert_eq!((stats.planar_faces, stats.cylindrical_faces), (6, 1));
+        // each end of the arc is one B-spline, shared with the cap
+        assert_eq!((found.splines, found.circles), (2, 0));
+        // The volume is that of the true profile (a quarter circle, not its 12 chords) between the
+        // planes: the integral of 10 + 0.5 x over it.
+        let corner = 25.0 - PI * 25.0 / 4.0;
+        let area = 400.0 - corner;
+        let moment = 400.0 * 10.0 - (25.0 * 17.5 - PI * 25.0 / 4.0 * (15.0 + 20.0 / (3.0 * PI)));
+        let exact = 10.0 * area + 0.5 * moment;
+        assert!(
+            (found.volume - exact).abs() < 1e-4 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+        assert!(stats.max_distance < 1e-4, "{}", stats.max_distance);
+    }
+
+    /// The volume of the plate of `counterbore_beside_countersink`: a cylinder of radius 10 and
+    /// height 8, less the pocket, the hole, the countersink and plus what the last two share (the
+    /// part of the cone that is inside the pocket).
+    fn counterbore_beside_countersink_volume() -> f64 {
+        let (d, big) = (4.77f64, 3.0f64);
+        let lens = |small: f64| -> f64 {
+            if big + small <= d {
+                return 0.0;
+            }
+            let a1 = ((d * d + big * big - small * small) / (2.0 * d * big)).acos();
+            let a2 = ((d * d + small * small - big * big) / (2.0 * d * small)).acos();
+            let t = (-d + big + small) * (d + big - small) * (d - big + small) * (d + big + small);
+            big * big * a1 + small * small * a2 - 0.5 * t.sqrt()
+        };
+        let shared = integral(0.0, 0.4, |z| lens(2.1 - z));
+        let frustum = PI * 0.4 / 3.0 * (2.1 * 2.1 + 2.1 * 1.7 + 1.7 * 1.7);
+        PI * 100.0 * 8.0 - PI * 9.0 * 3.0 - PI * 1.7 * 1.7 * 7.6 - frustum + shared
+    }
+
+    #[test]
+    fn a_countersink_that_cuts_the_wall_of_a_counterbore_is_two_faces_that_meet_along_a_curve() {
+        use crate::testutil::counterbore_beside_countersink;
+        // The part sits 150 mm from the origin, as the real ones do: its tolerance is then a few
+        // times the noise of an exporter's curve, which is what the real models have.
+        let part = |noise: f64| {
+            turned(
+                &counterbore_beside_countersink(noise),
+                [0.0; 3],
+                [150.0, -150.0, 5.0],
+            )
+        };
+        for noise in [0.0, 4e-4] {
+            let (text, stats) = write(&part(noise), &fixed_time());
+            let found = verify(&StepFile::parse(&text));
+            // the bottom, the roof of the pocket and the top; the wall of the plate, the pocket, the
+            // hole and the countersink
+            assert_eq!(
+                (found.faces, found.cylinders, found.cones, found.solids),
+                (7, 3, 1, 1),
+                "noise {noise}"
+            );
+            assert_eq!(
+                (stats.planar_faces, stats.conical_faces),
+                (3, 1),
+                "noise {noise}"
+            );
+            // where the cone meets the wall of the pocket the edge is one B-spline, shared by both
+            assert_eq!(found.splines, 1, "noise {noise}");
+            let exact = counterbore_beside_countersink_volume();
+            assert!(
+                (found.volume - exact).abs() < 5e-5 * exact,
+                "noise {noise}: {} vs {exact}",
+                found.volume
+            );
+            // the corners of the curve that were off both surfaces were put on them
+            assert!(
+                stats.max_distance < 6e-4,
+                "noise {noise}: {}",
+                stats.max_distance
+            );
+        }
+    }
+
+    #[test]
+    fn corners_beyond_the_limit_of_a_boundary_are_not_the_curve_of_a_countersink() {
+        use crate::testutil::counterbore_beside_countersink;
+        // 2e-3 off both surfaces is more than the limit of the boundary of a part this size (6e-4):
+        // the cone and the pocket are no surfaces then, and nothing is made up.
+        let part = turned(
+            &counterbore_beside_countersink(2e-3),
+            [0.0; 3],
+            [150.0, -150.0, 5.0],
+        );
+        let (text, _) = write(&part, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(found.cones, 0);
+        assert!(found.faces > 100, "{}", found.faces);
+    }
+
     #[test]
     fn a_hole_whose_wall_is_flat_quads_is_found_as_a_strip() {
         use crate::testutil::pin_with_cross_hole;
@@ -2156,5 +1891,404 @@ mod tests {
         let found = verify(&StepFile::parse(&text));
         assert_eq!((found.faces, found.extrusions), (3, 1));
         assert_eq!((stats.planar_faces, stats.extruded_faces), (2, 1));
+    }
+
+    /// The numbers of the entities of a file, and the numbers each refers to.
+    fn numbers(text: &str) -> Vec<(u64, Vec<u64>)> {
+        let file = StepFile::parse(text);
+        let mut all: Vec<(u64, Vec<u64>)> = file
+            .entities
+            .iter()
+            .map(|(&id, e)| (id, crate::step::testkit::refs(&e.args)))
+            .collect();
+        all.sort_unstable();
+        all
+    }
+
+    #[test]
+    fn entities_are_numbered_from_one_without_gaps_and_refer_to_what_was_written_before() {
+        let (outer, inner) = square_with_round_hole(20.0, 16, 6.0);
+        for (what, triangles) in [
+            (
+                "a plate with a round hole",
+                holed_prism(&outer, &inner, 0.0, 8.0),
+            ),
+            ("a sphere of quads", uv_sphere(12, 18, 5.0)),
+            ("a cube", unit_cube()),
+        ] {
+            let (text, stats) = write(&triangles, &fixed_time());
+            let all = numbers(&text);
+            let ids: Vec<u64> = all.iter().map(|e| e.0).collect();
+            assert_eq!(
+                ids,
+                (1..=ids.len() as u64).collect::<Vec<_>>(),
+                "{what}: dense numbers"
+            );
+            // Past the product part, every entity refers to smaller numbers: nothing is forward.
+            let product = FIXED_ENTITIES;
+            for (id, refs) in all.iter().filter(|e| e.0 > product) {
+                assert!(
+                    refs.iter().all(|r| r < id),
+                    "{what}: #{id} refers forward: {refs:?}"
+                );
+            }
+            // The representation `#10` names the solid, which is among the last entities.
+            let ten = &all[9];
+            assert_eq!(ten.0, 10);
+            assert!(
+                ten.1.iter().any(|&r| r > ids.len() as u64 - 3),
+                "{what}: {ten:?}"
+            );
+            // and the file's last entities are the shell and the solid
+            assert!(
+                text.contains(&format!("#{}=CLOSED_SHELL(", ids.len() - 1)),
+                "{what}"
+            );
+            assert_eq!(stats.solids, 1);
+        }
+    }
+
+    #[test]
+    fn the_representation_comes_last_and_names_every_solid() {
+        let mut triangles = cube([0.0; 3], 1.0, false);
+        triangles.extend(cube([5.0, 0.0, 0.0], 2.0, false));
+        let (text, _) = write(&triangles, &fixed_time());
+        let file = StepFile::parse(&text);
+        let at = |needle: &str| {
+            text.find(needle)
+                .unwrap_or_else(|| panic!("{needle} in {text}"))
+        };
+        assert!(at("#10=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11,") > at("MANIFOLD_SOLID_BREP("));
+        assert!(at("#10=") > at("#11="), "#10 is out of order on purpose");
+        let solids = file.ids_named("MANIFOLD_SOLID_BREP");
+        assert_eq!(solids.len(), 2);
+        let listed = crate::step::testkit::refs(&file.entities[&10].args);
+        assert_eq!(&listed[1..3], &solids[..]);
+        assert_eq!(listed.len(), 4, "{listed:?}");
+        verify(&file);
+    }
+
+    #[test]
+    fn a_box_has_one_direction_for_each_way_it_points() {
+        let (text, _) = write(&unit_cube(), &fixed_time());
+        let file = StepFile::parse(&text);
+        // six normals, the edges along three axes written in either way, the reference directions: all of
+        // them are one of the six unit vectors along the axes
+        assert!(
+            file.ids_named("DIRECTION").len() <= 6 + 3,
+            "{}",
+            file.ids_named("DIRECTION").len()
+        );
+        assert!(file.ids_named("VECTOR").len() <= 6);
+        // the points are the eight corners and the origin of the product part
+        assert_eq!(file.ids_named("CARTESIAN_POINT").len(), 8 + 1);
+        verify(&file);
+    }
+
+    #[test]
+    fn what_is_shared_is_what_was_written_twice_and_nothing_else() {
+        let (outer, inner) = square_with_round_hole(20.0, 16, 6.0);
+        let parts = [
+            holed_prism(&outer, &inner, 0.0, 8.0),
+            uv_sphere(12, 18, 5.0),
+            rounded_box((40.0, 30.0, 20.0), 4.0, 12),
+            prism(&polygon(24, 5.0, [1.0, 2.0], 0.3), 0.0, 12.0),
+        ];
+        for triangles in parts {
+            let solid = prepare(&model_of(&triangles)).expect("a valid solid");
+            let brep = solid.brep(true, true, true).expect("a B-rep");
+            let (mut shared, mut apart) = (Vec::new(), Vec::new());
+            let a = write_brep_with(&brep, &fixed_time(), &mut shared, true).unwrap();
+            let b = write_brep_with(&brep, &fixed_time(), &mut apart, false).unwrap();
+            assert_eq!(a.bytes, shared.len() as u64);
+            assert_eq!(b.bytes, apart.len() as u64);
+            assert!(
+                a.bytes < b.bytes,
+                "sharing saves bytes: {} against {}",
+                a.bytes,
+                b.bytes
+            );
+            let (x, y) = (
+                StepFile::parse(&String::from_utf8(apart).unwrap()),
+                StepFile::parse(&String::from_utf8(shared).unwrap()),
+            );
+            assert!(y.entities.len() < x.entities.len());
+            if let Err(why) = crate::step::same::same_solid(&x, &y, Default::default()) {
+                panic!("{why}");
+            }
+        }
+    }
+
+    fn compact(polyline_edges: bool, omit_plane_reference: bool) -> StepOptions {
+        StepOptions {
+            compact: Compact {
+                polyline_edges,
+                omit_plane_reference,
+            },
+            ..fixed_time()
+        }
+    }
+
+    #[test]
+    fn the_variants_are_off_unless_asked_for() {
+        assert_eq!(StepOptions::default().compact, Compact::default());
+        assert!(!Compact::default().polyline_edges && !Compact::default().omit_plane_reference);
+        let (text, _) = write(&unit_cube(), &fixed_time());
+        assert!(text.contains("LINE('',#") && !text.contains("POLYLINE") && !text.contains(",$)"));
+    }
+
+    #[test]
+    fn straight_edges_as_polylines_are_the_same_solid_and_smaller_without_reference_directions() {
+        let (outer, inner) = square_with_round_hole(20.0, 16, 6.0);
+        for (what, triangles) in [
+            ("a cube", unit_cube()),
+            (
+                "a plate with a round hole",
+                holed_prism(&outer, &inner, 0.0, 8.0),
+            ),
+            ("a rounded box", rounded_box((40.0, 30.0, 20.0), 4.0, 12)),
+            ("a sphere of quads", uv_sphere(12, 18, 5.0)),
+        ] {
+            let (usual, usual_stats) = write(&triangles, &fixed_time());
+            let a = verify(&StepFile::parse(&usual));
+            for omit in [false, true] {
+                let (variant, stats) = write(&triangles, &compact(true, omit));
+                let b = verify(&StepFile::parse(&variant));
+                assert_eq!(
+                    (a.faces, a.edges, a.vertices, a.holes),
+                    (b.faces, b.edges, b.vertices, b.holes),
+                    "{what}"
+                );
+                assert_eq!((a.circles, a.splines), (b.circles, b.splines), "{what}");
+                assert!(
+                    (a.volume - b.volume).abs() <= 1e-12 * a.volume.abs(),
+                    "{what}: {} {}",
+                    a.volume,
+                    b.volume
+                );
+                // every straight edge is a polyline and nothing else is
+                assert_eq!(b.polylines, b.edges - b.circles - b.splines, "{what}");
+                assert_eq!(a.polylines, 0);
+                assert!(
+                    !variant.contains("LINE('',#") && !variant.contains("VECTOR("),
+                    "{what}"
+                );
+                // The polylines alone do not always save bytes: a triangle borrowed the direction of its
+                // first edge for the reference direction of its plane and now has one of its own. Nor do
+                // they where the directions repeat (a box: its edges share three of them); they save
+                // where the directions of the edges are all different, as in a mesh of free-form facets.
+                if omit && what.contains("sphere") {
+                    assert!(
+                        stats.bytes < usual_stats.bytes,
+                        "{what}: {} against {}",
+                        stats.bytes,
+                        usual_stats.bytes
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_plane_without_a_reference_direction_ends_its_placement_with_a_dollar() {
+        let (outer, inner) = square_with_round_hole(20.0, 16, 6.0);
+        let triangles = holed_prism(&outer, &inner, 0.0, 8.0);
+        let (usual, usual_stats) = write(&triangles, &fixed_time());
+        let (variant, stats) = write(&triangles, &compact(false, true));
+        let file = StepFile::parse(&variant);
+        let planes = file.ids_named("PLANE");
+        assert_eq!(planes.len(), usual_stats.planar_faces);
+        for plane in planes {
+            let placement = crate::step::testkit::refs(&file.entities[&plane].args)[0];
+            assert!(
+                file.entities[&placement].args.ends_with(",$)"),
+                "{}",
+                file.entities[&placement].args
+            );
+        }
+        // the cylinder of the hole keeps its reference direction: the angle starts from it
+        let cylinder = file.ids_named("CYLINDRICAL_SURFACE")[0];
+        let placement = crate::step::testkit::refs(&file.entities[&cylinder].args)[0];
+        assert_eq!(
+            crate::step::testkit::refs(&file.entities[&placement].args).len(),
+            3
+        );
+        let (a, b) = (verify(&StepFile::parse(&usual)), verify(&file));
+        assert_eq!(
+            (a.faces, a.cylinders, a.holes),
+            (b.faces, b.cylinders, b.holes)
+        );
+        assert!((a.volume - b.volume).abs() <= 1e-12 * a.volume.abs());
+        assert!(stats.bytes < usual_stats.bytes);
+    }
+
+    #[test]
+    fn both_variants_together_leave_no_direction_but_the_normals_and_the_axes() {
+        let (usual, usual_stats) = write(&uv_sphere(12, 18, 5.0), &fixed_time());
+        let (variant, stats) = write(&uv_sphere(12, 18, 5.0), &compact(true, true));
+        let (a, b) = (StepFile::parse(&usual), StepFile::parse(&variant));
+        let faces = a.ids_named("ADVANCED_FACE").len();
+        // one normal for each face at most: the triangles at the poles and the quads are all different
+        // (and the two of the product part)
+        assert!(
+            b.ids_named("DIRECTION").len() <= faces + 2,
+            "{}",
+            b.ids_named("DIRECTION").len()
+        );
+        assert!(a.ids_named("DIRECTION").len() > faces + 100);
+        assert!(
+            stats.bytes * 100 < usual_stats.bytes * 85,
+            "{} against {}",
+            stats.bytes,
+            usual_stats.bytes
+        );
+        let (found, expected) = (verify(&b), verify(&a));
+        assert!((found.volume - expected.volume).abs() <= 1e-12 * expected.volume);
+    }
+
+    #[test]
+    fn computed_positions_keep_the_decimals_that_the_uncertainty_asks_for() {
+        // a thousandth of the uncertainty, in a point: sqrt(3) / 2 * 10^-d <= 1e-3 * u
+        for (uncertainty, decimals) in [
+            (1e-7, 10),
+            (2e-5, 8),
+            (1.2e-3, 6),
+            (0.5, 4),
+            (1e-3, 6),
+            (1e-4, 7),
+            (100.0, 3),
+        ] {
+            assert_eq!(
+                position_digits(uncertainty),
+                Digits::Fixed(decimals),
+                "{uncertainty}"
+            );
+            let moved = 0.5 * 3f64.sqrt() * 10f64.powi(-i32::from(decimals));
+            assert!(
+                moved <= 1e-3 * uncertainty * 1.0000001 || decimals == 3,
+                "{uncertainty}"
+            );
+        }
+        // a part in a generic position: its corners are computed, and a B-rep that declares an
+        // uncertainty of 2e-5 (as the real models do) gets them to 8 decimals
+        let (outer, inner) = square_with_round_hole(20.0, 16, 6.0);
+        let part = turned(
+            &holed_prism(&outer, &inner, 0.0, 8.0),
+            [0.3, -0.7, 1.1],
+            [100.0, -50.0, 30.0],
+        );
+        let solid = prepare(&model_of(&part)).expect("a valid solid");
+        let mut brep = solid.brep(true, true, true).expect("a B-rep");
+        brep.deviation = 5e-6;
+        let mut out = Vec::new();
+        write_brep(&brep, &fixed_time(), &mut out).unwrap();
+        let file = StepFile::parse(&String::from_utf8(out).unwrap());
+        assert_eq!(crate::step::same::uncertainty(&file), 2e-5);
+        let allowed = 8;
+        let decimals = |number: &str| number.split_once('.').map_or(0, |(_, after)| after.len());
+        let mut most = 0;
+        for id in file.ids_named("CARTESIAN_POINT") {
+            let args = &file.entities[&id].args;
+            for number in args[args.rfind('(').unwrap() + 1..args.find("))").unwrap()].split(',') {
+                most = most.max(decimals(number));
+            }
+        }
+        assert_eq!(
+            most, allowed,
+            "a computed corner has as many decimals as that"
+        );
+    }
+
+    #[test]
+    fn the_declared_uncertainty_covers_a_vertex_that_is_off_its_circle_or_its_curve() {
+        use crate::testutil::pin_with_cross_hole;
+        // A pin with a hole across it: circles and B-spline edges.
+        let solid = prepare(&model_of(&pin_with_cross_hole(
+            6.0, 30.0, 2.5, 15.0, 48, 64, true,
+        )))
+        .expect("a valid solid");
+        let brep = solid.brep(true, true, true).expect("a B-rep");
+        assert!(
+            brep.curves
+                .iter()
+                .any(|c| matches!(c, Curve::Circle { .. }))
+        );
+        assert!(brep.curves.iter().any(|c| matches!(c, Curve::Spline(_))));
+        let declared = |brep: &Brep| {
+            let mut out = Vec::new();
+            write_brep(brep, &fixed_time(), &mut out).unwrap();
+            let file = StepFile::parse(&String::from_utf8(out).unwrap());
+            crate::step::same::uncertainty(&file)
+        };
+        assert!(edge_mismatch(&brep) < 1e-9, "{}", edge_mismatch(&brep));
+        assert_eq!(
+            declared(&brep),
+            MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * brep.deviation)
+        );
+
+        // An end vertex of a circle moves 5e-4 away along the axis of its ring: the circle no longer
+        // passes through it, and the file declares what covers that.
+        let mut moved = brep;
+        let circle = moved
+            .curves
+            .iter()
+            .position(|c| matches!(c, Curve::Circle { .. }))
+            .unwrap();
+        let Curve::Circle { axis, .. } = moved.curves[circle] else {
+            unreachable!()
+        };
+        let vertex = moved.edges[circle][0] as usize;
+        moved.points[vertex] = std::array::from_fn(|i| moved.points[vertex][i] + 5e-4 * axis[i]);
+        let mismatch = edge_mismatch(&moved);
+        assert!((mismatch - 5e-4).abs() < 1e-9, "{mismatch}");
+        let mut out = Vec::new();
+        write_brep(&moved, &fixed_time(), &mut out).unwrap();
+        let file = StepFile::parse(&String::from_utf8(out).unwrap());
+        // the reader of the tests, with no leeway, measures the same mismatch in the file and finds
+        // it below what the file declares
+        let found = verify(&file);
+        assert!(
+            (found.edge_mismatch - mismatch).abs() < 1e-8,
+            "{}",
+            found.edge_mismatch
+        );
+        assert!(
+            found.uncertainty >= UNCERTAINTY_MARGIN * mismatch * 0.999_999
+                && found.edge_mismatch <= found.uncertainty,
+            "{} against {mismatch}",
+            found.uncertainty
+        );
+    }
+
+    /// The models named by `OPENSTL_MODELS` (paths separated by `:`): the uncertainty each declares,
+    /// what it was before the vertices of circles and curves counted, and what the B-rep says.
+    ///
+    /// `OPENSTL_MODELS=a.stl:b.3mf cargo test --release -p openstl-core declared_uncertainty_of_models
+    /// -- --ignored --nocapture`
+    #[test]
+    #[ignore = "converts the models named by OPENSTL_MODELS"]
+    fn declared_uncertainty_of_models() {
+        let models = std::env::var("OPENSTL_MODELS").expect("set OPENSTL_MODELS");
+        println!(
+            "{:<28} {:>12} {:>12} {:>12} {:>12}",
+            "model", "deviation", "mismatch", "declared was", "declared now"
+        );
+        for path in models.split(':').filter(|p| !p.is_empty()) {
+            let model = crate::load(std::path::Path::new(path)).expect("a model");
+            let model = match crate::repair(&model) {
+                Some(done) => done.model,
+                None => model,
+            };
+            let solid = prepare(&model).expect("a solid");
+            let brep = solid.brep(true, true, true).expect("a B-rep");
+            let (deviation, mismatch) = (brep.deviation, edge_mismatch(&brep));
+            let was = MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * deviation);
+            let now = MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * deviation.max(mismatch));
+            let name = std::path::Path::new(path)
+                .file_name()
+                .unwrap()
+                .to_string_lossy();
+            println!("{name:<28} {deviation:>12.3e} {mismatch:>12.3e} {was:>12.3e} {now:>12.3e}");
+        }
     }
 }

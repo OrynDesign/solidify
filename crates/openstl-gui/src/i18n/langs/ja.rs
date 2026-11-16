@@ -117,7 +117,7 @@ translations! {
     BlockInconsistentEdges => "隣り合う三角形の向きが逆のエッジ：{0}（三角形の反転）。",
     BlockDegenerateTriangles => "面積が（ほぼ）ゼロの縮退した三角形：{0}。",
     BlockNoTriangles => "使用できる三角形がモデルにありません。",
-    BlockInwardShells => "内側を向いているシェル：{0} / {1}。残りは外側を向いています。空洞や反転した部分はまだサポートされていません。",
+    BlockInwardShells => "内側を向いていて、どのソリッドの内部にもないシェル：{0} / {1}。ソリッドでも空洞でもありません（反転した部分）。",
     BlockFlatShells => "体積を囲んでいない平面のシェル：{0} / {1}。",
     BlockTopology => "内部チェックに失敗しました：{0}",
     WarnTrailingBytes => "最後の三角形の後で無視したバイト数：{0}。",

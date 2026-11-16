@@ -144,6 +144,103 @@ pub(crate) fn noise_bound(vertices: &[[f32; 3]]) -> f64 {
     0.5 * (x * x + y * y + z * z).sqrt()
 }
 
+/// The steps looked for by [`lattice_step`]: ones, twos and fives of every power of ten from a tenth
+/// down to a hundred-thousandth of a unit, the coarsest first.
+const LATTICE_STEPS: [f64; 13] = [
+    1e-1, 5e-2, 2e-2, 1e-2, 5e-3, 2e-3, 1e-3, 5e-4, 2e-4, 1e-4, 5e-5, 2e-5, 1e-5,
+];
+/// A lattice only counts when it is this many times coarser than the spacing of the `f32` numbers of
+/// the mesh: a finer one holds every number by chance.
+const LATTICE_COARSER: f64 = 8.0;
+/// ...and the coarsest lattice that the numbers lie on is a rounding only when it is at most this
+/// fraction of the diagonal of the model: a coarser one is a grid that the part was designed on (a block
+/// of whole millimetres), not a rounding of its numbers.
+const LATTICE_FINER_THAN: f64 = 1e-4;
+/// A mesh is on a lattice when at most this fraction of its coordinates is off it (the repair leaves a
+/// few corners that were welded or filled in; a mesh whose writer rounded its numbers has none).
+const LATTICE_MISSES: f64 = 1e-3;
+
+/// The step that the coordinates of a mesh were rounded to before they were stored, or `0.0` when there
+/// is none: the coarsest of [`LATTICE_STEPS`] on which (nearly) all of them lie, a number lying on a
+/// lattice when it is the `f32` nearest to a multiple of the step. It is what the digits of a text file
+/// are for a file that has none: a binary file whose writer rounded its numbers (to a micrometre, say)
+/// before it wrote them, so that every vertex is off the surface it came from by up to half a step on
+/// each axis, however fine the `f32` numbers are. Of a mesh that was not rounded, no more than a few
+/// per cent of the numbers lie on a lattice of a thousandth (the round numbers of the design); of the
+/// model A all of them.
+pub(crate) fn lattice_step(vertices: &[[f32; 3]]) -> f64 {
+    if 3 * vertices.len() < MIN_NUMBERS {
+        return 0.0;
+    }
+    let (mut low, mut high, mut largest) = ([f32::MAX; 3], [f32::MIN; 3], [0.0f32; 3]);
+    for vertex in vertices {
+        for (axis, &c) in vertex.iter().enumerate() {
+            low[axis] = low[axis].min(c);
+            high[axis] = high[axis].max(c);
+            largest[axis] = largest[axis].max(c.abs());
+        }
+    }
+    let diagonal = (0..3)
+        .map(|axis| (f64::from(high[axis]) - f64::from(low[axis])).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let coarsest = largest.map(spacing).into_iter().fold(0.0f64, f64::max);
+    let allowed = (LATTICE_MISSES * 3.0 * vertices.len() as f64) as usize;
+    for step in LATTICE_STEPS {
+        if step < LATTICE_COARSER * coarsest {
+            break; // the steps only get finer
+        }
+        let mut misses = 0usize;
+        'scan: for vertex in vertices {
+            for &c in vertex {
+                if ((f64::from(c) / step).round() * step) as f32 != c {
+                    misses += 1;
+                    if misses > allowed {
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        if misses <= allowed {
+            // the coarsest lattice there is: a grid that is coarser than a noise is a design, and
+            // the finer lattices that it also lies on are no better a reading of it
+            return if step > LATTICE_FINER_THAN * diagonal {
+                0.0
+            } else {
+                step
+            };
+        }
+    }
+    0.0
+}
+
+/// How many tolerances of a vertex off its surface the rounding of the numbers to a step
+/// of [`crate::Mesh::resolution`] is worth: a coordinate is off by half of the step, a corner in
+/// three dimensions by up to 0.87 of it, and the margin keeps the faces that are exactly
+/// there from being split by the noise.
+pub(crate) const RESOLUTION_MARGIN: f64 = 2.0;
+/// The most that a corner on the boundary of a surface may be off it (see [`boundary_limit`]), in the
+/// units of the file.
+pub(crate) const BOUNDARY_ABSOLUTE: f64 = 1e-3;
+/// ...and as a fraction of the diagonal of the model.
+pub(crate) const BOUNDARY_RELATIVE: f64 = 3e-5;
+
+/// How far from a surface a corner may lie when it is on the edge it shares with another surface, or
+/// on the curve where two of them cross, as against a corner inside the surface, which is judged by
+/// the tolerance. The exporter puts the nodes of such an edge on its chords: off both surfaces by the
+/// deviation of its own mesh, a property of the model and not of the position of the part or of the
+/// noise of its numbers (model G: the same corners 1.3e-4 off at its place and at 100 mm further, while the
+/// tolerance goes from 8e-5 to 5e-5). So the limit is no multiple of the tolerance: it is the same
+/// [`BOUNDARY_ABSOLUTE`], and at most [`BOUNDARY_RELATIVE`] of the diagonal of the model, and never less
+/// than the tolerance of the interior or than the tolerance of a file that was rounded to a step
+/// (`resolution`, the digits of a text file or the lattice of a quantised one: twice the step). What
+/// the corners that the limit lets in are off is measured like every other corner (`Brep::max_distance`)
+/// and declared in the file.
+pub(crate) fn boundary_limit(tolerance: f64, diagonal: f64, resolution: f64) -> f64 {
+    let ceiling = BOUNDARY_ABSOLUTE.min(BOUNDARY_RELATIVE * diagonal);
+    tolerance.max(ceiling).max(RESOLUTION_MARGIN * resolution)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,6 +347,121 @@ mod tests {
             noise_bound(&[[1.0, 2.0, 3.0], [100.0, -100.0, 100.0]])
         );
         assert_eq!(noise_bound(&[]), 0.0);
+    }
+
+    #[test]
+    fn the_limit_of_a_boundary_corner_is_a_ceiling_of_the_model_and_never_below_the_tolerance() {
+        // model G (57.6 mm across) and the model E (62): the absolute ceiling, whatever the tolerance.
+        assert_eq!(boundary_limit(8.4e-5, 57.6, 0.0), 1e-3);
+        assert_eq!(boundary_limit(2.4e-5, 62.0, 0.0), 1e-3);
+        // model F, 33 mm across: the torus corners that are off by 8.6e-4 are within it.
+        assert!(boundary_limit(2.9e-4, 33.5, 0.0) > 8.6e-4);
+        // A small part has a ceiling of its own, thirty millionths of its size.
+        assert!((boundary_limit(1e-5, 30.0, 0.0) - 9e-4).abs() < 1e-12);
+        assert!((boundary_limit(1e-6, 5.0, 0.0) - 1.5e-4).abs() < 1e-12);
+        // It does not follow the position: the tolerance of the same part ten times further out
+        // changes nothing as long as it stays under the ceiling...
+        assert_eq!(
+            boundary_limit(2.9e-5, 57.6, 0.0),
+            boundary_limit(2.9e-4, 57.6, 0.0)
+        );
+        // ...and it is never less than the tolerance of the interior.
+        assert_eq!(boundary_limit(4e-3, 57.6, 0.0), 4e-3);
+        assert_eq!(boundary_limit(1e-5, 0.0, 0.0), 1e-5);
+        // A file that was rounded to a step has twice the step, the rule of its tolerance.
+        assert_eq!(boundary_limit(2e-5, 70.0, 1e-3), 2e-3);
+    }
+
+    /// `count` vertices with numbers that need all their digits, in a box of 60 by 40 by 30, as an
+    /// `f32` file of a program that wrote them without rounding.
+    fn unrounded(count: usize) -> Vec<[f32; 3]> {
+        (0..count)
+            .map(|i| {
+                let t = i as f64 + 1.0;
+                [
+                    (t * 0.618_033_988_749_895 % 1.0 * 60.0 - 30.0) as f32,
+                    (t * 0.414_213_562_373_095 % 1.0 * 40.0 - 20.0) as f32,
+                    (t * 0.732_050_807_568_877 % 1.0 * 30.0) as f32,
+                ]
+            })
+            .collect()
+    }
+
+    fn rounded_to(vertices: &[[f32; 3]], step: f64) -> Vec<[f32; 3]> {
+        vertices
+            .iter()
+            .map(|v| v.map(|c| ((f64::from(c) / step).round() * step) as f32))
+            .collect()
+    }
+
+    #[test]
+    fn numbers_rounded_to_a_micrometre_are_on_the_lattice_of_a_thousandth() {
+        let part = unrounded(2000);
+        assert_eq!(lattice_step(&rounded_to(&part, 1e-3)), 1e-3);
+        // a step of half a micrometre is not a thousandth: the coarser lattice is missed by half
+        assert_eq!(lattice_step(&rounded_to(&part, 5e-4)), 5e-4);
+        assert_eq!(lattice_step(&rounded_to(&part, 2e-3)), 2e-3);
+        // a hundredth of a millimetre on a part of 77 mm is a grid, not a rounding (a ten-thousandth of
+        // the size is the most): it is not taken for the finer lattice of half of it either
+        assert_eq!(lattice_step(&rounded_to(&part, 1e-2)), 0.0);
+    }
+
+    #[test]
+    fn numbers_that_were_not_rounded_are_on_no_lattice() {
+        let part = unrounded(2000);
+        assert_eq!(lattice_step(&part), 0.0);
+        // not even with the round numbers that a design has: a third of the coordinates on a grid of
+        // a hundredth is nowhere near all of them
+        let mut designed = part.clone();
+        for v in designed.iter_mut().step_by(3) {
+            *v = v.map(|c| (f64::from(c) * 100.0).round() as f32 / 100.0);
+        }
+        assert_eq!(lattice_step(&designed), 0.0);
+    }
+
+    #[test]
+    fn a_few_numbers_off_the_lattice_are_forgiven_and_many_are_not() {
+        let part = rounded_to(&unrounded(3000), 1e-3);
+        let mut few = part.clone();
+        for v in few.iter_mut().step_by(1500) {
+            v[0] += 3.7e-4; // two of 9,000 numbers: below a thousandth
+        }
+        assert_eq!(lattice_step(&few), 1e-3);
+        let mut many = part;
+        for v in many.iter_mut().step_by(40) {
+            v[1] += 3.7e-4; // 75 of 9,000
+        }
+        assert_eq!(lattice_step(&many), 0.0);
+    }
+
+    #[test]
+    fn a_lattice_that_is_finer_than_the_numbers_or_coarser_than_a_noise_is_none() {
+        // 600 mm from the origin the numbers are spaced 6e-5 apart: every one of them is on a lattice of
+        // 1e-5 and of 2e-5 by chance, and the lattice of 5e-4 is the first that means anything
+        let far: Vec<[f32; 3]> = unrounded(2000)
+            .iter()
+            .map(|v| [v[0] + 600.0, v[1], v[2]])
+            .collect();
+        assert_eq!(lattice_step(&far), 0.0);
+        assert_eq!(lattice_step(&rounded_to(&far, 1e-3)), 1e-3);
+        // a block of whole millimetres in a model of 60 mm is a design on a grid of a tenth and more,
+        // not a rounding: it is a thousandth of the size
+        let block: Vec<[f32; 3]> = (0..400)
+            .map(|i| {
+                [
+                    (i % 7) as f32 * 10.0,
+                    (i % 5) as f32 * 10.0,
+                    (i % 3) as f32 * 10.0,
+                ]
+            })
+            .collect();
+        assert_eq!(lattice_step(&block), 0.0);
+    }
+
+    #[test]
+    fn too_few_numbers_have_no_lattice() {
+        assert_eq!(lattice_step(&rounded_to(&unrounded(10), 1e-3)), 0.0);
+        assert_eq!(lattice_step(&[]), 0.0);
     }
 
     #[test]

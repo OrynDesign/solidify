@@ -87,7 +87,7 @@ Settings   Theme >         Dark mode         the current choice has a check mark
            Model colour >  [#] Choose a colour...   a swatch of the colour in use; opens a card (see below)
                            Reset to default colour  greyed while the model has the colour of the look
            ----------
-           Reset settings...                 after a question: back to the defaults
+           Reset settings...                 after a question (a card of the window): back to the defaults
 Help       Report a problem...               a card that prepares a report (see below)
            Send a request or feedback...     the same card, for a request or a comment
 ```
@@ -149,7 +149,9 @@ A few details:
 - **Help** has two entries, **Report a problem...** and **Send a request or feedback...**, always enabled: they open a card
   that writes a report for the project's GitHub page and, if you ask, a zip with the model and the result. What it does,
   and what it never puts in a report: [Reporting a problem or sending feedback](#reporting-a-problem-or-sending-feedback).
-- **Reset settings...** asks first. If you agree, the settings file is deleted and
+- **Reset settings...** asks first, in a card of the window (not a message box of the system): **Cancel** and Escape change
+  nothing, and the keyboard starts on Cancel, so that a double Enter cannot reset anything (never seen on a screen yet).
+  If you agree, the settings file is deleted and
   the window goes back at once to dark, English, shapes recognised and aligned, the model in the colour of the look
   and an empty recent list.
 
@@ -808,21 +810,58 @@ The model must be a **closed surface**. openSTL checks it right after reading an
   merged), triangles with no area (also the caps that close a T-junction: three corners on a line, the triangle
   across is cut at the middle corner and the cap goes, with nothing moved), repeated triangles, triangles that face the wrong way, holes
   (closed with triangles between their own corners: no vertex is added and no dimension changes)
-  and closed pieces that face inwards. The tolerance is relative to the size of the model, and
+  and closed pieces that face inwards and lie in no solid (flipped parts: they are turned around; a cavity is no
+  flipped part, see below). The tolerance is relative to the size of the model, and
   the way it works, and its limits, are in [How a mesh is repaired](how-it-works.md#how-a-mesh-is-repaired).
   In the command line `convert` repairs and says what it did, `--no-repair` turns it off and
   `info` says what the repair would do and whether the model can be exported afterwards; in the
   window the repair is done after reading and its notices are among those of the model, in the
   17 languages;
+- **writes hollow parts as solids with cavities**: a closed piece that faces inwards inside a piece that faces outwards
+  is how a slicer or a CAD program writes a cavity, and it becomes a void of that solid (STEP `BREP_WITH_VOIDS`); a
+  solid that lies inside a cavity is one more solid. See below;
 - **refuses**, listing the reasons and writing nothing, what the repair could not fix: edges
   shared by more than two triangles, holes of more than 256
-  corners, cavities (inner shells) and shells that enclose no volume, and a hole made of three corners on a
-  line (a cap that is missing) (and any of the faults above when `--no-repair` is given).
+  corners, shells that enclose no volume, a hole made of three corners on a
+  line (a cap that is missing), and a cavity that touches, crosses or overlaps another shell of its solid (and any of the
+  faults above when `--no-repair` is given, with a closed piece that faces inwards and lies in no solid).
 
 Any combination of the faults is repaired (a repeated triangle used to hide the corners of a crack,
 so a model with both stayed open). The repair was checked in OpenCASCADE on five CAD-like parts damaged
 six ways and on seven parts damaged in every way and written with few digits; it was not opened in
 Fusion, and the maintainer's own damaged files were not tried.
+
+**Hollow parts (cavities).** Two of the seven real models of [`samples/real-world/`](../samples/real-world/README.md) were
+refused until 2026-11-16 for this reason and are converted now: `model-c.stl` (3 solids and a void) and
+`model-b.3mf` (4 solids and a void). The rule is the one a slicer applies (it fills where the closed
+pieces around a point add up to something positive): a piece that faces outwards is a solid, a piece that faces inwards
+inside a solid is a cavity of it, and a piece inside a cavity is a solid of its own. Where the file is ambiguous the way
+the pieces face decides, so three nested pieces that all face outwards stay three solids that overlap, as before ([how it
+is decided and the eight ways to face a wall, a cavity and a ball](how-it-works.md#how-hollow-parts-are-written)). A cube
+of 10 with a cube of 4 inside it that faces inwards:
+
+```text
+$ openstl convert hollow.stl
+Read hollow.stl: 24 triangles, closed solid
+Wrote hollow.step: 1 solid(s), 12 faces (12 planar), 24 edges, 16 vertices, 10.0 KB
+Deviation: 0 mm at most, 0 mm on average (distance from the vertices of the STL to the result).
+Units: millimetres (the file declares no unit; use --unit to change it).
+```
+
+(the 12 faces are the 6 of the wall and the 6 of the cavity; the line says nothing of the cavity yet, and neither does the
+window). A cavity that touches the wall, pokes through it or overlaps another cavity needs a boolean operation and is
+refused with the reason:
+
+```text
+error: this model cannot be exported as a solid yet:
+  - a cavity (12 triangles) crosses the surface of a solid (12 triangles): it is open to the outside, which needs a boolean operation, and that is not supported
+```
+
+A closed piece that faces inwards and lies in no solid is a flipped part: the repair turns it around (`warning: repair: 12
+triangles turned around to face outwards`), and with `--no-repair` it is refused (`1 of 2 shells face inwards but are not a
+cavity of any solid (they lie inside no solid): flipped parts are not supported`). **Checked** in OpenCASCADE and by the
+independent reader of the tests; **not verified in Fusion** (whether it opens a solid with a void as one body with a
+cavity): a kit of test files was handed to the maintainer and his answer is awaited.
 
 An existing output file is never replaced unless you ask (`--overwrite`, or
 *Replace* in the window), the input file is never overwritten, and the result is

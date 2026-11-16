@@ -7,7 +7,7 @@
 //! written like a solid, with its normals pointing into the material, and the flag `.F.` turns it
 //! round), and fails a void written any other way.
 
-use super::testkit::{StepFile, verify, verify_with};
+use super::testkit::{StepFile, verify};
 use super::writer::{StepOptions, StepStats, write_brep, write_step};
 use crate::solid::prepare;
 use crate::testutil::{Tri, cube, model_of, polygon, prism};
@@ -276,9 +276,10 @@ fn real_file(name: &str, solids: usize, voids: usize, slack: f64) {
     let stats = write_step(&solid, &options(), &mut out).unwrap();
     assert_eq!((stats.solids, stats.voids), (solids, voids), "{name}");
     let text = String::from_utf8(out).expect("STEP files are ASCII");
-    // Four times the declared uncertainty (the factor the writer puts on the deviation): a circle of
-    // the model C has an end vertex 2.9e-4 mm off it, and the file declares 2.7e-4.
-    let found = verify_with(&StepFile::parse(&text), 4.0);
+    // No leeway: the uncertainty the file declares covers the end vertices of circles and curves too
+    // (a circle of the model C has an end vertex 2.9e-4 mm off it, which four times the deviation of
+    // the surfaces, 2.7e-4, did not).
+    let found = verify(&StepFile::parse(&text));
     assert_eq!((found.solids, found.voids), (solids, voids), "{name}");
     let mesh = model.report.signed_volume;
     assert!(

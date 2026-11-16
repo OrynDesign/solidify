@@ -55,14 +55,18 @@ The steps, in the order the code makes them:
    removed"). A cube with a floating triangle is a valid solid of volume 1000 after it. **The repair is
    idempotent**: repairing what was repaired changes nothing (a test damages a cube, a sphere and a prism in 1,700
    random ways and repairs the result again; it failed at round 1,037 before).
-8. **Pieces that face inwards.** A closed piece that faces inwards and is not inside another
-   piece is turned around, and the pieces inside it face the way their depth in it asks: outwards at an even depth,
-   inwards at an odd one, counted by ray crossings. A hollow part with every normal reversed is therefore turned whole
-   and is a hollow part: refused, like the one the right way round, as "cavities and flipped parts are not supported
-   yet" (it used to be exported as a solid inside a solid, with the volume of both added: 9000 for a hollow box of
-   7000, and not a word said). A cavity (an inward piece inside an outward one) is left as it
-   is: it needs another kind of solid. Nothing changes where no piece was turned: a solid inside a solid that both
-   face outwards stays two solids, on purpose.
+8. **Pieces that face inwards.** The pieces are turned by the rule of the export, from the outside in (the
+   rule is in [How hollow parts are written](#how-hollow-parts-are-written)): a closed piece that faces inwards and
+   lies inside no other piece is a flipped part and is turned around; a piece inside a cavity must face outwards
+   (it is a solid in the cavity); a piece inside a solid keeps the way it faces (a cavity stays a cavity). Whatever
+   lies in a piece that was turned faces the way its depth in it asks: outwards at an even depth, inwards at an
+   odd one. A hollow part with every normal reversed is therefore turned whole and is the hollow part (it used
+   to be exported as a solid inside a solid, with the volume of both added: 9000 for a hollow box of 7000, and not
+   a word said; then, until 2026-11-16, it was refused for its cavity). A piece that faces inwards and pokes out of
+   a solid it is partly in is a cavity open to the outside: it is not turned, and the export refuses it with the
+   reason. Nothing changes where no piece was turned: a solid inside a solid that both face outwards stays two
+   solids, on purpose. An earlier version counted ray crossings by parity and disagreed with the export for an
+   overlapping solid with a cavity of its own; both use the same containers now (`nesting::arrange`).
 
 The **tolerance** is relative to the model: the larger of `1e-5` of the diagonal of its
 bounding box and `1e-6` of its largest coordinate (the `f32` coordinates of a model far
@@ -71,17 +75,20 @@ mesh in every run (a test repairs a damaged sphere 31 times and requires it).
 
 **What it does not repair**, and the model is then refused with the reasons as before:
 edges shared by more than two triangles, holes of more
-than 256 corners, cavities, and shells that enclose no volume; and a cap that cannot be cut (its longest
+than 256 corners, and shells that enclose no volume; and a cap that cannot be cut (its longest
 side has no triangle across, or two, or one with no area itself), a needle whose short side was not merged,
 and **a hole made of three corners on a line** (a cap that is missing: a mesh with a T-junction and no triangle
 to close it has three open edges, and no triangle with an area can be made between three corners on a line; tried
-on a cube, `info` says "nothing that can be done automatically"). **Limits that remain**, found by the review and
+on a cube, `info` says "nothing that can be done automatically"). A cavity that touches, crosses or overlaps another
+shell of its solid is not a repair either: the export refuses it with the reason (below). **Limits that remain**,
+found by the review and
 tried: a gap wider than the weld tolerance (`1e-5` of the diagonal) between two parts of one solid gives **two closed
 solids**, and the notice "2 holes closed" does not say so; an island of open triangles of more than one triangle
 (a floating quad) is closed into a flat shell and the model is refused ("1 of 2 shells are flat and enclose no
-volume"); of the eight ways to invert the wall, the cavity and a ball in the cavity, five are refused as cavities and
-three (the cavity inverted alone, the cavity and the ball, and all three inward) are still exported as overlapping
-solids, because nothing says which piece is wrong; and a stray triangle is reported as "repeated triangles removed".
+volume"); a stray triangle is reported as "repeated triangles removed"; and of the eight ways to face the wall, the
+cavity and a ball in the cavity, **two** are still exported as overlapping solids (all three outward, and all three
+inward, which is turned whole into the first), because nothing says which piece is wrong: the table is in
+[How hollow parts are written](#how-hollow-parts-are-written).
 
 **Checked** (OpenCASCADE, outside `cargo test`): five CAD-like parts from
 `scripts/make_parts.py`, each damaged on purpose six ways: holes, a flat hole, 7% of the
@@ -99,6 +106,69 @@ in the same way). **Not
 done:** opening a repaired model in Fusion, and trying the maintainer's own damaged files.
 A repaired hole is a guess: it is closed with flat triangles between its corners, which the
 file then holds as flat faces, and the notice says how many holes were closed.
+
+## How hollow parts are written
+
+A mesh can hold several closed pieces (shells), and a piece can lie inside another. A slicer or a CAD program writes
+the cavity of a hollow part as a closed piece that faces **inwards** inside the piece that faces outwards, and the
+export used to refuse such a file (two of the seven real models of [`samples/real-world/`](../samples/real-world/README.md)
+were refused for it, and not because of the 3MF format). Now the cavity is a cavity. The file says what a piece is by
+the way it faces, and what encloses it by where it lies; this is the non-zero winding rule that a slicer applies
+(it fills where the pieces around a point add up to something positive), and it is what `nesting.rs` does:
+
+| the piece faces | what lies round it, innermost | it is |
+|---|---|---|
+| outwards | nothing | a solid |
+| outwards | a piece that faces outwards | one more solid; the two overlap, as they always did (no boolean operation is made) |
+| outwards | a piece that faces inwards (a cavity) | a solid of its own, lying in the cavity |
+| inwards | a piece that faces outwards | a **void** of that solid |
+| inwards | nothing, or another cavity | a flipped part: the repair turns it, and with `--no-repair` the export refuses it ("1 of 2 shells face inwards but are not a cavity of any solid (they lie inside no solid): flipped parts are not supported") |
+
+A piece that encloses (almost) no volume is still refused: it is neither a solid nor a cavity.
+
+- **Orientation first.** Where the file is ambiguous the way a piece faces decides. The even-odd rule (nest by depth
+  and ignore the facing) would make a hollow part of three nested pieces that all face outwards, but it would also
+  hollow every legitimate overlapping body, and a slicer does not do that. So of the eight ways to face a wall, its
+  cavity and a ball in the cavity (each outwards or inwards), the repair and the export give: the hollow part with its
+  ball (2 solids, 1 void) for outwards, inwards, outwards and for the four ways that the repair turns into it;
+  three overlapping solids for all outwards, and for all inwards (the export turns the whole model); and a solid with,
+  inside it, a second solid that has a void (the ball is the void of the cavity-solid) for outwards, outwards,
+  inwards.
+  The maintainer may overrule the rule: it is in one place, `nesting::classify`.
+- **How containment is decided.** By the bounding boxes first, then by the generalised winding number of one vertex of
+  the piece about the triangles of the candidate (the sum of the solid angles of the triangles at the point over 4 pi:
+  an integer away from a closed surface whatever the triangles look like, 1 inside a piece that faces outwards, -1
+  inside one that faces inwards, 0 outside, a fraction on the surface, so there is no ray to graze an edge). One test
+  per candidate pair; only the pieces that face inwards look for a container. A model with 500 cavities in one
+  shell of 107,000 triangles takes about 4.6 s to classify (9.2 s for `openstl info`, which does it twice); nobody
+  has such a file.
+- **The pieces of one solid stay apart.** A cavity that touches the solid around it at a corner would make the surface
+  not a manifold, and a cavity that pokes through the wall is open to the outside: both need a boolean operation. They
+  are refused with the reason ("a cavity (12 triangles) crosses the surface of a solid (12 triangles): it is open to
+  the outside, which needs a boolean operation, and that is not supported"; "two cavities (12 triangles and 12
+  triangles) of one solid overlap"). Different solids may touch or overlap, as they always could. Crossing is judged by
+  the extreme vertices of the cavity and others spread through it (at most 64 in all): a cavity whose surface crosses
+  the wall between vertices, with every vertex inside, is not seen.
+- **No loss of information.** A thin cavity is never refused for being thin: a wedge 0 to 0.01 mm thick over 3 mm in a
+  block converts to a valid solid.
+- **What is written.** A solid with voids is one `BREP_WITH_VOIDS(name, #outer, (#o1, ...))`; each void is an
+  `ORIENTED_CLOSED_SHELL('', *, #shell, .F.)` of a `CLOSED_SHELL` written like the shell of any solid (its normals
+  point away from the space it encloses, into the material) and the flag turns it round, which is the convention of
+  ISO 10303-42 and what OpenCASCADE's own writer does; a solid in a cavity is one more `MANIFOLD_SOLID_BREP` in the same
+  representation. The recognition sees the cavity as a shell like any other (the B-rep is built from a copy of the mesh
+  with the triangles of the cavities turned), and the face report turns the faces back: a cylinder that bounds a cavity
+  is `concave`, like a hole.
+
+**Checked** (tried with the command line on nested cubes for this page, and in the [design note](voids-design.md)):
+a cube of 10 with a cube of 4 inside it facing inwards is `1 solid(s), 12 faces` with one `BREP_WITH_VOIDS`; a ball in
+the cavity is 2 solids; a cavity that is cut by the wall, or two cavities that overlap, exit 1 with the reasons above; a
+single flipped cube beside a solid is turned by the repair. The model C (3 solids and 1 void, 3,099 faces) and the model B
+(4 solids and 1 void, 154,970 faces) of the real models convert; OpenCASCADE reads both as valid with the volume of
+the mesh to 8e-5 and 1.6e-7 (the design note), and the test reader reads `BREP_WITH_VOIDS` and fails a void written the
+wrong way round. **Not verified: Fusion** (whether it opens the solid with a void as one body with a cavity, and what
+it does with a cavity 0.0105 mm thick: a kit of test files was handed to the maintainer and his answer is awaited).
+**Not done:** the command line says "3 solid(s)" and the window says nothing of the cavity; and a boolean operation
+anywhere (overlapping solids stay overlapping).
 
 ## How text files with few digits are read
 
@@ -128,7 +198,8 @@ triangles instead of their 17, 29, 12, 10 and 6 faces.
   `bracket` with four digits 276 faces and 0.15 against 157 and 9.2e-5). A mesh whose numbers are only round (a
   design on a grid) comes to the same faces at both, and keeps the finer tolerance. What is shown in the
   window and written in the report is the same function, so it is what is written.
-- **Binary files, and text files with seven digits or more, are not touched.**
+- **Text files with seven digits or more, and binary files, have no digits to count.** A binary file may still have
+  been rounded before it was written: its numbers say so (the next section).
 
 **Where it stops** (faces of the bracket, the combo, the shaft and the rounded box, reference 17, 29, 10 and 26;
 the current build, files written by a script from the binary STL): from seven significant digits or five decimals the
@@ -146,6 +217,36 @@ files made by the project's scripts: `%g` and `%.4f` text files of the bracket, 
 29 and 10 faces, the same as their binary twins), of the squircle and the tab, and seven parts damaged in
 every way; a tilted cube with five digits in a test. No file from a real program was tried.
 
+### Binary files rounded to a decimal step (the lattice)
+
+A binary file has no digits, but its numbers can say how they were rounded. In `model-a.stl` every `f32` coordinate
+is the number nearest to a multiple of 0.001 mm (all of them; 0.1% to 6% of the numbers of every other sample lie on
+such a lattice): the mesh was rounded to a micrometre before it was stored, so every vertex is off its surface by up to
+5e-4 on each axis, and no tolerance of a few units in the last place can hold on its tilted faces. The numbers are
+read like the digits of a text file (`precision::lattice_step`): the coarsest of 1, 2 and 5 times the powers of ten from
+0.1 to 1e-5 on which all but a thousandth of the numbers lie. It needs 64 numbers, takes no step finer than 8 spacings
+of the `f32` numbers (every number lies on it by chance) and no step coarser than a ten-thousandth of the diagonal (a
+grid that the part was designed on, a block of whole millimetres, is not a rounding). `solid::prepare` makes it the
+step of the mesh (`Mesh::resolution`) when the reader gave none, so that what follows the digits of a text file follows
+it: the noise of the numbers (see [the sliver rule](#slivers-short-corners-and-the-order-of-the-search)), the limit for
+the corners on a boundary, and the second look with the coarser tolerance (twice the step; kept at most 80% of the faces
+and no vertex farther than the tolerance). One pass over the numbers, a few milliseconds on the model A.
+
+**The model A is not improved, on purpose.** A mesh on a lattice of more than 60,000 triangles is not searched a second
+time: on the model A the second look costs 3.6 s against 0.3 s the first time, builds 61,316 faces (-68%) and a STEP of
+66.7 MB at a deviation of 0.016 mm, which the check of the distances refuses (the polygons are what a larger tolerance
+does, not a recognition of a hull that is free-form), so the output is unchanged: 192,669 faces. **Checked:** one test
+part, a box of 40 x 30 x 20 mm with every edge rounded and its numbers rounded to a micrometre
+(`testutil::quantised`): 1,302 flat faces without the lattice and 26 with it (6 planes, 12 cylinders, 8 spheres), at 5e-4,
+1e-3 and 2e-3. **Limits:** the same part turned about a skew axis is not recognised (the nodes of the tangent junctions
+are moved up to eight tolerances, which the guard refuses). Tried for this page with the build of `sw-dev` f61c972:
+eight parts of `scripts/make_parts.py` (meshed finely, as that script does) with their numbers rounded to 1e-3 by a
+small script outside the repository. `chamfered` and `stepped` came out as before (12 and 21 faces), the `bracket` as 17
+faces but with its 10 cylinders written as free-form walls, and `combo` (29 faces), `domed` (29), `filleted` (12),
+`tilted` (17) and `shaft` (10) did not: 10,505, 13,111, 22,458, 3,114 and 720 faces. So the rule is no cure for a
+finely meshed part rounded to a micrometre (no build without the rule was tried to see whether it was worse before),
+and only the model A is a real file of this kind.
+
 ## How triangles become faces
 
 Neighbouring triangles that lie in one plane are written as **one face**, with a
@@ -158,7 +259,12 @@ corner is the exact intersection of the planes that meet there.
   the stored numbers can explain (about four units in the last place of the
   largest coordinate, roughly `5e-7` of it for a binary STL). Anything less flat,
   such as the first facets of a fillet, stays as triangles, so the result never
-  differs from the STL by more than the noise of its numbers.
+  differs from the STL by more than the noise of its numbers. A small triangle (under 5% of the area of its
+  region) is held to a stricter limit that follows the noise of the numbers and not the tolerance
+  ([below](#slivers-short-corners-and-the-order-of-the-search)), and a corner on the edge where two
+  surfaces meet may be farther off than a corner inside a surface: the limit for it exists
+  (`Regions::boundary_tolerance`, a thousandth of a millimetre for a part of 33 mm and more) **but nothing reads it
+  yet**, so it changes no output.
 - **What is not recognised stays as triangles**, in the same solid. Today that is
   free-form surfaces that are no extrusion, and surfaces that meet along a curve that is
   no circle or line, except where a cylinder is cut by another cylinder or by a tilted
@@ -189,6 +295,16 @@ circles and arcs.
   allow it.
 - **Not mistaken for a prism.** A closed ring needs at least 8 facets and an arc at
   least 3: a hexagonal bar stays a hexagon, as it may well be one.
+- **An arc ends in a short facet.** The angle of an arc is rarely a whole number of the steps an exporter cuts it in,
+  so it ends with what is left. The facets at the ends of an arc (those with one neighbour in the group) may be
+  narrower than a third of the median width, never wider than three times it; inside an arc and all round a ring a
+  facet must be within a factor of three of the median, as before, and the turn between facets is still told by the
+  circle. The stepped bore of the arch in `model-f.stl` has arcs of 57 and 63 facets of 0.2864 mm and a last one of
+  0.0459 mm: none of its cylinders (r = 6.1 and 7.1) was found, and the arcs were free-form walls with the flat walls
+  beside them merged in. The arcs are found now (a test on a quarter circle with a short last facet), but **model F
+  still has no cylinder** in the table of the seven models ([samples/real-world](../samples/real-world/README.md)): by
+  the message of the commit, `shapes::resolve` drops them until the cones between them are found, which is work in
+  progress (not merged).
 - **Not recognised yet** (they stay as small flat faces, in the same valid solid): a
   cylinder that ends against facets that are no cone, torus or sphere either (below), and
   a cylinder cut by anything but another cylinder or a tilted plane. A cylinder that meets
@@ -317,6 +433,15 @@ from a flat face:
 - **Runs.** The boundary loop of a flat face is cut into the stretches that bend smoothly: not across
   a turn of more than 20 degrees, and not along a straight side (three corners on a line, or an edge many
   times longer than those either side), so that planes stay planes.
+- **Arcs and flats are left to the cylinders.** A run made of arcs and the straight chords between them (a slot with
+  short flats, a flat tangent to a rounded corner) is what a designer draws with lines and arcs, and a CAD system edits
+  it as planes and cylinders, not as one spline. A run is set aside when every corner of it is on an arc (at least eight
+  corners within the rough tolerance of one circle; the outline is cut at its longest chord, because an outline that is
+  smooth all round has no real corner to cut at), and so is an open run that ends in such a chord. The search for
+  cylinders takes the arcs, and a late pass (`late_outline_walls`) marches over what it did not take, so
+  a run whose arcs are no flat facets still gets its wall. On `model-g.stl` the two arcs of radius 14 at its ends
+  were a spline each and are cylinders of radius 14.0004 now (the table of the real models: 5 to 7 cylinders, 0 to 2
+  cones, 503 to 461 faces); on model D four free-form walls are cylinders (20 to 24 cylinders, 6 to 2 free-form).
 - **The march.** From a run it goes over the facets and flat regions whose corners, seen along the axis
   of the face, are on the curve through the run's corners; it leaves out those that lean too much or whose
   chord leaves the curve (the straight side of a D), and makes a wall of every connected piece: a
@@ -349,12 +474,13 @@ files tried.
 The curved surfaces are looked for in a fixed order, and what one step takes is out of the reach of the next
 (`shapes::search`):
 
-1. the **free-form walls that start from the outline of a flat face** (the circles of an outline are left to the
-   cylinders);
+1. the **free-form walls that start from the outline of a flat face** (the circles of an outline, and the runs made of
+   arcs and flats, are left to the cylinders);
 2. the **cylinders**, from the facets that are left;
-3. the **free-form walls that are chains of facets**;
-4. the **cones, tori and spheres**, marching from circles that are already known;
-5. the **wall of a hole drilled across a cylinder** (no ring to start from), looked for beyond the rim of the cylinder
+3. a late pass of the **outline walls** over the runs that the cylinders did not take;
+4. the **free-form walls that are chains of facets**;
+5. the **cones, tori and spheres**, marching from circles that are already known;
+6. the **wall of a hole drilled across a cylinder** (no ring to start from), looked for beyond the rim of the cylinder
    it cuts.
 
 A candidate stays one until it is known what lies across its circles (a circle is the edge of exactly two faces):
@@ -375,6 +501,40 @@ Three more things make the search hold on meshes that a real exporter writes:
   (a neighbour whose corners are off the cylinder, or a member whose edge at the end slants, when the sliver is small
   beside the rest of its region); the search is made again **once** with those triangles free, and its result is kept
   only if the surfaces then cover more triangles. A model with no such facet is not touched.
+- **The limit for a small triangle follows the noise of the numbers, not the tolerance.** The region of a flat facet lets
+  go, at the end of its growth, of the triangles that are smaller than 5% of its area and farther from its plane than
+  a limit: they are the slivers of a neighbouring surface that the tolerance lets in. The limit was half of the
+  tolerance, which is four units in the last place of the largest coordinate and so grows with the distance of the part
+  from the origin, while a sliver is off the plane by the geometry of the mesh, the same wherever the part sits. At a
+  tolerance of 9.43e-5 the limit took in a triangle 4.4e-5 off the plane of its facet (0.196 by 0.046 mm, the first
+  of a sphere beside a facet of a cylinder): 17 of 739 facets had three or four triangles, the strips of the cylinders
+  were no quads, and all 13 cylinders and 9 spheres of the turned `domed` part were lost (29 faces at 35 of 71
+  positions from 0 to 700 mm in steps of 10, about 8,700 at the other 36). The limit is now the smaller of half of the
+  tolerance and twice the noise of the numbers (`Regions::noise`: half the length of the vector of the `f32` spacings
+  at the largest coordinate of each axis, or 0.87 of the step of a text file with few digits or of a binary file on a
+  lattice when that is larger, where half of the tolerance is the smaller and nothing changes). The noise is that of the
+  whole mesh and not of the triangle: a program that turns and moves a mesh in `f32` leaves every vertex off by the
+  rounding at the size of its largest numbers, also those that end near the origin, and a limit from the numbers of
+  each triangle rejected jittered flat faces and added 24 to 160 faces to model G, model D and the model E. **Checked**
+  ([the tolerance note](tolerance-design.md)): 44 parts, plain and turned, at 12 positions: 31 results differ from the
+  part at its place with the old rule and 28 with the new (the constant 2; at 1 it is 73 of 358); the x-scan of `domed`
+  turned fails at 5 of 71 positions instead of 36. On the real models at their place the faces went up by 0.4% at most
+  (model E +57, model F +23, model D +4, model G +2; the model A +78 at that commit and unchanged since the lattice),
+  small triangles that were merged and are faces now; the commit measured no change of the deviation or of the size
+  of the file.
+- **A facet with a sliver stays in its strip, and the sliver is asked to be taken out.** A facet whose region took in a
+  small triangle of another surface has corners that are off the cylinder (the sliver's). When they are off by more than
+  the strict limit (1.5 tolerances) and less than the rough one (3, the limit while a group grows) the facet joins the
+  group, the final fit used to drop it again, and a dropped member broke the strip: the cylinder and the sphere beside it
+  were lost with every facet of the strip, for three facets in a hundred of a part 200 mm from the origin. The final fit
+  keeps a facet when its core corners are on the cylinder and the rest is small and one piece, looks at the group
+  without those triangles and, if it is a cylinder then, asks for them to be taken out (`Trim`), which `shapes::find`
+  does before it looks again; where the group is refused anyway the older rescue runs with both lists of slivers.
+  **Checked** (the commit): 44 parts at 7 positions from the origin to +600 mm: 298 conversions the same, 10 better (8,403
+  to 8,770 faces become 26 to 29), none worse; the seven real models and the 88 conversions of the regression
+  unchanged. **Tried again for this page** with the build of `sw-dev` f61c972, the turned `domed` and `rounded_box` moved
+  along x by 0, 100, 200, 300, 600, 1,000 and 2,000 mm: 29 and 26 faces everywhere **except at 1,000 mm, where they are
+  8,132 and 8,173 faces** (see [What is not recognised yet](#what-is-not-recognised-yet)).
 - **Corners with six facets.** The cone of a chamfer or the torus of a rounded edge that runs round the corner of a
   plate is a band with as many facets as the corner has. A quick export (a linear deflection of 0.2 mm on a radius of
   6 mm) gives six, and the march gave up below eight: a coarse `combo` was 69 faces. A march that starts from a known
@@ -448,7 +608,17 @@ has the numbers and says which were tried again and which are the reviewer's):
   is an open arc that ends on planes), and the cylinders die with it: 178 flat faces instead of 10.
 - **Distance from the origin.** The tolerance is four units in the last place of the largest coordinate; far from the
   origin it grows, slivers merge into the facets, and a rounded box can fall apart into thousands of faces (erratically:
-  26 at 600, 8,204 at 1,000, 26 at 2,000).
+  26 at 600, 8,204 at 1,000, 26 at 2,000 in the review). Since 2026-11-16 the limit for a small triangle follows the
+  noise and a facet with a sliver is kept in its strip (above): in the final measurement of the tolerance work (the
+  lead's, on f61c972, not kept in the repository) the turned `domed` and `rounded_box` are 29 and 26 faces at every
+  position from 0 to 700 mm, and what still differs in its battery of 44 parts at 12 positions is two kinds of part
+  (`offset`, whose numbers lie on a grid of 6e-5, and the two `oval`s from a few hundred mm). **It is not solved:**
+  tried again for this page, both parts are still
+  **8,132 and 8,173 faces at 1,000 mm** (and 29 and 26 at 0, 100, 200, 300, 600 and 2,000). On the real models the
+  position moves the faces only through the tolerance, in the same direction (a larger tolerance, fewer faces: the model A
+  -23% and the model E -24% at +600 mm, polygons made of curved facets at a deviation 10 to 13 times larger), and model G
+  stays at about 500 faces wherever it sits: [the tolerance note](tolerance-design.md) has the measurements. A lossy
+  option that trades geometry for faces was considered and left out on purpose.
 - **No check of the finished solid.** Nothing looks at the B-rep before it is written, so a noisy file (six digits,
   far from the origin) can give a false free-form wall and, rarely, an invalid solid, in the default and `--shapes`
   modes (not in `--planar` and `--triangles`).
@@ -456,3 +626,11 @@ has the numbers and says which were tried again and which are the reviewer's):
   minor radius larger than the major one; Fusion's reading is unknown.
 - **Overlapping holes** lose both walls (206 flat faces instead of 8), and a few other shapes that sit across two of the
   recognised ones stay flat: a pointed cone on a disc, a countersink that breaks out of the edge.
+- **Organic and free-form surfaces that are no extrusion** stay single triangles (and two-triangle pairs): 99% of the
+  faces of the model A, the model E and the model B, about 800 bytes each in the STEP file. A study of 2026-11-16 found that
+  a smooth patch of thousands of triangles can be one trimmed B-spline surface face within a stated deviation, which
+  would make the faces it replaces 8 to 30 times smaller (the survey of the real models, counting the bytes of the
+  fitted patches only); a library for it exists (`nurbs/`) and **nothing calls it**:
+  no output changes, and writing such faces waits for the maintainer to say whether Fusion opens them
+  ([the note](nurbs-design.md)). Also on the same models, most of the leftover triangles are facets of surfaces that a
+  better recogniser would take (fillets, cylinders): that work is in progress.

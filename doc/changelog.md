@@ -3,6 +3,91 @@
 Entries are grouped by milestone or by piece of work, newest first. See the
 [roadmap](roadmap.md#roadmap) for what is planned.
 
+## 2026-11-16 - solids with voids, the reset card, recognition on real models, a lighter writer, and the tools
+
+On 2026-11-14 the maintainer tried the program on seven real models (now in
+[`samples/real-world/`](../samples/real-world/README.md)) and found that the recognition of faces and curved surfaces is the
+weak part, that the STEP files are far too heavy (about 160 MB for the model A, because a face costs about 800 bytes) and that two
+models are refused. Eight engineers in three teams worked on it on 2026-11-16; this is what reached `sw-dev` (every piece
+rebased, checked and merged `--no-ff`), up to `74f7e8b`. **Nothing of it was opened in Fusion, and nothing of the window was
+seen on a screen.** The numbers of the seven models are in the README of the samples (the recognition of `f61c972`); the notes
+are the sources: [voids](voids-design.md), [tolerance](tolerance-design.md), [STEP size](step-size-design.md),
+[other encodings](step-lite-design.md) and [NURBS patches](nurbs-design.md).
+
+**Added**
+
+- **Solids with voids** (`cavity-dev`, merged with `5672f20`; `nesting.rs`). A closed piece that faces inwards inside a piece
+  that faces outwards is a cavity, and it is written as a `BREP_WITH_VOIDS` (each void an `ORIENTED_CLOSED_SHELL` with the flag
+  `.F.` of a shell written like any other); a solid that lies in a cavity is one more solid. Orientation first: where the file
+  is ambiguous the way a piece faces decides, so three nested pieces that all face outwards stay three solids. Containment is the
+  generalised winding number of one vertex; a cavity that touches, crosses or overlaps another shell of its solid is refused with
+  the reason, a thin one is never refused for being thin. `model-c.stl` (3 solids and 1 void) and
+  `model-b.3mf` (4 solids and 1 void), the two models that were refused, convert. Explanation:
+  [How hollow parts are written](how-it-works.md#how-hollow-parts-are-written); design: [voids-design.md](voids-design.md).
+- **The reset card** (`dialog-dev`, merged with `5a8d279`; `reset_card.rs`). Settings > Reset settings... asks in a card of the
+  window (modal, dimmed area, Cancel and Escape change nothing, the keyboard starts on Cancel) and no longer in a native message
+  box, which looked like an old Windows box (the maintainer's remark of 2026-11-14) and needed `zenity` on Linux. No new text; 13
+  tests drawn in memory. The secondary buttons of the queue and of the Help card show the keyboard focus now. **Never seen on a
+  screen; to be tried again by hand.**
+- **The lattice of a binary file** (`tol-dev`, `f61c972`; `precision::lattice_step`). A binary file whose numbers were rounded to
+  a decimal step (every coordinate of `model-a.stl` is a multiple of 0.001 mm) is read like the digits of a text file. The
+  Model A is not improved on purpose (192,669 faces; the second look is skipped above 60,000 triangles); a test box with every edge
+  rounded, rounded to a micrometre, is 26 faces instead of 1,302. Explanation:
+  [Binary files rounded to a decimal step](how-it-works.md#binary-files-rounded-to-a-decimal-step-the-lattice).
+- **`Regions::boundary_tolerance`** (`94b98ea`): the limit for the corners on the edge where two surfaces meet. It exists and
+  nothing reads it yet, so no output changes.
+- **A faster, scalable `scripts/verify_step.py`** (`step-lite-dev`, `3a97dad`): it judges the model A (192,690 faces as OpenCASCADE
+  reads them) in 204 s and 3.4 GB, the model E in 82 s, with `--timing`, `--solids` and `--voids`; 41 tests. **`scripts/real_world_report.py`**
+  (the table of the seven models, with `--step`, `--json` and `--compare`) and **`scripts/step_stats.py`** (where the bytes of a
+  STEP file go), each with tests. Six hollow parts in `scripts/make_parts.py`. The script tests are 175 on Python 3.6.
+- **The STEP writer as a sink** (`step-size-dev`, `0b21550`; `step/sink.rs`, `edges.rs`, `faces.rs`, `shells.rs`): dense numbering,
+  every entity written after what it refers to, geometry that repeats written once, computed positions to a thousandth of the
+  declared uncertainty, an uncertainty that covers the end vertices of circles and curves. Files are 0.9% (the model E) to 7.6%
+  (Model G) smaller on the same faces; the model A takes 16% more time and 35% more memory to write. `StepOptions::compact`
+  (polylines for straight edges, `$` for the reference direction of a plane) is written and tested and is **off**, with no
+  command-line flag, until the maintainer's Fusion test. A comparer of two STEP files (`step/same.rs`) with the old writer kept as
+  the oracle for the tests. See [The size of the STEP file](architecture.md#the-size-of-the-step-file).
+- **A library for B-spline patches** (`nurbs-dev`, `74f7e8b`; `nurbs/`): the surface, the fit, the parametrisation, the check in both
+  directions and a survey of the free-form regions of the real models. **Nothing calls it: no output, no option and no entity
+  changes**; writing such faces waits for the maintainer's answer on Fusion ([nurbs-design.md](nurbs-design.md)).
+- **Studied and not built** (`3a97dad`, [step-lite-design.md](step-lite-design.md)): a zipped output (22.7% of the size; the plan is
+  written and goes ahead only if Fusion opens a `.stpZ`), AP242 tessellated and faceted forms (not valid as solids, or heavier than
+  the default).
+
+**Changed**
+
+- **Recognition on the real models.** The arcs of an outline and the straight chords between them go to the cylinders and not to one
+  spline (`walls-dev`, `3bae42f`), and the short last facet of an arc is allowed (`592f71f`): model G 503 to 461 faces (7 cylinders and 2
+  cones instead of 5 and none), four free-form walls of model D are cylinders. The limit for a small triangle follows the noise
+  of the numbers and not half of the tolerance (`26a50b2`), and a facet with a sliver stays in its strip while the sliver is asked
+  to be taken out (`5c5d86e`): the turned `domed` part, 29 faces at 35 of 71 positions from 0 to 700 mm in steps of 10 and about
+  8,700 at the other 36, is 29 at every one in the lead's final measurement, and `rounded_box` as well; the real models gain at most
+  0.4% of faces (small triangles that were merged). Explanation: [Slivers, short corners and the order of the search](how-it-works.md#slivers-short-corners-and-the-order-of-the-search);
+  measurements: [tolerance-design.md](tolerance-design.md). **Not solved:** both parts are 8,132 and 8,173 faces at 1,000 mm
+  (tried again for these pages), the largest deviation of model G went from 7.2e-5 to 5.0e-4 mm, and model F still has no cylinder.
+- **The text about inward shells** (`dialog-dev`, `68af248`). A shell that faces inwards is a cavity now unless it lies in no solid
+  (or in another cavity): the command line says "N of M shells face inwards but are not a cavity of any solid (they lie inside no
+  solid): flipped parts are not supported", and the window's text was reworded the same way in the 17 languages (machine-made, no
+  new glyph). The old text said that cavities were not supported.
+- **The repair turns the pieces by the rule of the export** (`8427106`): a hollow part with every normal reversed becomes the hollow
+  part (it was refused for its cavity); two of the eight ways to face a wall, a cavity and a ball still export overlapping solids,
+  and one case is new (a solid and, inside it, a second solid with a void). An earlier version counted ray crossings by parity and
+  disagreed with the export; it made a solid of one of two overlapping cavities, and now they are refused with the reason.
+
+**Corrected in the documents**
+
+- The sentences that said cavities are refused (README, usage, how it works, architecture, roadmap, status), that two of the seven
+  real models are refused, that three of the eight nesting patterns export overlapping solids (two do), that the reset question is
+  a message box that needs `zenity` or an `NSAlert` (the two port studies), that the entity numbers come from counts, that
+  `verify_step.py` does not finish on a file of 190,000 faces (it does: the entry on the repair of caps, below) and that the menu
+  bar has no Help entries. The table of the real models was measured again; the status has a check for voids and for the reset card.
+
+**Not done, and in progress.** Not merged yet and therefore not documented as done: the audit of 3MF files from slicers and the
+position of decimal formats (`3mf-dev`), more recognition (the open cut edges, the fillets and the chord edges). **Not verified:**
+Fusion on any of the above (a kit of test files for the voids, the polylines, the zip and the B-spline faces was handed to the
+maintainer and his answers are awaited), the window on any screen, the count of the tests of `cargo` (it was not recounted for
+these documents).
+
 ## Window: the colour of the model
 
 The maintainer asked for it: in the Settings menu a person can change the colour of the model (any colour) and put it
@@ -148,7 +233,9 @@ STL's 15,550.5 (1e-3: the curved faces are rounder than their facets). The autho
   free-form surfaces stay triangles (see [the roadmap](roadmap.md#not-recognised-yet-and-what-can-go-wrong)). Not opened in Fusion.
 - A hole made of three corners on a line (a cap that is missing) is not repaired: still left to the checks.
 - `scripts/verify_step.py` does not finish on a file of 190,000 faces (its loops are Python): a limit of the script; the model A
-  file was read and checked with OpenCASCADE directly.
+  file was read and checked with OpenCASCADE directly. **Corrected on 2026-11-16: it does finish now** (the one loop that grew
+  with the square of the number of faces is exact up to about 31,000 distinct directions and says "skipped" above): the model A
+  takes 204 s and 3.4 GB, see [the entry of 2026-11-16](#2026-11-16---solids-with-voids-the-reset-card-recognition-on-real-models-a-lighter-writer-and-the-tools).
 
 ## Review of 2026-11-13 - what a second team checked and changed
 
@@ -226,13 +313,15 @@ on Windows or on a screen.
 - Repair: a stray triangle is taken out instead of being closed with its own twin (a flat shell that made the whole
   model refused), and the repair is idempotent; the pieces inside a turned piece face the way their depth asks, so a
   hollow part with every normal reversed is refused for its cavity and no longer exported as two overlapping solids with
-  the volume of both (9000 for 7000).
+  the volume of both (9000 for 7000). *(Changed on 2026-11-16: cavities are supported, and such a part is now turned and
+  written as the hollow part.)*
 - Digits of text files: the second look is kept only when what it builds is at most 80% of the faces and no vertex lies
   farther than its tolerance (it made curved meshes worse: a 360-sided prism with three digits was 402 faces and
   0.14 mm of deviation instead of 270 and 2e-6), at about 29% more time on a text file with few digits.
 - Found and not fixed: assemblies in one STL (bodies that touch) are refused as non-manifold; a gap above the weld
   tolerance gives two solids; open islands of more than one triangle refuse the model; 3MF attributes are not unescaped;
-  OBJ and PLY are read as `f32`; three nesting patterns still export overlapping solids; no real file from a slicer, a
+  OBJ and PLY are read as `f32`; three nesting patterns still export overlapping solids (*two since 2026-11-16, with the
+  cavities*); no real file from a slicer, a
   CAD program or a scanner was tried.
 
 ### The command line, the batch and the reports (`batch-dev` and `inspect-dev`, merged as `ea202f5` and `bdece35`)

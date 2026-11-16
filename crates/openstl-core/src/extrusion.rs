@@ -158,7 +158,11 @@ struct Run {
 /// The stretches of a boundary loop that are curved: not along a line (three corners on a
 /// line, to the noise of the numbers, are a straight wall, which is a plane) and not cut by a
 /// corner (a turn of more than 20 degrees, where a wall ends and another starts).
-fn runs_of(cx: &Context, lp: &Loop) -> Vec<Run> {
+///
+/// With `bridge` it is the other reading of a loop that is a smooth closed curve all round but
+/// for short stretches that look like lines: those stretches are taken for parts of the curve and
+/// the loop is the one run (none if the loop is not like that).
+fn runs_of(cx: &Context, lp: &Loop, bridge: bool) -> Vec<Run> {
     let n = lp.corners.len();
     if n < MIN_FACETS {
         return Vec::new();
@@ -185,7 +189,7 @@ fn runs_of(cx: &Context, lp: &Loop) -> Vec<Run> {
     // longer than the edges that cut a curve, which are short wherever it bends, and not many
     // times longer where it is flat (the exporter puts no node in the middle of a line).
     let lengths: Vec<f64> = (0..n).map(|i| norm(sub(at(i + 1), at(i)))).collect();
-    let curved: Vec<bool> = (0..n)
+    let mut curved: Vec<bool> = (0..n)
         .map(|i| {
             // The edges either side that it goes on into, not across a corner.
             let before = if sharp[i] {
@@ -201,6 +205,54 @@ fn runs_of(cx: &Context, lp: &Loop) -> Vec<Run> {
             !(straight[i] || straight[(i + 1) % n] || lengths[i] > LONG_EDGE * before.max(after))
         })
         .collect();
+    if bridge {
+        // The tip of a small ellipse: its facets are so short that three corners are on a line to the
+        // noise of the numbers (far from the origin that is some 1e-4 mm, the sagitta of facets 0.02
+        // mm long on a curve of radius 0.8). Taken for a flat wall the stretch cuts the wall at the
+        // tip and leaves its facets flat. What tells it from a flat is the curvature: a curve goes on
+        // bending at the rate at which it bent at the corners either side of the stretch, and a flat
+        // (the side of a letter, the line between two arcs) does not bend at all. So a stretch is
+        // part of the curve if every corner in it turns at half the rate of the weaker of those two
+        // corners at least (the turn over the mean length of its two edges) and the stretch is no
+        // longer than the edges beside it, to within the factor that makes one long edge a flat
+        // wall. Only a loop that is a smooth curve all round is read that way: no corner, and no
+        // stretch that is a flat.
+        if curved.iter().all(|&c| c) || sharp.iter().any(|&s| s) {
+            return Vec::new();
+        }
+        let bend = |i: usize| {
+            let (a, b, c) = (at(i + n - 1), at(i), at(i + 1));
+            let (before, after) = (sub(b, a), sub(c, b));
+            let mean = 0.5 * (norm(before) + norm(after));
+            if mean > 0.0 {
+                norm(cross(before, after)).atan2(dot(before, after)) / mean
+            } else {
+                0.0
+            }
+        };
+        for first in 0..n {
+            if curved[first] || !curved[(first + n - 1) % n] {
+                continue;
+            }
+            let mut last = first;
+            while !curved[(last + 1) % n] {
+                last += 1;
+            }
+            let beside = lengths[(first + n - 1) % n].max(lengths[(last + 1) % n]);
+            let stretch: f64 = (first..=last).map(|k| lengths[k % n]).sum();
+            let weakest = bend(first % n).min(bend((last + 1) % n));
+            let goes_on = (first + 1..=last).all(|k| bend(k % n) >= 0.5 * weakest);
+            if stretch > LONG_EDGE * beside || !goes_on {
+                return Vec::new();
+            }
+            for k in first..=last {
+                curved[k % n] = true;
+            }
+        }
+        if !curved.iter().all(|&c| c) {
+            return Vec::new();
+        }
+    }
     let goes_on = |i: usize| curved[(i + n - 1) % n] && curved[i % n] && !sharp[i % n];
     let starts: Vec<usize> = (0..n).filter(|&i| curved[i] && !goes_on(i)).collect();
     let run_of = |first: usize, edges: usize, closed: bool| Run {
@@ -254,19 +306,47 @@ pub(crate) fn outline_walls(cx: &Context, taken: &mut [bool]) -> (Vec<Found>, Ve
             continue;
         }
         for lp in boundary_loops(&units, cap) {
-            for run in runs_of(cx, &lp) {
-                if run.across.iter().all(|&u| taken[u as usize]) {
+            // A loop that is a smooth curve but for a flat-looking tip is looked at whole first; if
+            // nothing comes of that, as it was before: run by run.
+            let whole = runs_of(cx, &lp, true);
+            let runs = if whole.is_empty() {
+                runs_of(cx, &lp, false)
+            } else {
+                let before = (found.len(), deferred.len());
+                for run in whole {
+                    outline_run(cx, &units, cap, run, taken, &mut found, &mut deferred);
+                }
+                if (found.len(), deferred.len()) != before {
                     continue;
                 }
-                if made_of_arcs(cx, cap, &run) {
-                    deferred.push(Deferred { cap, run });
-                    continue;
-                }
-                take_walls(march(&units, cap, &run, taken), taken, planar, &mut found);
+                runs_of(cx, &lp, false)
+            };
+            for run in runs {
+                outline_run(cx, &units, cap, run, taken, &mut found, &mut deferred);
             }
         }
     }
     (found, deferred)
+}
+
+/// One run of the outline of the flat face `cap`: set aside if it is arcs, else marched over.
+fn outline_run(
+    cx: &Context,
+    units: &Units,
+    cap: u32,
+    run: Run,
+    taken: &mut [bool],
+    found: &mut Vec<Found>,
+    deferred: &mut Vec<Deferred>,
+) {
+    if run.across.iter().all(|&u| taken[u as usize]) {
+        return;
+    }
+    if made_of_arcs(cx, cap, &run) {
+        deferred.push(Deferred { cap, run });
+        return;
+    }
+    take_walls(march(units, cap, &run, taken), taken, units.planar, found);
 }
 
 /// The walls over the runs that [`outline_walls`] set aside, once the cylinders have taken what
@@ -1374,6 +1454,70 @@ mod tests {
             }
         }
         assert!(late_outline_walls(&cx, &mut taken, deferred).is_empty());
+    }
+
+    /// The wall found over the outline of an oval of 10 by 4 in 96 facets of equal steps of the
+    /// angle, centred `x` from the origin, whose two facets beside the tip at its right are 0.017
+    /// mm wide (an exporter puts short edges next to the vertex where a closed curve starts); with
+    /// `flat` the tip itself is moved onto the line between those two corners. Its facets are
+    /// returned with the wall and whether the wall is a closed curve.
+    fn oval_with_a_short_tip(x: f64, flat: bool) -> (usize, bool) {
+        let tau = std::f64::consts::TAU;
+        let mut angles: Vec<f64> = (0..96).map(|k| tau * k as f64 / 96.0).collect();
+        angles[1] = 0.0085;
+        angles[95] = tau - 0.0085;
+        let mut oval: Vec<[f32; 2]> = angles
+            .iter()
+            .map(|t| [(x + 5.0 * t.cos()) as f32, (2.0 * t.sin()) as f32])
+            .collect();
+        if flat {
+            oval[0][0] = oval[1][0];
+            oval[0][1] = 0.0;
+        }
+        let mut builder = MeshBuilder::new();
+        for t in prism(&oval, 0.0, 6.0) {
+            builder.push_triangle(t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let regions = grow_planes(&mesh, &topology);
+        let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+        let cx = crate::cylinder::build_context(
+            &mesh,
+            &topology,
+            &positions,
+            &regions,
+            regions.tolerance,
+        );
+        let mut taken = vec![false; regions.planes.len() + mesh.triangles.len()];
+        let (found, deferred) = outline_walls(&cx, &mut taken);
+        assert!(deferred.is_empty());
+        assert_eq!(found.len(), 1, "x = {x}: {}", found.len());
+        assert_eq!(found[0].surface.kind(), Kind::Extrusion);
+        let Curved::Extrusion(wall) = &found[0].surface else {
+            unreachable!()
+        };
+        (found[0].members.len(), wall.profile.is_closed())
+    }
+
+    #[test]
+    fn the_tip_of_a_small_oval_is_part_of_its_wall_where_the_numbers_are_coarse() {
+        // The middle corner of the tip is 1.8e-4 mm off the line of its neighbours: at the origin
+        // that is a bend, at 300 mm from it (a tolerance of 1.2e-4) it is a line to the noise of
+        // the numbers, but the curve bends there as it does either side, and the wall must not end.
+        for x in [0.0, 300.0, 600.0] {
+            // Every facet, the two at the tip too, in a closed curve.
+            assert_eq!(oval_with_a_short_tip(x, false), (96, true), "x = {x}");
+        }
+    }
+
+    #[test]
+    fn a_flat_that_is_no_bend_at_all_in_a_smooth_outline_stays_a_flat() {
+        // The same tip with its middle corner on the line of its neighbours: nothing bends there,
+        // the two facets are one plane, and the wall is the other 94, an open curve.
+        for x in [0.0, 300.0] {
+            assert_eq!(oval_with_a_short_tip(x, true), (94, false), "x = {x}");
+        }
     }
 
     #[test]

@@ -117,7 +117,7 @@ translations! {
     BlockInconsistentEdges => "Kanten waar naburige driehoeken tegengesteld georiënteerd zijn: {0} (omgekeerde driehoeken).",
     BlockDegenerateTriangles => "Gedegenereerde driehoeken met (bijna) geen oppervlakte: {0}.",
     BlockNoTriangles => "Het model heeft geen bruikbare driehoeken.",
-    BlockInwardShells => "Schillen die naar binnen wijzen: {0} van {1}. De andere wijzen naar buiten: holtes en omgekeerde delen worden nog niet ondersteund.",
+    BlockInwardShells => "Schillen die naar binnen wijzen en in geen enkel lichaam liggen: {0} van {1}. Het zijn geen lichamen en ook geen holtes (omgekeerde delen).",
     BlockFlatShells => "Platte schillen die geen volume omsluiten: {0} van {1}.",
     BlockTopology => "Interne controle mislukt: {0}",
     WarnTrailingBytes => "Genegeerde bytes na de laatste driehoek: {0}.",

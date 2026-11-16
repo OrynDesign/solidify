@@ -117,7 +117,7 @@ translations! {
     BlockInconsistentEdges => "Arestas em que triângulos vizinhos estão orientados em sentidos opostos: {0} (triângulos invertidos).",
     BlockDegenerateTriangles => "Triângulos degenerados com área (quase) nula: {0}.",
     BlockNoTriangles => "O modelo não tem triângulos utilizáveis.",
-    BlockInwardShells => "Cascas voltadas para dentro: {0} de {1}. As outras estão voltadas para fora: cavidades e partes invertidas ainda não são suportadas.",
+    BlockInwardShells => "Cascas voltadas para dentro que não estão dentro de nenhum sólido: {0} de {1}. Não são sólidos nem cavidades (partes invertidas).",
     BlockFlatShells => "Cascas planas que não delimitam nenhum volume: {0} de {1}.",
     BlockTopology => "Falhou uma verificação interna: {0}",
     WarnTrailingBytes => "Bytes ignorados após o último triângulo: {0}.",

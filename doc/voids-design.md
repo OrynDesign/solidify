@@ -179,7 +179,7 @@ A wall W, its cavity K and a ball B in the cavity, each facing outwards (o) or i
 
 `Solid::solids()`, `Solid::voids()` (`shells() == solids() + voids()`), `StepStats.voids`; `StepStats.solids` counts solids only.
 No variant was added to `Blocker`, `Warning` or `Issue`; `Blocker::InwardShells { inward, total }` means "inward and not a cavity of any solid" now and its
-text no longer says cavities are unsupported (the window's texts still do); the new refusals are `Blocker::Topology(String)`. `ExportReport` has no
+text no longer says cavities are unsupported (the window's texts were reworded in the 17 languages afterwards, `68af248`); the new refusals are `Blocker::Topology(String)`. `ExportReport` has no
 `voids` field yet: adding one breaks five struct literals in the window's tests, so it is part of the integration in the window.
 
 ## Limits

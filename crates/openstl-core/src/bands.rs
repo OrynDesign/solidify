@@ -844,6 +844,24 @@ fn march_pass(
         Curved::Cylinder(c) => Some(c.radius),
         _ => None,
     };
+    // The corners on an edge that the group shares with another unit: where another surface meets
+    // it, the vertices are those of that surface's mesh too, and an exporter puts the ones on the
+    // curve where two surfaces meet on its own approximation of it (a few thousandths of a
+    // millimetre off both). The surface is judged on its interior corners; these get the limit of
+    // the boundary.
+    let mut on_edge: HashSet<u32> = HashSet::new();
+    for &m in &members {
+        units.each_triangle(m, |t| {
+            for side in 0..3 {
+                let e = cx.topology.sides[t as usize][side].0 as usize;
+                let [a, b] = cx.topology.edge_triangles[e];
+                if !walk.in_group[units.of(if a == t { b } else { a }) as usize] {
+                    on_edge.extend(cx.topology.edges[e]);
+                }
+            }
+        });
+    }
+    let edge_limit = cx.regions.boundary_tolerance.max(STRICT * tolerance);
     let mut faces_out: Vec<(u32, bool)> = Vec::with_capacity(members.len());
     for &m in &members {
         let mut centroid = [0.0; 3];
@@ -851,7 +869,12 @@ fn march_pass(
         let mut off = false;
         units.corners(m, |v| {
             let p = cx.positions[v as usize];
-            off |= surface.distance(p).abs() > STRICT * tolerance;
+            let limit = if on_edge.contains(&v) {
+                edge_limit
+            } else {
+                STRICT * tolerance
+            };
+            off |= surface.distance(p).abs() > limit;
             for (c, x) in centroid.iter_mut().zip(p) {
                 *c += x;
             }
@@ -896,6 +919,52 @@ fn march_pass(
     }
     surface.set_concave(outward == 0);
 
+    // The triangles beside the group that are free, whose corners are all on the surface to within
+    // the limit of the boundary, and that face the way it does: the tiny triangles that an exporter
+    // leaves where two surfaces meet (their corners are on its own approximation of the curve, a
+    // little off both, more than the group let a corner be while it grew). They are part of it: if
+    // they stayed out, whatever lies across the group from them would have nothing to say it is
+    // a surface.
+    if !matches!(surface, Curved::Sphere(_)) {
+        let outward = outward != 0;
+        let mut more: Vec<u32> = Vec::new();
+        for &m in &members {
+            units.each_triangle(m, |t| {
+                for side in 0..3 {
+                    let e = cx.topology.sides[t as usize][side].0 as usize;
+                    let [a, b] = cx.topology.edge_triangles[e];
+                    let y = units.of(if a == t { b } else { a });
+                    if units.is_region(y)
+                        || taken[y as usize]
+                        || walk.in_group[y as usize]
+                        || more.contains(&y)
+                    {
+                        continue;
+                    }
+                    let mut centroid = [0.0; 3];
+                    let mut near = true;
+                    units.corners(y, |v| {
+                        let p = cx.positions[v as usize];
+                        near &= surface.distance(p).abs() <= edge_limit;
+                        for (c, x) in centroid.iter_mut().zip(p) {
+                            *c += x / 3.0;
+                        }
+                    });
+                    let facing = surface
+                        .gradient(centroid)
+                        .map(|n| dot(units.normal(y), n) * if outward { 1.0 } else { -1.0 });
+                    if near && facing.is_some_and(|f| f >= 0.9) {
+                        more.push(y);
+                    }
+                }
+            });
+        }
+        for y in more {
+            walk.in_group[y as usize] = true;
+            members.push(y);
+        }
+    }
+
     // Where it ends: rings, never a loose edge.
     let mut tris: Vec<u32> = Vec::new();
     for &m in &members {
@@ -916,7 +985,7 @@ fn march_pass(
             Curved::Cylinder(_) => Edges::Strip,
             _ => Edges::Band,
         },
-        radius.is_some(),
+        radius.is_some() || matches!(surface, Curved::Cone(_)),
     )?;
     let mut rings = ends.rings;
     let cylinder = radius.is_some();

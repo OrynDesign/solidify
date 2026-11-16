@@ -871,7 +871,11 @@ mod tests {
         let refused = text(3);
         assert_eq!(refused.tone, Tone::Error);
         assert!(refused.text.starts_with("Refused: Boundary edges: 1234."));
-        assert!(refused.text.contains("Shells facing inwards: 3 of 8."));
+        assert!(
+            refused
+                .text
+                .contains("Shells facing inwards that lie inside no solid: 3 of 8.")
+        );
         assert!(refused.text.contains("a long detail of what failed inside"));
         assert_eq!(
             (text(4).text.as_str(), text(4).tone),

@@ -117,7 +117,7 @@ translations! {
     BlockInconsistentEdges => "相邻三角形朝向相反的边：{0}（三角形翻转）。",
     BlockDegenerateTriangles => "面积（几乎）为零的退化三角形：{0}。",
     BlockNoTriangles => "模型中没有可用的三角形。",
-    BlockInwardShells => "朝向内部的壳体：{0} / {1}。其余朝向外部：暂不支持空腔和翻转的部分。",
+    BlockInwardShells => "朝向内部、不在任何实体内的壳体：{0} / {1}。它们不是实体，也不是空腔（翻转的部分）。",
     BlockFlatShells => "未围成体积的平面壳体：{0} / {1}。",
     BlockTopology => "内部检查失败：{0}",
     WarnTrailingBytes => "最后一个三角形之后被忽略的字节数：{0}。",

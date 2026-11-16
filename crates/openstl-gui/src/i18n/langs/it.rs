@@ -117,7 +117,7 @@ translations! {
     BlockInconsistentEdges => "Spigoli in cui i triangoli vicini sono orientati in versi opposti: {0} (triangoli capovolti).",
     BlockDegenerateTriangles => "Triangoli degeneri con area (quasi) nulla: {0}.",
     BlockNoTriangles => "Il modello non ha triangoli utilizzabili.",
-    BlockInwardShells => "Gusci rivolti verso l'interno: {0} su {1}. Gli altri sono rivolti verso l'esterno: cavità e parti capovolte non sono ancora supportate.",
+    BlockInwardShells => "Gusci rivolti verso l'interno che non stanno dentro nessun solido: {0} su {1}. Non sono né solidi né cavità (parti capovolte).",
     BlockFlatShells => "Gusci piatti che non racchiudono alcun volume: {0} su {1}.",
     BlockTopology => "Controllo interno non riuscito: {0}",
     WarnTrailingBytes => "Byte ignorati dopo l'ultimo triangolo: {0}.",

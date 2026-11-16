@@ -15,6 +15,7 @@ use std::fmt;
 use crate::brep::{self, Brep};
 use crate::nesting::{self, Refusal, Role};
 use crate::planar::{self, Regions};
+use crate::precision;
 use crate::topology::Topology;
 use crate::validate::{DEGENERATE_RATIO, cross, dot, norm, sub};
 use crate::{Error, LoadedModel, Mesh, Result};
@@ -23,6 +24,14 @@ use crate::{regular, shapes};
 /// A shell whose volume is below this fraction of the cube of the model's size
 /// is treated as flat: it encloses nothing.
 const FLAT_VOLUME: f64 = 1e-12;
+
+/// A mesh whose numbers lie on a lattice (they were rounded before they were written, see
+/// [`precision::lattice_step`]) and that has more triangles than this is not looked at a second time with
+/// the coarser tolerance of that lattice. A free-form surface sampled with the noise of the rounding (the
+/// model A: 225,000 triangles, a hull of 158,000) takes 3.6 s to search again at the coarse tolerance
+/// against 0.3 s the first time, and what comes out is polygons that the check of the distances refuses; a
+/// mesh below this size is looked at in a second, whatever comes out.
+const LATTICE_PASS_LIMIT: usize = 60_000;
 
 /// A mesh ready to be written as one or more STEP solids.
 #[derive(Debug)]
@@ -37,6 +46,9 @@ pub struct Solid {
     pub(crate) topology: Topology,
     /// What every shell is: a solid, or a cavity of one.
     pub(crate) roles: Vec<Role>,
+    /// True when `mesh.resolution` is the step of the lattice that the numbers lie on and not the digits
+    /// of a text file.
+    pub(crate) lattice_only: bool,
 }
 
 impl Solid {
@@ -99,7 +111,8 @@ impl Solid {
             Some((mesh, topology)) => (mesh, topology),
             None => (&self.mesh, &self.topology),
         };
-        let mut brep = build_faces(mesh, topology, merge_planes, cylinders, align)?;
+        let again = second_look(self.lattice_only, self.mesh.triangles.len());
+        let mut brep = build_faces(mesh, topology, merge_planes, cylinders, align, again)?;
         brep.roles.clone_from(&self.roles);
         Ok(brep)
     }
@@ -124,13 +137,16 @@ impl Solid {
     }
 }
 
-/// Recognises the surfaces of the closed shells of `mesh` and builds their faces.
+/// Recognises the surfaces of the closed shells of `mesh` and builds their faces; `again` says whether
+/// a mesh whose numbers were rounded may be looked at a second time with the tolerance of that rounding
+/// (see [`second_look`]).
 fn build_faces(
     mesh: &Mesh,
     topology: &Topology,
     merge_planes: bool,
     cylinders: bool,
     align: bool,
+    again: bool,
 ) -> std::result::Result<Brep, String> {
     let recognise = |tolerance: f64| {
         let mut regions = planar::grow_at(mesh, topology, tolerance);
@@ -152,11 +168,13 @@ fn build_faces(
     // The numbers of a text file written with few digits are not flat to the precision of
     // an `f32`: the surfaces are looked for again with a tolerance that follows the
     // digits, if that finds clearly fewer regions.
-    let rounded = planar::rounded_tolerance(mesh).and_then(|tolerance| {
-        let coarse = recognise(tolerance);
-        ((coarse.faces() as f64) <= planar::MIN_GAIN * exact.faces() as f64)
-            .then_some((coarse, tolerance))
-    });
+    let rounded = planar::rounded_tolerance(mesh)
+        .filter(|_| again)
+        .and_then(|tolerance| {
+            let coarse = recognise(tolerance);
+            ((coarse.faces() as f64) <= planar::MIN_GAIN * exact.faces() as f64)
+                .then_some((coarse, tolerance))
+        });
     let Some((coarse, tolerance)) = rounded else {
         return finish(exact);
     };
@@ -175,6 +193,13 @@ fn build_faces(
         (Err(_), Ok(coarse)) => Ok(coarse),
         (Err(error), Err(_)) => Err(error),
     }
+}
+
+/// Is it worth looking again at a mesh with the tolerance of its rounded numbers? Always when the digits
+/// of a text file say so; for a mesh whose numbers lie on a lattice only up to [`LATTICE_PASS_LIMIT`]
+/// triangles.
+fn second_look(lattice_only: bool, triangles: usize) -> bool {
+    !lattice_only || triangles <= LATTICE_PASS_LIMIT
 }
 
 /// Why a model cannot be exported as a solid.
@@ -275,6 +300,7 @@ pub fn prepare(model: &LoadedModel) -> Result<Solid> {
         mesh,
         dropped,
         slivers,
+        lattice_only,
     } = clean(&model.mesh);
     if slivers > 0 {
         problems.push(Blocker::DegenerateTriangles(slivers));
@@ -309,6 +335,7 @@ pub fn prepare(model: &LoadedModel) -> Result<Solid> {
             dropped_triangles: dropped,
             topology,
             roles: vec![Role::Solid; total],
+            lattice_only,
         });
     }
     if outward > 0 {
@@ -322,6 +349,7 @@ pub fn prepare(model: &LoadedModel) -> Result<Solid> {
                 dropped_triangles: dropped,
                 topology,
                 roles,
+                lattice_only,
             }),
             Err(Refusal::Flipped { inward }) => {
                 Err(Error::Unsuitable(vec![Blocker::InwardShells {
@@ -346,6 +374,7 @@ pub fn prepare(model: &LoadedModel) -> Result<Solid> {
         dropped_triangles: dropped,
         topology,
         roles: vec![Role::Solid; total],
+        lattice_only,
     })
 }
 
@@ -353,6 +382,7 @@ struct Cleaned {
     mesh: Mesh,
     dropped: usize,
     slivers: usize,
+    lattice_only: bool,
 }
 
 /// Drops the triangles that repeat a corner, counts the ones with no usable
@@ -384,14 +414,18 @@ fn clean(mesh: &Mesh) -> Cleaned {
         }
         *corner = *slot;
     }
+    // A file that has no digits to say how its numbers were rounded may have rounded them before it wrote
+    // them: that is told by the numbers themselves.
+    let lattice = precision::lattice_step(&vertices);
     Cleaned {
         mesh: Mesh {
             vertices,
             triangles,
-            resolution: mesh.resolution,
+            resolution: mesh.resolution.max(lattice),
         },
         dropped,
         slivers,
+        lattice_only: mesh.resolution == 0.0 && lattice > 0.0,
     }
 }
 
@@ -523,6 +557,63 @@ mod tests {
                 "at x = {x}"
             );
         }
+    }
+
+    /// The faces, cylinders and spheres of a part, and the step its numbers were taken to lie on.
+    fn faces_of(triangles: &[Tri]) -> ((usize, usize, usize), f64, bool) {
+        let solid = prepare(&model_of(triangles)).unwrap();
+        let brep = solid.brep(true, true, true).unwrap();
+        (
+            (
+                brep.faces.len(),
+                brep.cylindrical_faces,
+                brep.spherical_faces,
+            ),
+            solid.mesh.resolution,
+            solid.lattice_only,
+        )
+    }
+
+    #[test]
+    fn a_part_whose_numbers_were_rounded_to_a_micrometre_comes_to_its_faces() {
+        use crate::testutil::{quantised, rounded_box};
+        // A box 40 by 30 by 20 with every edge rounded, written by a program that rounded its numbers to a
+        // micrometre first: every vertex is off the surface it came from by up to 5e-4 on each axis and
+        // none of the 12 cylinders and 8 spheres is found with a tolerance of 2e-5 (1,302 flat faces).
+        let part = rounded_box((40.0, 30.0, 20.0), 4.0, 12);
+        assert_eq!(faces_of(&part), ((26, 12, 8), 0.0, false));
+        // The numbers say so themselves: all of them lie on a lattice of a thousandth.
+        let ((faces, cylinders, spheres), step, lattice) = faces_of(&quantised(&part, 1e-3));
+        assert_eq!((step, lattice), (1e-3, true));
+        assert_eq!((faces, cylinders, spheres), (26, 12, 8));
+        // The same at half a micrometre and at two.
+        assert_eq!(faces_of(&quantised(&part, 5e-4)).0, (26, 12, 8));
+        assert_eq!(faces_of(&quantised(&part, 2e-3)).0, (26, 12, 8));
+    }
+
+    #[test]
+    fn a_mesh_that_is_not_on_a_lattice_is_left_as_it_is() {
+        use crate::testutil::{rounded_box, turned};
+        // Not rounded: no lattice, no step, whatever the position.
+        let part = turned(
+            &rounded_box((40.0, 30.0, 20.0), 4.0, 12),
+            [0.3, -0.5, 0.9],
+            [100.0, -50.0, 30.0],
+        );
+        assert_eq!(faces_of(&part), ((26, 12, 8), 0.0, false));
+        // The digits of a text file are not mistaken for a lattice: its step is the file's.
+        let text = crate::testutil::rounded_ascii_stl(&rounded_box((40.0, 30.0, 20.0), 4.0, 12), 5);
+        let file = crate::testutil::TempFile::new("box.stl", text.as_bytes());
+        let model = crate::convert::load_as(file.path(), crate::InputFormat::Stl).unwrap();
+        let solid = prepare(&model).unwrap();
+        assert!(!solid.lattice_only, "{}", solid.mesh.resolution);
+    }
+
+    #[test]
+    fn a_big_mesh_on_a_lattice_is_not_searched_twice_but_a_text_file_always_is() {
+        assert!(second_look(false, 10_000_000));
+        assert!(second_look(true, 60_000));
+        assert!(!second_look(true, 225_154)); // the model A
     }
 
     fn reasons(model: &LoadedModel) -> String {

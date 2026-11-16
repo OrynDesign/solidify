@@ -134,10 +134,16 @@ impl StepFile {
     fn placement(&self, id: u64) -> Placement {
         assert_eq!(self.entities[&id].name, "AXIS2_PLACEMENT_3D");
         let r = self.refs_of(id);
+        let axis = self.triple(r[1]);
+        // `$` for the reference direction: the reader chooses (what the standard says, see
+        // `default_reference`).
+        let reference = r
+            .get(2)
+            .map_or_else(|| default_reference(axis), |&d| self.triple(d));
         let placement = Placement {
             location: self.triple(r[0]),
-            axis: self.triple(r[1]),
-            reference: self.triple(r[2]),
+            axis,
+            reference,
         };
         assert!(
             (length(placement.axis) - 1.0).abs() < 1e-9,
@@ -153,6 +159,20 @@ impl StepFile {
         );
         placement
     }
+}
+
+/// A reference direction for a placement that has none (`$`): a reader may choose any direction
+/// perpendicular to the axis, and a plane does not care which. This takes the X axis of the
+/// coordinate system, or the Y axis when the placement's axis is nearly along X, with the part
+/// along the axis taken out.
+fn default_reference(axis: [f64; 3]) -> [f64; 3] {
+    let v = if axis[0].abs() > 0.9 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let flat = sub(v, axis.map(|a| a * dot(v, axis)));
+    flat.map(|x| x / length(flat))
 }
 
 /// A coordinate system: where, which way is up, and where the angle starts.
@@ -345,6 +365,12 @@ pub(crate) struct Verified {
     pub circles: usize,
     /// Edges that are B-splines.
     pub splines: usize,
+    /// Straight edges that are written as a polyline of their two end points.
+    pub polylines: usize,
+    /// The largest distance of an end vertex of an edge from its curve.
+    pub edge_mismatch: f64,
+    /// The uncertainty the file declares.
+    pub uncertainty: f64,
     /// Volume enclosed by all the solids, rebuilt from the faces in the file: for each solid the
     /// volume its outer shell encloses minus those of its cavities.
     pub volume: f64,
@@ -614,12 +640,11 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
 }
 
 /// [`verify`], allowing a vertex to lie `leeway` times the uncertainty the file declares from its
-/// surface or curve. A real mesh has noise that the declared uncertainty (4 times the largest
-/// distance of a vertex from its plane) does not always cover on circles: the model C of the
-/// maintainer has a circle whose end vertex is 2.9e-4 mm off it against a declared 2.7e-4.
+/// surface or curve. The writer declares four times the largest distance of a vertex from its
+/// surfaces and from the curves of its edges, so a leeway of 1 is what a file must meet.
 pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
     // The uncertainty the file declares: how far a vertex may lie from a surface.
-    let uncertainty = leeway * {
+    let declared = {
         let measure = file.ids_named("UNCERTAINTY_MEASURE_WITH_UNIT");
         assert_eq!(measure.len(), 1, "one uncertainty expected");
         let args = file.args(measure[0]);
@@ -627,7 +652,10 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
         let text = &args[at..at + args[at..].find(')').expect("end of the measure")];
         text.parse::<f64>().expect("a number")
     };
+    let uncertainty = leeway * declared;
     let slack = |scale: f64| uncertainty.max(1e-9 * scale);
+    // How far an end vertex lies from the curve of its edge, at worst: it is below the uncertainty.
+    let mut mismatch = 0.0f64;
 
     // Every reference points to an entity that exists.
     for (id, entity) in &file.entities {
@@ -651,6 +679,7 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
     }
     let edge_curves = file.ids_named("EDGE_CURVE");
     let mut curves: HashMap<u64, Curve> = HashMap::new();
+    let mut polylines = 0;
     for &edge in &edge_curves {
         let ways = uses.get(&edge).map_or(&[][..], Vec::as_slice);
         assert_eq!(
@@ -684,11 +713,15 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
                     along > 0.0,
                     "edge #{edge}: the line does not run to the end vertex"
                 );
+                // Each vertex is written to a thousandth of the declared uncertainty from where the
+                // line (made from the unrounded corners) puts it: the far end is on the line to two
+                // thousandths, and that of a short line to the 1e-9 of the numbers.
                 let off_line = length(sub(span, direction.map(|d| d * along)));
                 assert!(
-                    off_line <= 1e-9 * (1.0 + along),
-                    "edge #{edge}: end vertex not on the line"
+                    off_line <= (2e-3 * uncertainty).max(1e-9 * (1.0 + along)),
+                    "edge #{edge}: end vertex {off_line:e} off the line"
                 );
+                mismatch = mismatch.max(off_line);
                 curves.insert(edge, Curve::Line);
             }
             "CIRCLE" => {
@@ -706,8 +739,30 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
                         height.abs() <= slack(scale) && (distance - radius).abs() <= slack(scale),
                         "edge #{edge}: the {name} vertex is not on the circle"
                     );
+                    mismatch = mismatch.max(height.hypot(distance - radius));
                 }
                 curves.insert(edge, Curve::Circle { frame, radius });
+            }
+            "POLYLINE" => {
+                // A straight edge written as a polyline of its two end points.
+                let points = file.refs_of(r[2]);
+                assert_eq!(points.len(), 2, "edge #{edge}: a polyline of {points:?}");
+                assert_eq!(
+                    file.triple(points[0]),
+                    start,
+                    "edge #{edge}: the polyline starts elsewhere"
+                );
+                assert_eq!(
+                    file.triple(points[1]),
+                    end,
+                    "edge #{edge}: the polyline ends elsewhere"
+                );
+                assert!(
+                    file.args(edge).ends_with(".T.)"),
+                    "edge #{edge}: a polyline is run along its own direction"
+                );
+                polylines += 1;
+                curves.insert(edge, Curve::Line);
             }
             "B_SPLINE_CURVE_WITH_KNOTS" => {
                 assert!(
@@ -725,6 +780,7 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
                         length(sub(vertex, point)) <= slack(scale),
                         "edge #{edge}: the {name} vertex is not on the curve"
                     );
+                    mismatch = mismatch.max(length(sub(vertex, point)));
                 }
                 curves.insert(edge, Curve::Spline { samples });
             }
@@ -1257,6 +1313,13 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
         );
     }
 
+    // The uncertainty the file declares covers every end vertex of every edge: a CAD that checks a
+    // vertex against its curve to that has nothing to say.
+    assert!(
+        mismatch <= uncertainty,
+        "an end vertex is {mismatch:e} from the curve of its edge and the file declares {uncertainty:e}"
+    );
+
     Verified {
         faces: faces.len(),
         edges: edge_curves.len(),
@@ -1277,6 +1340,9 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
             .values()
             .filter(|c| matches!(c, Curve::Spline { .. }))
             .count(),
+        polylines,
+        edge_mismatch: mismatch,
+        uncertainty: declared,
         volume,
     }
 }

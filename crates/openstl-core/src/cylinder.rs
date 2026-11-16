@@ -824,10 +824,14 @@ fn grow_group(
     for _ in 0..4 {
         fit = fit_group(cx, &members, axis_of(axis_sum)?, scratch)?;
         let before = members.len();
+        // A facet with slivers of another surface in its region stays: its corners that are off the
+        // cylinder are the slivers', and they are taken out of the region afterwards (see `Trim`).
+        // Dropping it (the seed, if the seed is such a facet, ended the search for good) breaks
+        // the strip, and with it every cylinder and sphere that ends against it.
         members.retain(|&m| {
             cx.verts_of(m).iter().all(|&v| {
                 (rho(&fit, cx.positions[v as usize]) - fit.radius).abs() <= STRICT * tolerance
-            })
+            }) || slivers(cx, &fit, m).is_some()
         });
         if !members.contains(&seed) {
             return None;
@@ -942,39 +946,88 @@ fn grow_group(
     // Only a ring that goes all round has curves of its own to end in; an arc ends in lines
     // along its axis and nothing else.
     let mut slanted: Vec<u32> = Vec::new();
-    let ends = match boundary_with(
-        cx,
-        &tris,
-        &in_group_tri,
-        probe.axis,
-        probe.origin,
-        edges,
-        ring,
-        Some(&mut slanted),
-    ) {
-        Some(ends) => ends,
-        None => {
-            // Slivers of another surface merged into the regions of the facets, with corners
-            // that the tolerance let pass: a cylinder if they are left out.
-            let loose = slivers_of(cx, &members, &slanted)?;
-            let in_group_trimmed = |t: u32| in_group_tri(t) && !loose.contains(&t);
-            let tris: Vec<u32> = tris
-                .iter()
-                .copied()
-                .filter(|t| !loose.contains(t))
-                .collect();
-            let ends = boundary(
-                cx,
-                &tris,
-                &in_group_trimmed,
-                probe.axis,
-                probe.origin,
-                edges,
-                ring,
-            )?;
-            trimmed = loose;
+    // The slivers of the facets that stayed in the group with them (see above): the group is looked
+    // at without them, and if it is a cylinder then, they are asked to be taken out of their regions.
+    // (Left in, the two edges of a sliver that slant would be cuts of a ring, a loop of their own,
+    // or the end of an arc that goes up to the corner of the sliver.)
+    let mut with_slivers: Vec<u32> = members
+        .iter()
+        .filter_map(|&m| slivers(cx, &fit, m))
+        .flat_map(|trim| trim.triangles)
+        .collect();
+    with_slivers.sort_unstable();
+    // A first look: the group without the slivers that are known, if there are any.
+    let first = if with_slivers.is_empty() {
+        boundary_with(
+            cx,
+            &tris,
+            &in_group_tri,
+            probe.axis,
+            probe.origin,
+            edges,
+            ring,
+            Some(&mut slanted),
+        )
+    } else {
+        let outside = |t: u32| with_slivers.binary_search(&t).is_ok();
+        let kept: Vec<u32> = tris.iter().copied().filter(|&t| !outside(t)).collect();
+        boundary_with(
+            cx,
+            &kept,
+            &|t| in_group_tri(t) && !outside(t),
+            probe.axis,
+            probe.origin,
+            edges,
+            ring,
+            Some(&mut slanted),
+        )
+    };
+    // An arc that ends against planes that cut it obliquely (not in a circle, not in a line along
+    // its axis) has chains of edges for ends, which only the cuts say: see [`analyse_arc_cuts`].
+    let mut oblique = false;
+    let ends = match first {
+        Some(ends) => {
+            trimmed = std::mem::take(&mut with_slivers);
             ends
         }
+        None => match slivers_of(cx, &members, &slanted) {
+            // Slivers of another surface merged into the regions of the facets, with corners
+            // that the tolerance let pass: a cylinder if they are left out.
+            Some(more) => {
+                let mut loose = more;
+                loose.extend_from_slice(&with_slivers);
+                loose.sort_unstable();
+                loose.dedup();
+                let ends = {
+                    let outside = |t: u32| loose.binary_search(&t).is_ok();
+                    let kept: Vec<u32> = tris.iter().copied().filter(|&t| !outside(t)).collect();
+                    boundary(
+                        cx,
+                        &kept,
+                        &|t| in_group_tri(t) && !outside(t),
+                        probe.axis,
+                        probe.origin,
+                        edges,
+                        ring,
+                    )?
+                };
+                trimmed = loose;
+                ends
+            }
+            None if !ring && !slanted.is_empty() && with_slivers.is_empty() => {
+                oblique = true;
+                boundary(
+                    cx,
+                    &tris,
+                    &in_group_tri,
+                    probe.axis,
+                    probe.origin,
+                    edges,
+                    true,
+                )?
+            }
+            None => return None,
+        },
     };
     // Where another surface cuts the group: a tilted plane (the end of a pin cut at an angle),
     // or the rim of a hole, the facets of which have to be found as well.
@@ -982,9 +1035,13 @@ fn grow_group(
         let r = cx.regions.region_of[t as usize] as usize;
         r < planar && taken[r]
     };
-    let loops = analyse_cuts(cx, &ends.cuts, probe.axis, probe.origin, &owned)?;
+    let loops = if oblique {
+        analyse_arc_cuts(cx, &ends.cuts, probe.axis, &owned)?
+    } else {
+        analyse_cuts(cx, &ends.cuts, probe.axis, probe.origin, &owned)?
+    };
     let rings = ends.rings;
-    if rings.len() + loops.winding != 2 {
+    if rings.len() + loops.winding + loops.chains != 2 {
         return None; // a cylinder ends at exactly two heights, or curves that go round it
     }
     let mut uneven = std::mem::take(&mut scratch.uneven);
@@ -1035,7 +1092,7 @@ fn grow_group(
         surface: Curved::Cylinder(cylinder),
         rings,
         crossed: loops.sides.clone(),
-        sides: loops.sides,
+        sides: loops.sides.into_iter().chain(loops.chain_sides).collect(),
     })
 }
 
@@ -1128,6 +1185,11 @@ pub(crate) struct Loops {
     /// The triangles across the cuts that are not part of one flat face: facets of other
     /// surfaces, which have to be found as well for the group to be a face.
     pub sides: Vec<u32>,
+    /// How many ends of an arc are curves of their own (see [`analyse_arc_cuts`]).
+    pub chains: usize,
+    /// The part of the triangles across those ends that are no flat face (they are `sides`, but no
+    /// hole is drilled across the group there: nothing to look for beyond them).
+    pub chain_sides: Vec<u32>,
 }
 
 /// Sorts the edges of a group of facets that are not chords of rings (`cuts`) into loops about
@@ -1244,11 +1306,11 @@ pub(crate) fn analyse_cuts(
         }
         // What lies across: one flat face (a plane cutting), or whatever it is, which has to be
         // found as a surface of its own.
-        let flat_region = |k: usize| {
-            let t = cuts[k].across;
+        let flat_of = |t: u32| {
             let r = cx.regions.region_of[t as usize];
             (r < planar && !owned(t)).then_some(r)
         };
+        let flat_region = |k: usize| flat_of(cuts[k].across);
         let first_flat = flat_region(members[0]);
         let one_plane =
             first_flat.is_some() && members.iter().all(|&k| flat_region(k) == first_flat);
@@ -1258,11 +1320,127 @@ pub(crate) fn analyse_cuts(
                 return None;
             }
         } else {
-            loops.sides.extend(members.iter().map(|&k| cuts[k].across));
+            // What is flat across is a face as it is (the chord of a ring against the plane that
+            // ends the cylinder, a cut against a plane that cuts it); what is not is to be found.
+            loops.sides.extend(
+                members
+                    .iter()
+                    .map(|&k| cuts[k].across)
+                    .filter(|&t| flat_of(t).is_none()),
+            );
         }
     }
     loops.sides.sort_unstable();
     loops.sides.dedup();
+    Some(loops)
+}
+
+/// What the cuts of an ARC make: the ends where it is cut by a surface that does not meet it in a
+/// circle, an arc of an ellipse where a tilted plane cuts it, the curve where another surface does.
+///
+/// An arc ends in two lines along its axis, against flat faces tangent to it (`fine` cuts), and
+/// between them in two ends of its own: a circle (a ring of chords at one height, see
+/// [`Ends::rings`]) or a chain of edges that are not fine, which runs from the end of one line to
+/// the end of the other. Each chain is an end of the arc (`chains`): the B-rep writes the curve of
+/// each as a B-spline through its corners. What is across a chain is one flat face that is neither
+/// perpendicular nor parallel to the axis (a plane cutting the cylinder: the edge is an arc of an
+/// ellipse), or triangles that are no flat face, which are `chain_sides` for [`crate::shapes`] to
+/// confirm.
+///
+/// `None` for what is not that: a chain that does not start and end at a line along the axis, one
+/// where several meet, a closed loop (a hole in the arc: an arc is refused with one), and an end
+/// whose neighbours are several flat faces or flat faces and other triangles. The facets of a
+/// sphere beside one of its strips are flat regions of their own, one beside another: a strip of
+/// them is no cylinder, and what lies across its ends says so.
+pub(crate) fn analyse_arc_cuts(
+    cx: &Context,
+    cuts: &[Cut],
+    axis: [f64; 3],
+    owned: &dyn Fn(u32) -> bool,
+) -> Option<Loops> {
+    let mut loops = Loops::default();
+    let mut incident: Vec<(u32, u32)> = Vec::with_capacity(2 * cuts.len());
+    for (k, cut) in cuts.iter().enumerate() {
+        incident.extend(cut.ends.map(|v| (v, k as u32)));
+    }
+    incident.sort_unstable();
+    let at = |v: u32| {
+        let low = incident.partition_point(|&(x, _)| x < v);
+        let high = incident.partition_point(|&(x, _)| x <= v);
+        &incident[low..high]
+    };
+    let slanted = |k: usize| !cuts[k].fine;
+    let degree = |v: u32| at(v).iter().filter(|&&(_, k)| slanted(k as usize)).count();
+    let planar = cx.regions.planes.len() as u32;
+    let flat = |t: u32| {
+        let r = cx.regions.region_of[t as usize];
+        (r < planar && !owned(t)).then_some(r)
+    };
+    let (perpendicular, parallel) = (PLANE_ANGLE.cos(), PLANE_ANGLE.sin());
+    let mut done = vec![false; cuts.len()];
+    // From the end of a chain walked so far (`v`, reached by cut `e`) to the end of the chain.
+    let walk =
+        |mut v: u32, mut e: usize, chain: &mut Vec<usize>, done: &mut Vec<bool>| -> Option<u32> {
+            loop {
+                match degree(v) {
+                    1 => return Some(v),
+                    2 => {
+                        let next = at(v)
+                            .iter()
+                            .map(|&(_, k)| k as usize)
+                            .find(|&k| slanted(k) && k != e)?;
+                        if done[next] {
+                            return None; // all the way round: a loop, not an end
+                        }
+                        done[next] = true;
+                        chain.push(next);
+                        let [a, b] = cuts[next].ends;
+                        v = if a == v { b } else { a };
+                        e = next;
+                    }
+                    _ => return None, // where several meet
+                }
+            }
+        };
+    for first in (0..cuts.len()).filter(|&k| slanted(k)) {
+        if done[first] {
+            continue;
+        }
+        done[first] = true;
+        let mut chain = vec![first];
+        let [a, b] = cuts[first].ends;
+        let (start, finish) = (
+            walk(a, first, &mut chain, &mut done)?,
+            walk(b, first, &mut chain, &mut done)?,
+        );
+        // Each end of the chain is where a line along the axis goes off.
+        let meets_a_line = |v: u32| at(v).iter().any(|&(_, k)| cuts[k as usize].fine);
+        if start == finish || !meets_a_line(start) || !meets_a_line(finish) {
+            return None;
+        }
+        loops.chains += 1;
+        let across: Vec<u32> = chain.iter().map(|&k| cuts[k].across).collect();
+        let (flats, others): (Vec<u32>, Vec<u32>) =
+            across.iter().partition(|&&t| flat(t).is_some());
+        match (flats.first(), others.is_empty()) {
+            // one flat face all along the chain, and it cuts the cylinder obliquely
+            (Some(&t), true) => {
+                let region = flat(t)?;
+                if flats.iter().any(|&u| flat(u) != Some(region)) {
+                    return None;
+                }
+                let along = dot(cx.regions.planes[region as usize].normal, axis).abs();
+                if along >= perpendicular || along <= parallel {
+                    return None;
+                }
+            }
+            // no flat face: what is there has to be found as a surface of its own
+            (None, _) => loops.chain_sides.extend(others),
+            _ => return None,
+        }
+    }
+    loops.chain_sides.sort_unstable();
+    loops.chain_sides.dedup();
     Some(loops)
 }
 
@@ -1964,6 +2142,38 @@ mod tests {
                 assert_eq!(loose, vec![highest(cx, r)]);
             }
         });
+    }
+
+    #[test]
+    fn a_facet_whose_sliver_is_between_one_and_a_half_and_three_tolerances_off_is_still_trimmed() {
+        // A strip of 960 facets (the sag of one is a few tolerances, so the corner of the sliver
+        // that is not the facet's lies between the strict limit and the rough one: the facet joins
+        // the group while it grows and the strict check of the end would drop it, leaving the strip
+        // broken there, or the group without its seed when the facet is the one the search starts
+        // from, and with nothing asking for the sliver to be taken out). A part moved 200 mm from
+        // the origin has the same, with its few facets that have slivers.
+        use crate::testutil::pin_with_staggered_dome;
+        for k in [0, 1, 480] {
+            let triangles = pin_with_staggered_dome(960, 5.0, 20.0, 4, &|j| j == k);
+            let mut builder = MeshBuilder::new();
+            for t in &triangles {
+                builder.push_triangle(*t);
+            }
+            let mesh = builder.finish();
+            let topology = Topology::build(&mesh).unwrap();
+            let regions = grow_planes(&mesh, &topology);
+            let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+            let cx = build_context(&mesh, &topology, &positions, &regions, regions.tolerance);
+            let with_sliver: Vec<u32> = (0..regions.planes.len() as u32)
+                .filter(|&r| cx.tris_of(r).len() == 3)
+                .collect();
+            assert_eq!(with_sliver.len(), 1, "facet {k}");
+            let (_, trims) = candidates_and_trims(&cx, mesh.vertices.len(), &[]);
+            assert!(
+                trims.iter().any(|t| t.region == with_sliver[0]),
+                "the sliver of facet {k} is not asked to be taken out"
+            );
+        }
     }
 
     #[test]

@@ -210,6 +210,12 @@ enum Attempt {
         crossing: Vec<(u32, [f64; 3])>,
         holes: Vec<([f64; 3], f64, f64)>,
     },
+    /// A surface that goes all round has a loop of several edges (a ring that is part circle, part
+    /// curve of another surface) and no vertex of it is where the circles of the surface start: for
+    /// each such face its region, the direction of its axis and the azimuth of a vertex of that
+    /// loop, to which the start of the circles of every surface on that line is turned, so that
+    /// the seam can run from the vertex of the circle to the vertex of the loop.
+    Align(Vec<(u32, [f64; 3], f64)>),
 }
 
 /// Builds the faces of a closed mesh from its planar regions.
@@ -225,6 +231,8 @@ pub(crate) fn build(
     };
     // The directions whose circles have been started somewhere else already.
     let mut turned: Vec<[f64; 3]> = Vec::new();
+    // The lines whose circles have been started at a vertex of a loop of several edges.
+    let mut aligned: Vec<Curved> = Vec::new();
     let mut rounds = 0;
     while rounds < MAX_ROUNDS {
         match attempt(&cx, &regions)? {
@@ -232,6 +240,30 @@ pub(crate) fn build(
             Attempt::Demote(bad) => {
                 regions.demote(&bad);
                 rounds += 1;
+            }
+            Attempt::Align(requests) => {
+                let mut bad = vec![false; regions.count()];
+                for (region, axis, angle) in requests {
+                    let own = regions.curved(region).clone();
+                    let limit = 8.0 * regions.tolerance;
+                    if aligned
+                        .iter()
+                        .any(|a| parallel(a.axis(), axis) && same_line(a, &own, limit))
+                    {
+                        bad[region as usize] = true; // turning did not clear it
+                        continue;
+                    }
+                    for surface in &mut regions.curved {
+                        if parallel(surface.axis(), axis) && same_line(surface, &own, limit) {
+                            surface.turn_reference(axis, angle);
+                        }
+                    }
+                    aligned.push(own);
+                }
+                if bad.iter().any(|&b| b) {
+                    regions.demote(&bad);
+                    rounds += 1;
+                }
             }
             Attempt::Turn { crossing, holes } => {
                 let mut bad = vec![false; regions.count()];
@@ -382,6 +414,16 @@ fn classify(regions: &Regions, surface: u32, other: u32) -> Boundary {
         if own.kind() == Kind::Cylinder && neighbour.kind() == Kind::Cylinder && !coaxial {
             return Boundary::Crossing;
         }
+        // So do a cylinder and a cone, or two cylinders, whose axes are parallel but not the same
+        // line: a countersink beside a counterbore meets its wall along a curve of its own.
+        if coaxial
+            && [own.kind(), neighbour.kind()]
+                .iter()
+                .all(|k| matches!(k, Kind::Cylinder | Kind::Cone))
+            && !same_line(own, neighbour, 8.0 * regions.tolerance)
+        {
+            return Boundary::Crossing;
+        }
         return if coaxial {
             Boundary::Circle(if rank(neighbour) < rank(own) {
                 other
@@ -419,6 +461,11 @@ fn classify(regions: &Regions, surface: u32, other: u32) -> Boundary {
     } else {
         Boundary::Unsupported
     }
+}
+
+/// Do the axes of two surfaces whose axes are parallel lie along one line (to within `limit`)?
+fn same_line(a: &Curved, b: &Curved, limit: f64) -> bool {
+    norm(cross(sub(b.origin(), a.origin()), a.axis())) <= limit
 }
 
 /// What lies across a ring.
@@ -759,7 +806,10 @@ fn crossing_segment(
     segments: &mut Segments,
 ) -> bool {
     let count = chain.vertices.len();
-    if chain.vertices.first() != chain.vertices.last() || count < 2 * spline::MIN_POINTS {
+    if chain.vertices.first() != chain.vertices.last() {
+        return open_crossing_segment(cx, sides, tolerance, chain, segments);
+    }
+    if count < 2 * spline::MIN_POINTS {
         return false;
     }
     let planes: Vec<Plane> = sides
@@ -864,6 +914,63 @@ fn crossing_segment(
     segments.splines.push(curve);
     for (index, &e) in chain.edges.iter().enumerate() {
         segments.of[e as usize] = edge;
+        segments.forward[e as usize] = cx.topology.edges[e as usize][0] == chain.vertices[index];
+    }
+    true
+}
+
+/// As [`crossing_segment`] for a chain that is open: the curve where two surfaces meet from one
+/// node to another (the arc of an ellipse where a tilted plane cuts part of a cylinder, which ends
+/// against flat faces tangent to it): a B-spline through the corners of the chain taken onto both
+/// surfaces, from the first to the last. Its ends are the vertices of the chain: where they are
+/// placed the ends of the curve follow them (`BSpline::set_ends`).
+fn open_crossing_segment(
+    cx: &Context,
+    sides: [Side; 2],
+    tolerance: f64,
+    chain: &mut Chain,
+    segments: &mut Segments,
+) -> bool {
+    let count = chain.vertices.len();
+    if count < spline::MIN_POINTS {
+        return false;
+    }
+    let mut planes: Vec<Plane> = Vec::new();
+    let mut surfaces: Vec<&Curved> = Vec::new();
+    for side in &sides {
+        match side {
+            Side::Plane(plane) => planes.push(**plane),
+            Side::Curved(Curved::Extrusion(_)) => return false,
+            Side::Curved(surface) => surfaces.push(surface),
+        }
+    }
+    let mut through: Vec<[f64; 3]> = Vec::with_capacity(count);
+    for &v in &chain.vertices {
+        let Some(p) = project_onto(cx.positions[v as usize], &planes, &surfaces, tolerance) else {
+            return false;
+        };
+        through.push(p);
+    }
+    let miss = |p: [f64; 3]| {
+        sides
+            .iter()
+            .map(|s| s.distance(p).abs())
+            .fold(0.0, f64::max)
+    };
+    let Some(curve) = BSpline::thinned(&through, &miss, tolerance / 4.0) else {
+        return false;
+    };
+    for k in 0..=4 * curve.points.len() {
+        let at = curve.point(k as f64 / (4 * curve.points.len()) as f64);
+        for side in &sides {
+            segments.deviation = segments.deviation.max(side.distance(at).abs());
+        }
+    }
+    let ends = [chain.vertices[0], chain.vertices[count - 1]];
+    let id = segments.push(ends, Curve::Spline(segments.splines.len() as u32));
+    segments.splines.push(curve);
+    for (index, &e) in chain.edges.iter().enumerate() {
+        segments.of[e as usize] = id;
         segments.forward[e as usize] = cx.topology.edges[e as usize][0] == chain.vertices[index];
     }
     true
@@ -1422,6 +1529,8 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     // Where the holes in faces that go all round are, and the faces whose seam is across one.
     let mut hole_spans: Vec<([f64; 3], f64, f64)> = Vec::new();
     let mut seam_across: Vec<(u32, [f64; 3])> = Vec::new();
+    // The faces whose start of circles has to be turned to a vertex of a loop (`Attempt::Align`).
+    let mut aligns: Vec<(u32, [f64; 3], f64)> = Vec::new();
     // Per region: the loops, the outer one first.
     let mut ordered: Vec<usize> = Vec::with_capacity(raw.len());
     for r in 0..region_count {
@@ -1453,10 +1562,63 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                 }
                 _ => true,
             };
-            let (round, other): (Vec<usize>, Vec<usize>) = ids
-                .iter()
-                .copied()
-                .partition(|&i| closed(i).is_some_and(goes_round));
+            // How many whole turns a loop of several edges makes round the axis, from points along
+            // its edges (the arc of a circle, a free-form curve, the two ends of a line).
+            let turns = |i: usize| -> i64 {
+                let mut samples: Vec<[f64; 3]> = Vec::new();
+                for &(segment, forward) in ring(i) {
+                    let [a, b] = segments.ends[segment as usize];
+                    let at = |id: u32| points[brep_id[id as usize] as usize];
+                    samples.push(at(if forward { a } else { b }));
+                    match segments.curve[segment as usize] {
+                        Curve::Spline(k) => {
+                            let curve = &segments.splines[k as usize];
+                            for j in 1..16 {
+                                let t = f64::from(j) / 16.0;
+                                samples.push(curve.point(if forward { t } else { 1.0 - t }));
+                            }
+                        }
+                        Curve::Circle {
+                            centre,
+                            axis,
+                            ref_dir,
+                            radius,
+                        } => {
+                            let side = cross(axis, ref_dir);
+                            let angle_of = |p: [f64; 3]| {
+                                let r = sub(p, centre);
+                                dot(r, side).atan2(dot(r, ref_dir))
+                            };
+                            let (start, end) = (angle_of(at(a)), angle_of(at(b)));
+                            let sweep = if a == b {
+                                std::f64::consts::TAU
+                            } else {
+                                (end - start).rem_euclid(std::f64::consts::TAU)
+                            };
+                            for j in 1..16 {
+                                let t = f64::from(j) / 16.0;
+                                let angle = if forward {
+                                    start + sweep * t
+                                } else {
+                                    end - sweep * t
+                                };
+                                let (sin, cos) = angle.sin_cos();
+                                samples.push(std::array::from_fn(|k| {
+                                    centre[k] + radius * (cos * ref_dir[k] + sin * side[k])
+                                }));
+                            }
+                        }
+                        Curve::Line => {}
+                    }
+                }
+                winding(surface, &samples)
+            };
+            let goes_once = |i: usize| match closed(i) {
+                Some(segment) => goes_round(segment),
+                None => ring(i).len() >= 2 && turns(i).abs() == 1,
+            };
+            let (round, other): (Vec<usize>, Vec<usize>) =
+                ids.iter().copied().partition(|&i| goes_once(i));
             let valid = match (&round[..], &other[..]) {
                 ([], [only]) => {
                     let ring = ring(*only);
@@ -1468,24 +1630,47 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                 // a cap: one whole circle, the surface closes at a point
                 ([_], []) => true,
                 ([a, b], holes) => {
-                    let starts_right = [*a, *b].iter().all(|&i| {
-                        let segment = closed(i).expect("a closed curve");
-                        let from = segments.ends[segment as usize][0];
-                        match segments.curve[segment as usize] {
-                            // a circle starts where every circle of its surface starts
-                            Curve::Circle { .. } => from as usize >= vertices,
-                            // so does a curve that is not on a wall swept by a free-form one,
-                            // which starts at a vertex of the mesh
-                            _ => {
-                                matches!(surface, Curved::Extrusion(_))
-                                    || surface.angle(points[brep_id[from as usize] as usize]).abs()
-                                        < 1e-6
+                    let canonical = axis_of(surface.axis()).unwrap_or(surface.axis());
+                    let sign = dot(surface.axis(), canonical).signum();
+                    // A loop of several edges has a vertex where the circles start, or the start is
+                    // turned to one of them (the first): see `Attempt::Align`.
+                    let mut align: Option<f64> = None;
+                    let starts_right = [*a, *b].iter().all(|&i| match closed(i) {
+                        Some(segment) => {
+                            let from = segments.ends[segment as usize][0];
+                            match segments.curve[segment as usize] {
+                                // a circle starts where every circle of its surface starts
+                                Curve::Circle { .. } => from as usize >= vertices,
+                                // so does a curve that is not on a wall swept by a free-form one,
+                                // which starts at a vertex of the mesh
+                                _ => {
+                                    matches!(surface, Curved::Extrusion(_))
+                                        || surface
+                                            .angle(points[brep_id[from as usize] as usize])
+                                            .abs()
+                                            < 1e-6
+                                }
+                            }
+                        }
+                        None => {
+                            let azimuth = |&(segment, forward): &(u32, bool)| {
+                                let [x, y] = segments.ends[segment as usize];
+                                let v = if forward { x } else { y };
+                                surface.angle(points[brep_id[v as usize] as usize])
+                            };
+                            let ring = ring(i);
+                            if ring.iter().any(|e| azimuth(e).abs() < 1e-6) {
+                                true
+                            } else {
+                                align = Some(sign * azimuth(&ring[0]));
+                                false
                             }
                         }
                     });
+                    if let Some(angle) = align {
+                        aligns.push((r as u32, canonical, angle));
+                    }
                     // A hole is a closed curve of its own: where it lies round the axis.
-                    let canonical = axis_of(surface.axis()).unwrap_or(surface.axis());
-                    let sign = dot(surface.axis(), canonical).signum();
                     let spans: Option<Vec<(f64, f64)>> = holes
                         .iter()
                         .map(|&i| {
@@ -1523,7 +1708,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                             if across && starts_right {
                                 seam_across.push((r as u32, canonical));
                             }
-                            starts_right
+                            starts_right || align.is_some()
                         }
                         None => false,
                     }
@@ -1588,6 +1773,9 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     }
     if any_bad {
         return Ok(Attempt::Demote(bad));
+    }
+    if !aligns.is_empty() {
+        return Ok(Attempt::Align(aligns));
     }
     if !seam_across.is_empty() {
         return Ok(Attempt::Turn {
@@ -1670,21 +1858,37 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                 if let [only] = ids {
                     push_loop(&mut oriented, &mut loops, ring(*only));
                 } else {
-                    // A surface that goes all round: the two circles joined by the
-                    // seam, which is run once each way, and a loop for each hole.
-                    let (first, second) = (ring(ids[0])[0], ring(ids[1])[0]);
-                    let ends = [
-                        segments.ends[first.0 as usize][0],
-                        segments.ends[second.0 as usize][0],
-                    ];
+                    // A surface that goes all round: the two curves that go round it joined by
+                    // the seam, which is run once each way, and a loop for each hole. A loop of
+                    // several edges is run from the vertex where the circles of the surface start.
                     let at = |id: u32| points[brep_id[id as usize] as usize];
+                    let start_of = |&(segment, forward): &(u32, bool)| {
+                        let [x, y] = segments.ends[segment as usize];
+                        if forward { x } else { y }
+                    };
+                    let (first, second) = (ring(ids[0]), ring(ids[1]));
+                    let nearest = |edges: &[(u32, bool)]| {
+                        (0..edges.len())
+                            .min_by(|&x, &y| {
+                                let azimuth =
+                                    |k: usize| surface.angle(at(start_of(&edges[k]))).abs();
+                                azimuth(x).total_cmp(&azimuth(y))
+                            })
+                            .unwrap_or(0)
+                    };
+                    let (ka, kb) = (nearest(first), nearest(second));
+                    let ends = [start_of(&first[ka]), start_of(&second[kb])];
                     let inside = curved_tris[r as usize - planar_count]
                         .iter()
                         .flat_map(|&t| mesh.triangles[t as usize])
                         .map(|v| cx.positions[v as usize]);
                     let curve = seam_curve(surface, at(ends[0]), at(ends[1]), inside);
                     let seam = segments.push(ends, curve);
-                    let joined = [first, (seam, true), second, (seam, false)];
+                    let mut joined: Vec<(u32, bool)> =
+                        first[ka..].iter().chain(&first[..ka]).copied().collect();
+                    joined.push((seam, true));
+                    joined.extend(second[kb..].iter().chain(&second[..kb]));
+                    joined.push((seam, false));
                     push_loop(&mut oriented, &mut loops, &joined);
                     for &hole in &ids[2..] {
                         push_loop(&mut oriented, &mut loops, ring(hole));

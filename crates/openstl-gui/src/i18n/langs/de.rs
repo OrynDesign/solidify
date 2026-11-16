@@ -117,7 +117,7 @@ translations! {
     BlockInconsistentEdges => "Kanten, an denen benachbarte Dreiecke entgegengesetzt ausgerichtet sind: {0} (umgedrehte Dreiecke).",
     BlockDegenerateTriangles => "Entartete Dreiecke mit (fast) keiner Fläche: {0}.",
     BlockNoTriangles => "Das Modell enthält keine verwendbaren Dreiecke.",
-    BlockInwardShells => "Nach innen zeigende Schalen: {0} von {1}. Die anderen zeigen nach außen: Hohlräume und umgedrehte Teile werden noch nicht unterstützt.",
+    BlockInwardShells => "Nach innen zeigende Schalen, die in keinem Körper liegen: {0} von {1}. Sie sind weder Körper noch Hohlräume (umgedrehte Teile).",
     BlockFlatShells => "Flache Schalen, die kein Volumen umschließen: {0} von {1}.",
     BlockTopology => "Interne Prüfung fehlgeschlagen: {0}",
     WarnTrailingBytes => "Nach dem letzten Dreieck ignorierte Bytes: {0}.",

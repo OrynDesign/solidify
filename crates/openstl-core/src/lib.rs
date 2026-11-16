@@ -21,6 +21,7 @@ pub mod format;
 pub mod inspect;
 pub mod mesh;
 mod nesting;
+pub mod nurbs;
 pub mod obj;
 mod planar;
 pub mod ply;

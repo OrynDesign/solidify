@@ -361,6 +361,7 @@ pub(crate) fn step_options(
         merge_planes,
         cylinders,
         align,
+        ..StepOptions::default()
     }
 }
 

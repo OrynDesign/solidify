@@ -5,13 +5,21 @@
 //! representation, `MANIFOLD_SOLID_BREP` made of `ADVANCED_FACE`s on planes with
 //! shared edges), so other tools read it as an ordinary solid.
 
+mod edges;
+mod faces;
 pub mod format;
+mod shells;
+mod sink;
 mod writer;
 
+#[cfg(test)]
+mod legacy;
+#[cfg(test)]
+mod same;
 #[cfg(test)]
 pub(crate) mod testkit;
 #[cfg(test)]
 mod void_tests;
 
 pub(crate) use writer::write_brep;
-pub use writer::{StepOptions, StepStats, write_step};
+pub use writer::{Compact, StepOptions, StepStats, write_step};

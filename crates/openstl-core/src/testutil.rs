@@ -1827,3 +1827,174 @@ pub fn pin_with_sliver_dome(
     }
     triangles
 }
+
+/// The triangles with every coordinate rounded to a multiple of `step` (computed in `f64`, then stored as
+/// an `f32`): the mesh of a program that rounds its numbers, to a micrometre say, before it writes them,
+/// so that every vertex is off the surface it came from by up to half a step on each axis.
+pub fn quantised(triangles: &[Tri], step: f64) -> Vec<Tri> {
+    triangles
+        .iter()
+        .map(|t| t.map(|v| v.map(|x| ((f64::from(x) / step).round() * step) as f32)))
+        .collect()
+}
+
+/// A plate 8 high with a pocket of radius 3 cut 3 deep from its bottom face, beside a hole of radius
+/// 1.7 whose lower rim is a 45 degree countersink of 0.4 (the cone goes from radius 2.1 at the bottom
+/// face to 1.7). The axes are 4.77 apart, so the cone reaches 0.33 up the wall of the pocket and meets it
+/// along a curve of 13 corners that no plane contains: the wall of the pocket is a ring that is part
+/// circle at the bottom and part curve of the cone, which is a ring of its own. The wall of the pocket
+/// and the cone are triangles that zigzag between rings at other angles (no two coplanar), as an
+/// exporter writes them. `noise` moves the corners of the curve off both surfaces (it puts them on its
+/// own approximation of the curve, a few ten-thousandths of a millimetre off). The pocket is
+/// centred on (-2.385, 0), the hole on (2.385, 0).
+pub fn counterbore_beside_countersink(noise: f64) -> Vec<Tri> {
+    use std::f64::consts::TAU;
+    type Ring = Vec<(f64, [f64; 3])>;
+    type Piece = (Vec<[[f64; 3]; 3]>, Box<dyn Fn([f64; 3]) -> [f64; 3]>);
+    let (a, b, s) = ([-2.385f64, 0.0], [2.385f64, 0.0], [0.45f64, 0.0]);
+    let (ra, rb, r0, rim, top, depth) = (3.0f64, 1.7f64, 2.1f64, 0.4f64, 8.0f64, 3.0f64);
+    let about = |c: [f64; 2], p: [f64; 3]| (p[1] - c[1]).atan2(p[0] - c[0]).rem_euclid(TAU);
+    let sorted = |c: [f64; 2], mut points: Vec<[f64; 3]>| -> Ring {
+        points.sort_by(|p, q| about(c, *p).total_cmp(&about(c, *q)));
+        points.into_iter().map(|p| (about(c, p), p)).collect()
+    };
+    let circle = |c: [f64; 2], r: f64, z: f64, n: usize, phase: f64| -> Vec<[f64; 3]> {
+        (0..n)
+            .map(|k| {
+                let t = phase + TAU * k as f64 / n as f64;
+                [c[0] + r * t.cos(), c[1] + r * t.sin(), z]
+            })
+            .collect()
+    };
+    // The curve where the cone meets the wall of the pocket, from p1 to p2 (both on the bottom face).
+    let half = ((4.77f64 * 4.77 + ra * ra - r0 * r0) / (2.0 * 4.77 * ra)).acos();
+    let at_a = |t: f64, z: f64| [a[0] + ra * t.cos(), a[1] + ra * t.sin(), z];
+    let (p1, p2) = (at_a(-half, 0.0), at_a(half, 0.0));
+    let bump: Vec<[f64; 3]> = (1..12)
+        .map(|k| {
+            let t = -half + 2.0 * half * f64::from(k) / 12.0;
+            let q = at_a(t, 0.0);
+            let z = r0 - (q[0] - b[0]).hypot(q[1] - b[1]);
+            [q[0] + noise * 0.3, q[1] + noise * 0.2, z + noise * 0.9]
+        })
+        .collect();
+    // Arcs of the two circles on the bottom face, outside each other.
+    let arc_a: Vec<[f64; 3]> = (1..60)
+        .map(|k| at_a(half + (TAU - 2.0 * half) * f64::from(k) / 60.0, 0.0))
+        .collect();
+    let (psi1, psi2) = (about(b, p1), about(b, p2));
+    let (lo, hi) = (psi1.min(psi2), psi1.max(psi2));
+    let arc_b: Vec<[f64; 3]> = (1..40)
+        .map(|k| {
+            let t = hi + (lo + TAU - hi) * f64::from(k) / 40.0;
+            [b[0] + r0 * t.cos(), b[1] + r0 * t.sin(), 0.0]
+        })
+        .collect();
+    let ends = [p1, p2];
+    let ring_a_low = sorted(a, [&ends[..], &arc_a, &bump].concat());
+    let cone_rim = sorted(b, [&ends[..], &arc_b, &bump].concat());
+    let union = sorted(s, [&ends[..], &arc_a, &arc_b].concat());
+    let ring_a_top = sorted(a, circle(a, ra, depth, 72, 0.011));
+    let ring_b_in = sorted(b, circle(b, rb, rim, 48, 0.0));
+    let ring_b_top = sorted(b, circle(b, rb, top, 48, 0.0));
+    // The outline of the plate: its points as seen from the middle of the lens (for the bottom face) and
+    // from the hole (for the top face).
+    let outer = circle(s, 10.0, 0.0, 64, 0.0);
+    let outer_low = sorted(s, outer.clone());
+    let outer_top: Ring = outer_low
+        .iter()
+        .map(|&(t, p)| (t, [p[0], p[1], top]))
+        .collect();
+    let outer_top_b = sorted(b, outer.iter().map(|p| [p[0], p[1], top]).collect());
+
+    // Triangles between two closed rings round one centre, each sorted by angle: the two are walked
+    // together, a triangle being made at each step from the edge of the ring that advances and the
+    // vertex that the other ring is at.
+    let strip = |inner: &Ring, outer: &Ring| -> Vec<[[f64; 3]; 3]> {
+        let (ni, no) = (inner.len() as isize, outer.len() as isize);
+        let angle = |ring: &Ring, k: isize| {
+            let n = ring.len() as isize;
+            ring[k.rem_euclid(n) as usize].0 + TAU * k.div_euclid(n) as f64
+        };
+        let point = |ring: &Ring, k: isize| ring[k.rem_euclid(ring.len() as isize) as usize].1;
+        // the outer vertex at or before the first inner one
+        let mut j: isize = -1;
+        while angle(outer, j + 1) <= angle(inner, 0) {
+            j += 1;
+        }
+        let mut i: isize = 0;
+        let mut out = Vec::new();
+        for _ in 0..ni + no {
+            if angle(inner, i + 1) <= angle(outer, j + 1) {
+                out.push([point(inner, i), point(inner, i + 1), point(outer, j)]);
+                i += 1;
+            } else {
+                out.push([point(outer, j), point(outer, j + 1), point(inner, i)]);
+                j += 1;
+            }
+        }
+        out
+    };
+    let quads = |low: &Ring, high: &Ring| -> Vec<[[f64; 3]; 3]> {
+        let n = low.len();
+        (0..n)
+            .flat_map(|i| {
+                let j = (i + 1) % n;
+                [
+                    [low[i].1, low[j].1, high[j].1],
+                    [low[i].1, high[j].1, high[i].1],
+                ]
+            })
+            .collect()
+    };
+    let mut pieces: Vec<Piece> = Vec::new();
+    let radial = |c: [f64; 2], sign: f64| -> Box<dyn Fn([f64; 3]) -> [f64; 3]> {
+        Box::new(move |p| {
+            let (x, y) = (p[0] - c[0], p[1] - c[1]);
+            let l = x.hypot(y);
+            [sign * x / l, sign * y / l, 0.0]
+        })
+    };
+    let constant = |n: [f64; 3]| -> Box<dyn Fn([f64; 3]) -> [f64; 3]> { Box::new(move |_| n) };
+    pieces.push((strip(&union, &outer_low), constant([0.0, 0.0, -1.0])));
+    pieces.push((strip(&ring_b_top, &outer_top_b), constant([0.0, 0.0, 1.0])));
+    pieces.push((quads(&outer_low, &outer_top), radial(s, 1.0)));
+    pieces.push((strip(&ring_a_low, &ring_a_top), radial(a, -1.0)));
+    pieces.push((quads(&ring_b_in, &ring_b_top), radial(b, -1.0)));
+    let centre = ring_a_top.iter().map(|v| v.1).collect::<Vec<_>>();
+    pieces.push((
+        (0..centre.len())
+            .map(|i| {
+                [
+                    [a[0], a[1], depth],
+                    centre[i],
+                    centre[(i + 1) % centre.len()],
+                ]
+            })
+            .collect(),
+        constant([0.0, 0.0, -1.0]),
+    ));
+    // The countersink faces the void: toward its axis and down.
+    pieces.push((
+        strip(&ring_b_in, &cone_rim),
+        Box::new(move |p| {
+            let (x, y) = (p[0] - b[0], p[1] - b[1]);
+            let l = x.hypot(y);
+            [-x / l, -y / l, -1.0]
+        }),
+    ));
+    let mut triangles = Vec::new();
+    for (list, wanted) in pieces {
+        for t in list {
+            let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+            let middle: [f64; 3] = std::array::from_fn(|i| (t[0][i] + t[1][i] + t[2][i]) / 3.0);
+            let flip = dot(n, wanted(middle)) < 0.0;
+            let mut f = t.map(|v| v.map(|x| x as f32));
+            if flip {
+                f.swap(1, 2);
+            }
+            triangles.push(f);
+        }
+    }
+    triangles
+}
