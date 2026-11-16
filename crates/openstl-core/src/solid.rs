@@ -102,6 +102,38 @@ impl Solid {
         align: bool,
         turn_cavities: bool,
     ) -> std::result::Result<Brep, String> {
+        self.brep_all(
+            merge_planes,
+            cylinders,
+            align,
+            turn_cavities,
+            (true, crate::fit::BY_DEFAULT),
+        )
+    }
+
+    /// [`Solid::brep`], with `chords`: a curved face may end against what no exact edge is known
+    /// for (a flat face that cuts it, loose triangles) along straight chords, which the result
+    /// declares the deviation of; without it such a face is given up, as it was before chords
+    /// existed (for diagnosis).
+    pub(crate) fn brep_chords(
+        &self,
+        merge_planes: bool,
+        cylinders: bool,
+        align: bool,
+        chords: bool,
+        fit: bool,
+    ) -> std::result::Result<Brep, String> {
+        self.brep_all(merge_planes, cylinders, align, true, (chords, fit))
+    }
+
+    fn brep_all(
+        &self,
+        merge_planes: bool,
+        cylinders: bool,
+        align: bool,
+        turn_cavities: bool,
+        (chords, fit): (bool, bool),
+    ) -> std::result::Result<Brep, String> {
         let turned = if turn_cavities && self.voids() > 0 {
             Some(self.with_cavities_turned()?)
         } else {
@@ -112,8 +144,45 @@ impl Solid {
             None => (&self.mesh, &self.topology),
         };
         let again = second_look(self.lattice_only, self.mesh.triangles.len());
-        let mut brep = build_faces(mesh, topology, merge_planes, cylinders, align, again)?;
+        let mut brep = build_faces(
+            mesh,
+            topology,
+            merge_planes,
+            cylinders,
+            align,
+            again,
+            (chords, fit),
+        )?;
         brep.roles.clone_from(&self.roles);
+        Ok(brep)
+    }
+
+    /// [`Solid::brep`] with the faces where the file puts them: a mesh that was read about a
+    /// centre ([`Mesh::offset`]) has its faces moved back by it, in `f64`, once they are
+    /// recognised (the cavities and the shells of the faces stay as they are). What is written,
+    /// and what the analysis reports, comes from here.
+    pub(crate) fn placed_brep(
+        &self,
+        merge_planes: bool,
+        cylinders: bool,
+        align: bool,
+    ) -> std::result::Result<Brep, String> {
+        let mut brep = self.brep(merge_planes, cylinders, align)?;
+        brep.translate(self.mesh.offset);
+        Ok(brep)
+    }
+
+    /// [`Solid::placed_brep`], with the switch of the chords (see [`Solid::brep_chords`]).
+    pub(crate) fn placed_brep_chords(
+        &self,
+        merge_planes: bool,
+        cylinders: bool,
+        align: bool,
+        chords: bool,
+        fit: bool,
+    ) -> std::result::Result<Brep, String> {
+        let mut brep = self.brep_chords(merge_planes, cylinders, align, chords, fit)?;
+        brep.translate(self.mesh.offset);
         Ok(brep)
     }
 
@@ -147,9 +216,12 @@ fn build_faces(
     cylinders: bool,
     align: bool,
     again: bool,
+    (chords, fit): (bool, bool),
 ) -> std::result::Result<Brep, String> {
     let recognise = |tolerance: f64| {
         let mut regions = planar::grow_at(mesh, topology, tolerance);
+        regions.chords = chords;
+        regions.fit = fit && chords;
         if cylinders {
             shapes::find(mesh, topology, &mut regions);
         }
@@ -422,6 +494,7 @@ fn clean(mesh: &Mesh) -> Cleaned {
             vertices,
             triangles,
             resolution: mesh.resolution.max(lattice),
+            offset: mesh.offset,
         },
         dropped,
         slivers,

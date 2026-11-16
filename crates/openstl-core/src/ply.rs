@@ -39,8 +39,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::polygon::{Cutter, MAX_CORNERS};
-use crate::precision::{Digits, largest_coordinate};
-use crate::{Error, InputFormat, Mesh, MeshBuilder, Result, Warning};
+use crate::precision::Digits;
+use crate::{Error, InputFormat, Mesh, MeshBuilder, Result, Warning, position};
 
 /// How far into the file the header may reach.
 const MAX_HEADER: usize = 1 << 20;
@@ -404,19 +404,16 @@ impl<'a> Data<'a> {
         }
     }
 
-    /// A coordinate of any type, rounded to `f32`.
-    fn coordinate(&mut self, kind: Kind, what: &str) -> Result<f32> {
+    /// A coordinate of any type, as the file has it (an `f32` and an integer are exact in an
+    /// `f64`): the rounding to `f32` is for the caller, which may take a centre off first.
+    fn coordinate(&mut self, kind: Kind, what: &str) -> Result<f64> {
         match self.encoding {
             Encoding::Ascii => {
                 let place = self.place();
                 let word = self.word(what)?;
                 let text = std::str::from_utf8(word).unwrap_or("?");
                 self.digits.see(text);
-                let value = if kind == Kind::F32 {
-                    text.parse::<f32>().ok()
-                } else {
-                    text.parse::<f64>().ok().map(|v| v as f32)
-                };
+                let value = text.parse::<f64>().ok();
                 value.ok_or_else(|| {
                     invalid(format!(
                         "`{}` is not a number, in {what} ({place})",
@@ -426,14 +423,18 @@ impl<'a> Data<'a> {
             }
             Encoding::Binary { big_endian } => {
                 if kind.is_integer() {
-                    return Ok(self.integer(kind, what)? as f32);
+                    return Ok(self.integer(kind, what)? as f64);
                 }
                 let raw = self.take(kind.size(), what)?;
                 Ok(match (kind, big_endian) {
-                    (Kind::F32, false) => f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]),
-                    (Kind::F32, true) => f32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]),
-                    (_, false) => f64::from_le_bytes(raw.try_into().unwrap()) as f32,
-                    (_, true) => f64::from_be_bytes(raw.try_into().unwrap()) as f32,
+                    (Kind::F32, false) => {
+                        f64::from(f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
+                    }
+                    (Kind::F32, true) => {
+                        f64::from(f32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]))
+                    }
+                    (_, false) => f64::from_le_bytes(raw.try_into().unwrap()),
+                    (_, true) => f64::from_be_bytes(raw.try_into().unwrap()),
                 })
             }
         }
@@ -526,7 +527,7 @@ pub fn parse(bytes: &[u8]) -> Result<ParsedPly> {
         encoding: header.encoding,
         digits: Digits::default(),
     };
-    let mut vertices: Option<Vec<[f32; 3]>> = None;
+    let mut vertices: Option<Vertices> = None;
     let mut faces: Option<Faces> = None;
     for element in &header.elements {
         match element.name.as_str() {
@@ -535,7 +536,7 @@ pub fn parse(bytes: &[u8]) -> Result<ParsedPly> {
                 faces = Some(read_faces(
                     &mut data,
                     element,
-                    vertices.as_ref().map(Vec::len),
+                    vertices.as_ref().map(|v| v.positions.len()),
                 )?);
             }
             _ => skip_element(&mut data, element)?,
@@ -552,20 +553,32 @@ pub fn parse(bytes: &[u8]) -> Result<ParsedPly> {
     if let Some(bad) = faces
         .corners
         .iter()
-        .find(|&&c| c as usize >= vertices.len())
+        .find(|&&c| c as usize >= vertices.positions.len())
     {
         return Err(invalid(format!(
             "a face refers to vertex {bad}, but the file has {}",
-            vertices.len()
+            vertices.positions.len()
         )));
     }
-    let mut parsed = build(&vertices, &faces)?;
-    parsed.mesh.resolution = data.digits.step(largest_coordinate(&parsed.mesh.vertices));
+    let mut parsed = build(&vertices.positions, &faces)?;
+    parsed.mesh.offset = vertices.offset;
+    parsed.mesh.resolution = data.digits.step(vertices.largest);
     Ok(parsed)
 }
 
-/// The vertices: the `x`, `y` and `z` of each, whatever else it carries.
-fn read_vertices(data: &mut Data<'_>, element: &Element) -> Result<Vec<[f32; 3]>> {
+/// The positions of the vertices of a file, rounded to `f32` after the round centre `offset` of
+/// a model that stands far from its origin is taken off (see `position.rs`); `largest` is the
+/// largest coordinate in the file's own numbers, for the digits.
+struct Vertices {
+    positions: Vec<[f32; 3]>,
+    offset: [f64; 3],
+    largest: f64,
+}
+
+/// The vertices: the `x`, `y` and `z` of each, whatever else it carries. Numbers that are text,
+/// or `double`s, or integers are kept as `f64` until all are read, so that a centre can be taken
+/// off before they are rounded; `float`s of a binary file are final and are not touched.
+fn read_vertices(data: &mut Data<'_>, element: &Element) -> Result<Vertices> {
     let find = |name: &str| {
         element
             .properties
@@ -597,9 +610,21 @@ fn read_vertices(data: &mut Data<'_>, element: &Element) -> Result<Vec<[f32; 3]>
             )));
         }
     }
-    let mut vertices = Vec::with_capacity(count.min(data.left() / 2 + 1));
+    let wide = matches!(data.encoding, Encoding::Ascii)
+        || slots.iter().any(|&s| {
+            !matches!(
+                &element.properties[s],
+                Property::Scalar {
+                    kind: Kind::F32,
+                    ..
+                }
+            )
+        });
+    let room = count.min(data.left() / 2 + 1);
+    let mut exact: Vec<[f64; 3]> = Vec::with_capacity(if wide { room } else { 0 });
+    let mut narrow: Vec<[f32; 3]> = Vec::with_capacity(if wide { 0 } else { room });
     for number in 0..count {
-        let mut position = [0f32; 3];
+        let mut position = [0f64; 3];
         for (k, property) in element.properties.iter().enumerate() {
             let what = format!("vertex {number}");
             match (slots.iter().position(|&s| s == k), property) {
@@ -609,15 +634,45 @@ fn read_vertices(data: &mut Data<'_>, element: &Element) -> Result<Vec<[f32; 3]>
                 _ => data.skip_property(property, &what)?,
             }
         }
-        if !position.iter().all(|c| c.is_finite()) {
+        // A number that an `f32` cannot hold is as bad as one that is not a number.
+        if !position
+            .iter()
+            .all(|c| c.is_finite() && c.abs() <= f64::from(f32::MAX))
+        {
             return Err(invalid(format!(
                 "vertex {number} has a NaN or infinite coordinate ({})",
                 data.place()
             )));
         }
-        vertices.push(position);
+        if wide {
+            exact.push(position);
+        } else {
+            narrow.push(position.map(|c| c as f32));
+        }
     }
-    Ok(vertices)
+    if !wide {
+        let largest = narrow
+            .iter()
+            .flatten()
+            .fold(0.0_f64, |m, &c| m.max(f64::from(c).abs()));
+        return Ok(Vertices {
+            positions: narrow,
+            offset: [0.0; 3],
+            largest,
+        });
+    }
+    let offset = position::bounds(exact.iter().copied())
+        .map_or([0.0; 3], |(low, high)| position::round_centre(low, high));
+    let largest = exact.iter().flatten().fold(0.0_f64, |m, &c| m.max(c.abs()));
+    let positions = exact
+        .iter()
+        .map(|p| std::array::from_fn(|i| (p[i] - offset[i]) as f32))
+        .collect();
+    Ok(Vertices {
+        positions,
+        offset,
+        largest,
+    })
 }
 
 /// The faces: the corner list of each, whatever else it carries. `known` is the

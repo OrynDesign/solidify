@@ -192,6 +192,7 @@ pub fn repair_mesh(mesh: &Mesh) -> (Mesh, Repairs) {
     repairs.flipped_triangles = tris.iter().filter(|t| t.flipped && !t.added).count();
     let mut repaired = compact(vertices, &tris);
     repaired.resolution = mesh.resolution;
+    repaired.offset = mesh.offset;
     (repaired, repairs)
 }
 
@@ -1094,6 +1095,7 @@ fn compact(vertices: &[[f32; 3]], tris: &[Tri]) -> Mesh {
         vertices: kept,
         triangles,
         resolution: 0.0,
+        offset: [0.0; 3],
     }
 }
 

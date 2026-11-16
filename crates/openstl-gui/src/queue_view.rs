@@ -123,11 +123,17 @@ pub(crate) fn describe(lang: Lang, item: &Item) -> Line {
         State::Done(result) => match &result.status {
             Status::Converted => {
                 let faces = result.report.as_ref().map_or(0, |r| r.faces);
+                let voids = result.report.as_ref().map_or(0, |r| r.voids);
                 let deviation = result.report.as_ref().map_or(0.0, |r| r.max_deviation);
                 let unit = result.unit.map_or("", |(unit, _)| unit.symbol());
                 let length = format!("{} {unit}", format_distance(deviation));
                 Line {
-                    text: lang.tf(Msg::QueueDone, &[&faces, &length]),
+                    // A model with cavities says how many (the line of one without is as it was).
+                    text: if voids > 0 {
+                        lang.tf(Msg::QueueDoneVoids, &[&faces, &voids, &length])
+                    } else {
+                        lang.tf(Msg::QueueDone, &[&faces, &length])
+                    },
                     tone: Tone::Ok,
                     notes: result
                         .warnings
@@ -931,6 +937,36 @@ mod tests {
             );
             assert!(!text.contains('{'));
         }
+    }
+
+    #[test]
+    fn a_model_with_cavities_says_how_many_on_its_row_in_every_language() {
+        let dir = scratch_dir("queue_voids");
+        let items = sample_items(&dir);
+        let mut hollow = items[2].clone();
+        if let State::Done(result) = &mut hollow.state {
+            result
+                .report
+                .as_mut()
+                .expect("a converted model has its report")
+                .voids = 2;
+        }
+        assert_eq!(
+            describe(Lang::English, &hollow).text,
+            "Done. Faces: 6. Voids: 2. Deviation: up to 0 mm."
+        );
+        // Without cavities the row is what it was.
+        assert_eq!(
+            describe(Lang::English, &items[2]).text,
+            "Done. Faces: 6. Deviation: up to 0 mm."
+        );
+        for &lang in Lang::ALL {
+            let line = describe(lang, &hollow);
+            assert!(!line.text.contains(['{', '}']), "{lang:?}: {}", line.text);
+            assert!(line.text.contains('2'), "{lang:?}: {}", line.text);
+            assert_ne!(line.text, describe(lang, &items[2]).text, "{lang:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

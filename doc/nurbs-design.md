@@ -2,7 +2,13 @@
 
 Design note (2026-11-16, branch `nurbs-dev`), written after the feasibility study and before any
 code: the question, what was measured, the method that worked, its limits and the plan with its
-price. Nothing of this is built. The prototype was Python with numpy and OpenCASCADE and is not in
+price. **What is built:** slice A of the plan below, the library `openstl_core::nurbs` (`crates/openstl-core/src/nurbs/`: the
+surface, the fit, the parametrisation, the check in both directions, the study of a patch and the survey of the free-form
+regions), merged into `sw-dev` as `74f7e8b`; **nothing calls it**, so no output, no option and no STEP entity changes (the section
+"Slice A: what exists" at the end says what is in it). **Not built:** slice B (the B-spline face in the STEP file, an opt-in
+`--nurbs`) and slice C (the layout of big components), which are held until the maintainer says whether Fusion opens a
+trimmed B-spline face whose edges are 3D curves without pcurves. The rest of this note, up to the last section, is the study as it was
+written, before any code. The prototype was Python with numpy and OpenCASCADE and is not in
 the repository; every number below was measured with it, on the real models of
 `samples/real-world/` (through a dump of the recognition of `sw-dev` 98472b7: the faces by kind and
 the owner of every triangle) and on one synthetic part whose true surface is known.

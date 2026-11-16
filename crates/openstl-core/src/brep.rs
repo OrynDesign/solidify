@@ -37,6 +37,7 @@
 //! the result is always a valid solid.
 
 use crate::Mesh;
+use crate::chords;
 use crate::curved::{Curved, Extrusion, Kind};
 use crate::cylinder::{axis_of, design};
 use crate::nesting::Role;
@@ -161,6 +162,11 @@ pub(crate) struct Brep {
     /// noise of the coordinates, since a vertex shared by four or more faces
     /// cannot lie exactly on all their surfaces.
     pub deviation: f64,
+    /// What [`Brep::deviation`] is without the chords (see `chords.rs`): how far the corners that
+    /// were placed are from the surfaces they lie on, the part of it that says how exactly the
+    /// positions are known. The digits of the coordinates follow this and not the chords, which
+    /// widen the declared uncertainty but would round the corners of a thin face out of shape.
+    pub exact_deviation: f64,
     /// The largest distance between a vertex of the mesh and the result (see
     /// [`vertex_distances`]).
     pub max_distance: f64,
@@ -189,6 +195,58 @@ impl Brep {
     pub(crate) fn start_of(&self, o: Oriented) -> u32 {
         let [a, b] = self.edges[o.edge as usize];
         if o.forward { a } else { b }
+    }
+
+    /// Moves the whole solid by `by`, in `f64`: every vertex, the centre of every circle, the
+    /// point each curved surface is described by and the control points of every free-form
+    /// curve. Directions and sizes stay; a face keeps its vertex as its point, so its plane
+    /// moves with it. A vertex that is a corner of the mesh (it holds the shortest decimal of
+    /// its `f32`) is rounded to nine decimals after the sum, which keeps the digits of a
+    /// decimal offset and of the file (a corner at 0.55 from an offset of 140 is 140.55, not
+    /// 140.55000000000001); one that was computed (`moved`) is written with 12 decimals as it
+    /// is. This is how a model that was read from small numbers about a centre
+    /// ([`Mesh::offset`]) gets back to where its file puts it.
+    pub(crate) fn translate(&mut self, by: [f64; 3]) {
+        if by == [0.0; 3] {
+            return;
+        }
+        let add = |p: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| p[i] + by[i]) };
+        for (point, moved) in self.points.iter_mut().zip(&self.moved) {
+            let sum = add(*point);
+            *point = if *moved { sum } else { sum.map(nine_decimals) };
+        }
+        for curve in &mut self.curves {
+            if let Curve::Circle { centre, .. } = curve {
+                *centre = add(*centre);
+            }
+        }
+        for surface in &mut self.curved {
+            match surface {
+                Curved::Cylinder(c) => c.origin = add(c.origin),
+                Curved::Cone(c) => c.apex = add(c.apex),
+                Curved::Torus(t) => t.centre = add(t.centre),
+                Curved::Sphere(s) => s.centre = add(s.centre),
+                Curved::Extrusion(e) => {
+                    e.origin = add(e.origin);
+                    e.profile = std::sync::Arc::new(e.profile.translated(by));
+                }
+            }
+        }
+        for spline in &mut self.splines {
+            *spline = spline.translated(by);
+        }
+    }
+}
+
+/// `value` rounded to nine decimals, as the nearest `f64` to that decimal (an integer divided by
+/// a power of ten is the correctly rounded quotient, so the shortest text of the result is the
+/// decimal itself). A value too large for that to be exact is left as it is.
+fn nine_decimals(value: f64) -> f64 {
+    const SCALE: f64 = 1e9;
+    if value.abs() < 9e6 {
+        (value * SCALE).round() / SCALE
+    } else {
+        value
     }
 }
 
@@ -377,14 +435,28 @@ enum Boundary {
     /// two cylinders cross (a hole drilled across a shaft), the ellipse where a plane that is
     /// neither perpendicular nor parallel to the axis cuts it.
     Crossing,
+    /// No exact edge is known (a flat face that is not square to the axis of a torus or a sphere,
+    /// loose triangles, a surface about another axis), but the faces may end along the chain of
+    /// straight chords the mesh has there, which [`chords`](crate::chords) judges by how far the
+    /// chords are from the surfaces.
+    Chords,
     /// Neither: the surface cannot be built exactly.
     Unsupported,
 }
 
 /// How the regions `surface` and `other` meet along an edge.
 fn classify(regions: &Regions, surface: u32, other: u32) -> Boundary {
+    // Where no exact edge is known: chords, if the faces are allowed them (a free-form wall
+    // keeps to its own rules).
+    let inexact = |own: &Curved| {
+        if regions.chords && own.kind() != Kind::Extrusion {
+            Boundary::Chords
+        } else {
+            Boundary::Unsupported
+        }
+    };
     if other == FREE {
-        return Boundary::Unsupported;
+        return inexact(regions.curved(surface));
     }
     let own = regions.curved(surface);
     let axis = own.axis();
@@ -434,8 +506,10 @@ fn classify(regions: &Regions, surface: u32, other: u32) -> Boundary {
             Boundary::Circle(surface)
         } else if rank(neighbour) == 0 {
             Boundary::Circle(other)
-        } else {
+        } else if neighbour.kind() == Kind::Extrusion {
             Boundary::Unsupported
+        } else {
+            inexact(own)
         };
     }
     let normal = regions.planes[other as usize].normal;
@@ -459,7 +533,7 @@ fn classify(regions: &Regions, surface: u32, other: u32) -> Boundary {
     } else if own.kind() == Kind::Cylinder {
         Boundary::Crossing // a tilted plane cuts a cylinder along an ellipse
     } else {
-        Boundary::Unsupported
+        inexact(own) // a tilted plane cuts a torus or a sphere along a curve of its own
     }
 }
 
@@ -1135,6 +1209,9 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     // The straight edges between a cone and a plane: (segment, cone, plane). They are
     // exact where the plane is tangent to the cone, and a chord of a conic where it cuts it.
     let mut cone_lines: Vec<(u32, u32, u32)> = Vec::new();
+    // The straight edges where a curved face ends against what no exact edge is known for:
+    // (segment, the curved region, what is across: a plane, a curved region or `FREE`).
+    let mut chord_lines: Vec<(u32, u32, u32)> = Vec::new();
     for (e, &on_boundary) in boundary.iter().enumerate() {
         if !on_boundary || segments.of[e] != NONE {
             continue;
@@ -1143,6 +1220,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         let [ta, tb] = topology.edge_triangles[e];
         let (ra, rb) = (region[ta as usize], region[tb as usize]);
         let mut cone_border = None;
+        let mut chord_border = None;
         if let Some(c) = [ra, rb].into_iter().find(|&r| regions.is_curved(r)) {
             let other = if ra == c { rb } else { ra };
             match classify(regions, c, other) {
@@ -1158,7 +1236,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                     } else {
                         (regions.curved(other), Across::Curved(regions.curved(c)))
                     };
-                    if !circle_segment(
+                    if circle_segment(
                         cx,
                         own,
                         across,
@@ -1167,8 +1245,15 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                         &is_node,
                         &mut segments,
                     ) {
-                        // Not a circle after all: give both surfaces up, and mark the
-                        // chain so that it is not looked at again.
+                        continue;
+                    }
+                    if regions.chords {
+                        // Not a circle after all (the vertices of the exporter lie off it): the
+                        // faces end along the chords of the chain.
+                        chord_border = Some((c, other));
+                    } else {
+                        // Give both surfaces up, and mark the chain so that it is not looked at
+                        // again.
                         bad[c as usize] = true;
                         if regions.is_curved(other) {
                             bad[other as usize] = true;
@@ -1178,8 +1263,8 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                         for &edge in &chain.edges {
                             segments.of[edge as usize] = id;
                         }
+                        continue;
                     }
-                    continue;
                 }
                 Boundary::Profile => {
                     chain.collect(e as u32, topology, &held, &is_node);
@@ -1204,13 +1289,20 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                     } else {
                         Side::Plane(&regions.planes[other as usize])
                     };
-                    if !crossing_segment(
+                    if crossing_segment(
                         cx,
                         [Side::Curved(regions.curved(c)), across],
                         tolerance,
                         &mut chain,
                         &mut segments,
                     ) {
+                        continue;
+                    }
+                    if regions.chords {
+                        // An open chain (the miter of two fillets), or one that is no closed
+                        // curve of its own: the chords of the chain.
+                        chord_border = Some((c, other));
+                    } else {
                         bad[c as usize] = true;
                         if regions.is_curved(other) {
                             bad[other as usize] = true;
@@ -1220,14 +1312,15 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                         for &edge in &chain.edges {
                             segments.of[edge as usize] = id;
                         }
+                        continue;
                     }
-                    continue;
                 }
                 Boundary::Line => {
                     if regions.curved(c).kind() == Kind::Cone {
                         cone_border = Some((c, other));
                     }
                 }
+                Boundary::Chords => chord_border = Some((c, other)),
                 Boundary::Unsupported => {
                     bad[c as usize] = true;
                     if regions.is_curved(other) {
@@ -1242,6 +1335,9 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             segments.of[e] = id;
             if let Some((c, plane)) = cone_border {
                 cone_lines.push((id, c, plane));
+            }
+            if let Some((c, across)) = chord_border {
+                chord_lines.push((id, c, across));
             }
             continue;
         }
@@ -1259,6 +1355,9 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             let id = segments.push(ends, Curve::Line);
             if let Some((c, plane)) = cone_border {
                 cone_lines.push((id, c, plane));
+            }
+            if let Some((c, across)) = chord_border {
+                chord_lines.push((id, c, across));
             }
             is_node[ends[0] as usize] = true;
             is_node[ends[1] as usize] = true;
@@ -1360,6 +1459,8 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         cursor[v] += 1;
     });
 
+    // How far a corner on the boundary of a surface may lie from it (`Regions::boundary_tolerance`).
+    let ceiling = regions.boundary_tolerance;
     let mut brep_id = vec![NONE; vertices];
     let mut deviation = 0.0f64;
     let mut points: Vec<[f64; 3]> = Vec::new();
@@ -1396,6 +1497,16 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             }
             for surface in &curved {
                 deviation = deviation.max(surface.distance(at).abs());
+            }
+            // A corner that could not be put on a curved surface within the limit of the
+            // boundary (see `chords::boundary_limit`) is not on it: the face goes back.
+            if regions.chords {
+                for &r in &touching {
+                    if regions.is_curved(r) && regions.curved(r).distance(at).abs() > ceiling {
+                        bad[r as usize] = true;
+                        any_bad = true;
+                    }
+                }
             }
             points.push(at);
             moved.push(true);
@@ -1455,6 +1566,48 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             segments.splines.push(curve);
         } else {
             chord_deviation = chord_deviation.max(off);
+        }
+    }
+
+    // The chords where a curved face ends against what no exact edge is known for. The corners
+    // are on the surfaces (they were put there), the middle of a chord is as far from them as the
+    // mesh leaves it; the file declares that, up to the limit of the boundary.
+    // The sag of the facets of every curved region: how far the mesh itself lies from the surface.
+    let mut sag = vec![0.0f64; regions.curved.len()];
+    if !chord_lines.is_empty() {
+        for (t, &r) in region.iter().enumerate() {
+            if regions.is_curved(r) {
+                let [a, b, c] = mesh.triangles[t].map(|v| cx.positions[v as usize]);
+                let middle: [f64; 3] = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0);
+                let k = r as usize - regions.planes.len();
+                sag[k] = sag[k].max(regions.curved[k].distance(middle).abs());
+            }
+        }
+    }
+    for &(segment, c, across) in &chord_lines {
+        let [a, b] = segments.ends[segment as usize];
+        let (pa, pb) = (
+            points[brep_id[a as usize] as usize],
+            points[brep_id[b as usize] as usize],
+        );
+        let middle: [f64; 3] = std::array::from_fn(|i| (pa[i] + pb[i]) / 2.0);
+        let mut off = regions.curved(c).distance(middle).abs();
+        if regions.is_curved(across) {
+            off = off.max(regions.curved(across).distance(middle).abs());
+        } else if across != FREE {
+            off = off.max(regions.planes[across as usize].distance(middle).abs());
+        }
+        chord_deviation = chord_deviation.max(off);
+        let mut facets = sag[c as usize - regions.planes.len()];
+        if regions.is_curved(across) {
+            facets = facets.max(sag[across as usize - regions.planes.len()]);
+        }
+        if off > chords::chord_limit(ceiling, facets) {
+            bad[c as usize] = true;
+            if regions.is_curved(across) {
+                bad[across as usize] = true;
+            }
+            any_bad = true;
         }
     }
 
@@ -1958,6 +2111,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         extruded_faces,
         splines: segments.splines,
         deviation: deviation.max(segments.deviation).max(chord_deviation),
+        exact_deviation: deviation.max(segments.deviation),
         max_distance,
         mean_distance,
         triangle_face,

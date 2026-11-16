@@ -7,8 +7,8 @@
 use std::fs;
 use std::path::Path;
 
-use crate::precision::{Digits, largest_coordinate};
-use crate::{Error, InputFormat, Mesh, MeshBuilder, Result, Warning};
+use crate::precision::Digits;
+use crate::{Error, InputFormat, Mesh, MeshBuilder, Result, Warning, position};
 
 /// An error for a file that is not a valid STL.
 fn invalid(detail: impl Into<String>) -> Error {
@@ -215,11 +215,15 @@ fn parse_binary(bytes: &[u8], count: usize) -> Result<Mesh> {
     Ok(builder.finish())
 }
 
+/// Reads the triangles of an ASCII STL. The numbers are text, so they are kept as `f64` until the
+/// whole file has been read: a model that stands far from its origin has a round centre taken off
+/// before they are rounded to `f32` (see `position.rs`) and keeps it in [`Mesh::offset`]; any
+/// other is rounded as it is, as before.
 fn parse_ascii(bytes: &[u8]) -> Result<Mesh> {
     // Lossy keeps odd bytes in solid names harmless and copies nothing for valid UTF-8.
     let text = String::from_utf8_lossy(bytes);
-    let mut builder = MeshBuilder::new();
-    let mut corners = [[0f32; 3]; 3];
+    let mut all: Vec<[f64; 3]> = Vec::new();
+    let mut corners = [[0f64; 3]; 3];
     let mut filled = 0;
     let mut digits = Digits::default();
     // Lines end with `\n` (`\r\n` too: the `\r` is white space). Old Macintosh files end
@@ -237,11 +241,12 @@ fn parse_ascii(bytes: &[u8]) -> Result<Mesh> {
             let word = words.next().ok_or_else(|| {
                 invalid(format!("line {line_no}: vertex needs three coordinates"))
             })?;
-            let value: f32 = word
+            let value: f64 = word
                 .parse()
                 .map_err(|_| invalid(format!("line {line_no}: invalid number `{word}`")))?;
             digits.see(word);
-            if !value.is_finite() {
+            // A number that an `f32` cannot hold is as bad as one that is not a number.
+            if !value.is_finite() || value.abs() > f64::from(f32::MAX) {
                 return Err(invalid(format!(
                     "line {line_no}: NaN or infinite coordinate `{word}`"
                 )));
@@ -250,15 +255,34 @@ fn parse_ascii(bytes: &[u8]) -> Result<Mesh> {
         }
         filled += 1;
         if filled == 3 {
-            builder.push_triangle(corners);
+            all.extend_from_slice(&corners);
             filled = 0;
         }
     }
     if filled != 0 {
         return Err(invalid("the number of vertices is not a multiple of three"));
     }
+    let centre = position::bounds(all.iter().copied())
+        .map_or([0.0; 3], |(low, high)| position::round_centre(low, high));
+    // The largest coordinate in the file's own numbers, for the digits (the step of the text is
+    // worked out at the size of the numbers it was written for).
+    let largest = all
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |largest, c| largest.max(c.abs()));
+    let mut builder = MeshBuilder::with_capacity(all.len() / 3);
+    for triangle in all.chunks_exact(3) {
+        let narrow =
+            |p: &[f64; 3]| -> [f32; 3] { std::array::from_fn(|i| (p[i] - centre[i]) as f32) };
+        builder.push_triangle([
+            narrow(&triangle[0]),
+            narrow(&triangle[1]),
+            narrow(&triangle[2]),
+        ]);
+    }
     let mut mesh = builder.finish();
-    mesh.resolution = digits.step(largest_coordinate(&mesh.vertices));
+    mesh.offset = centre;
+    mesh.resolution = digits.step(largest);
     Ok(mesh)
 }
 

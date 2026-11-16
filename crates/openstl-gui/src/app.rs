@@ -1200,7 +1200,8 @@ pub(crate) mod tests {
             toroidal_faces: 3,
             spherical_faces: 4,
             extruded_faces: 5,
-            solids: 1,
+            solids: 4,
+            voids: 12,
             bytes: 123_456_789,
             max_deviation: 0.000_123_4,
             mean_deviation: 0.000_012_3,
@@ -1239,6 +1240,30 @@ pub(crate) mod tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn the_result_card_counts_solids_and_cavities_only_when_there_are_cavities() {
+        let ctx = context(Theme::Light, Cjk::first_for(Lang::English));
+        let size = Vec2::new(1100.0, 720.0);
+        let mut hollow = with_model(Lang::English);
+        hollow.convert = ConvertState::Done(long_report());
+        frame(&ctx, &mut hollow, size, 0.0);
+        let said = |app: &mut App, t: f64| {
+            texts(&frame(&ctx, app, size, t))
+                .into_iter()
+                .any(|text| text.2.contains("Solids: 4. Voids: 12."))
+        };
+        assert!(said(&mut hollow, 0.5), "the card says what is hollow");
+        // One solid and no cavity: nothing is said (the card is what it was).
+        let mut plain = with_model(Lang::English);
+        plain.convert = ConvertState::Done(ExportReport {
+            solids: 1,
+            voids: 0,
+            ..long_report()
+        });
+        frame(&ctx, &mut plain, size, 1.0);
+        assert!(!said(&mut plain, 1.5));
     }
 
     #[test]

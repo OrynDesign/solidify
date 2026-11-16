@@ -3,16 +3,16 @@
 Entries are grouped by milestone or by piece of work, newest first. See the
 [roadmap](roadmap.md#roadmap) for what is planned.
 
-## 2026-11-16 - solids with voids, the reset card, recognition on real models, a lighter writer, and the tools
+## 2026-11-16 - solids with voids, 3MF from slicers, the position of text files, walls and chords on real models, a lighter writer, and the tools
 
 On 2026-11-14 the maintainer tried the program on seven real models (now in
 [`samples/real-world/`](../samples/real-world/README.md)) and found that the recognition of faces and curved surfaces is the
 weak part, that the STEP files are far too heavy (about 160 MB for the model A, because a face costs about 800 bytes) and that two
 models are refused. Eight engineers in three teams worked on it on 2026-11-16; this is what reached `sw-dev` (every piece
-rebased, checked and merged `--no-ff`), up to `74f7e8b`. **Nothing of it was opened in Fusion, and nothing of the window was
-seen on a screen.** The numbers of the seven models are in the README of the samples (the recognition of `f61c972`); the notes
-are the sources: [voids](voids-design.md), [tolerance](tolerance-design.md), [STEP size](step-size-design.md),
-[other encodings](step-lite-design.md) and [NURBS patches](nurbs-design.md).
+rebased, checked and merged `--no-ff`), up to `1bb2ef1`. **Nothing of it was opened in Fusion, and nothing of the window was
+seen on a screen.** The numbers of the seven models are in the README of the samples (the binary of the lead's gate at
+`ac7335a`); the notes are the sources: [voids](voids-design.md), [tolerance](tolerance-design.md), [STEP size](step-size-design.md),
+[other encodings](step-lite-design.md), [NURBS patches](nurbs-design.md), [walls](walls-design.md), [chords and the finder of surfaces](rounds-design.md) and [the 3MF audit](3mf-audit.md).
 
 **Added**
 
@@ -24,22 +24,59 @@ are the sources: [voids](voids-design.md), [tolerance](tolerance-design.md), [ST
   the reason, a thin one is never refused for being thin. `model-c.stl` (3 solids and 1 void) and
   `model-b.3mf` (4 solids and 1 void), the two models that were refused, convert. Explanation:
   [How hollow parts are written](how-it-works.md#how-hollow-parts-are-written); design: [voids-design.md](voids-design.md).
+- **The voids in the interfaces** (`3mf-dev`, merged with `200ff26`; `c8dfb99`, `09a4bd0`, `61dd56e`). `ExportReport.voids`; the command line writes
+  `1 solid(s) and 1 void(s), 12 faces` in the result line and `Solids        : 1 and 1 void(s)` in `info`, both only when there is a
+  cavity (a model without one prints what it always printed); the card of the result in the window says "Solids: N. Voids: M.", a row
+  of the queue "Done. Faces: n. Voids: m. ...", and the report of the Help menu ", voids N". Two new texts in the 17 languages
+  (`SolidsVoids`, `QueueDoneVoids`, machine-made, no new glyph) and the text of `BlockTopology`, which also carries the refusals of the
+  cavities, reworded ("The model cannot be built as a solid: {0}"). Never seen on a screen.
+- **3MF from slicers** (`3mf-dev`, `5116f71`; `threemf/slicer.rs`, `scripts/make_3mf_slicers.py`; [3mf-audit.md](3mf-audit.md)). The audit of
+  the reader against the layouts that slicers write (14 synthetic packages, because the Bambu Studio file of the maintainer is the
+  only real one; against the command line before it 5 of the 14 differed, against the new one none) found four faults, all fixed (the
+  first gave a wrong solid): the **modifiers, support blockers and enforcers** (a part of a Bambu Studio or OrcaSlicer object,
+  a volume of a PrusaSlicer object, read from the slicers' own settings files) and the items marked `printable="0"` are left out and
+  counted in `Warning::SkippedObjects` (a PrusaSlicer modifier that stuck out of the part used to be a second shell: the file
+  converted into a solid 12 mm tall instead of 6 mm, with no warning); a **negative volume** is refused by name
+  (`Error::UnsupportedFeature`); copies, instances and an object of several normal parts are several objects, refused with their
+  number. 19 tests, and eight mutants of the new logic each caught; the real Bambu file is read where the slicer puts it (an ignored test). **Not checked against a real
+  file:** PrusaSlicer, Cura and the parts of Bambu Studio and OrcaSlicer other than a normal part (the audit lists the real files that
+  would settle it).
+- **The position of text files** (`3mf-dev`, `c3ad0c7`; `position.rs`, `Mesh::offset`, `Brep::translate`, `Solid::placed_brep`; the guard
+  `position/guard.rs`, `a42b917`). A part that sits far from its origin in an ASCII STL, a PLY text or a 3MF is read about a round
+  centre and the finished B-rep is moved back, so that the same part gives the same faces wherever it sits: a rounded box as text is
+  26 faces at the origin and at (600, -250, 15), where it was 8,510. Binary STL and PLY `float`s have no digits to read back and are not
+  touched (a turned dome as binary STL is still 2,001 faces at 1,000 mm), OBJ is on hold and untouched, and text with seven digits or
+  fewer is a toss-up. Explanation: [Where a part sits](how-it-works.md#where-a-part-sits-text-files-are-read-about-a-centre).
+  The model B went from 154,970 to 155,389 faces because its 3MF is read about its own centre.
+- **The lattice of a binary file** (`tol-dev`, `f61c972`; `precision::lattice_step`). A binary file whose numbers were rounded to
+  a decimal step (every coordinate of `model-a.stl` is a multiple of 0.001 mm) is read like the digits of a text file. The
+  Model A is not improved on purpose (the second look is skipped above 60,000 triangles); a test box with every edge
+  rounded, rounded to a micrometre, is 26 faces instead of 1,302, and eight finely meshed parts rounded to 1e-3 were tried for these
+  pages: five stay broken. Explanation:
+  [Binary files rounded to a decimal step](how-it-works.md#binary-files-rounded-to-a-decimal-step-the-lattice).
+- **`Regions::boundary_tolerance`** (`94b98ea`): the limit for the corners on the edge where two surfaces meet. It was dead code when
+  it was merged, and is read now by `bands::march_pass` (the countersink below) and by `brep.rs` (the chords).
+- **Walls of real meshes** (`walls-dev`, `3bae42f`, `8987a0f`; [walls-design.md](walls-design.md)). The arcs of an outline and the short last facet
+  of an arc go to the cylinders; **arcs that end against planes that cut them obliquely** are cylinders with B-spline edges;
+  **a countersink that cuts into the wall of a counterbore** is a cone, a cylinder and the curve between them; the tip of a small oval stays
+  in its wall (a test of curvature). Model G **503 to 91 faces**, model D 2,888 to 2,315, the model C 3,099 to 2,978; `crates/openstl-core/tests/real_world.rs`
+  keeps model G at 100 faces or less; the 88 conversions of the regression give no difference and the position battery (308 conversions) has none that
+  differs from the part at the origin. Explanation: [Walls of real meshes](how-it-works.md#walls-of-real-meshes-oblique-ends-countersinks-and-the-tips-of-ovals).
+- **Chords** (`rounds-dev`, `ac7335a`; `chords.rs`, `StepOptions.chords`, on by default). A curved face whose boundary is no exact curve ends along a
+  chain of straight chords inside the uncertainty the file declares (a chord may be off its surfaces by 1.5 times the sag of the facets, at most
+  2e-3 mm): model F 8,716 to **5,390 faces** (the file 7.1 to 4.0 MB), the model E 76,694 to 75,456 (58.3 to 57.2 MB), the model A 192,669 to
+  192,646. A file with chords keeps seven decimals in its positions, because six made three thin triangles of the model E no valid faces for
+  OpenCASCADE. **Not opened in Fusion.** Explanation: [Chords](how-it-works.md#chords-where-a-curved-face-ends-and-no-exact-edge-is-known).
 - **The reset card** (`dialog-dev`, merged with `5a8d279`; `reset_card.rs`). Settings > Reset settings... asks in a card of the
   window (modal, dimmed area, Cancel and Escape change nothing, the keyboard starts on Cancel) and no longer in a native message
   box, which looked like an old Windows box (the maintainer's remark of 2026-11-14) and needed `zenity` on Linux. No new text; 13
   tests drawn in memory. The secondary buttons of the queue and of the Help card show the keyboard focus now. **Never seen on a
   screen; to be tried again by hand.**
-- **The lattice of a binary file** (`tol-dev`, `f61c972`; `precision::lattice_step`). A binary file whose numbers were rounded to
-  a decimal step (every coordinate of `model-a.stl` is a multiple of 0.001 mm) is read like the digits of a text file. The
-  Model A is not improved on purpose (192,669 faces; the second look is skipped above 60,000 triangles); a test box with every edge
-  rounded, rounded to a micrometre, is 26 faces instead of 1,302. Explanation:
-  [Binary files rounded to a decimal step](how-it-works.md#binary-files-rounded-to-a-decimal-step-the-lattice).
-- **`Regions::boundary_tolerance`** (`94b98ea`): the limit for the corners on the edge where two surfaces meet. It exists and
-  nothing reads it yet, so no output changes.
 - **A faster, scalable `scripts/verify_step.py`** (`step-lite-dev`, `3a97dad`): it judges the model A (192,690 faces as OpenCASCADE
   reads them) in 204 s and 3.4 GB, the model E in 82 s, with `--timing`, `--solids` and `--voids`; 41 tests. **`scripts/real_world_report.py`**
   (the table of the seven models, with `--step`, `--json` and `--compare`) and **`scripts/step_stats.py`** (where the bytes of a
-  STEP file go), each with tests. Six hollow parts in `scripts/make_parts.py`. The script tests are 175 on Python 3.6.
+  STEP file go), each with tests; **`scripts/make_3mf_slicers.py`** (the 14 packages) with its 17 tests. Six hollow parts in
+  `scripts/make_parts.py`. The script tests are 192 on Python 3.6.
 - **The STEP writer as a sink** (`step-size-dev`, `0b21550`; `step/sink.rs`, `edges.rs`, `faces.rs`, `shells.rs`): dense numbering,
   every entity written after what it refers to, geometry that repeats written once, computed positions to a thousandth of the
   declared uncertainty, an uncertainty that covers the end vertices of circles and curves. Files are 0.9% (the model E) to 7.6%
@@ -53,18 +90,24 @@ are the sources: [voids](voids-design.md), [tolerance](tolerance-design.md), [ST
 - **Studied and not built** (`3a97dad`, [step-lite-design.md](step-lite-design.md)): a zipped output (22.7% of the size; the plan is
   written and goes ahead only if Fusion opens a `.stpZ`), AP242 tessellated and faceted forms (not valid as solids, or heavier than
   the default).
+- **Tests.** The gate of the lead at `ac7335a` read 1,075 passed and 15 ignored (command line 26 and 75, core 642 with 9 ignored and
+  2 integration tests, window 315 with 6 ignored, view 15), the 88 conversions judged by OpenCASCADE gave no difference, and
+  `make_batch.py` and the 80 shader checks passed. The guard of `Brep::translate` (`a42b917`) and the ignored tests of the independent
+  reader on the real models (`cargo test -p openstl-core --release -- --ignored real_`: the model C and the model B as `BREP_WITH_VOIDS`,
+  the real Bambu file, the survey of the free-form regions) pass; two of them had failed on `sw-dev` because nobody had run them, and
+  the reader now reads a circle cut into arcs by the faces beside it and a reference direction that is perpendicular to a millionth of
+  a radian, as a receiver does (`2cecf7d`).
 
 **Changed**
 
-- **Recognition on the real models.** The arcs of an outline and the straight chords between them go to the cylinders and not to one
-  spline (`walls-dev`, `3bae42f`), and the short last facet of an arc is allowed (`592f71f`): model G 503 to 461 faces (7 cylinders and 2
-  cones instead of 5 and none), four free-form walls of model D are cylinders. The limit for a small triangle follows the noise
-  of the numbers and not half of the tolerance (`26a50b2`), and a facet with a sliver stays in its strip while the sliver is asked
-  to be taken out (`5c5d86e`): the turned `domed` part, 29 faces at 35 of 71 positions from 0 to 700 mm in steps of 10 and about
-  8,700 at the other 36, is 29 at every one in the lead's final measurement, and `rounded_box` as well; the real models gain at most
-  0.4% of faces (small triangles that were merged). Explanation: [Slivers, short corners and the order of the search](how-it-works.md#slivers-short-corners-and-the-order-of-the-search);
-  measurements: [tolerance-design.md](tolerance-design.md). **Not solved:** both parts are 8,132 and 8,173 faces at 1,000 mm
-  (tried again for these pages), the largest deviation of model G went from 7.2e-5 to 5.0e-4 mm, and model F still has no cylinder.
+- **Recognition on the real models.** The limit for a small triangle follows the noise of the numbers and not half of the tolerance
+  (`26a50b2`), and a facet with a sliver stays in its strip while the sliver is asked to be taken out (`5c5d86e`): the turned `domed`
+  part, 29 faces at 35 of 71 positions from 0 to 700 mm in steps of 10 and about 8,700 at the other 36, is 29 at every one, and
+  `rounded_box` as well; the real models gained at most 0.4% of faces at that commit (small triangles that were merged). Explanation:
+  [Slivers, short corners and the order of the search](how-it-works.md#slivers-short-corners-and-the-order-of-the-search);
+  measurements: [tolerance-design.md](tolerance-design.md). **Not solved:** a binary STL at 1,000 mm (the turned dome and rounded box
+  are 2,001 and 2,039 faces, tried again for these pages), the largest deviation of model G went from 7.2e-5 to 5.0e-4 mm, and the three
+  arcs of the stepped bore of model F are still refused.
 - **The text about inward shells** (`dialog-dev`, `68af248`). A shell that faces inwards is a cavity now unless it lies in no solid
   (or in another cavity): the command line says "N of M shells face inwards but are not a cavity of any solid (they lie inside no
   solid): flipped parts are not supported", and the window's text was reworded the same way in the 17 languages (machine-made, no
@@ -74,19 +117,34 @@ are the sources: [voids](voids-design.md), [tolerance](tolerance-design.md), [ST
   and one case is new (a solid and, inside it, a second solid with a void). An earlier version counted ray crossings by parity and
   disagreed with the export; it made a solid of one of two overlapping cavities, and now they are refused with the reason.
 
+**Decided by the maintainer, not built.** An **update notice** (his answers of 2026-11-16; no code exists): first Help > "Check for
+updates", which opens the Releases page of the repository in the browser (the program itself makes no network call); then a notice at
+start-up when a newer version exists, **on by default** and with no question at the first run, that carries the version and a link and
+nothing else (no download and no installation inside the program), can be switched off in Settings, and would remember "skip this
+version" and the time of the last check in `settings.txt`. Whether it also announces pre-releases is undecided. It starts when the
+repository becomes public, which he will do when a stable version converts STL to STEP with enough reliability, precision and
+lightness. **The settings survive an update**: they are in a per-user file and a newer version only adds keys; the rule for the code
+is never to rename a key or change what it means. A "portable mode" (a `settings.txt` next to the program wins) is not built. See
+[Architecture](architecture.md#the-window).
+
 **Corrected in the documents**
 
 - The sentences that said cavities are refused (README, usage, how it works, architecture, roadmap, status), that two of the seven
   real models are refused, that three of the eight nesting patterns export overlapping solids (two do), that the reset question is
   a message box that needs `zenity` or an `NSAlert` (the two port studies), that the entity numbers come from counts, that
   `verify_step.py` does not finish on a file of 190,000 faces (it does: the entry on the repair of caps, below) and that the menu
-  bar has no Help entries. The table of the real models was measured again; the status has a check for voids and for the reset card.
+  bar has no Help entries. Then, after the later merges: that `Regions::boundary_tolerance` is read by nothing, that the command line
+  and the window say nothing of the cavities, that the modifiers of a slicer are merged into the part or the object is "2 objects", that
+  no file from a slicer was tried (one was), that every input is read as `f32` (the text formats are not), that the tolerance note's
+  battery had the ovals and the turned dome and rounded box left over, that the NURBS note says nothing is built (the library is), that
+  the table of the real models was measured before the walls, the chords, the writer and the position (it was measured again with
+  the binary of the gate), and the test counts. The status has checks for voids and for the reset card.
 
-**Not done, and in progress.** Not merged yet and therefore not documented as done: the audit of 3MF files from slicers and the
-position of decimal formats (`3mf-dev`), more recognition (the open cut edges, the fillets and the chord edges). **Not verified:**
-Fusion on any of the above (a kit of test files for the voids, the polylines, the zip and the B-spline faces was handed to the
-maintainer and his answers are awaited), the window on any screen, the count of the tests of `cargo` (it was not recounted for
-these documents).
+**Not done, and in progress.** More recognition (the fillet networks of the model E and model F need B-spline patches or the finder of
+surfaces from loose triangles, `fit.rs`, which is in the code but off (work in progress, [rounds-design.md](rounds-design.md)); the mitre of two equal fillets; the pinch fan cut was not built).
+**Not verified:** Fusion on any of the above (a kit of test files for the voids, the polylines, the zip and the B-spline faces was handed to
+the maintainer and his answers are awaited), the window on any screen, a real PrusaSlicer, Cura or OrcaSlicer file, and the OpenCASCADE
+verdict on the model B's file of today (the gate's log stops after "make the shape").
 
 ## Window: the colour of the model
 
@@ -235,7 +293,7 @@ STL's 15,550.5 (1e-3: the curved faces are rounder than their facets). The autho
 - `scripts/verify_step.py` does not finish on a file of 190,000 faces (its loops are Python): a limit of the script; the model A
   file was read and checked with OpenCASCADE directly. **Corrected on 2026-11-16: it does finish now** (the one loop that grew
   with the square of the number of faces is exact up to about 31,000 distinct directions and says "skipped" above): the model A
-  takes 204 s and 3.4 GB, see [the entry of 2026-11-16](#2026-11-16---solids-with-voids-the-reset-card-recognition-on-real-models-a-lighter-writer-and-the-tools).
+  takes 204 s and 3.4 GB, see [the entry of 2026-11-16](#2026-11-16---solids-with-voids-3mf-from-slicers-the-position-of-text-files-walls-and-chords-on-real-models-a-lighter-writer-and-the-tools).
 
 ## Review of 2026-11-13 - what a second team checked and changed
 

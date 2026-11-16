@@ -590,6 +590,13 @@ fn march(
 
 /// One march: with `lines_only` the profile must be a straight line, as a cone or a cylinder
 /// has; `short_circle` gets the units of a march that ended as a circle of too few points.
+/// Is the centre of a profile circle on the axis, as far as the march can tell? Within twice its
+/// limit: the torus that a circle `offset` off the axis would make is a spindle of a major radius
+/// of a few microns, which no design has and which a CAD kernel finds self-intersecting.
+fn on_the_axis(offset: f64, limit: f64) -> bool {
+    offset.abs() <= 2.0 * limit
+}
+
 fn march_pass(
     units: &Units,
     seed: &Seed,
@@ -739,7 +746,7 @@ fn march_pass(
                 return None;
             }
             let at: [f64; 3] = std::array::from_fn(|i| seed.origin[i] + flip * centre[1] * a[i]);
-            if centre[0].abs() <= limit {
+            if on_the_axis(centre[0], limit) {
                 Curved::Sphere(Sphere {
                     centre: at,
                     axis: a,
@@ -983,6 +990,10 @@ fn march_pass(
             Curved::Sphere(_) => Edges::Free,
             Curved::Cone(_) => Edges::Cone,
             Curved::Cylinder(_) => Edges::Strip,
+            // A torus that is a part of a ring may end against a flat face along any straight
+            // edge too (the rounded rim of an arc meeting the chamfer of a straight side), which
+            // is a chain of chords where the faces are allowed them.
+            Curved::Torus(_) if cx.regions.chords => Edges::Cone,
             _ => Edges::Band,
         },
         radius.is_some() || matches!(surface, Curved::Cone(_)),
@@ -1294,6 +1305,19 @@ mod tests {
             sphere.centre
         );
         assert!(!sphere.concave);
+    }
+
+    #[test]
+    fn a_profile_circle_a_hair_off_the_axis_is_a_sphere_and_no_spindle() {
+        // The rounded end of a rod of the model E of the real-world models: a circle of radius 0.3
+        // whose centre is 9e-5 off the axis, found at a limit of 7e-5, is no torus (a spindle of a
+        // major radius of 9e-5 that a CAD kernel finds self-intersecting).
+        assert!(on_the_axis(9e-5, 7e-5));
+        assert!(on_the_axis(0.0, 7e-5));
+        assert!(on_the_axis(-1.4e-4, 7e-5));
+        // Anything beyond twice the limit is a torus, and so is a major radius that was drawn.
+        assert!(!on_the_axis(1.5e-4, 7e-5));
+        assert!(!on_the_axis(0.2, 7e-5));
     }
 
     #[test]

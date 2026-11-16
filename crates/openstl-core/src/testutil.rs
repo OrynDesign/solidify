@@ -858,6 +858,87 @@ pub fn sector(
     triangles
 }
 
+/// A circular sector (a slice of a disc: its two straight sides meet at the origin, its arc has
+/// `radius`) of `angle` radians, standing on z = 0 and `height` tall, with the edge along its arc
+/// rounded by `edge` and the straight sides left square: a wall along the arc (a cylinder), a
+/// quarter of a torus on top of it (`steps.1` facets across, `steps.0` along the arc) that ends
+/// along the profile against the two flat sides, which are planes through the axis, and a flat
+/// top.
+pub fn rounded_sector(
+    (radius, angle, height): (f64, f64, f64),
+    edge: f64,
+    steps: (usize, usize),
+) -> Vec<Tri> {
+    use std::f64::consts::FRAC_PI_2;
+    let (columns, rows) = steps;
+    let foot = height - edge;
+    let p3 = |rho: f64, theta: f64, z: f64| -> [f32; 3] {
+        [
+            (rho * theta.cos()) as f32,
+            (rho * theta.sin()) as f32,
+            z as f32,
+        ]
+    };
+    // The rows of the profile of the rounded edge, from the foot of the quarter circle to the rim.
+    let profile: Vec<(f64, f64)> = (0..=rows)
+        .map(|j| {
+            let psi = FRAC_PI_2 * j as f64 / rows as f64;
+            (radius - edge + edge * psi.cos(), foot + edge * psi.sin())
+        })
+        .collect();
+    let theta = |k: usize| angle * k as f64 / columns as f64;
+    let mut triangles: Vec<Tri> = Vec::new();
+    for k in 0..columns {
+        let (a, b) = (theta(k), theta(k + 1));
+        // the floor, a fan from the origin; the top, a fan from the origin at the top
+        triangles.push([p3(0.0, 0.0, 0.0), p3(radius, a, 0.0), p3(radius, b, 0.0)]);
+        let rim = profile[rows];
+        triangles.push([
+            p3(0.0, 0.0, height),
+            p3(rim.0, a, rim.1),
+            p3(rim.0, b, rim.1),
+        ]);
+        // the wall along the arc
+        let quad = [
+            p3(radius, a, 0.0),
+            p3(radius, b, 0.0),
+            p3(radius, b, foot),
+            p3(radius, a, foot),
+        ];
+        triangles.push([quad[0], quad[1], quad[2]]);
+        triangles.push([quad[0], quad[2], quad[3]]);
+        // the rounded edge
+        for j in 0..rows {
+            let (low, high) = (profile[j], profile[j + 1]);
+            let quad = [
+                p3(low.0, a, low.1),
+                p3(low.0, b, low.1),
+                p3(high.0, b, high.1),
+                p3(high.0, a, high.1),
+            ];
+            triangles.push([quad[0], quad[1], quad[2]]);
+            triangles.push([quad[0], quad[2], quad[3]]);
+        }
+    }
+    // The two straight sides: convex polygons in the planes through the axis, a fan from the
+    // bottom of the axis over the foot of the wall, the profile of the rounded edge and the top.
+    for end in [0.0, angle] {
+        let mut outline = vec![p3(radius, end, 0.0)];
+        outline.extend(profile.iter().map(|&(rho, z)| p3(rho, end, z)));
+        outline.push(p3(0.0, 0.0, height));
+        for pair in outline.windows(2) {
+            triangles.push([p3(0.0, 0.0, 0.0), pair[0], pair[1]]);
+        }
+    }
+    let inside = [
+        0.35 * radius * (angle / 2.0).cos(),
+        0.35 * radius * (angle / 2.0).sin(),
+        height / 2.0,
+    ];
+    face_outwards(&mut triangles, inside);
+    triangles
+}
+
 /// As [`holed_prism`], with the wall of the hole made of triangles that zigzag between
 /// rows of points at different angles (at `z0`, half way up and at `z1`), the way some
 /// exporters write a cylinder: no two of them are coplanar.

@@ -67,6 +67,15 @@ pub struct StepOptions {
     /// Make the faces that the numbers cannot tell apart parallel, perpendicular,
     /// coaxial and equal in radius (it needs `merge_planes`).
     pub align: bool,
+    /// Let a curved face end against what no exact edge is known for (a flat face that cuts
+    /// it, loose triangles) along straight chords, the way the miters of two chamfers are
+    /// written; the file declares how far the chords are from the surfaces. Off, such a face
+    /// goes back to its triangles (for diagnosis; it needs `cylinders`).
+    pub chords: bool,
+    /// Look for cylinders, cones, spheres and tori that no circle leads to (the fillet round a tilted
+    /// hole, a chamfer cut by another surface) by fitting them to the loose triangles; their faces end
+    /// along chords, so it needs `chords`. Off by default: see `doc/rounds-design.md`.
+    pub fit: bool,
     /// Variants of the entities that make the file smaller and that a CAD system may read
     /// differently from the usual ones: off unless asked for.
     pub compact: Compact,
@@ -100,6 +109,8 @@ impl Default for StepOptions {
             merge_planes: true,
             cylinders: true,
             align: true,
+            chords: true,
+            fit: crate::fit::BY_DEFAULT,
             compact: Compact::default(),
         }
     }
@@ -138,6 +149,9 @@ pub struct StepStats {
     /// The mean of that distance over all the vertices of the mesh.
     pub mean_distance: f64,
 }
+
+/// The uncertainty that the digits of a file with chords are chosen for at most: seven decimals.
+const CHORD_POSITION_UNCERTAINTY: f64 = 1e-4;
 
 /// How the writer says things: the variants asked for and the digits of the positions it computed.
 #[derive(Debug, Clone, Copy)]
@@ -194,7 +208,13 @@ fn edge_mismatch(brep: &Brep) -> f64 {
 /// Writes `solid` as a STEP file.
 pub fn write_step<W: Write>(solid: &Solid, options: &StepOptions, out: W) -> io::Result<StepStats> {
     let brep = solid
-        .brep(options.merge_planes, options.cylinders, options.align)
+        .placed_brep_chords(
+            options.merge_planes,
+            options.cylinders,
+            options.align,
+            options.chords,
+            options.fit,
+        )
         .map_err(invalid)?;
     write_brep(&brep, options, out)
 }
@@ -217,9 +237,19 @@ pub(crate) fn write_brep_with<W: Write>(
     let mut sink = Sink::new(out, share);
     let uncertainty =
         MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * brep.deviation.max(edge_mismatch(brep)));
+    // The digits of the coordinates follow what the placed corners are known to, not the chords
+    // that widen the uncertainty, and a file with chords keeps seven decimals at least: a thin
+    // triangle rounded to a micron is no longer a valid face (three of the model E of the
+    // real-world models, 3.3 mm long and 0.04 wide, are not).
+    let mut exact = MIN_UNCERTAINTY
+        .max(UNCERTAINTY_MARGIN * brep.exact_deviation.max(edge_mismatch(brep)))
+        .min(uncertainty);
+    if brep.deviation > brep.exact_deviation {
+        exact = exact.min(CHORD_POSITION_UNCERTAINTY);
+    }
     let style = Style {
         compact: options.compact,
-        positions: position_digits(uncertainty),
+        positions: position_digits(exact),
     };
     write_header(&mut sink, options)?;
     write_product(&mut sink, options, uncertainty)?;
@@ -2180,11 +2210,20 @@ mod tests {
         let solid = prepare(&model_of(&part)).expect("a valid solid");
         let mut brep = solid.brep(true, true, true).expect("a B-rep");
         brep.deviation = 5e-6;
+        brep.exact_deviation = 5e-6;
         let mut out = Vec::new();
         write_brep(&brep, &fixed_time(), &mut out).unwrap();
         let file = StepFile::parse(&String::from_utf8(out).unwrap());
         assert_eq!(crate::step::same::uncertainty(&file), 2e-5);
-        let allowed = 8;
+        assert_eq!(
+            most_decimals(&file),
+            8,
+            "a computed corner has as many decimals as that"
+        );
+    }
+
+    /// The most decimals of any coordinate of a point in the file.
+    fn most_decimals(file: &StepFile) -> usize {
         let decimals = |number: &str| number.split_once('.').map_or(0, |(_, after)| after.len());
         let mut most = 0;
         for id in file.ids_named("CARTESIAN_POINT") {
@@ -2193,10 +2232,49 @@ mod tests {
                 most = most.max(decimals(number));
             }
         }
-        assert_eq!(
-            most, allowed,
-            "a computed corner has as many decimals as that"
+        most
+    }
+
+    #[test]
+    fn chords_widen_the_uncertainty_but_not_the_rounding_of_the_corners() {
+        // A thin triangle of the model E of the real-world models (3.3 long, 0.04 wide) is no longer a
+        // valid face for OpenCASCADE when its corners are rounded to a micron, as the chords of a model
+        // that declare an uncertainty of 7e-3 would have them: the digits follow the placed corners.
+        let (outer, inner) = square_with_round_hole(20.0, 16, 6.0);
+        let part = turned(
+            &holed_prism(&outer, &inner, 0.0, 8.0),
+            [0.3, -0.7, 1.1],
+            [100.0, -50.0, 30.0],
         );
+        let solid = prepare(&model_of(&part)).expect("a valid solid");
+        let mut brep = solid.brep(true, true, true).expect("a B-rep");
+        brep.exact_deviation = 5e-6;
+        brep.deviation = 1.8e-3; // a chord that is that far from its surfaces
+        let mut out = Vec::new();
+        write_brep(&brep, &fixed_time(), &mut out).unwrap();
+        let file = StepFile::parse(&String::from_utf8(out).unwrap());
+        assert_eq!(crate::step::same::uncertainty(&file), 7.2e-3);
+        assert_eq!(
+            most_decimals(&file),
+            8,
+            "the corners are as exact as before"
+        );
+        // Corners that are only known to a thousandth of a millimetre are written to 6 decimals, but
+        // chords keep seven whatever the corners say.
+        brep.exact_deviation = 1e-3;
+        let mut out = Vec::new();
+        write_brep(&brep, &fixed_time(), &mut out).unwrap();
+        let file = StepFile::parse(&String::from_utf8(out).unwrap());
+        assert_eq!(
+            most_decimals(&file),
+            7,
+            "seven decimals at least with chords"
+        );
+        brep.deviation = brep.exact_deviation;
+        let mut out = Vec::new();
+        write_brep(&brep, &fixed_time(), &mut out).unwrap();
+        let file = StepFile::parse(&String::from_utf8(out).unwrap());
+        assert_eq!(most_decimals(&file), 6, "without chords the corners decide");
     }
 
     #[test]

@@ -37,23 +37,31 @@ pub(crate) fn find(mesh: &Mesh, topology: &Topology, regions: &mut Regions) {
     }
     let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
 
-    let (mut found, trims, covered) = search(mesh, topology, regions, &positions);
+    // Where fitting follows (it needs chords), the candidates are confirmed together with what it
+    // finds, so that a band that ends against a fillet has it; else they are confirmed at once.
+    let fit = regions.chords && regions.fit;
+    let mut pass = search(mesh, topology, regions, &positions, fit);
     // Facets of cylinders that have slivers of another surface merged into their regions: take
     // the slivers out and look again; if that finds more, it is what the model is (and if not,
     // the regions stay as they were).
-    if !trims.is_empty() {
+    if !pass.trims.is_empty() {
         let mut trimmed = regions.clone();
-        for trim in &trims {
+        for trim in &pass.trims {
             for &t in &trim.triangles {
                 trimmed.region_of[t as usize] = FREE;
             }
         }
-        let (again, _, more) = search(mesh, topology, &trimmed, &positions);
-        if more > covered {
-            found = again;
+        let again = search(mesh, topology, &trimmed, &positions, fit);
+        if again.covered > pass.covered {
+            pass = again;
             *regions = trimmed;
         }
     }
+    let found = if fit {
+        fit_and_confirm(mesh, topology, regions, &positions, pass)
+    } else {
+        pass.found
+    };
     if found.is_empty() {
         return;
     }
@@ -79,14 +87,49 @@ pub(crate) fn find(mesh: &Mesh, topology: &Topology, regions: &mut Regions) {
     }
 }
 
+/// What one search found, before the candidates are confirmed.
+struct Pass {
+    /// The candidates.
+    found: Vec<Found>,
+    /// The regions (unit `r`) and free triangles (unit `planar + t`) that the searches took.
+    taken: Vec<bool>,
+    /// The slivers to take out of the flat regions to find more.
+    trims: Vec<cylinder::Trim>,
+    /// How many triangles the candidates that are confirmed cover.
+    covered: usize,
+}
+
+/// The candidates of a search that was not confirmed (`defer`), with what fitting finds in the
+/// units that nothing took (the fillets round a tilted hole, a chamfer cut by another surface: they
+/// have no circle to be marched from, and end against chords, see [`crate::fit`]), confirmed
+/// together and merged.
+fn fit_and_confirm(
+    mesh: &Mesh,
+    topology: &Topology,
+    regions: &Regions,
+    positions: &[[f64; 3]],
+    mut pass: Pass,
+) -> Vec<Found> {
+    let tolerance = regions.tolerance;
+    let cx = cylinder::build_context(mesh, topology, positions, regions, tolerance);
+    let limit = regions.boundary_tolerance;
+    pass.found
+        .extend(crate::fit::candidates(&cx, limit, &mut pass.taken));
+    resolve(&cx, mesh.triangles.len(), &mut pass.found);
+    merge_cylinders(&cx, mesh.triangles.len(), &mut pass.found, tolerance);
+    pass.found
+}
+
 /// The curved surfaces that `regions` have (see [`find`]), the slivers to take out of its flat
-/// regions to find more, and how many triangles the surfaces cover.
+/// regions to find more, and how many triangles the surfaces cover. They are confirmed
+/// ([`resolve`]) unless `defer`.
 fn search(
     mesh: &Mesh,
     topology: &Topology,
     regions: &Regions,
     positions: &[[f64; 3]],
-) -> (Vec<Found>, Vec<cylinder::Trim>, usize) {
+    defer: bool,
+) -> Pass {
     let planar = regions.planes.len();
     let tolerance = regions.tolerance;
     let cx = cylinder::build_context(mesh, topology, positions, regions, tolerance);
@@ -120,11 +163,12 @@ fn search(
     found.extend(bands);
     // The surfaces that cut the ones found (the wall of a hole drilled across a cylinder).
     crossing::complete(&cx, &mut found, &mut taken);
-    resolve(&cx, mesh.triangles.len(), &mut found);
-    merge_cylinders(&cx, mesh.triangles.len(), &mut found, tolerance);
+    let alive = alive_of(&cx, mesh.triangles.len(), &found);
     let covered = found
         .iter()
-        .map(|f| {
+        .zip(&alive)
+        .filter(|&(_, &alive)| alive)
+        .map(|(f, _)| {
             f.members
                 .iter()
                 .map(|&m| cx.tris_of(m).len())
@@ -132,7 +176,17 @@ fn search(
                 + f.triangles.len()
         })
         .sum();
-    (found, trims, covered)
+    if !defer {
+        let mut keep = alive.into_iter();
+        found.retain(|_| keep.next().unwrap_or(false));
+        merge_cylinders(&cx, mesh.triangles.len(), &mut found, tolerance);
+    }
+    Pass {
+        found,
+        taken,
+        trims,
+        covered,
+    }
 }
 
 /// The cylinders that are on one surface and touch become one.
@@ -215,7 +269,22 @@ fn merge_cylinders(
 
 /// Keeps the candidates whose neighbours across every ring are flat faces
 /// perpendicular to the axis or other candidates that are kept.
+///
+/// A circle is the edge of exactly two faces, so that is what a band that goes all round
+/// needs. A band that is only a part of a ring (it ends along its profile, so it has `sides`)
+/// has arcs for rings and may end against whatever is across them, and so may its sides:
+/// where the faces are allowed chords ([`crate::chords`]) the edge is a chain of straight
+/// edges between corners that lie on both surfaces, and `brep` judges how far the chords are
+/// from them (a face that cannot be built goes back to its triangles there). A free-form wall
+/// and a cylinder that another surface cuts keep to the rule: their edges are curves of
+/// their own, which need what is across.
 fn resolve(cx: &cylinder::Context, triangles: usize, found: &mut Vec<Found>) {
+    let mut alive = alive_of(cx, triangles, found).into_iter();
+    found.retain(|_| alive.next().unwrap_or(false));
+}
+
+/// Which of the candidates [`resolve`] keeps.
+fn alive_of(cx: &cylinder::Context, triangles: usize, found: &[Found]) -> Vec<bool> {
     let mut owner = vec![u32::MAX; triangles];
     for (i, group) in found.iter().enumerate() {
         for &m in &group.members {
@@ -238,11 +307,19 @@ fn resolve(cx: &cylinder::Context, triangles: usize, found: &mut Vec<Found>) {
                 let j = owner[*t as usize];
                 j != u32::MAX && j as usize != i && alive[j as usize]
             };
-            let supported = found[i]
+            let group = &found[i];
+            let rings_kept = group
                 .rings
                 .iter()
-                .all(|ring| ring.neighbours.iter().all(kept))
-                && found[i].sides.iter().all(kept);
+                .all(|ring| ring.neighbours.iter().all(kept));
+            // The sides that are not where another surface cuts the group (those are curves
+            // of their own and need the surface across).
+            let profile_sides = group.sides.len() - group.crossed.len().min(group.sides.len());
+            let supported = if cx.regions.chords && !matches!(group.surface, Curved::Extrusion(_)) {
+                (rings_kept || profile_sides > 0) && group.crossed.iter().all(kept)
+            } else {
+                rings_kept && group.sides.iter().all(kept)
+            };
             if !supported {
                 alive[i] = false;
                 changed = true;
@@ -252,8 +329,7 @@ fn resolve(cx: &cylinder::Context, triangles: usize, found: &mut Vec<Found>) {
             break;
         }
     }
-    let mut keep = alive.into_iter();
-    found.retain(|_| keep.next().unwrap_or(false));
+    alive
 }
 
 #[cfg(test)]

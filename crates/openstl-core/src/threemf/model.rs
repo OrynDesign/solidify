@@ -120,6 +120,9 @@ pub(super) struct Item {
     pub object: u32,
     pub path: Option<String>,
     pub transform: Transform,
+    /// Whether the item is meant to be printed: the `printable` attribute, which is true when
+    /// it is not there. A slicer marks what it keeps on the plate but does not print as `0`.
+    pub printable: bool,
 }
 
 /// What was read from one model part.
@@ -287,6 +290,13 @@ fn transform(value: &[u8]) -> Result<Transform> {
         )));
     }
     Ok(out)
+}
+
+/// Whether a boolean attribute of 3MF says no (`false` or `0`; anything else, and an empty value,
+/// is yes: the attributes that are read this way default to true).
+fn is_false(value: &[u8]) -> bool {
+    let value = value.trim_ascii();
+    value == b"0" || value.eq_ignore_ascii_case(b"false")
 }
 
 /// What a name of a required extension says, for the message.
@@ -476,6 +486,7 @@ pub(super) fn read_part<R: BufRead>(source: R, budget: &mut Budget) -> Result<Pa
                     }
                     Some(Scope::Build) if name == b"item" => {
                         let (mut object, mut path, mut placed) = (None, None, IDENTITY);
+                        let mut printable = true;
                         for attribute in e.attributes().with_checks(false) {
                             let attribute = attribute.map_err(xml_error)?;
                             let key = attribute.key.as_ref();
@@ -483,6 +494,8 @@ pub(super) fn read_part<R: BufRead>(source: R, budget: &mut Budget) -> Result<Pa
                                 object = Some(index(&attribute.value)?);
                             } else if key == b"transform" {
                                 placed = transform(&attribute.value)?;
+                            } else if key == b"printable" {
+                                printable = !is_false(&attribute.value);
                             } else if is_path(key, &production) {
                                 path = Some(path_of(&attribute)?);
                             }
@@ -493,6 +506,7 @@ pub(super) fn read_part<R: BufRead>(source: R, budget: &mut Budget) -> Result<Pa
                                 .ok_or_else(|| invalid("a build item has no `objectid`"))?,
                             path,
                             transform: placed,
+                            printable,
                         });
                         Scope::Other
                     }
@@ -743,6 +757,24 @@ mod tests {
         assert!(part.objects[&1].is_model && !part.objects[&2].is_model);
         assert_eq!(part.items.len(), 1);
         assert_eq!(part.items[0].transform[9..], [5.0, 6.0, 7.0]);
+    }
+
+    #[test]
+    fn an_item_is_printable_unless_it_says_it_is_not() {
+        let part = read(
+            r#"<model><build>
+              <item objectid="1"/>
+              <item objectid="2" printable="1"/>
+              <item objectid="3" printable="0"/>
+              <item objectid="4" printable="false"/>
+              <item objectid="5" printable=" FALSE "/>
+              <item objectid="6" printable="true"/>
+              <item objectid="7" printable=""/>
+            </build></model>"#,
+        )
+        .unwrap();
+        let printable: Vec<bool> = part.items.iter().map(|item| item.printable).collect();
+        assert_eq!(printable, [true, true, false, false, false, true, true]);
     }
 
     #[test]

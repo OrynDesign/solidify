@@ -121,10 +121,13 @@ off by the same amount (1.34e-4 and 1.27e-4 at place and 100 mm further) while t
 `Regions::boundary_tolerance` = `precision::boundary_limit(tolerance, diagonal, resolution)` =
 `max(tolerance, min(1e-3, 3e-5 * diagonal), 2 * resolution)`: model G, the model E and model F (33 mm) get 1e-3, a
 part of 5 mm 1.5e-4, a file rounded to 1e-3 gets 2e-3. `Regions::tolerance` stays the tolerance of the interior,
-with its name and meaning. The field is read where a corner on a boundary is judged (`march_pass`,
-`analyse_cuts`, `resolve`, `classify`; Scarlet and Indigo); until one does it is `#[allow(dead_code)]` and
-nothing changes in the output. What the corners let in are off is measured like every other corner
-(`Brep::max_distance`) and declared in the file (uncertainty, `Deviation:` line): nothing else has to be told.
+with its name and meaning. The field is read where a corner on a boundary is judged. It was `#[allow(dead_code)]`
+when this note was written and nothing changed in the output; since the merges of 2026-11-16 two places read it:
+`bands::march_pass` judges a corner on an edge that a marched group shares with another unit against it (the
+countersink in the wall of a counterbore of model G, [walls-design.md](walls-design.md) 4.5), and `brep.rs` uses it as the
+ceiling for the corners and the chords of a face that ends against anything (`chords.rs`, which sends the face back to its
+triangles when a corner cannot be put on its surface within it). What the corners let in are off is measured like every
+other corner (`Brep::max_distance`) and declared in the file (uncertainty, `Deviation:` line): nothing else has to be told.
 
 ### 4.3 The lattice of a binary file (`precision::lattice_step`, `Solid::lattice_only`)
 
@@ -197,9 +200,35 @@ model sits (the lead decided against it for the model A: the lattice pass above 
 
 ## 8. Hand-over (Olive leaves; Scarlet and Indigo take it on)
 
-**Merged**: the sliver rule (4.1), `boundary_tolerance` (4.2), the lattice (4.3), with their tests. Scarlet's `Trim`
-rescue in `cylinder.rs` fixes the same collapse from the other side (his strip of 960 facets test); when it is in,
-the position battery below should be run once with both.
+**State on 2026-11-16, after the day's merges** (`sw-dev` 1bb2ef1; written by the documentation round from the code,
+[walls-design.md](walls-design.md) section 2, [3mf-audit.md](3mf-audit.md) section 4 and a few runs of the binary of the lead's
+gate; the text below this paragraph is the hand-over as Olive wrote it, before the rescue, the lattice and the oval fix were
+all in):
+
+- *The rescue is in* (`5c5d86e`, `cylinder.rs`: `slivers`, `Trim`; walls-design 4.3). A facet that has a sliver of another
+  surface stays in its strip and the sliver is asked to be taken out; the older rescue still runs when a group is refused. The
+  turned `domed` at +100 and +200 mm, 8,768 and 8,756 faces, is 29.
+- *`lattice_step` is in* (4.3). The model A is not improved, on purpose. It is no cure for a finely meshed part rounded to a
+  thousandth of a millimetre: tried with the binary of the gate, five of eight parts of `make_parts.py` so rounded stay
+  broken (`combo` 10,505 faces, `domed` 13,111, `filleted` 22,428, `tilted` 3,112, `shaft` 695; the `bracket` keeps its 17 faces
+  with its cylinders as free-form walls; `chamfered` and `stepped` are as before).
+- *`boundary_tolerance` is read* (4.2), by `bands::march_pass` and by `brep.rs` (the chords): it is no longer dead code.
+- *The ovals are fixed* (`cd338dd`, walls-design 4.6): 4 faces at +300 and +600 mm.
+- *Text formats are centred* (`position.rs`, 3mf-audit section 4): ASCII STL, PLY text and `double`s and 3MF are read about a
+  round centre and the finished B-rep is moved back; the rounded box as text at (600, -250, 15) is 26 faces (8,510 before).
+- *The battery now.* 0 of 308 conversions differ from the same part at the origin (44 parts, plain and turned, at 0, +100,
+  +200, +300 mm in x, +600 mm in x and in z and at (-250, 120, 60)); with the 12 positions of section 2 (528 runs) 13 differ, all
+  of them the `offset` part (walls-design section 2).
+- *What is not solved.* The `offset` part (numbers on a grid of 6e-5, below the noise). **A binary STL far from its origin**: tried
+  again with the binary of the gate, the turned `domed` and `rounded_box` at 1,000 mm are 2,001 and 2,039 faces (8,132 and 8,173 with
+  the build of `f61c972`), `domed` is 999 at 1,100 mm, and both are 29 and 26 at 0, 100 to 900, 1,500, 2,000 and 3,000 mm: a collapse
+  in bands of the tolerance that the positions of the battery do not hit; the same parts written as ASCII with nine digits are 29 and
+  26 at 0, 600, 1,000 and 2,000 mm. Text with seven digits or fewer is a toss-up. The quantised and turned part (item 3). The pinch fan
+  cut was not built (walls-design 4.7). The lossy tolerance of section 7 is still not wanted.
+
+**Merged** (when Olive wrote this): the sliver rule (4.1), `boundary_tolerance` (4.2), the lattice (4.3), with their tests. Scarlet's
+`Trim` rescue in `cylinder.rs` fixes the same collapse from the other side (his strip of 960 facets test); when it is in,
+the position battery below should be run once with both (done: see above).
 
 **Not done**
 
@@ -227,13 +256,14 @@ the position battery below should be run once with both.
    must not rely on the reader's repair. It is not known that the pinched regions are the cause: the 2 pinched regions
    of the model A are demoted, not written as faces. Look for the other self-touching outlines (a vertex of one loop on
    an edge of another is not caught by the check above).
-2. **The position battery** (to repeat once Scarlet's rescue is merged): `<scratch>/work/olive/` has `shiftstl.py`
+2. **The position battery** (repeated with the rescue merged: see the state above): `<scratch>/work/olive/` has `shiftstl.py`
    (exact or rounded shift of a binary STL), `sweep.py` (models x positions, `--env`, `--tol-abs`, `--tolk`, x-scan with
    `x=100`), `battery.sh` and `battery_report.py` (44 parts x 12 positions, one run per value of the constant),
    `xscan.sh`, `table.py`, the instrumented copy of the core in `diag/` (dump of the regions, overrides of the tolerance
    and the constant, timings; build it with `cb.sh olive-diag`), `dumpio.py`, `noise.py`, `resid.py`, `splits.py`,
    `pinches.py` (analyses of the dumps) and the logs. The method is in section 2 and the part files are
-   `<scratch>/work/shared/parts44/`. Remaining differences after the sliver fix: `domed` turned at +600x and +600z
+   `<scratch>/work/shared/parts44/`. Remaining differences after the sliver fix alone (before the rescue, the lattice and the
+   oval fix; today only `offset` is left): `domed` turned at +600x and +600z
    (noise limit), `rounded_box` turned at +600z, `offset` (numbers on a grid of 6e-5: the tolerance is below the noise
    at +100y and +100z, 134 flat faces), the two `oval`s from +300 mm (the tip facets of the ellipse are called straight
    by `extrusion.rs::runs_of`, `STRAIGHT * tolerance`; Scarlet has it).
@@ -242,5 +272,5 @@ the position battery below should be run once with both.
    boundary limit of 4.2 and needs deciding with the owners of `brep.rs`.
 
 **Open questions**: the ceiling `3e-5 * diagonal` (model F: 1e-3 exactly) was the lead's; whether the lattice step
-should also reach the STEP writer (a file with three decimals needs no more digits: Amber); the `oval` and `offset`
-cases above; whether a lossy opt-in tolerance (section 7) is ever wanted.
+should also reach the STEP writer (a file with three decimals needs no more digits: Amber); the `offset` case above (the
+ovals are fixed); whether a lossy opt-in tolerance (section 7) is ever wanted.

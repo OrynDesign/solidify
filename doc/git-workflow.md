@@ -7,7 +7,11 @@
 | `sw-dev` | Software development: everything under `crates/` and the build files |
 | `doc-dv` | Documentation: `README.md` and the `doc/` folder |
 | `main` | Stable line: what the maintainer has approved. It is what GitHub shows first |
-| worker branches | Temporary branches for a job done in parallel (for example `gui-dev` for the window and `logo-dev` for the logo): one branch per worker, kept apart from `sw-dev` until the maintainer decides to merge it |
+| worker branches | Temporary branches for a job done in parallel (for example `gui-dev` for the window and `logo-dev` for the logo): one branch per worker, kept apart from `sw-dev` until the maintainer decides to merge it. A branch that has been merged and rebased is deleted, locally and on GitHub |
+| `multi-obj-dev` | The reference branch of the work on several objects in one file (two study notes and no code, see below); it goes into `sw-dev` only when the maintainer says so |
+| `macos-cold-start-dev` | An unrun patch for starting the macOS program from Finder (never merged, never built for macOS) |
+| `tmp` | The context file of the coding assistant (`CLAUDE.md`), kept on a branch of its own so that it travels between machines: `sw-dev` plus commits that touch only that file. It is never merged |
+| `rev` | A channel for messages between the maintainer and the assistant at the end of a working session: the assistant's document of what to test and what to decide, and the maintainer's reviews after his tests. It holds no project code and is **never merged** into `sw-dev` or `main` |
 
 `sw-dev` is the **reference branch**: everything flows into it, never out of it.
 
@@ -75,6 +79,13 @@ and these are added:
   instead of rewriting them.
 - **Say what was not run.** A commit message or a report says what was verified, how and by whom, and
   what was never run (a window on a desktop, a Mac, a file from a real program, Fusion).
+
+### The branch `rev`
+
+At the end of a working session the assistant writes, on the branch `rev`, what the maintainer has to test and what he has to
+decide, and after his tests the maintainer leaves his review there. It is a place to read and write messages, not a place for work:
+nothing of it is merged into `sw-dev` or `main`, no code goes into it, and what a message decides is carried out on the branches
+above, with the rules above.
 
 ### The reference branch for several objects
 

@@ -153,11 +153,31 @@ impl StepFile {
             (length(placement.reference) - 1.0).abs() < 1e-9,
             "#{id}: reference not unit"
         );
+        // The standard asks of the reference direction that it is not parallel to the axis, and a
+        // receiver takes the part along the axis out of it. The writer lends a plane the direction of
+        // one of its edges (a plane does not care which way its reference points), which is
+        // perpendicular to the normal as far as the corners of the face lie on the plane: 2.5e-9 on
+        // the plane faces of the model B. So the reference is read the way a receiver does: not
+        // parallel, perpendicular to a millionth of a radian (a tenth of a micron over a face of a
+        // hundred millimetres), and made exactly perpendicular here.
         assert!(
-            dot(placement.reference, placement.axis).abs() < 1e-9,
+            length(cross(placement.axis, placement.reference)) > 1e-3,
+            "#{id}: reference parallel to the axis"
+        );
+        assert!(
+            dot(placement.reference, placement.axis).abs() < 1e-6,
             "#{id}: reference not perpendicular to the axis"
         );
-        placement
+        let flat = sub(
+            placement.reference,
+            placement
+                .axis
+                .map(|a| a * dot(placement.reference, placement.axis)),
+        );
+        Placement {
+            reference: flat.map(|x| x / length(flat)),
+            ..placement
+        }
     }
 }
 
@@ -1191,9 +1211,15 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
             Surface::Revolved(rev) if rev.shape == Shape::Cylinder && has_curve => {
                 cylinder_loops_volume(face, rev, same_sense, &traced)
             }
-            Surface::Revolved(rev) => {
-                revolved_volume(face, rev, same_sense, &rings, seam_span, uncertainty)
-            }
+            Surface::Revolved(rev) => revolved_volume(
+                face,
+                rev,
+                same_sense,
+                &rings,
+                seam_span,
+                uncertainty,
+                &traced,
+            ),
             Surface::Extruded {
                 axis,
                 profile,
@@ -1487,6 +1513,27 @@ fn cylinder_loops_volume(
     wall
 }
 
+/// How far round the profile of a surface of revolution the corners of a face go from the profile
+/// parameter `from`, the way `direction` says (the corners that are on the first ring count as
+/// nothing); none for a surface whose profile does not close.
+fn span_of_chords(
+    rev: &Revolved,
+    from: f64,
+    direction: f64,
+    traced: &[Vec<[f64; 3]>],
+) -> Option<f64> {
+    let period = rev.period()?;
+    let mut span = 0.0f64;
+    for &p in traced.iter().flatten() {
+        let (_, z, rho) = rev.frame.polar(p);
+        let along = ((rev.parameter(rho, z) - from) * direction).rem_euclid(period);
+        if along < period - 1e-6 {
+            span = span.max(along);
+        }
+    }
+    Some(span)
+}
+
 /// The volume a face on a surface of revolution contributes: a third of
 /// `p . normal` summed over the face, found from the circles that bound it.
 ///
@@ -1502,18 +1549,29 @@ fn revolved_volume(
     rings: &[Ring],
     seam_span: Option<f64>,
     uncertainty: f64,
+    traced: &[Vec<[f64; 3]>],
 ) -> f64 {
+    // A circle may be cut into arcs by the faces beside it (the bore of the model C is one circle of
+    // four arcs against its flat faces, and another that is whole): every arc counts for the angle
+    // it goes, and what the face has is one circle or two.
+    let same = |a: f64, b: f64| (a - b).abs() <= 1e-9 * (1.0 + a.abs().max(b.abs()));
+    let second = rings
+        .iter()
+        .map(|ring| ring.s)
+        .find(|&s| !same(s, rings[0].s));
     assert!(
-        matches!(rings.len(), 1 | 2),
-        "face #{face}: {} rings round its axis",
+        !rings.is_empty()
+            && rings
+                .iter()
+                .all(|ring| same(ring.s, rings[0].s) || second.is_some_and(|s| same(ring.s, s))),
+        "face #{face}: more than two circles round its axis ({} arcs)",
         rings.len()
     );
     let sense = if same_sense { 1.0 } else { -1.0 };
     // The way the face lies from its first circle, along the profile.
     let direction = rings[0].turned.signum() * sense;
     let mut s: Vec<f64> = vec![rings[0].s];
-    let reference = if rings.len() == 2 {
-        let raw = rings[1].s;
+    let reference = if let Some(raw) = second {
         s.push(match rev.period() {
             Some(period) => s[0] + direction * ((raw - s[0]) * direction).rem_euclid(period),
             None => raw,
@@ -1521,15 +1579,26 @@ fn revolved_volume(
         // The seam must go the way the face does, not the other way round the circle
         // of the profile.
         if rev.period().is_some() {
-            let span = seam_span.unwrap_or_else(|| panic!("face #{face}: it has no seam"));
             // The seam and the face agree to 1e-6 of a turn for exact numbers, and to about the
             // uncertainty over the radius of the profile for a face the noise of a mesh touched.
             let round = match rev.shape {
                 Shape::Torus => rev.second,
                 _ => rev.first,
             };
+            let slack = 1e-6 + 4.0 * uncertainty / round;
+            // The seam is an arc of the profile. A face that ends against a chain of chords (a
+            // torus that meets flat faces) has none: how far round the profile it goes is how far
+            // its corners are from the first ring, the way it lies.
+            let (span, tolerance) = match seam_span {
+                Some(span) => (span, slack),
+                None => (
+                    span_of_chords(rev, s[0], direction, traced)
+                        .unwrap_or_else(|| panic!("face #{face}: it has no seam")),
+                    slack.max(1e-3),
+                ),
+            };
             assert!(
-                (span - (s[1] - s[0]).abs()).abs() < 1e-6 + 4.0 * uncertainty / round,
+                (span - (s[1] - s[0]).abs()).abs() < tolerance,
                 "face #{face}: its seam goes {span} round the profile, the face {}",
                 (s[1] - s[0]).abs()
             );
@@ -1556,7 +1625,8 @@ fn revolved_volume(
     let mut wall = 0.0;
     // The area the loops enclose in (angle, profile), signed by the way they run.
     let mut unrolled = 0.0;
-    for (ring, &s_ring) in rings.iter().zip(&s) {
+    for ring in rings {
+        let s_ring = if same(ring.s, rings[0].s) { s[0] } else { s[1] };
         let (from, to) = (ring.from_angle, ring.from_angle + ring.turned);
         let ends = c_u * (to.sin() - from.sin()) - c_v * (to.cos() - from.cos());
         wall -= integrate(reference, s_ring, f0) * ring.turned
@@ -1568,4 +1638,118 @@ fn revolved_volume(
         "face #{face}: its sense does not match the way its loops run"
     );
     wall
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::{FRAC_PI_2, TAU};
+
+    fn placement_with(reference: &str) -> Placement {
+        let text = format!(
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n\
+             #1=CARTESIAN_POINT('',(0.,0.,0.));\n#2=DIRECTION('',(0.,0.,1.));\n\
+             #3=DIRECTION('',({reference}));\n#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);\n\
+             ENDSEC;\nEND-ISO-10303-21;\n"
+        );
+        StepFile::parse(&text).placement(4)
+    }
+
+    #[test]
+    fn a_reference_that_is_perpendicular_to_a_millionth_of_a_radian_is_made_so() {
+        // The writer lends a plane the direction of one of its edges: 2.5e-9 off perpendicular on the
+        // model B of the real-world models, which the schema allows (it asks for not parallel).
+        let placement = placement_with("1.,0.,2.5E-9");
+        assert!(dot(placement.reference, placement.axis).abs() < 1e-15);
+        assert!((length(placement.reference) - 1.0).abs() < 1e-15);
+        assert!((placement.reference[0] - 1.0).abs() < 1e-15);
+    }
+
+    #[test]
+    #[should_panic(expected = "not perpendicular to the axis")]
+    fn a_reference_that_leans_by_ten_microradians_is_no_rounding() {
+        placement_with("0.99999999995,0.,0.00001");
+    }
+
+    #[test]
+    #[should_panic(expected = "parallel to the axis")]
+    fn a_reference_along_the_axis_is_refused() {
+        placement_with("0.,0.,1.");
+    }
+
+    /// The wall of a cylinder (radius 1, from height 0 to 2) as a face whose loops are `rings`: the
+    /// volume it adds is a third of `p . normal` over it, 2 pi R^2 h / 3.
+    fn wall(rings: &[Ring]) -> f64 {
+        let rev = Revolved {
+            shape: Shape::Cylinder,
+            frame: Placement {
+                location: [0.0; 3],
+                axis: [0.0, 0.0, 1.0],
+                reference: [1.0, 0.0, 0.0],
+            },
+            first: 1.0,
+            second: 0.0,
+        };
+        revolved_volume(1, &rev, true, rings, None, 0.0, &[])
+    }
+
+    fn arcs(s: f64, whole: f64, count: usize) -> Vec<Ring> {
+        (0..count)
+            .map(|k| Ring {
+                s,
+                turned: whole / count as f64,
+                from_angle: whole / count as f64 * k as f64,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_circle_cut_into_arcs_by_the_faces_beside_it_is_one_ring() {
+        let expected = TAU * 2.0 / 3.0;
+        let mut whole = arcs(0.0, TAU, 1);
+        whole.extend(arcs(2.0, -TAU, 1));
+        assert!((wall(&whole) - expected).abs() < 1e-9, "{}", wall(&whole));
+        // The top circle in four arcs, which is how the bore of the model C has its end against four flat
+        // faces, listed first as the loop meets them...
+        let mut cut = arcs(2.0, -TAU, 4);
+        cut.extend(arcs(0.0, TAU, 1));
+        assert!((wall(&cut) - expected).abs() < 1e-9, "{}", wall(&cut));
+        // ...and both circles in arcs, the bottom one in three of different lengths.
+        let mut both = arcs(0.0, TAU, 3);
+        both.extend(arcs(2.0, -TAU, 4));
+        assert!((wall(&both) - expected).abs() < 1e-9, "{}", wall(&both));
+        // Arcs that add up to half a turn are half a wall: a face whose loops go half way round is
+        // not asked about here (the seam closes the rest), but the sum of the angles is what counts.
+        let half = [
+            Ring {
+                s: 0.0,
+                turned: FRAC_PI_2,
+                from_angle: 0.0,
+            },
+            Ring {
+                s: 0.0,
+                turned: FRAC_PI_2,
+                from_angle: FRAC_PI_2,
+            },
+            Ring {
+                s: 2.0,
+                turned: -std::f64::consts::PI,
+                from_angle: 0.0,
+            },
+        ];
+        assert!(
+            (wall(&half) - expected / 2.0).abs() < 1e-9,
+            "{}",
+            wall(&half)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "more than two circles")]
+    fn three_circles_round_one_axis_are_no_face() {
+        let mut rings = arcs(0.0, TAU, 1);
+        rings.extend(arcs(1.0, -TAU, 1));
+        rings.extend(arcs(2.0, TAU, 1));
+        wall(&rings);
+    }
 }

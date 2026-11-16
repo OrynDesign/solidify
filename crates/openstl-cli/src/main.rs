@@ -50,7 +50,8 @@ use std::process::ExitCode;
 use openstl_core::inspect::{REPORT_VERSION, report_is_csv};
 use openstl_core::{
     Analysis, Error, ExportOptions, FaceKind, FaceMode, InputFormat, LengthUnit, LoadedModel,
-    OutputFormat, analyse, export_blockers, export_with, format_distance, human_size, repair,
+    OutputFormat, analyse, export_blockers, export_with, format_distance, human_size, prepare,
+    repair,
 };
 
 /// What the user asked for.
@@ -562,10 +563,15 @@ fn run_single(convert: Convert) -> Result<(), String> {
     } else {
         format!("{} faces ({})", report.faces, named.join(", "))
     };
+    // The cavities are told when there are some; the line of a part without any is as it was.
+    let solids = if report.voids > 0 {
+        format!("{} solid(s) and {} void(s)", report.solids, report.voids)
+    } else {
+        format!("{} solid(s)", report.solids)
+    };
     outln!(
-        "Wrote {}: {} solid(s), {faces}, {} edges, {} vertices, {}",
+        "Wrote {}: {solids}, {faces}, {} edges, {} vertices, {}",
         report.output.display(),
-        report.solids,
         report.edges,
         report.vertices,
         human_size(report.bytes)
@@ -664,6 +670,16 @@ fn print_report(model: &LoadedModel) {
     }
     let blockers = export_blockers(model);
     if blockers.is_empty() {
+        // The solids that the model makes and the cavities in them, when there are cavities.
+        if let Ok(solid) = prepare(model)
+            && solid.voids() > 0
+        {
+            outln!(
+                "Solids        : {} and {} void(s)",
+                solid.solids(),
+                solid.voids()
+            );
+        }
         outln!("STEP export: possible.");
         return;
     }

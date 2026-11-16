@@ -16,24 +16,29 @@
 //! 4. **accepts exactly one**: a file that places several objects is refused, with
 //!    the number found, because merging them is not supported yet (and must never
 //!    happen silently); objects that are not part of the model (supports,
-//!    surfaces) are left out and said so;
+//!    surfaces), items marked as not printable and the parts of an object that a
+//!    slicer says are only modifiers or supports (see `slicer.rs`) are left out and
+//!    said so; a negative volume (a cut that the slicer applies when it slices) is
+//!    refused by name;
 //! 5. applies the transform in `f64`, turns the winding round if the transform is
 //!    a mirror, and hands over a [`Mesh`](crate::Mesh) and the declared unit.
 //!
 //! The numbers are never scaled by the unit: it is only reported, and the
-//! interfaces preselect it. Colours, materials, textures, names and thumbnails
-//! are ignored. A package that *requires* an extension that would change the solid
-//! (beam lattices, boolean operations, slices, displacement, volumetric data,
-//! encryption) is refused by name.
+//! interfaces preselect it. Colours, materials, textures, names, thumbnails and the
+//! settings of the slicers are ignored (but for the one thing above). A package
+//! that *requires* an extension that would change the solid (beam lattices, boolean
+//! operations, slices, displacement, volumetric data, encryption) is refused by name.
 
 mod model;
+mod slicer;
 pub(crate) mod zip;
 
 use std::fs;
 use std::path::Path;
 
-use crate::{Error, InputFormat, LengthUnit, Mesh, MeshBuilder, Result, Warning};
+use crate::{Error, InputFormat, LengthUnit, Mesh, MeshBuilder, Result, Warning, position};
 use model::{Budget, Content, IDENTITY, Part, Transform, apply, determinant, then};
+use slicer::{Hints, Kind, LeftOut};
 use zip::Archive;
 
 /// The part that holds the model when the package does not say.
@@ -78,6 +83,7 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed3mf> {
         names: Vec::new(),
         budget: Budget::default(),
         visits: 0,
+        hints: Hints::of(&archive),
     };
     package.load(&root)?;
     let unit = package.parts[0].unit;
@@ -87,14 +93,26 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed3mf> {
     let items: Vec<_> = package.parts[0]
         .items
         .iter()
-        .map(|item| (item.object, item.path.clone(), item.transform))
+        .map(|item| {
+            (
+                item.object,
+                item.path.clone(),
+                item.transform,
+                item.printable,
+            )
+        })
         .collect();
     if items.is_empty() {
         return Err(invalid(
             "the `<build>` has no items, so there is nothing to convert",
         ));
     }
-    for (object, path, transform) in items {
+    for (object, path, transform, printable) in items {
+        // What a slicer keeps on the plate but does not print is not the model.
+        if !printable {
+            skipped += 1;
+            continue;
+        }
         let part = match path {
             Some(path) => package.load(&path)?,
             None => 0,
@@ -102,14 +120,11 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed3mf> {
         package.collect(part, object, transform, 0, &mut instances, &mut skipped)?;
     }
 
-    let mut warnings = Vec::new();
-    if skipped > 0 {
-        warnings.push(Warning::SkippedObjects(skipped));
-    }
     let instance = match instances.len() {
         0 if skipped > 0 => {
             return Err(invalid(
-                "the build holds only supports and helper objects, no object of the model",
+                "the build holds only supports, helper objects and items that are not printable, \
+                 no object of the model",
             ));
         }
         0 => return Err(invalid("the file contains no triangles")),
@@ -122,9 +137,30 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed3mf> {
         }
     };
 
-    let mesh = package.mesh_of(instance)?;
+    // PrusaSlicer's volumes that are modifiers or supports are triangles of the mesh of the
+    // object (a cut is no use to a reader that does not slice).
+    let left_out = match &package.parts[instance.part].objects[&instance.object].content {
+        Content::Mesh(data) if instance.part == 0 => package
+            .hints
+            .left_out(instance.object, data.triangles.len()),
+        _ => LeftOut::default(),
+    };
+    if left_out.has_cut {
+        return Err(cut());
+    }
+    skipped += left_out.volumes;
+    let mut warnings = Vec::new();
+    if skipped > 0 {
+        warnings.push(Warning::SkippedObjects(skipped));
+    }
+
+    let mesh = package.mesh_of(instance, &left_out)?;
     if mesh.triangle_count() == 0 {
-        return Err(invalid("the file contains no triangles"));
+        return Err(invalid(if left_out.volumes > 0 {
+            "the file contains no triangles once its modifiers and supports are left out"
+        } else {
+            "the file contains no triangles"
+        }));
     }
     Ok(Parsed3mf {
         mesh,
@@ -135,6 +171,17 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed3mf> {
 
 fn invalid(detail: impl Into<String>) -> Error {
     Error::invalid(InputFormat::ThreeMf, detail)
+}
+
+/// The refusal of a negative volume: a shape that the slicer subtracts from the object. The file
+/// holds the shape and the cut apart, and the slicer makes the cut when it slices.
+fn cut() -> Error {
+    Error::UnsupportedFeature {
+        format: InputFormat::ThreeMf,
+        feature: "negative volumes (shapes that the slicer subtracts from the object: a cut \
+                  that it makes only when it slices)"
+            .into(),
+    }
 }
 
 /// The name of the model part: the target of the `3dmodel` relationship of the
@@ -170,6 +217,8 @@ struct Package<'a> {
     budget: Budget,
     /// How many objects of the tree have been visited.
     visits: usize,
+    /// What the settings files of the slicers say about the parts that are not the shape.
+    hints: Hints,
 }
 
 impl Package<'_> {
@@ -254,6 +303,16 @@ impl Package<'_> {
             Content::Components(list) => {
                 let list = list.clone();
                 for component in list {
+                    // A part that Bambu Studio or OrcaSlicer says is a modifier or a support is
+                    // left out; a cut is refused.
+                    match self.hints.parts.get(&(object, component.object)) {
+                        Some(Kind::Cut) => return Err(cut()),
+                        Some(Kind::Helper) => {
+                            *skipped += 1;
+                            continue;
+                        }
+                        _ => {}
+                    }
                     let child_part = match &component.path {
                         Some(path) => self.load(path)?,
                         None => part,
@@ -276,10 +335,17 @@ impl Package<'_> {
         }
     }
 
-    /// The mesh of `instance` in the world: its numbers moved by the transform in
-    /// `f64` and rounded to `f32` once, and, when the transform is a mirror, the
-    /// triangles turned round so that they still face outwards.
-    fn mesh_of(&self, instance: &Instance) -> Result<Mesh> {
+    /// The mesh of `instance`: its numbers turned, scaled and mirrored by the transform in
+    /// `f64`, and, when the transform is a mirror, the triangles turned round so that they still
+    /// face outwards. The triangles in `left_out` are not part of it.
+    ///
+    /// Where the build puts the object is NOT added to the numbers before they are rounded to
+    /// `f32` (that would round a coordinate of 20 at 128 mm from the origin to steps of 1.5e-5):
+    /// the translation of the transform is kept apart as an exact `f64`, with the round centre
+    /// that is taken off a mesh that stands far from its own origin (see `position.rs`), in
+    /// [`Mesh::offset`]. The object is recognised in its own frame, from small numbers, and the
+    /// faces are moved to where the build puts it when they are written.
+    fn mesh_of(&self, instance: &Instance, left_out: &LeftOut) -> Result<Mesh> {
         let Content::Mesh(data) = &self.parts[instance.part].objects[&instance.object].content
         else {
             unreachable!("an instance is a mesh");
@@ -291,30 +357,68 @@ impl Package<'_> {
             ));
         }
         let mirrored = determinant < 0.0;
-        let identity = instance.transform == IDENTITY;
+        let transform = &instance.transform;
+        let translation = [transform[9], transform[10], transform[11]];
+        let identity = transform[..9] == IDENTITY[..9];
+        let mut turn = *transform;
+        turn[9..].fill(0.0);
 
-        let mut moved: Vec<[f32; 3]> = Vec::with_capacity(data.vertices.len());
-        for &vertex in &data.vertices {
-            let world = if identity {
-                vertex
-            } else {
-                apply(&instance.transform, vertex)
-            };
-            let narrow = world.map(|c| c as f32);
-            if !narrow.iter().all(|c| c.is_finite()) {
-                return Err(invalid("a coordinate is too large for a 32-bit number"));
+        // The corners that the triangles of the object use (the triangles that are left out
+        // have corners of their own, which must not move the centre).
+        let mut used = vec![false; data.vertices.len()];
+        let mut position = 0;
+        for (index, triangle) in data.triangles.iter().enumerate() {
+            if !left_out.contains(index, &mut position) {
+                for &corner in triangle {
+                    used[corner as usize] = true;
+                }
             }
-            moved.push(narrow);
+        }
+        // The object in its own frame, in `f64`.
+        let own: Vec<[f64; 3]> = data
+            .vertices
+            .iter()
+            .zip(&used)
+            .map(|(&vertex, &used)| match (used, identity) {
+                (false, _) => [0.0; 3],
+                (true, true) => vertex,
+                (true, false) => apply(&turn, vertex),
+            })
+            .collect();
+        let centre = position::bounds(
+            own.iter()
+                .zip(&used)
+                .filter_map(|(point, &used)| used.then_some(*point)),
+        )
+        .map_or([0.0; 3], |(low, high)| position::round_centre(low, high));
+        let narrow: Vec<[f32; 3]> = own
+            .iter()
+            .map(|point| std::array::from_fn(|i| (point[i] - centre[i]) as f32))
+            .collect();
+        if narrow
+            .iter()
+            .zip(&used)
+            .any(|(point, &used)| used && !point.iter().all(|c| c.is_finite()))
+        {
+            return Err(invalid("a coordinate is too large for a 32-bit number"));
         }
 
         let mut builder = MeshBuilder::with_capacity(data.triangles.len());
-        for &[a, b, c] in &data.triangles {
-            let (a, b, c) = (moved[a as usize], moved[b as usize], moved[c as usize]);
+        let mut position = 0;
+        for (index, &[a, b, c]) in data.triangles.iter().enumerate() {
+            if left_out.contains(index, &mut position) {
+                continue;
+            }
+            let (a, b, c) = (narrow[a as usize], narrow[b as usize], narrow[c as usize]);
             builder.push_triangle(if mirrored { [a, c, b] } else { [a, b, c] });
         }
-        Ok(builder.finish())
+        let mut mesh = builder.finish();
+        mesh.offset = std::array::from_fn(|i| translation[i] + centre[i]);
+        Ok(mesh)
     }
 }
 
+#[cfg(test)]
+mod slicer_tests;
 #[cfg(test)]
 mod tests;

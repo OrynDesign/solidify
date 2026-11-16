@@ -179,8 +179,11 @@ A wall W, its cavity K and a ball B in the cavity, each facing outwards (o) or i
 
 `Solid::solids()`, `Solid::voids()` (`shells() == solids() + voids()`), `StepStats.voids`; `StepStats.solids` counts solids only.
 No variant was added to `Blocker`, `Warning` or `Issue`; `Blocker::InwardShells { inward, total }` means "inward and not a cavity of any solid" now and its
-text no longer says cavities are unsupported (the window's texts were reworded in the 17 languages afterwards, `68af248`); the new refusals are `Blocker::Topology(String)`. `ExportReport` has no
-`voids` field yet: adding one breaks five struct literals in the window's tests, so it is part of the integration in the window.
+text no longer says cavities are unsupported (the window's texts were reworded in the 17 languages afterwards, `68af248`); the new refusals are `Blocker::Topology(String)`. `ExportReport` had no
+`voids` field when this note was written (adding one breaks five struct literals in the window's tests, so it was left to the
+integration in the window); it has one since `c8dfb99`, and the interfaces say the voids: the command line (`1 solid(s) and 1
+void(s)` in the result line and `Solids : 1 and 1 void(s)` in `info`, both only when there is a cavity), the card of the result
+("Solids: N. Voids: M."), a row of the queue and the report of the Help menu.
 
 ## Limits
 
@@ -190,4 +193,5 @@ text no longer says cavities are unsupported (the window's texts were reworded i
 * **No boolean operation** anywhere: overlapping solids stay overlapping.
 * **Many cavities in a big shell** cost one winding number each (4 ms against 100,000 triangles): 500 of them take about 4.6 s per classification
   (see the table above). Nobody has such a file yet; a faster test (a ray cast on a grid for the probe) is the next step if one turns up.
-* **Position.** Nothing here depends on where the model sits, but the recognition of a model that is far from the origin does (see the lead's notes); the cavity inherits that.
+* **Position.** Nothing here depends on where the model sits, but the recognition of a model that is far from the origin does
+  ([tolerance-design.md](tolerance-design.md), [3mf-audit.md](3mf-audit.md) section 4); the cavity inherits that.

@@ -187,6 +187,17 @@ before; a value that is no colour is ignored, and a program from before the colo
 delete the file.** A line that makes no sense is ignored; if the file cannot be read
 or written, openSTL says nothing and uses the defaults.
 
+**Your settings survive an update.** The file is in your own configuration folder and not next to the program, so a newer version
+finds it as it was: a newer version only adds lines, and an older one that you start again skips the lines it does not know (and, since
+it writes only the lines it knows, it drops them the next time it saves: read from the code, not tried with two builds). The unit is
+not remembered: it is chosen for each model, or declared by the file. **Decided by the maintainer on 2026-11-16, not built:** Help >
+"Check for updates" will open the Releases page of the repository in the browser (the program itself makes no network call), and later
+a notice at start-up when a newer version exists, **on by default** and with no question at the first run, that carries the version and
+a link and nothing else (no download and no installation inside the program) and can be switched off in Settings; whether it also
+announces pre-releases is undecided. It starts when the repository becomes public, which he will do when a stable version converts STL
+to STEP with enough reliability, precision and lightness; until then the page that the Help card opens is a 404 for outsiders
+([Architecture](architecture.md#the-window) has the detail).
+
 ### The look
 
 The logo is a charcoal tile with a cube whose faces are white and silver and whose
@@ -381,10 +392,17 @@ same for all of them. The numbers are never scaled.
   are followed with their components and transforms (a mirror turns the triangles round); the
   files that slicers such as Bambu Studio and OrcaSlicer write, a root model that points with the
   production extension (`p:path`) into `3D/Objects/object_1.model`, are read. Colours, materials,
-  textures, names and thumbnails are ignored. Objects that are not part of the model (supports,
-  surfaces) are left out and a notice says how many. **Refused**, with the reason: a file that
+  textures, names and thumbnails are ignored. **What a slicer says is not the shape is left out, and a notice says how
+  many** (since 2026-11-16, [the audit](3mf-audit.md)): supports and surfaces, the **modifiers, support blockers and
+  enforcers** (a part of a Bambu Studio or OrcaSlicer object, a volume of a PrusaSlicer object) and the items that the
+  slicer marks **not printable** (`printable="0"`: kept on the plate, not printed), with a line `warning: objects that are not part of
+  the model (supports, surfaces, helpers) were left out: 1` before the `Wrote` line. Before this a PrusaSlicer modifier that
+  stuck out of the part became part of the solid, with no word (a part of 6 mm came out 12 mm). **Refused**, with the
+  reason: a **negative volume** (a cut that the slicer makes only when it slices: "this 3MF file uses negative volumes ...
+  which is not supported yet"); a file that
   places several objects (merging them is not supported yet, and must never happen silently: the
-  number found is said, and one item with three components counts as three), a package that
+  number found is said, and one item with three components counts as three; two copies of an object, two instances, one
+  mesh used by two components and an object of several normal parts are several objects too); a package that
   requires an extension that would change the solid (beam lattice, slices, boolean operations,
   displacement, volumetric data, encryption), parts in different units, and anything that is not
   a valid package. Units: micron, millimetre, centimetre, metre, inch and foot. The reader is
@@ -406,13 +424,15 @@ same for all of them. The numbers are never scaled.
   a file with faces in more than one object (`o`; what comes before the first `o` counts as one,
   groups `g` are not objects), a vertex index of 0 or beyond what is defined, a number that is
   not finite, a face with fewer than three or more than 1000 corners (each with its line number),
-  and a file with zero bytes in its first 4 KiB (a compiled `.obj`). The numbers are read as `f32`, like the
-  rest of openSTL (a PLY `double` too): a coordinate of 500000.123 is written to the STEP file as 500000.13, a grid
-  of about 0.03 at that size, so a part far from the origin loses what `f32` cannot hold.
+  and a file with zero bytes in its first 4 KiB (a compiled `.obj`). The numbers of an OBJ are read as `f32`
+  (the format is on hold and was left as it was; an ASCII STL, a PLY and a 3MF are read as `f64` and a part far from its origin is
+  centred, see [Text files with few digits](#text-files-with-few-digits)): a coordinate of 500000.123 is written to the STEP
+  file as 500000.13, a grid of about 0.03 at that size, so a part far from the origin loses what `f32` cannot hold.
 - **PLY.** The header says the `format` (ASCII, binary little-endian or binary big-endian), the
   elements and their properties, in the eight number types and their `int8` to `float64` names (lines
-  may end in LF, CR LF or a bare CR). The `x`, `y` and `z` of the `vertex` element (any number type; a
-  `double` is rounded to `f32`) and the `vertex_indices` (or `vertex_index`) list of the `face` element
+  may end in LF, CR LF or a bare CR). The `x`, `y` and `z` of the `vertex` element (any number type; the numbers of a text file and the `double`s of a binary one
+  are read as `f64` and a part far from its origin is centred before they are rounded to `f32`; the `float`s of a binary file are
+  final) and the `vertex_indices` (or `vertex_index`) list of the `face` element
   are read; every other property, list and element (normals, colours, confidence, texture coordinates,
   edges, materials) is stepped over exactly. Polygons are cut into triangles like those of an OBJ and
   equal positions become one vertex. A PLY has no objects and declares no unit, so nothing is refused
@@ -437,11 +457,15 @@ same for all of them. The numbers are never scaled.
 A text file (ASCII STL, OBJ, PLY) written with few digits is read with a tolerance that follows
 them: see [Text files with few digits](#text-files-with-few-digits).
 
-**Verified:** only with files written by the project's own scripts (`scripts/make_3mf.py`,
+**Verified:** with files written by the project's own scripts (`scripts/make_3mf.py`,
 `scripts/make_obj.py` and `scripts/make_ply.py`, which write an STL as a 3MF, an OBJ or a PLY in many
-variants), converted and compared in OpenCASCADE: all valid, with the bounding box, volume and area of
-the STL. **No file from a slicer, a scanner, a CAD program or a mesh program has been tried yet**, and
-none of the three has been opened in Fusion through 3MF, OBJ or PLY.
+variants, and `scripts/make_3mf_slicers.py`, which writes 14 packages in the layouts of the slicers), converted and compared in
+OpenCASCADE: all valid, with the bounding box, volume and area of the STL. **One real file from a slicer has been tried**: the
+Bambu Studio 3MF of the maintainer (`samples/real-world/model-b.3mf`; it was refused on 2026-11-14 for the void it
+holds and converts now, 4 solids and a void); what is said above about PrusaSlicer, Cura and the parts of Bambu Studio and
+OrcaSlicer other than a normal part was written from the programs' sources and documentation, and the real files that would settle
+it are listed in [the audit](3mf-audit.md#real-files-that-would-settle-it). **No file from a scanner, a CAD program or a mesh program
+has been tried yet**, and none of the three has been opened in Fusion through 3MF, OBJ or PLY.
 
 ## Converting several models
 
@@ -542,7 +566,7 @@ into a flat or curved face, the figure that says how good a conversion is.
 
 **Window.** Dropping several files or a folder (or choosing several in **File > Import...**, or
 being opened with several by the file manager) opens a **queue** in place of the drop area, titled
-*Models: N*, with a row per model: *waiting*, *converting...*, *Done. Faces: n. Deviation: up to d*,
+*Models: N*, with a row per model: *waiting*, *converting...*, *Done. Faces: n. Deviation: up to d* (*Done. Faces: n. Voids: m. Deviation: up to d* when the model has cavities),
 *Refused: why* or *Not converted: ... already exists*. One file is what it always was; a folder that
 holds one model is that model, and a folder takes its models, not those of its subfolders. A file that
 is not a model is a refused row. At the top of the card you choose where the results go (next to each
@@ -669,8 +693,18 @@ one that follows the step (twice the step, never more than a thousandth of the s
 built, and the second is kept only when what it builds is **at most 80% of the faces of the first and no vertex lies
 farther from its faces than that tolerance** (it is judged on the faces built, not on the number of regions found,
 which gave worse results than none on some meshes), so a design drawn on a grid keeps the finer tolerance and a mesh
-that the coarse tolerance would spoil is built as if the digits were not known. Binary files, and text files with seven digits or more, are not touched. How it works is in
+that the coarse tolerance would spoil is built as if the digits were not known. Text files with seven digits or more have no
+digits to count, and a binary file whose numbers were all rounded to a decimal step (the model A: a micrometre) is read like one with few
+digits ([the lattice](how-it-works.md#binary-files-rounded-to-a-decimal-step-the-lattice)). How it works is in
 [How text files with few digits are read](how-it-works.md#how-text-files-with-few-digits-are-read).
+
+**A part far from the origin.** A text file (an ASCII STL, a PLY, a 3MF; not an OBJ) is read from its numbers as `f64`, and a part
+that sits far from its origin is centred before the numbers are rounded to `f32` and moved back afterwards, so that the same part
+gives the same faces wherever it sits (a rounded box written as text: 26 faces at the origin and at (600, -250, 15), 8,510 the old
+way). A binary STL has no digits to read back: it is not touched, and a turned test part still falls apart at 1,000 mm (2,001
+and 2,039 faces for the dome and the rounded box of the tests, tried on 2026-11-16). With seven digits or fewer the result is a
+toss-up. See [How it works](how-it-works.md#where-a-part-sits-text-files-are-read-about-a-centre) and
+[the audit](3mf-audit.md#4-the-position-of-a-text-file).
 
 Example (the tilted bracket of `scripts/make_parts.py`, 3,568 triangles, as a binary STL and as an ASCII STL
 written with `%g`): both give the same 17 faces, 7 planar and 10 cylindrical; the deviation reported is
@@ -843,13 +877,14 @@ of 10 with a cube of 4 inside it that faces inwards:
 ```text
 $ openstl convert hollow.stl
 Read hollow.stl: 24 triangles, closed solid
-Wrote hollow.step: 1 solid(s), 12 faces (12 planar), 24 edges, 16 vertices, 10.0 KB
+Wrote hollow.step: 1 solid(s) and 1 void(s), 12 faces (12 planar), 24 edges, 16 vertices, 8.2 KB
 Deviation: 0 mm at most, 0 mm on average (distance from the vertices of the STL to the result).
 Units: millimetres (the file declares no unit; use --unit to change it).
 ```
 
-(the 12 faces are the 6 of the wall and the 6 of the cavity; the line says nothing of the cavity yet, and neither does the
-window). A cavity that touches the wall, pokes through it or overlaps another cavity needs a boolean operation and is
+(the 12 faces are the 6 of the wall and the 6 of the cavity; the words about the void appear only when there is one: `info` says
+`Solids        : 1 and 1 void(s)`, the card of the result in the window "Solids: 4. Voids: 1.", a row of the queue "Done. Faces: 6.
+Voids: 2. Deviation: up to 0 mm." and the report of the Help menu ", voids N"; the window was never seen on a screen). A cavity that touches the wall, pokes through it or overlaps another cavity needs a boolean operation and is
 refused with the reason:
 
 ```text

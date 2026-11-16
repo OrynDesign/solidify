@@ -199,5 +199,6 @@ pub(crate) fn mesh_of(positions: &[[f64; 3]], triangles: &[[u32; 3]]) -> crate::
         vertices: positions.iter().map(|p| p.map(|c| c as f32)).collect(),
         triangles: triangles.to_vec(),
         resolution: 0.0,
+        offset: [0.0; 3],
     }
 }

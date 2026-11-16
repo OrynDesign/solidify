@@ -7,12 +7,13 @@ use crate::step::testkit::{StepFile, verify};
 use crate::testutil::{TempFile, Tri, cube, damaged_cubes, unit_cube};
 use crate::{ExportOptions, OutputFormat, analyze, export, export_blockers, load, repair};
 
-const CORE: &str = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
-const PRODUCTION: &str = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06";
+pub(super) const CORE: &str = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
+pub(super) const PRODUCTION: &str =
+    "http://schemas.microsoft.com/3dmanufacturing/production/2015/06";
 const BEAMS: &str = "http://schemas.microsoft.com/3dmanufacturing/beamlattice/2017/02";
 
 /// The `<mesh>` of `triangles`, with shared vertices.
-fn mesh_xml(triangles: &[Tri]) -> String {
+pub(super) fn mesh_xml(triangles: &[Tri]) -> String {
     let mut builder = MeshBuilder::new();
     for triangle in triangles {
         builder.push_triangle(*triangle);
@@ -31,7 +32,7 @@ fn mesh_xml(triangles: &[Tri]) -> String {
 
 /// A model part with the given unit (empty: no attribute), extra attributes on
 /// `<model>`, resources and build.
-fn model_xml(unit: &str, attributes: &str, resources: &str, build: &str) -> String {
+pub(super) fn model_xml(unit: &str, attributes: &str, resources: &str, build: &str) -> String {
     let unit = if unit.is_empty() {
         String::new()
     } else {
@@ -53,7 +54,7 @@ const RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </Relationships>"#;
 
 /// A package with the usual parts around `model`, and `extra` parts besides.
-fn package_with(model: &str, extra: &[(&str, &str)]) -> Vec<u8> {
+pub(super) fn package_with(model: &str, extra: &[(&str, &str)]) -> Vec<u8> {
     let mut entries: Vec<(&str, &[u8], How)> = vec![
         ("[Content_Types].xml", b"<Types/>", How::Deflated),
         ("_rels/.rels", RELS.as_bytes(), How::Deflated),
@@ -66,7 +67,7 @@ fn package_with(model: &str, extra: &[(&str, &str)]) -> Vec<u8> {
 }
 
 /// A package of one object, a cube of edge 1, with a build item as given.
-fn cube_package(unit: &str, item_attributes: &str) -> Vec<u8> {
+pub(super) fn cube_package(unit: &str, item_attributes: &str) -> Vec<u8> {
     package_with(
         &model_xml(
             unit,
@@ -81,19 +82,22 @@ fn cube_package(unit: &str, item_attributes: &str) -> Vec<u8> {
     )
 }
 
-fn bounds(mesh: &Mesh) -> ([f32; 3], [f32; 3]) {
-    let mut low = [f32::MAX; 3];
-    let mut high = [f32::MIN; 3];
+/// The box of the mesh where its file puts it: the offset of the mesh (see `Mesh::offset`) is
+/// added to the numbers in `f64`.
+pub(super) fn bounds(mesh: &Mesh) -> ([f32; 3], [f32; 3]) {
+    let mut low = [f64::MAX; 3];
+    let mut high = [f64::MIN; 3];
     for v in &mesh.vertices {
         for i in 0..3 {
-            low[i] = low[i].min(v[i]);
-            high[i] = high[i].max(v[i]);
+            let at = f64::from(v[i]) + mesh.offset[i];
+            low[i] = low[i].min(at);
+            high[i] = high[i].max(at);
         }
     }
-    (low, high)
+    (low.map(|c| c as f32), high.map(|c| c as f32))
 }
 
-fn error_text(result: Result<Parsed3mf>) -> String {
+pub(super) fn error_text(result: Result<Parsed3mf>) -> String {
     result.unwrap_err().to_string()
 }
 
@@ -139,8 +143,10 @@ fn the_build_transform_moves_the_object_and_is_applied_in_double_precision() {
     assert_eq!(high, [35.4, 45.4, 55.4]);
     assert!(analyze(&parsed.mesh).is_valid_solid());
 
-    // 16777217 is not an f32; once the offset is taken off in f64 the vertex is
-    // exactly 1. Rounding to f32 before the transform would give 0.
+    // 16777217 is not an f32. The numbers are rounded after a centre is taken off in f64 (the
+    // mesh holds small numbers, about a centre of its own that is kept in `Mesh::offset`), so
+    // the vertex is exactly 1 once the offset is put back; rounding to f32 before the
+    // transform would give 0.
     let model = model_xml(
         "",
         "",
@@ -151,10 +157,15 @@ fn the_build_transform_moves_the_object_and_is_applied_in_double_precision() {
         r#"<item objectid="1" transform="1 0 0 0 1 0 0 0 1 -16777216 0 0"/>"#,
     );
     let parsed = parse(&package_with(&model, &[])).unwrap();
-    assert_eq!(
-        parsed.mesh.vertices,
-        [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 1.0, 0.0]]
-    );
+    let mesh = &parsed.mesh;
+    let world: Vec<[f64; 3]> = mesh
+        .vertices
+        .iter()
+        .map(|v| std::array::from_fn(|i| f64::from(v[i]) + mesh.offset[i]))
+        .collect();
+    assert_eq!(world, [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 1.0, 0.0]]);
+    // What the mesh holds is small: a 32-bit number is fine with it.
+    assert!(mesh.vertices.iter().flatten().all(|c| c.abs() <= 1.0));
 }
 
 #[test]

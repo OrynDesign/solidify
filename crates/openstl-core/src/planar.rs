@@ -101,6 +101,13 @@ pub(crate) struct Regions {
     /// For a triangle in a curved surface, the planar region (or [`FREE`]) it
     /// belonged to before; empty when there are none.
     pub original: Vec<u32>,
+    /// A curved face may end against anything (a flat face that cuts it, loose triangles, a
+    /// surface about another axis) along a chain of straight chords when no exact edge is
+    /// known (see `chords.rs`); the file declares how far the chords are from the surfaces.
+    pub chords: bool,
+    /// Look for the surfaces that no circle leads to by fitting (`fit.rs`); it needs `chords`, which
+    /// its faces end along.
+    pub fit: bool,
     /// How far from its surface a corner of a region may lie when it is inside the surface: the
     /// tolerance of the interior, which every corner of a surface that is judged without being
     /// told where it is has to meet.
@@ -108,7 +115,8 @@ pub(crate) struct Regions {
     /// How far from a surface a corner may lie when it is on the edge it shares with another surface or
     /// on the curve where two of them cross ([`precision::boundary_limit`]): wider than `tolerance`,
     /// and the same wherever the part sits. It is read where a corner on a boundary is judged: the
-    /// march over the units of a cone, a torus or a sphere (`bands::march_pass`).
+    /// march over the units of a cone, a torus or a sphere (`bands::march_pass`), and `brep` for the
+    /// corners and the chords of the faces that end against anything.
     pub boundary_tolerance: f64,
     /// How far from its surface a corner can lie only because of the rounding of its numbers
     /// (see [`noise`]): what tells noise from geometry, which the tolerance, a multiple of
@@ -124,6 +132,8 @@ impl Regions {
             planes: Vec::new(),
             curved: Vec::new(),
             original: Vec::new(),
+            chords: true,
+            fit: crate::fit::BY_DEFAULT,
             tolerance: 0.0,
             boundary_tolerance: 0.0,
             noise: 0.0,
@@ -254,6 +264,8 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
         planes: Vec::new(),
         curved: Vec::new(),
         original: Vec::new(),
+        chords: true,
+        fit: crate::fit::BY_DEFAULT,
         tolerance,
         boundary_tolerance: if tolerance > 0.0 {
             precision::boundary_limit(tolerance, size_of(mesh), mesh.resolution)

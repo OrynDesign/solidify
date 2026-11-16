@@ -62,6 +62,42 @@ fn write_cube(name: &str) -> PathBuf {
     path
 }
 
+/// Writes a binary STL of a hollow cube: the cube of edge 10 and, inside it, a cube of edge 4
+/// facing inwards (a cavity): 24 triangles, two shells, one solid with one void.
+fn write_hollow_cube(name: &str) -> PathBuf {
+    let faces: [[[f32; 3]; 4]; 6] = [
+        [[0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [1., 0., 0.]],
+        [[0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]],
+        [[0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [0., 0., 1.]],
+        [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]],
+        [[0., 0., 0.], [0., 0., 1.], [0., 1., 1.], [0., 1., 0.]],
+        [[1., 0., 0.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]],
+    ];
+    let mut triangles: Vec<[[f32; 3]; 3]> = Vec::new();
+    // The wall faces outwards; the cavity, from 3 to 7, faces into the empty space it encloses.
+    for (corner, edge, inwards) in [(0.0_f32, 10.0_f32, false), (3.0, 4.0, true)] {
+        for q in faces {
+            let place = |p: [f32; 3]| p.map(|c| corner + c * edge);
+            for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+                let t = t.map(place);
+                triangles.push(if inwards { [t[0], t[2], t[1]] } else { t });
+            }
+        }
+    }
+    let mut bytes = vec![0u8; 80];
+    bytes.extend_from_slice(&(triangles.len() as u32).to_le_bytes());
+    for triangle in &triangles {
+        bytes.extend_from_slice(&[0u8; 12]);
+        for coordinate in triangle.iter().flatten() {
+            bytes.extend_from_slice(&coordinate.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[0u8; 2]);
+    }
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
 /// Writes a binary STL of a round pin: radius 5, height 12, `sides` flat facets, the
 /// caps fanned from their centres.
 fn write_pin(name: &str, sides: usize) -> PathBuf {
@@ -2609,5 +2645,52 @@ fn a_write_error_of_standard_output_that_is_not_a_closed_pipe_is_said() {
     assert!(
         stderr.contains("cannot write to standard output"),
         "{stderr}"
+    );
+}
+
+#[test]
+fn a_hollow_part_is_one_solid_with_one_void_and_the_command_line_says_so() {
+    let file = write_hollow_cube("hollow.stl");
+    // `info`: the model can be exported now, and it says what it makes.
+    let info = text(&openstl(&["info", file.to_str().unwrap()]).stdout);
+    assert!(info.contains("Shells        : 2"), "{info}");
+    assert!(info.contains("Solids        : 1 and 1 void(s)"), "{info}");
+    assert!(info.contains("STEP export: possible."), "{info}");
+    // `convert`: one solid and one void in the file, said on the line it writes.
+    let output = file.with_extension("step");
+    let _ = std::fs::remove_file(&output);
+    let out = openstl(&[
+        "convert",
+        file.to_str().unwrap(),
+        "-o",
+        output.to_str().unwrap(),
+    ]);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        stdout.contains("1 solid(s) and 1 void(s), 12 faces"),
+        "{stdout}"
+    );
+    let step = std::fs::read_to_string(&output).unwrap();
+    assert!(step.contains("BREP_WITH_VOIDS"), "{step}");
+    // A part without a cavity says what it always said.
+    let plain = write_cube("plain_for_voids.stl");
+    let out = openstl(&["info", plain.to_str().unwrap()]);
+    assert!(
+        !text(&out.stdout).contains("Solids        :"),
+        "{}",
+        text(&out.stdout)
+    );
+    let out = openstl(&[
+        "convert",
+        plain.to_str().unwrap(),
+        "-o",
+        plain.with_extension("step").to_str().unwrap(),
+        "--overwrite",
+    ]);
+    assert!(
+        text(&out.stdout).contains(": 1 solid(s), 6 faces"),
+        "{}",
+        text(&out.stdout)
     );
 }

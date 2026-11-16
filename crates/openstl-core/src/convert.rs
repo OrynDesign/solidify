@@ -172,8 +172,10 @@ pub struct ExportReport {
     pub spherical_faces: usize,
     /// Faces in the file that are free-form walls: a curve swept along a line.
     pub extruded_faces: usize,
-    /// Separate solids in the file.
+    /// Separate solids in the file (a solid with cavities counts once).
     pub solids: usize,
+    /// Cavities (voids) in those solids: shells that enclose empty space inside a solid.
+    pub voids: usize,
     /// Size of the file in bytes.
     pub bytes: u64,
     /// The largest distance between a vertex of the model and the result, in the
@@ -379,6 +381,7 @@ pub(crate) fn report_of(stats: &StepStats, output: &Path, warnings: Vec<Warning>
         spherical_faces: stats.spherical_faces,
         extruded_faces: stats.extruded_faces,
         solids: stats.solids,
+        voids: stats.voids,
         bytes: stats.bytes,
         max_deviation: stats.max_distance,
         mean_deviation: stats.mean_distance,

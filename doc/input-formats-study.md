@@ -200,7 +200,9 @@ Where a format plugs in (all in the worktree at the time of writing):
     already placed on the bed.
   - One file, several plates and parts: several solids.
   - Slicer-specific parts (modifiers, support blockers, negative volumes) live in vendor
-    metadata files outside the spec [K]; objects of type `support` or `other` are skipped.
+    metadata files outside the spec [K]; objects of type `support` or `other` are skipped. (Built since this study
+    was written: the reader now reads those files and leaves such parts out and counts them, and refuses a
+    negative volume by name: [3mf-audit.md](3mf-audit.md).)
   - Real files break the manifold rule now and then [K]; the pipeline reports what it finds.
   - Units differ between files; the per-file `unit` is a good default for the window's selector
     (question 3).

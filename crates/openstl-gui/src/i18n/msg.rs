@@ -64,6 +64,8 @@ pub enum Msg {
     FlatFaces,
     /// "Curved faces: {0}" (cylinders, cones, tori and spheres)
     CurvedFaces,
+    /// "Solids: {0}. Voids: {1}." (the result card of a model that has cavities)
+    SolidsVoids,
     /// "Deviation: up to {0}, mean {1}" (how far the faces are from the vertices of the
     /// model: two lengths with their unit)
     Deviation,
@@ -144,6 +146,8 @@ pub enum Msg {
     /// "Done. Faces: {0}. Deviation: up to {1}." (a model of the queue that was converted: its faces and
     /// how far they are from the vertices, a length with its unit)
     QueueDone,
+    /// "Done. Faces: {0}. Voids: {1}. Deviation: up to {2}." (a model of the queue that has cavities)
+    QueueDoneVoids,
     /// "Refused: {0}" ({0} is why a model of the queue was not converted)
     QueueRefused,
     /// "Not converted: {0}" ({0} says that its result exists)
@@ -542,6 +546,7 @@ impl Msg {
         Msg::MenuExit,
         Msg::FlatFaces,
         Msg::CurvedFaces,
+        Msg::SolidsVoids,
         Msg::Deviation,
         Msg::Help,
         Msg::DropFileHere,
@@ -577,6 +582,7 @@ impl Msg {
         Msg::QueueWaiting,
         Msg::QueueConverting,
         Msg::QueueDone,
+        Msg::QueueDoneVoids,
         Msg::QueueRefused,
         Msg::QueueNotConverted,
         Msg::QueueCancelled,

@@ -296,7 +296,7 @@ pub fn analyse(model: &LoadedModel, faces: FaceMode) -> Result<Analysis> {
     let solid = prepare(model)?;
     let (merge, cylinders, align) = recognition(faces);
     let brep = solid
-        .brep(merge, cylinders, align)
+        .placed_brep(merge, cylinders, align)
         .map_err(|reason| Error::Unsuitable(vec![crate::Blocker::Topology(reason)]))?;
     let Solid {
         mesh,
@@ -437,7 +437,11 @@ impl Analysis {
             };
             owner[t] = slot as u32;
             let sum = &mut sums[slot];
-            let corner = |v: u32| mesh.vertices[v as usize].map(f64::from);
+            // In the frame of the file, like the faces of `brep` (see `Mesh::offset`).
+            let corner = |v: u32| {
+                let p = mesh.vertices[v as usize];
+                std::array::from_fn(|k| f64::from(p[k]) + mesh.offset[k])
+            };
             let [pa, pb, pc] = [a, b, c].map(corner);
             sum.triangles += 1;
             sum.area += 0.5 * norm(cross(sub(pb, pa), sub(pc, pa)));

@@ -667,17 +667,22 @@ fn load_names_the_format_of_a_bad_ply() {
 
 /// A PLY of `triangles`, a vertex for each corner, as text or as little-endian binary.
 fn ply_of(triangles: &[Tri], format: &'static str) -> Vec<u8> {
+    ply_with(triangles, format, "float")
+}
+
+/// [`ply_of`] with the coordinates of the type `kind` (`float` or `double`).
+fn ply_with(triangles: &[Tri], format: &'static str, kind: &str) -> Vec<u8> {
     let mut w = Writer::new(format);
     w.line(&format!("element vertex {}", 3 * triangles.len()));
     for axis in ["x", "y", "z"] {
-        w.line(&format!("property float {axis}"));
+        w.line(&format!("property {kind} {axis}"));
     }
     w.line(&format!("element face {}", triangles.len()));
     w.line("property list uchar int vertex_indices");
     for triangle in triangles {
         for corner in triangle {
             for c in corner {
-                w.put("float", Value::Real(f64::from(*c)));
+                w.put(kind, Value::Real(f64::from(*c)));
             }
             w.newline();
         }
@@ -690,6 +695,54 @@ fn ply_of(triangles: &[Tri], format: &'static str) -> Vec<u8> {
         w.newline();
     }
     w.finish()
+}
+
+#[test]
+fn a_part_far_from_its_origin_is_centred_when_its_numbers_can_be_but_the_floats_of_a_binary_file_are_final()
+ {
+    let far = crate::testutil::cube([600.0, -250.0, 15.0], 1.0, false);
+    // Text and `double`s: the numbers are rounded to `f32` after a round centre is taken off.
+    for (format, kind) in [
+        ("ascii", "float"),
+        ("ascii", "double"),
+        ("binary_little_endian", "double"),
+        ("binary_big_endian", "double"),
+    ] {
+        let parsed = read(&ply_with(&far, format, kind)).unwrap();
+        // The middle of the cube, 600.5, -249.5 and 15.5, to whole millimetres (the size of the
+        // cube is 1): a corner is at most one from the centre.
+        assert_eq!(parsed.mesh.offset, [601.0, -250.0, 16.0], "{format} {kind}");
+        assert!(
+            parsed
+                .mesh
+                .vertices
+                .iter()
+                .flatten()
+                .all(|c| c.abs() <= 1.0),
+            "{format} {kind}: {:?}",
+            parsed.mesh.vertices
+        );
+        // Put back, the corners are where the file has them, to the last digit.
+        let at: Vec<[f64; 3]> = parsed
+            .mesh
+            .vertices
+            .iter()
+            .map(|v| std::array::from_fn(|i| f64::from(v[i]) + parsed.mesh.offset[i]))
+            .collect();
+        assert!(
+            at.contains(&[601.0, -249.0, 16.0]),
+            "{format} {kind}: {at:?}"
+        );
+    }
+    // `float`s in a binary file are what the file holds: nothing is taken off.
+    for format in ["binary_little_endian", "binary_big_endian"] {
+        let parsed = read(&ply_with(&far, format, "float")).unwrap();
+        assert_eq!(parsed.mesh.offset, [0.0; 3], "{format}");
+        assert!(
+            parsed.mesh.vertices.contains(&[601.0, -249.0, 16.0]),
+            "{format}"
+        );
+    }
 }
 
 #[test]

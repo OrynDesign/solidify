@@ -249,6 +249,8 @@ pub struct ResultDone {
     pub loose: usize,
     /// Separate solids.
     pub solids: usize,
+    /// Cavities in those solids.
+    pub voids: usize,
     /// The largest distance of a vertex from the result.
     pub max_deviation: f64,
     /// The mean of those distances.
@@ -274,6 +276,7 @@ impl ResultDone {
             free_form: report.extruded_faces,
             loose: report.loose_faces(),
             solids: report.solids,
+            voids: report.voids,
             max_deviation: report.max_deviation,
             mean_deviation: report.mean_deviation,
             unit,
@@ -700,8 +703,15 @@ fn result_line(done: &ResultDone) -> String {
         format!(" ({})", kinds.join(", "))
     };
     let unit = done.unit.symbol();
+    // The cavities are told only when there are some, so that a report of a model without any
+    // reads as it always did.
+    let voids = if done.voids > 0 {
+        format!(", voids {}", done.voids)
+    } else {
+        String::new()
+    };
     format!(
-        "Last result: faces {}{kinds}, single triangles {}, solids {}, deviation up to {} {unit} \
+        "Last result: faces {}{kinds}, single triangles {}, solids {}{voids}, deviation up to {} {unit} \
          (mean {} {unit}), file {}",
         done.faces,
         done.loose,
@@ -751,6 +761,7 @@ mod tests {
                 free_form: 0,
                 loose: 0,
                 solids: 1,
+                voids: 0,
                 max_deviation: 6.8e-5,
                 mean_deviation: 1.2e-5,
                 unit: LengthUnit::Millimetre,
@@ -1143,6 +1154,7 @@ mod tests {
             spherical_faces: 0,
             extruded_faces: 1,
             solids: 1,
+            voids: 0,
             bytes: 2048,
             max_deviation: 0.0,
             mean_deviation: 0.0,

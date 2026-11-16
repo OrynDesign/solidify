@@ -295,6 +295,11 @@ impl App {
                 if report.curved_faces() > 0 {
                     notes.push(lang.tf(Msg::CurvedFaces, &[&report.curved_faces()]));
                 }
+                // The cavities of a solid are worth a line when there are some (and the number
+                // of solids with it: a hollow part is one).
+                if report.voids > 0 {
+                    notes.push(lang.tf(Msg::SolidsVoids, &[&report.solids, &report.voids]));
+                }
                 // How far the result is from the vertices of the model, in the unit
                 // the file was written in.
                 let unit = self.unit.symbol();
