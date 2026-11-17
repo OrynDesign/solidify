@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Mesh validation: the facts a CAD converter needs before it can trust a mesh.
 //!
 //! [`analyze`] derives connectivity from the welded [`Mesh`] and reports size,

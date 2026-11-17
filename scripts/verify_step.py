@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Checks a STEP file written by openSTL with OpenCASCADE, against its STL.
 
 OpenCASCADE (the kernel behind FreeCAD and many CAD tools) is an independent

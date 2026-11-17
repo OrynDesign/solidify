@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Tries the batch conversion of openSTL on a mixed folder, with OpenCASCADE.
 
 It builds a folder of models in all four input formats (STL, 3MF, OBJ, PLY) from CAD-like

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Builds the two small Latin, Greek and Cyrillic fonts that the window embeds.
 
 The window is drawn with Open Sans (SIL Open Font License 1.1, no reserved font

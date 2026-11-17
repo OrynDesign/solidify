@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! STEP (ISO 10303-21) export.
 //!
 //! The file is written directly as text, without a CAD kernel. The structure is

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Turning a validated mesh into the solid the STEP writer needs.
 //!
 //! A STEP solid must be a closed, consistently oriented surface whose normals

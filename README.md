@@ -154,6 +154,7 @@ system, and a script that sets up a Windows machine: [Building from source](doc/
 - [Building from source](doc/building.md): Windows, Linux and macOS, and the packages
 - [Architecture and technology choices](doc/architecture.md)
 - [Git workflow and commit conventions](doc/git-workflow.md)
+- [Licensing](doc/licensing.md): what is under the GPL and what is not, the source headers
 - [Changelog](doc/changelog.md)
 - Design notes and studies by the team: [input formats](doc/input-formats-study.md),
   [inspecting the result](doc/inspect-design.md), [batch conversion](doc/batch-design.md),
@@ -169,7 +170,12 @@ system, and a script that sets up a Windows machine: [Building from source](doc/
 
 ## License
 
-Apache License 2.0, see [LICENSE](LICENSE).
+openSTL is free software: you can redistribute it and modify it under the terms of the
+GNU General Public License, version 3 or (at your option) any later version
+(`GPL-3.0-or-later`), see [LICENSE](LICENSE). Copyright (c) 2026 Edoardo Guerra. The few
+additional terms that the licence allows are in [NOTICE](NOTICE); what the licence covers and
+what it does not (the sample models and the fonts belong to other people) is in
+[Licensing](doc/licensing.md). There is no warranty.
 
 ### Fonts in the window
 

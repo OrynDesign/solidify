@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Reporting a problem and sending feedback (the Help menu). The design, the format of the
 //! report and the privacy rules are in `doc/feedback-design.md`.
 //!

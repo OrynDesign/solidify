@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Writes a binary or ASCII STL as an OBJ file, to try the OBJ reader of openSTL.
 
 It is an independent writer: whatever it makes, the Rust reader has to understand

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A small ZIP reader: what a 3MF package needs and no more.
 //!
 //! It reads the central directory (with ZIP64), finds an entry by name and

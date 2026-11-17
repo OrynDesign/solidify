@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Collects the reports that came in about openSTL and sums them up.
 
 The window of the Help menu writes a report (see doc/feedback-design.md): a block that this

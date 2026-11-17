@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Looking at the result before it is written: which face every triangle became, how
 //! far every vertex is from the result, and the numbers of every face.
 //!

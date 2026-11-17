@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 [package]
 name = "openstl-core"
 description = "Core library of openSTL: STL parsing, mesh validation and CAD conversion"

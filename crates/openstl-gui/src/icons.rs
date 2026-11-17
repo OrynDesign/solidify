@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The logo and the small icons of the window, drawn with the painter.
 //!
 //! Nothing is loaded and no icon font is needed: every shape is a few lines or

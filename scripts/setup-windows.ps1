@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 <#
 .SYNOPSIS
     Checks - and, unless told otherwise, installs - what is needed to build openSTL on Windows.

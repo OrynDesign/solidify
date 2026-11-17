@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Which shell is what: a solid, a cavity of a solid, or a solid that lies in a cavity.
 //!
 //! A mesh can hold several closed pieces (shells), and a piece can lie inside another one. The

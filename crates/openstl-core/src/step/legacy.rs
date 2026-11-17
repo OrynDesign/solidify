@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The STEP writer of `sw-dev` 5672f20 (the merge of solids with cavities), kept as the oracle of
 //! the tests.
 //!

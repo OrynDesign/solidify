@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! B-spline surface patches for the free-form regions that no recogniser takes: a study.
 //!
 //! After every analytic recogniser has had its turn, a real model still has regions that are

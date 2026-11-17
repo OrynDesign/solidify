@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Viewing logic of **openSTL**.
 //!
 //! Everything needed to look at a model that does not depend on a GUI toolkit

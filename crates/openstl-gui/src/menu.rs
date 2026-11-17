@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Menus in the manner of macOS, as a small reusable structure.
 //!
 //! A menu is described as data and drawn by [`bar`]. This is the pattern for every

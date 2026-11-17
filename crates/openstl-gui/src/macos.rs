@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! What a Mac needs that Windows and Linux do not (the reasons are in
 //! `doc/macos-port-study.md`).
 //!

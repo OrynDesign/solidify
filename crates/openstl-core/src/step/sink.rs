@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Where the entities of a STEP file are written: the sink hands out their numbers.
 //!
 //! A STEP file is a list of entities, `#12=DIRECTION('',(0.,0.,1.));`, that refer to one another by

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Length units for exported CAD files.
 //!
 //! STL carries no unit, so the user says which one its numbers are in; a format

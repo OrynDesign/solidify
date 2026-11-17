@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The least-squares fit of a bicubic B-spline surface to the vertices of a patch.
 //!
 //! A vertex weighs the 16 control points around its parameters, so the normal equations are

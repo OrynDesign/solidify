@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # Builds openSTL for macOS and packs it:
 #
 #   openstl-<version>-macos-<arch>.zip, with its .sha256
 #     openstl-<version>-macos-<arch>/
 #       openSTL.app             the window, signed ad hoc (see --sign)
 #       bin/openstl             the command line
-#       README.txt  LICENSE
+#       README.txt  LICENSE  NOTICE
 #
 # <arch> is `universal` (Apple silicon and Intel in one file, the default), `arm64` or
 # `x86_64`. A Mac is needed: the macOS SDK, `lipo`, `codesign`, `ditto` and the linker of
@@ -48,9 +51,9 @@ export MACOSX_DEPLOYMENT_TARGET=11.0
 
 die() { echo "package-macos: $*" >&2; exit 1; }
 
-# The comment at the top, up to the first empty line. (BSD sed, the one of macOS, wants a
-# ";" before a "}", which GNU sed does not: no braces here.)
-usage() { sed -n '2,/^$/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; }
+# The comment at the top, after the licence header and up to the next empty line. (BSD sed,
+# the one of macOS, wants a ";" before a "}", which GNU sed does not: no braces here.)
+usage() { sed '1,/^$/d' "$0" | sed '/^$/,$d' | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -77,6 +80,8 @@ esac
 cd "$root"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 [ -n "$version" ] || die "cannot read the version from Cargo.toml"
+repository=$(sed -n 's/^repository = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+[ -n "$repository" ] || die "cannot read the repository from Cargo.toml"
 name="openstl-$version-macos-$arch"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 
@@ -135,6 +140,7 @@ check_program "$out/work/openstl-gui"
 python3 "$root/scripts/make_macos_bundle.py" --gui "$out/work/openstl-gui" --out "$stage"
 install -m 755 "$out/work/openstl" "$stage/bin/openstl"
 install -m 644 LICENSE "$stage/LICENSE"
+install -m 644 NOTICE "$stage/NOTICE"
 cat > "$stage/README.txt" <<EOF
 openSTL $version for macOS ($arch, macOS 11 Big Sur or later)
 
@@ -166,7 +172,12 @@ If the window does not open: OPENSTL_NO_OPEN_EVENTS=1 in front of
 openSTL.app/Contents/MacOS/openSTL starts it without the hook for documents that
 Finder hands over.
 
-Apache License 2.0, see LICENSE.
+openSTL is free software: you can redistribute it and modify it under the terms of the
+GNU General Public License, version 3 or (at your option) any later version. It comes
+WITHOUT ANY WARRANTY. See LICENSE and NOTICE.
+
+Copyright (c) 2026 Edoardo Guerra. The source code of this version is at
+$repository
 EOF
 
 sign() {

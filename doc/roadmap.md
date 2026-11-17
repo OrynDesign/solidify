@@ -226,7 +226,7 @@ Before any release the packages must carry the notices of the third-party code (
 
 ### Before any release: third-party notices
 
-The macOS zip and the Linux tarball carry `LICENSE` and a short `README.txt`, and **no third-party notices** (the Windows
+The macOS zip and the Linux tarball carry `LICENSE`, `NOTICE` and a short `README.txt`, and **no third-party notices** (the Windows
 `.exe` has no packaging script yet). The binaries contain code and fonts under other licences, and those licences ask for their text to travel with the binary: the SIL
 Open Font License of the embedded fonts (`crates/openstl-gui/assets/fonts/OFL-OpenSans.txt` and `OFL.txt`), the notices of
 the fonts of `egui` (Ubuntu Light under the Ubuntu Font Licence, Hack under MIT and the Bitstream Vera licence, Noto Emoji

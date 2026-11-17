@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The card of the Help menu's window: report a problem, send a request or feedback.
 //!
 //! A modal card over the stage (the dimmed area ignores clicks; Escape or the close button

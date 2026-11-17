@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The cylinder across a cut: the wall of a hole drilled across another cylinder.
 //!
 //! Where a hole crosses a cylinder, the rim is a closed curve that no ring or line describes,

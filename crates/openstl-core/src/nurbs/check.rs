@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! How far a fitted surface is from the mesh it was fitted to, in both directions.
 //!
 //! The fit controls the distance of the **vertices** from the surface, which is what the

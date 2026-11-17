@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 [workspace]
 resolver = "3"
 members = [
@@ -13,8 +16,8 @@ default-members = ["crates/openstl-core", "crates/openstl-view", "crates/openstl
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
-license = "Apache-2.0"
-repository = "https://github.com/EdoGue/openSTL"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/OrynDesign/openSTL"
 authors = ["Edoardo Guerra"]
 
 # Release builds favour speed and a small, self-contained executable.

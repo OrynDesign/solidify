@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The welcome of the window: while there is no model the stage shows one large
 //! drop area. It is also where the window says it is reading a model and where it
 //! says, politely, that a model could not be read. The drop area answers the

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Chords: where a curved face meets something that no exact edge is known for.
 //!
 //! An edge between two faces is written as the curve the two surfaces make when it is a circle,

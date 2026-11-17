@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! `openstl_core::remove_unfinished_temporary_files`, the name the window calls when it is
 //! closed in the middle of a conversion. This file is a process of its own, and has a single
 //! test: the function removes the temporary files of every write that is going on in the

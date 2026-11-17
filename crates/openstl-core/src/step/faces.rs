@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The faces of a solid: loops of edges on a surface.
 //!
 //! A face is written children first: the oriented edges of each loop, the loop and its bound, the

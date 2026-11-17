@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! What a slicer says about the parts of an object, next to the model.
 //!
 //! A 3MF written by a slicer holds the shape of each object, and also what the slicer needs

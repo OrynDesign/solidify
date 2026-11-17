@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! `openstl-gui`: a minimal drag-and-drop converter window.
 //!
 //! Drop a model on the window (or onto the executable's icon) and press

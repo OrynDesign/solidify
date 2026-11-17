@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The smallest real-world model (`samples/real-world`, not made by us) keeps its recognition:
 //! the bores with their countersinks, the counterbores that the countersinks cut into, the rounded
 //! ends and the notch are curved faces, not thousands of triangles.

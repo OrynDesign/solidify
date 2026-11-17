@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The queue: what the window does when several models, or a folder, are dropped.
 //!
 //! One file is what it always was (it opens in the 3D view). Several files, or a

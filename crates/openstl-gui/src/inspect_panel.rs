@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The panels of the colour maps (see `inspect.rs`): the selector of the view and its
 //! legend, floating at the top left of the 3D view where the toolbar and the inspector are
 //! not.

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The address that opens the new-issue page with the text in it.
 //!
 //! `base?title=<t>&body=<b>`, both percent-encoded as RFC 3986 says: letters, digits and

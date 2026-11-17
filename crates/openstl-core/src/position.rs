@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Where a model stands, for the readers that have its numbers as text.
 //!
 //! A mesh keeps its corners as `f32`, whose steps grow with the size of the number: 1.5e-5 at

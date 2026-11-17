@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Decides whether two STEP files say the same thing, for the tests.
 //!
 //! The writer may change the numbers of the entities, the order they come in, how many times a

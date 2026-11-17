@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The look of the desktop (dark or light) on Linux and the BSDs, for "PC mode".
 //!
 //! Windows and macOS tell `winit` the system theme and say when it changes. On X11

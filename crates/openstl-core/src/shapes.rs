@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Finding the curved surfaces of a model: cylinders, the cones, tori and
 //! spheres that run round circles, and free-form walls.
 //!

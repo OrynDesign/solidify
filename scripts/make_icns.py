@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Builds the icon of the macOS app bundle, openstl.icns, from the logo.
 
     python scripts/make_icns.py [--out FILE] [--rsvg PATH | --browser PATH]

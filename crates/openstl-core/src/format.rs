@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! File formats known to openSTL.
 //!
 //! The two enums mirror the "input format" and "output format" selectors of the

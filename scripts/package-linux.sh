@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # Packs openSTL for Linux into a tarball:
 #
 #   openstl-<version>-linux-<arch>.tar.gz
@@ -8,7 +11,7 @@
 #       share/applications/openstl.desktop
 #       share/icons/hicolor/{scalable,64x64,128x128,256x256}/apps/openstl.{svg,png}
 #       install.sh             puts the window in the menu of the desktop (~/.local/share)
-#       README.txt  LICENSE
+#       README.txt  LICENSE  NOTICE
 #
 # The program needs the glibc of the machine that BUILT it (and any newer one), so the
 # tarball is only as portable as its build host. Build on an old one: this script
@@ -39,7 +42,8 @@ strict=yes
 
 die() { echo "package-linux: $*" >&2; exit 1; }
 
-usage() { sed -n '2,/^$/{/^$/!p}' "$0" | sed 's/^# \{0,1\}//'; }
+# The comment at the top, after the licence header and up to the next empty line.
+usage() { sed '1,/^$/d' "$0" | sed '/^$/,$d' | sed 's/^# \{0,1\}//'; }
 
 # Prints the highest GLIBC_x.y that the binary needs ("0" if none).
 needed_glibc() {
@@ -109,6 +113,8 @@ done
 cd "$root"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 [ -n "$version" ] || die "cannot read the version from Cargo.toml"
+repository=$(sed -n 's/^repository = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+[ -n "$repository" ] || die "cannot read the repository from Cargo.toml"
 arch=$(uname -m)
 name="openstl-$version-linux-$arch"
 target="${CARGO_TARGET_DIR:-$root/target}/release"
@@ -134,6 +140,7 @@ install -m 644 doc/logo/openstl-logo.svg "$stage/share/icons/hicolor/scalable/ap
 png_icons "$stage/share/icons/hicolor"
 install -m 755 scripts/install-linux-user.sh "$stage/install.sh"
 install -m 644 LICENSE "$stage/LICENSE"
+install -m 644 NOTICE "$stage/NOTICE"
 cat > "$stage/README.txt" <<EOF
 openSTL $version for Linux ($arch)
 
@@ -156,7 +163,12 @@ software rendering) in front of the command; on Wayland OPENSTL_BACKEND=x11 or
 OPENSTL_BACKEND=wayland chooses the window system. The settings are in
 ~/.config/openstl/settings.txt.
 
-Apache License 2.0, see LICENSE.
+openSTL is free software: you can redistribute it and modify it under the terms of the
+GNU General Public License, version 3 or (at your option) any later version. It comes
+WITHOUT ANY WARRANTY. See LICENSE and NOTICE.
+
+Copyright (c) 2026 Edoardo Guerra. The source code of this version is at
+$repository
 EOF
 
 tarball="$out/$name.tar.gz"

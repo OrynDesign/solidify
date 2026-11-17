@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Bands: cones, tori and spheres that run round a circle already known, and the
 //! cylinders whose facets are not flat regions.
 //!

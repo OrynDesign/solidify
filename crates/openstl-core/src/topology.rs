@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Edge and shell tables of a closed, consistently oriented mesh.
 //!
 //! The STEP writer needs more than a list of triangles: one shared edge for

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Every piece of text the window shows, by name.
 //!
 //! This enum is the single list of messages. Each language provides one

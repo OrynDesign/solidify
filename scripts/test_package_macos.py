@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Tests of scripts/package-macos.sh that run on any system with bash (standard library only).
 
     python -m unittest discover -s scripts        (from the repository root)
@@ -138,9 +141,23 @@ class PackageScript(unittest.TestCase):
             "openSTL.app/Contents/Resources/openstl.icns",
             "bin/openstl",
             "LICENSE",
+            "NOTICE",
             "README.txt",
         ):
             self.assertIn(f"{name}/{part}", names)
+
+    def test_the_readme_gives_the_licence_and_says_where_the_source_is(self):
+        done, out = self.package("arm64")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        repository = re.search(
+            r'^repository = "([^"]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.MULTILINE
+        ).group(1)
+        with zipfile.ZipFile(out / f"openstl-{self.version()}-macos-arm64.zip") as z:
+            readme = z.read(f"openstl-{self.version()}-macos-arm64/README.txt").decode("utf-8")
+        self.assertIn("GNU General Public License", readme)
+        self.assertIn("WITHOUT ANY WARRANTY", readme)
+        self.assertIn(repository, readme)
+        self.assertNotIn("Apache", readme)
 
     def test_the_help_is_the_comment_at_the_top_of_the_script(self):
         done = subprocess.run(

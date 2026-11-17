@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The card where the person picks the colour of the model: Settings > Model colour >
 //! Choose a colour... opens it, Close, Escape or the same menu entry again closes it. The
 //! design is in `doc/model-colour-design.md`; the colours it works with are `model_colour.rs`.

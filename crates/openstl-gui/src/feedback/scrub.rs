@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Cleaning a text before it leaves the program: a file path is replaced by `<path>`, and
 //! what an error quotes from a file is left out.
 //!

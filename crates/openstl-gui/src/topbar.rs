@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The bar at the top of the window. At the left: the logo and name, then the
 //! menus; at the right: the tagline.
 //!

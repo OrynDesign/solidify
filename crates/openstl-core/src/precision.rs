@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! How many digits the numbers of a text file were written with.
 //!
 //! The coordinates of a binary file are `f32` numbers and nothing says they were ever

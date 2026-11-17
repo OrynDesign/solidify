@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The native dialogs (open and save), run so that the window does not freeze.
 //!
 //! `rfd` shows a dialog and returns when it is closed. Called on the UI thread that

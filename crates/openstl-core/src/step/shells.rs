@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The shells and the solids of a model, and the representation that lists the solids.
 //!
 //! They come after every face: the faces of each shell are numbers the face loop collected.

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Meshes for the tests of this module (compiled for tests only).
 
 /// A pseudo-random number in `[0, 1)` that depends on nothing but the seed (a 64-bit linear

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Linux, the BSDs, macOS and Windows: how the window is started and what happens when it
 //! cannot be. The rules are in `backend.rs` and `retry.rs`; this file reads the real
 //! environment, sets the options of eframe and starts the program again (`exec` on the

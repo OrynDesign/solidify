@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Tests of scripts/collect_feedback.py, on fixtures written here in the shape of the GitHub REST
 API and on the reports that the window writes (scripts/fixtures/feedback/, which the tests of
 the window read too). Nothing here touches the network.

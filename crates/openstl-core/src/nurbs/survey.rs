@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A survey of the free-form regions of a model: what B-spline patches would do to it.
 //!
 //! The candidates are the triangles that no recogniser took (the leftover patches of the

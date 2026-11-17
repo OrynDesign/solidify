@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 3MF reader: the 3D Manufacturing Format, a ZIP package of XML parts.
 //!
 //! 3MF is the successor of STL in 3D printing and, unlike STL, it makes promises

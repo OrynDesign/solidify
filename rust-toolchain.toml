@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # The Rust version the project is built and tested with. rustup reads this file
 # (the setup script installs the toolchain it names). Raise the version on
 # purpose, together with `rust-version` in Cargo.toml.

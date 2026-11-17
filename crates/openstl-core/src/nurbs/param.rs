@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The parametrisation of a patch: a map from its vertices to the plane.
 //!
 //! A tensor-product surface needs a pair of parameters for every vertex it is fitted to. A

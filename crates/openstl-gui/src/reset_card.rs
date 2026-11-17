@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The card that asks before the settings are forgotten: Settings > Reset settings... opens it.
 //!
 //! ```text
