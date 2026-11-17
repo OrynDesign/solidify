@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Edoardo Guerra
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
 
 """Tests of verify_step.py: what can be tested without OpenCASCADE (the STL facts, the thresholds,
 the comparison of directions with its numpy path against the plain double loop, the limits that make

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Copyright (c) 2026 Edoardo Guerra
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
 
 # Tests of the two Linux scripts, `package-linux.sh` (its checks) and `install-linux-user.sh`, on
 # dummy files in a temporary folder: nothing outside it is touched (the installer is pointed at it

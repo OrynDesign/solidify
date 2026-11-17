@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Edoardo Guerra
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
 
 """Makes openSTL.app, the macOS application bundle of the window.
 

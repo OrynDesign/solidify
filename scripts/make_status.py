@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Edoardo Guerra
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
 
 """Builds the Status section of README.md, its pictures and doc/status.md from
 doc/status.json.

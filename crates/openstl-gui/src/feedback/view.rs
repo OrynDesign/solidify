@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! The card of the Help menu's window: report a problem, send a request or feedback.
 //!
@@ -1519,8 +1520,9 @@ mod tests {
     }
 
     #[test]
-    fn the_help_menu_has_two_entries_and_each_opens_the_card_with_its_kind() {
-        // Two entries in every language, both enabled whatever the state.
+    fn the_help_menu_has_the_two_report_entries_then_about_and_each_report_entry_opens_the_card() {
+        // The two entries of the card, a separator and About openSTL... (its card is tested in
+        // `about_card.rs`), in every language, all enabled whatever the state.
         for &lang in Lang::ALL {
             let mut app = App {
                 lang,
@@ -1532,11 +1534,19 @@ mod tests {
                 labels,
                 [
                     lang.t(Msg::MenuReportProblem),
-                    lang.t(Msg::MenuSendFeedback)
+                    lang.t(Msg::MenuSendFeedback),
+                    "-",
+                    lang.t(Msg::MenuAbout)
                 ],
                 "{lang:?}"
             );
-            assert!(rows.iter().all(|row| row.enabled), "{lang:?}");
+            // (a separator is no entry: the menu draws it greyed, with the label "-")
+            assert!(
+                rows.iter()
+                    .filter(|row| row.label != "-")
+                    .all(|row| row.enabled),
+                "{lang:?}"
+            );
         }
         // In English, through the menu itself.
         for (entry, kind) in [
@@ -1554,7 +1564,9 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [
                     ("Report a problem...", true),
-                    ("Send a request or feedback...", true)
+                    ("Send a request or feedback...", true),
+                    ("-", false),
+                    ("About openSTL...", true)
                 ]
             );
             let help = probe(&app, "menu_help").center();

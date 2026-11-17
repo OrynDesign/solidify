@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! `openstl-gui`: a minimal drag-and-drop converter window.
 //!
@@ -9,6 +10,8 @@
 // Release builds on Windows are a pure GUI program: no console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod about;
+mod about_card;
 mod app;
 // Decides the window system on Linux and the BSDs; portable, tested everywhere.
 #[cfg_attr(not(xdg), allow(dead_code))]

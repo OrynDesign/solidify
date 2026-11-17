@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Edoardo Guerra
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
 """Tests for scripts/license_headers.py: where the header goes, that it is added once,
 what is left alone, and a run over a throw-away git repository.
 Run: python -m unittest discover -s scripts (3.6 or later)."""
@@ -19,21 +20,24 @@ import license_headers as lh  # noqa: E402
 
 C = "Copyright (c) 2026 Edoardo Guerra"
 S = "SPDX-License-Identifier: GPL-3.0-or-later"
+A = "Additional terms (GPLv3 section 7): see the file NOTICE."
 
 
 class Placement(unittest.TestCase):
     def test_rust_header_comes_before_inner_docs_and_attributes(self):
         text = "//! Docs of the module.\n#![forbid(unsafe_code)]\n\nfn main() {}\n"
         out = lh.with_header(text, "slash")
-        self.assertEqual(out, "// %s\n// %s\n\n%s" % (C, S, text))
+        self.assertEqual(out, "// %s\n// %s\n// %s\n\n%s" % (C, S, A, text))
 
     def test_the_header_is_followed_by_one_empty_line_not_two(self):
         out = lh.with_header("\nfn a() {}\n", "slash")
-        self.assertEqual(out, "// %s\n// %s\n\nfn a() {}\n" % (C, S))
+        self.assertEqual(out, "// %s\n// %s\n// %s\n\nfn a() {}\n" % (C, S, A))
 
     def test_a_shebang_stays_the_first_line(self):
         out = lh.with_header('#!/usr/bin/env bash\n# Does a thing.\nset -eu\n', "hash")
-        self.assertEqual(out.splitlines()[:5], ["#!/usr/bin/env bash", "# " + C, "# " + S, "", "# Does a thing."])
+        self.assertEqual(
+            out.splitlines()[:6], ["#!/usr/bin/env bash", "# " + C, "# " + S, "# " + A, "", "# Does a thing."]
+        )
 
     def test_a_python_encoding_line_stays_in_the_first_two_lines(self):
         out = lh.with_header('#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n"""Doc."""\n', "hash", True)
@@ -49,7 +53,7 @@ class Placement(unittest.TestCase):
 
     def test_cmd_uses_rem(self):
         out = lh.with_header("@echo off\r\necho hi\r\n", "rem")
-        self.assertEqual(out, "REM %s\r\nREM %s\r\n\r\n@echo off\r\necho hi\r\n" % (C, S))
+        self.assertEqual(out, "REM %s\r\nREM %s\r\nREM %s\r\n\r\n@echo off\r\necho hi\r\n" % (C, S, A))
 
     def test_the_line_ending_is_kept(self):
         out = lh.with_header("a\r\nb\r\n", "hash")
@@ -60,16 +64,52 @@ class Placement(unittest.TestCase):
         self.assertTrue(lh.with_header("x = 1", "hash").endswith("\n\nx = 1"))
 
     def test_a_byte_order_mark_stays_first(self):
-        out = lh.with_header("﻿[package]\n", "hash")
-        self.assertTrue(out.startswith("﻿# " + C))
+        out = lh.with_header("\ufeff[package]\n", "hash")
+        self.assertTrue(out.startswith("\ufeff# " + C))
 
     def test_an_empty_file_gets_just_the_header(self):
-        self.assertEqual(lh.with_header("", "slash"), "// %s\n// %s\n" % (C, S))
+        self.assertEqual(lh.with_header("", "slash"), "// %s\n// %s\n// %s\n" % (C, S, A))
 
     def test_the_header_is_ascii(self):
         for style in lh.PREFIX:
             for line in lh.header_lines(style):
                 line.encode("ascii")
+
+
+class ThirdLine(unittest.TestCase):
+    """A file with the two lines of the first header gets the third, and nothing else changes."""
+
+    def test_the_third_line_goes_under_the_two(self):
+        two = "// %s\n// %s\n\n//! Doc.\nfn f() {}\n" % (C, S)
+        three = "// %s\n// %s\n// %s\n\n//! Doc.\nfn f() {}\n" % (C, S, A)
+        self.assertEqual(lh.with_header(two, "slash"), three)
+        self.assertEqual(lh.with_header(three, "slash"), three)
+
+    def test_a_shebang_and_the_empty_line_stay(self):
+        two = "#!/bin/sh\n# %s\n# %s\n\n# Usage:\nset -eu\n" % (C, S)
+        out = lh.with_header(two, "hash")
+        self.assertEqual(
+            out, "#!/bin/sh\n# %s\n# %s\n# %s\n\n# Usage:\nset -eu\n" % (C, S, A)
+        )
+
+    def test_crlf_and_the_missing_final_newline_stay(self):
+        two = "REM %s\r\nREM %s\r\n\r\n@echo off" % (C, S)
+        self.assertEqual(
+            lh.with_header(two, "rem"),
+            "REM %s\r\nREM %s\r\nREM %s\r\n\r\n@echo off" % (C, S, A),
+        )
+
+    def test_a_python_docstring_is_still_the_docstring_after_it(self):
+        two = '#!/usr/bin/env python3\n# %s\n# %s\n"""Doc."""\nx = 1\n' % (C, S)
+        out = lh.with_header(two, "hash", True)
+        namespace = {}
+        exec(compile(out, "f.py", "exec"), namespace)
+        self.assertEqual(namespace["__doc__"], "Doc.")
+        self.assertEqual(out.splitlines()[:4], ["#!/usr/bin/env python3", "# " + C, "# " + S, "# " + A])
+
+    def test_the_third_line_is_ascii(self):
+        for style in lh.PREFIX:
+            lh.header_lines(style)[2].encode("ascii")
 
 
 class Idempotence(unittest.TestCase):
@@ -90,15 +130,17 @@ class Idempotence(unittest.TestCase):
 
     def test_the_state_of_a_file(self):
         self.assertEqual(lh.state("fn a() {}\n", "slash"), "absent")
-        self.assertEqual(lh.state("// %s\n// %s\n" % (C, S), "slash"), "present")
+        self.assertEqual(lh.state("// %s\n// %s\n// %s\n" % (C, S, A), "slash"), "present")
+        # the two lines of the first version of the header lack the third one
+        self.assertEqual(lh.state("// %s\n// %s\n" % (C, S), "slash"), "incomplete")
         # one of the two lines, another year, another licence, another comment style
         self.assertEqual(lh.state("// %s\nfn a() {}\n" % C, "slash"), "foreign")
         self.assertEqual(lh.state("// Copyright (c) 2025 Edoardo Guerra\n// %s\n" % S, "slash"), "foreign")
         self.assertEqual(lh.state("// %s\n// SPDX-License-Identifier: MIT\n" % C, "slash"), "foreign")
-        self.assertEqual(lh.state("# %s\n# %s\n" % (C, S), "slash"), "foreign")
+        self.assertEqual(lh.state("# %s\n# %s\n# %s\n" % (C, S, A), "slash"), "foreign")
 
     def test_the_header_is_looked_for_only_near_the_top(self):
-        text = "\n".join(["// x"] * 20) + "\n// %s\n// %s\n" % (C, S)
+        text = "\n".join(["// x"] * 20) + "\n// %s\n// %s\n// %s\n" % (C, S, A)
         self.assertEqual(lh.state(text, "slash"), "absent")
 
 
@@ -207,7 +249,9 @@ class Repository(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("2 file(s) have the header", out)
         with open(os.path.join(self.dir, "run.sh"), "rb") as f:
-            self.assertEqual(f.read().decode().splitlines()[:3], ["#!/bin/sh", "# " + C, "# " + S])
+            self.assertEqual(
+                f.read().decode().splitlines()[:4], ["#!/bin/sh", "# " + C, "# " + S, "# " + A]
+            )
         with open(os.path.join(self.dir, "target", "x.rs")) as f:
             self.assertEqual(f.read(), "fn ignored() {}\n")
 
@@ -221,6 +265,24 @@ class Repository(unittest.TestCase):
         self.assertNotIn("added:", out)
         with open(path, "rb") as f:
             self.assertEqual(f.read(), first)
+
+    def test_a_header_of_two_lines_fails_the_check_and_apply_completes_it(self):
+        path = self.put("old.rs", ("// %s\n// %s\n\nfn f() {}\n" % (C, S)).encode("utf-8"))
+        code, out = self.run_main("--check")
+        self.assertEqual(code, 1)
+        self.assertIn("the header lacks the line about NOTICE: old.rs", out)
+        code, out = self.run_main("--apply")
+        self.assertEqual(code, 0, out)
+        self.assertIn("completed: old.rs", out)
+        with open(path, "rb") as f:
+            self.assertEqual(
+                f.read().decode(), "// %s\n// %s\n// %s\n\nfn f() {}\n" % (C, S, A)
+            )
+        code, out = self.run_main("--check")
+        self.assertEqual(code, 0, out)
+        code, out = self.run_main("--apply")
+        self.assertNotIn("completed:", out)
+        self.assertNotIn("added:", out)
 
     def test_a_file_type_that_is_not_classified_fails_the_check(self):
         self.put("tools/run.lua", b"print(1)\n")

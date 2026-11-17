@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! What floats over the stage: the toolbar of the 3D view, the hint about the
 //! mouse, the highlight shown while a model is dragged over a loaded window and

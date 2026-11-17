@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! The guard of `Brep::translate`: a part that stands far from the origin in its file is read
 //! about a centre and moved back as a finished B-rep, so every number of the result that is a

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Copyright (c) 2026 Edoardo Guerra
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
 
 # Adds openSTL to the menu of the desktop for the current user, or takes it out again.
 # It is shipped in the Linux tarball as install.sh and works from the folder it is in:

@@ -233,7 +233,9 @@ the fonts of `egui` (Ubuntu Light under the Ubuntu Font Licence, Hack under MIT 
 under the OFL, emoji-icon-font under MIT) and the notices of the crates linked into the program (MIT, Apache-2.0, BSD,
 Zlib, ISC, Unicode, BSL-1.0: about 125 crates in the window for Windows, 150 for macOS and 170 for Linux; one,
 `self_cell`, is Apache-2.0 or GPL-2.0 and is used under Apache-2.0). A `THIRD-PARTY-NOTICES.txt` in every archive is the
-way; nothing of this is done yet, and no release has been made.
+way. **Since 2026-11-17** the licence of the program is the GPL-3.0-or-later and `scripts/make_third_party_notices.py` writes that file
+(461 KB for 224 crates by Cargo's count, which is more than the guess above), with the inventory and its verdicts in
+[licensing.md](licensing.md); wiring the script into the two packaging scripts is not done, and no release has been made.
 ## Ideas collected from the review of 2026-11-13
 
 What the reviewers proposed, by area and in the order of value they gave, with the rough size each of them gave (a day is a working

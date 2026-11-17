@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! Every piece of text the window shows, by name.
 //!
@@ -390,6 +391,10 @@ pub enum Msg {
     MenuReportProblem,
     /// "Send a request or feedback..."
     MenuSendFeedback,
+    /// "About openSTL..." (the last entry of the Help menu)
+    MenuAbout,
+    /// "About openSTL" (the title of the card)
+    AboutTitle,
     /// "Report a problem"
     FbTitleProblem,
     /// "Send a request or feedback"
@@ -704,6 +709,8 @@ impl Msg {
         Msg::RowConcave,
         Msg::MenuReportProblem,
         Msg::MenuSendFeedback,
+        Msg::MenuAbout,
+        Msg::AboutTitle,
         Msg::FbTitleProblem,
         Msg::FbTitleFeedback,
         Msg::FbClose,

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! Magyar.
 
@@ -188,6 +189,8 @@ translations! {
     RowConcave => "Homorú",
     MenuReportProblem => "Hiba bejelentése...",
     MenuSendFeedback => "Kérés vagy visszajelzés küldése...",
+    MenuAbout => "Az openSTL névjegye...",
+    AboutTitle => "Az openSTL névjegye",
     FbTitleProblem => "Hiba bejelentése",
     FbTitleFeedback => "Kérés vagy visszajelzés küldése",
     FbClose => "Bezárás",

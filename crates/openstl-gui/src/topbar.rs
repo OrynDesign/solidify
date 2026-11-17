@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! The bar at the top of the window. At the left: the logo and name, then the
 //! menus; at the right: the tagline.
@@ -33,6 +34,8 @@
 //!           Reset settings...
 //! Help      Report a problem...             the window of `feedback/`, a problem selected
 //!           Send a request or feedback...   the same window, a request selected
+//!           ----------
+//!           About openSTL...                the card of `about_card.rs`: version, copyright, licence
 //! ```
 //!
 //! The look, the language, the surfaces, the colour of the model (if one was chosen) and the
@@ -94,6 +97,8 @@ enum MenuAction {
     ReportProblem,
     /// Help > Send a request or feedback...
     SendFeedback,
+    /// Help > About openSTL... (the card of `about_card.rs`).
+    About,
 }
 
 impl App {
@@ -237,6 +242,8 @@ impl App {
                 entries: vec![
                     Entry::action(lang.t(Msg::MenuReportProblem), MenuAction::ReportProblem),
                     Entry::action(lang.t(Msg::MenuSendFeedback), MenuAction::SendFeedback),
+                    Entry::Separator,
+                    Entry::action(lang.t(Msg::MenuAbout), MenuAction::About),
                 ],
             },
         ]
@@ -290,6 +297,7 @@ impl App {
             Some(MenuAction::Reset) => self.reset_settings(),
             Some(MenuAction::ReportProblem) => self.open_feedback(&ctx, ReportKind::Problem),
             Some(MenuAction::SendFeedback) => self.open_feedback(&ctx, ReportKind::Request),
+            Some(MenuAction::About) => self.open_about(),
             None => {}
         }
         for (name, rect) in ["menu_file", "menu_settings", "menu_help"]

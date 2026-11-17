@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! The list of faces in the inspector (see `inspect.rs`): what every face became, with its
 //! numbers, grouped by kind, and first of all the triangles that no face took.

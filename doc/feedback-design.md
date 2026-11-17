@@ -707,7 +707,10 @@ out or with another account need it public); the hand test of section 9 on the t
 - **A screenshot of the window in the bundle** (opt-in): `ViewportCommand::Screenshot` exists, the PNG would be
   written by hand (stored deflate with the same `miniz_oxide`); one day; it shows what the person sees.
 - **Crash reports** (a panic hook that writes a report file to offer next time), **telemetry**: not proposed.
-- **An "About openSTL" window** (version, licences of the fonts and crates) and **a "Project page" entry**: small.
+- **An "About openSTL" window** (version, licences of the fonts and crates): **done on 2026-11-17** as Help > About openSTL... (`about.rs`, `about_card.rs`:
+  the version line of this report, the copyright, the notice of the GPL and two addresses; the licences of the fonts and crates are in
+  `NOTICE` and [licensing.md](licensing.md), not in the card). **A "Project page" entry** is still to do (the card has the address of the
+  repository as a link): small.
 - **A workflow that labels an issue from its block**: needs GitHub Actions, which the maintainer declined.
 - **Discussions for requests**: better for votes and threads, but reading them needs the GraphQL API and a
   token, and enabling them is a repository setting; not proposed.

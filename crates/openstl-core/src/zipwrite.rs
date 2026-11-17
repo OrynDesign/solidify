@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! A small ZIP writer: the counterpart of the reader that 3MF uses, for the few
 //! files that the window offers to attach to a report.

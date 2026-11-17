@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! Where a report goes, and the limits that depend on it: the one place that knows the
 //! destination, so that moving the project or giving a private address is a one-line change.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Edoardo Guerra
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
 
 """Writes synthetic 3MF packages in the style of the programs that write 3MF files for 3D
 printing, to try the 3MF reader of openSTL against what a slicer does and not only against what

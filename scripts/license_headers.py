@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Edoardo Guerra
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
 """Checks, or adds, the licence header at the top of the source files of openSTL.
 
-Every file of ours that can carry a comment starts with two lines, in the comment
+Every file of ours that can carry a comment starts with three lines, in the comment
 syntax of its language:
 
     Copyright (c) 2026 Edoardo Guerra
     SPDX-License-Identifier: GPL-3.0-or-later
+    Additional terms (GPLv3 section 7): see the file NOTICE.
+
+The first line says whose work it is, the second names the licence, and the third is the
+notice that section 7 of the GPL asks for where a copyright holder adds terms: it says where
+to find them (the file NOTICE).
 
 The list of files is `git ls-files` (so `target/`, untracked and ignored files are never
 looked at). Each tracked file is of one of three kinds, decided by `classify`:
@@ -23,8 +29,9 @@ Usage (Python 3.6 or later, standard library only):
     python3 scripts/license_headers.py --check [--root DIR]    exit 1 and a list if a file lacks it
     python3 scripts/license_headers.py --apply [--root DIR]    add the header where it is missing
 
-`--apply` can be run again and again: a file that has the header is not touched. It keeps a
-shebang line, a Python encoding line and a byte order mark first, and the line ending of
+`--apply` can be run again and again: a file that has the header is not touched, and a file
+that has only the first two lines (the header of the first version of this script) gets the
+third one. It keeps a shebang line, a Python encoding line and a byte order mark first, and the line ending of
 the file (CRLF stays CRLF); the header is followed by an empty line. A file that has some
 other copyright or SPDX line near its top is reported and left alone. `--check` also
 refuses a non-ASCII byte in a `.ps1` file: Windows PowerShell 5.1 reads a file without a
@@ -43,7 +50,8 @@ import sys
 
 COPYRIGHT = "Copyright (c) 2026 Edoardo Guerra"
 SPDX = "SPDX-License-Identifier: GPL-3.0-or-later"
-HEADER = (COPYRIGHT, SPDX)
+TERMS = "Additional terms (GPLv3 section 7): see the file NOTICE."
+HEADER = (COPYRIGHT, SPDX, TERMS)
 
 # How the language writes a line comment.
 PREFIX = {"slash": "// ", "hash": "# ", "rem": "REM "}
@@ -131,15 +139,26 @@ def split_lines(text):
     return lines, eol, ended
 
 
+def find(lines, wanted):
+    """The index at which the lines `wanted` are, one after the other, near the top, or None."""
+    top = lines[:TOP]
+    for i in range(len(top) - len(wanted) + 1):
+        if top[i : i + len(wanted)] == wanted:
+            return i
+    return None
+
+
 def state(text, style):
-    """"present" (both lines, one after the other, near the top), "absent" (none of the
-    two) or "foreign" (a copyright or SPDX line that is not ours, or one line of the two)."""
-    lines = split_lines(text.lstrip("﻿"))[0][:TOP]
+    """"present" (the three lines, one after the other, near the top), "incomplete" (the
+    first two, without the third), "absent" (none of them) or "foreign" (a copyright or SPDX
+    line that is not ours, or only some of ours)."""
+    lines = split_lines(text.lstrip("\ufeff"))[0]
     wanted = header_lines(style)
-    for i in range(len(lines) - len(wanted) + 1):
-        if lines[i : i + len(wanted)] == wanted:
-            return "present"
-    for line in lines:
+    if find(lines, wanted) is not None:
+        return "present"
+    if find(lines, wanted[:2]) is not None:
+        return "incomplete"
+    for line in lines[:TOP]:
         if "SPDX-License-Identifier" in line or "Copyright (c)" in line or "Copyright (C)" in line:
             return "foreign"
     return "absent"
@@ -159,11 +178,17 @@ def insertion_point(lines, style, is_python):
 
 
 def with_header(text, style, is_python=False):
-    """The text with the header added at the top; the text itself if it has it."""
-    if state(text, style) == "present":
+    """The text with the header added at the top, or completed with its third line; the text
+    itself if it has it."""
+    found = state(text, style)
+    if found == "present":
         return text
-    bom = "﻿" if text.startswith("﻿") else ""
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
     lines, eol, ended = split_lines(text[len(bom):])
+    if found == "incomplete":
+        at = find(lines, header_lines(style)[:2]) + 2
+        lines.insert(at, header_lines(style)[2])
+        return bom + eol.join(lines) + (eol if ended else "")
     at = insertion_point(lines, style, is_python)
     block = header_lines(style)
     if at < len(lines) and lines[at].strip() != "":
@@ -224,7 +249,9 @@ def run(root, apply):
         elif apply:
             write(full, with_header(text, what, path.lower().endswith(".py")))
             counts["added"] += 1
-            print("added: " + path)
+            print(("completed: " if found == "incomplete" else "added: ") + path)
+        elif found == "incomplete":
+            problems.append("the header lacks the line about NOTICE: " + path)
         else:
             problems.append("no header: " + path)
     return problems, counts
@@ -251,7 +278,7 @@ def main(argv=None):
     for line in problems:
         print(line)
     print(
-        "%d file(s) have the header, %d added, %d left alone on purpose, %d problem(s)"
+        "%d file(s) have the header, %d added or completed, %d left alone on purpose, %d problem(s)"
         % (counts["have"], counts["added"], counts["skipped"], len(problems))
     )
     return 1 if problems else 0

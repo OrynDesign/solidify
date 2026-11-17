@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! The OpenGL side of the colour maps (see `inspect.rs` for what they are): a second shader
 //! and buffers of their own, kept apart from the plain preview of `viewer.rs`, which is not

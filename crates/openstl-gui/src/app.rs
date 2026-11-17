@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! The converter window.
 //!
@@ -36,6 +37,7 @@ use openstl_core::{
     OutputFormat, export_blockers, export_with, repair,
 };
 
+use crate::about_card::AboutCard;
 use crate::colour_card::ColourCard;
 use crate::desktop_theme::Follower;
 use crate::dialogs::{self, Job, Kind, Outcome, Pending};
@@ -241,6 +243,8 @@ pub(crate) struct App {
     pub(crate) colour_card: ColourCard,
     /// The card that asks before the settings are reset (`reset_card.rs`).
     pub(crate) reset_card: ResetCard,
+    /// The card of Help > About openSTL... (`about_card.rs`).
+    pub(crate) about_card: AboutCard,
     /// Where things were drawn in the last frame, for the tests of the layout.
     #[cfg(test)]
     pub(crate) probes: Vec<(&'static str, egui::Rect)>,
@@ -278,6 +282,7 @@ impl Default for App {
             feedback: Feedback::default(),
             colour_card: ColourCard::default(),
             reset_card: ResetCard::default(),
+            about_card: AboutCard::default(),
             #[cfg(test)]
             probes: Vec::new(),
         }
@@ -482,7 +487,7 @@ impl App {
     /// merged, the model in the colour of the look, no recent files. Not while a dialog or the
     /// window of the Help menu is open: one question at a time.
     pub(crate) fn reset_settings(&mut self) {
-        if self.dialog.is_some() || self.feedback.open {
+        if self.dialog.is_some() || self.feedback.open || self.about_card.open {
             return;
         }
         self.reset_card.ask();
@@ -683,9 +688,10 @@ impl App {
         // Dropped files are models (not while a dialog is open: its answer is
         // about the model that was there when it was asked; not while the report
         // window is open either: it is about the model that is there; nor while the
-        // card that asks about the reset is open: it has the window's attention).
+        // card that asks about the reset is open, nor the About card: they have the window's
+        // attention).
         let waiting = self.dialog.is_some();
-        let modal = waiting || self.feedback.open || self.reset_card.open;
+        let modal = waiting || self.feedback.open || self.reset_card.open || self.about_card.open;
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -701,7 +707,7 @@ impl App {
             self.accept_opened(&ctx, crate::macos::take());
         }
         #[cfg(target_os = "macos")]
-        if !self.feedback.open && !self.reset_card.open {
+        if !self.feedback.open && !self.reset_card.open && !self.about_card.open {
             self.mac_shortcuts(&ctx);
         }
         let dropping = !modal && dragging_a_model(&ctx);
@@ -733,6 +739,8 @@ impl App {
         // The question of Reset settings..., over the rest as well (it is never open together
         // with the window of the Help menu: the menus are out of reach while either is).
         self.reset_card(&ctx);
+        // The About card, the same: a modal card over the rest, and only one at a time.
+        self.about_card(&ctx);
         if waiting {
             dialog_veil(&ctx);
         }

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! Portugues (Portugal).
 
@@ -188,6 +189,8 @@ translations! {
     RowConcave => "Côncava",
     MenuReportProblem => "Comunicar um problema...",
     MenuSendFeedback => "Enviar um pedido ou comentário...",
+    MenuAbout => "Sobre o openSTL...",
+    AboutTitle => "Sobre o openSTL",
     FbTitleProblem => "Comunicar um problema",
     FbTitleFeedback => "Enviar um pedido ou comentário",
     FbClose => "Fechar",

@@ -155,6 +155,7 @@ system, and a script that sets up a Windows machine: [Building from source](doc/
 - [Architecture and technology choices](doc/architecture.md)
 - [Git workflow and commit conventions](doc/git-workflow.md)
 - [Licensing](doc/licensing.md): what is under the GPL and what is not, the source headers
+- [Contributing](CONTRIBUTING.md) and the [contributor licence agreement](CLA.md)
 - [Changelog](doc/changelog.md)
 - Design notes and studies by the team: [input formats](doc/input-formats-study.md),
   [inspecting the result](doc/inspect-design.md), [batch conversion](doc/batch-design.md),

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! The card where the person picks the colour of the model: Settings > Model colour >
 //! Choose a colour... opens it, Close, Escape or the same menu entry again closes it. The
@@ -141,11 +142,12 @@ impl App {
             ctx.request_repaint();
         }
         // Escape closes the card, unless a menu, the window of the Help menu, the question of
-        // Reset settings... or a dialog has the key (a click on the 3D view does not close it:
+        // Reset settings..., the About card or a dialog has the key (a click on the 3D view does not close it:
         // the model is being looked at).
         if !menu_was_open
             && !self.feedback.open
             && !self.reset_card.open
+            && !self.about_card.open
             && self.dialog.is_none()
             && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         {

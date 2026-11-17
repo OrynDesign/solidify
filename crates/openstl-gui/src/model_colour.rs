@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! The colour that the person chooses for the model (`Settings > Model colour`), and what
 //! the 3D view makes of it. The design is in `doc/model-colour-design.md`.

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! Japanese.
 
@@ -124,7 +125,7 @@ translations! {
     BlockNoTriangles => "使用できる三角形がモデルにありません。",
     BlockInwardShells => "内側を向いていて、どのソリッドの内部にもないシェル：{0} / {1}。ソリッドでも空洞でもありません（反転した部分）。",
     BlockFlatShells => "体積を囲んでいない平面のシェル：{0} / {1}。",
-    BlockTopology => "モデルをソリッドとして構築できません：{0}",
+    BlockTopology => "モデルをソリッドにできません：{0}",
     WarnTrailingBytes => "最後の三角形の後で無視したバイト数：{0}。",
     WarnTurnedInsideOut => "すべての法線が内側を向いていたため、ソリッドが外側を向くようにモデルを裏返しました。",
     WarnDroppedTriangles => "線に潰れていたため除外した三角形：{0}。",
@@ -188,6 +189,8 @@ translations! {
     RowConcave => "凹",
     MenuReportProblem => "問題を報告...",
     MenuSendFeedback => "要望またはフィードバックを送信...",
+    MenuAbout => "openSTLについて...",
+    AboutTitle => "openSTLについて",
     FbTitleProblem => "問題を報告",
     FbTitleFeedback => "要望またはフィードバックを送信",
     FbClose => "閉じる",

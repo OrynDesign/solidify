@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! The curved surfaces the converter can recognise: cylinders, cones, tori and
 //! spheres, and the surfaces that a free-form curve sweeps along a line.

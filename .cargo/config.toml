@@ -1,5 +1,6 @@
 # Copyright (c) 2026 Edoardo Guerra
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
 
 # Link the MSVC C runtime statically so the Windows executables run on a clean
 # PC without the Visual C++ Redistributable: portable, no installation needed.

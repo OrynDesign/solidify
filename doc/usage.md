@@ -90,6 +90,8 @@ Settings   Theme >         Dark mode         the current choice has a check mark
            Reset settings...                 after a question (a card of the window): back to the defaults
 Help       Report a problem...               a card that prepares a report (see below)
            Send a request or feedback...     the same card, for a request or a comment
+           ----------
+           About openSTL...                  a card: version, copyright, the licence (see below)
 ```
 
 A few details:
@@ -146,9 +148,16 @@ A few details:
   the picture of the colour were laid out in memory with no display and the shader drew the colour on Mesa
   (`scripts/check_shaders.py`); how the square and the bar look, and the live change, are for the first hand test
   ([the design note](model-colour-design.md) has the steps).
-- **Help** has two entries, **Report a problem...** and **Send a request or feedback...**, always enabled: they open a card
+- **Help** has three entries: **Report a problem...** and **Send a request or feedback...**, always enabled, open a card
   that writes a report for the project's GitHub page and, if you ask, a zip with the model and the result. What it does,
   and what it never puts in a report: [Reporting a problem or sending feedback](#reporting-a-problem-or-sending-feedback).
+- **About openSTL...**, the last entry of Help, opens a card (never seen on a screen yet) with the name and the version
+  (`0.1.0 (<commit>)`, the line of the report of the Help menu), the copyright line, the line "Original architecture and design by
+  Edoardo Guerra.", the SPDX name of the licence, the short notice of the GNU General Public License for programs with an
+  interface (free software, version 3 or any later version, **without any warranty**), two addresses that open in the browser (the
+  licence on gnu.org and the project's repository) and a line that points to the file `NOTICE`. It is in English in every
+  language, because it is the wording of the licence; only its title and the menu entry are translated. **Close** and Escape close
+  it; the keyboard starts on Close. What it covers and why: [Licensing](licensing.md).
 - **Reset settings...** asks first, in a card of the window (not a message box of the system): **Cancel** and Escape change
   nothing, and the keyboard starts on Cancel, so that a double Enter cannot reset anything (never seen on a screen yet).
   If you agree, the settings file is deleted and

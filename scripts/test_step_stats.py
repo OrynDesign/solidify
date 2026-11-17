@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Edoardo Guerra
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
 
 """Tests for scripts/step_stats.py on small STEP files written by hand.
 Run: python -m unittest scripts/test_step_stats.py (3.6 or later)."""

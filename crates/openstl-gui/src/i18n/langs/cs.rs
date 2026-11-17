@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! Cestina.
 
@@ -188,6 +189,8 @@ translations! {
     RowConcave => "Konkávní",
     MenuReportProblem => "Nahlásit problém...",
     MenuSendFeedback => "Odeslat požadavek nebo zpětnou vazbu...",
+    MenuAbout => "O aplikaci openSTL...",
+    AboutTitle => "O aplikaci openSTL",
     FbTitleProblem => "Nahlásit problém",
     FbTitleFeedback => "Odeslat požadavek nebo zpětnou vazbu",
     FbClose => "Zavřít",

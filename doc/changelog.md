@@ -3,6 +3,36 @@
 Entries are grouped by milestone or by piece of work, newest first. See the
 [roadmap](roadmap.md#roadmap) for what is planned.
 
+## 2026-11-17 - the licence is GPL-3.0-or-later, source headers, the About card, a CLA draft
+
+The maintainer decided the licence of the project (nothing had been published): the **GNU General Public License, version 3 or later**,
+Copyright (c) 2026 Edoardo Guerra. The texts are drafts that no lawyer has reviewed; the questions for the lawyer are in the report
+of the work. See [Licensing](licensing.md).
+
+**Added**
+
+- **`LICENSE` is the GPL v3** (verbatim, replacing Apache-2.0) and **`NOTICE`** adds the only terms that section 7 allows (the
+  notices and attributions stay, a modified version is marked, no trademark rights in the name and the logo), a request (not a
+  condition) to credit the author, and the third-party material: the seven sample models are not covered by the GPL.
+- **Source headers**: three lines (`Copyright (c) 2026 Edoardo Guerra`, `SPDX-License-Identifier: GPL-3.0-or-later` and `Additional terms
+  (GPLv3 section 7): see the file NOTICE.`, the notice that section 7 asks for) at the top of the
+  files that can carry a comment (179 today), written by **`scripts/license_headers.py`** (`--check` lists the files without them and exits 1,
+  `--apply` adds them; the release program converts a model into the same STEP before and after). The metadata, the macOS
+  `Info.plist.in`, the Windows version resource and the `README.txt` of the two archives (which now carry `NOTICE` and say where the source is) say the same.
+  The STEP files that the program writes carry no copyright and no owner.
+- **Help > About openSTL...** (`about.rs`, `about_card.rs`): version, copyright, the notice of the GPL, two links and a line about
+  `NOTICE`, in English in every language (two new texts, machine-made: the menu entry and the title). Never seen on a screen.
+- **`CLA.md`** (a draft: a licence grant, not an assignment), `CONTRIBUTING.md` and the pull-request template.
+- **`scripts/make_third_party_notices.py`** and the inventory of the 224 crates and the fonts in `doc/licensing.md`.
+- `samples/real-world/README.md` says where the models come from: the model A page says CC0 (read on 2026-11-17), the other six
+  were not checked.
+
+**Fixed**
+
+- The Japanese text of a model that cannot be made into a solid (`BlockTopology`) used two characters that no embedded font has
+  (構 and 築) and drew empty boxes; `scripts/check_fonts.py` had failed for `ja` since it was written. It is reworded with glyphs the
+  subsets have; the check passes for all 17 languages. Machine-made, no native review.
+
 ## 2026-11-16 - solids with voids, 3MF from slicers, the position of text files, walls and chords on real models, a lighter writer, and the tools
 
 On 2026-11-14 the maintainer tried the program on seven real models (now in

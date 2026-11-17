@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! Tests of the 3MF reader against the way the slicers write their files: the layout of the one
 //! real file we have (Bambu Studio), and the layouts of PrusaSlicer, OrcaSlicer, Cura and the

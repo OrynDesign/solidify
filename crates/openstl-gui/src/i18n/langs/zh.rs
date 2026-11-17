@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Edoardo Guerra
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! Simplified Chinese.
 
@@ -188,6 +189,8 @@ translations! {
     RowConcave => "凹",
     MenuReportProblem => "报告问题...",
     MenuSendFeedback => "发送需求或反馈...",
+    MenuAbout => "关于 openSTL...",
+    AboutTitle => "关于 openSTL",
     FbTitleProblem => "报告问题",
     FbTitleFeedback => "发送需求或反馈",
     FbClose => "关闭",

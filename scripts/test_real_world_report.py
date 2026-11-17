@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Edoardo Guerra
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
 
 """Tests for scripts/real_world_report.py, with a fake `openstl` (a small Python script) so that
 no build is needed. Run: python -m unittest scripts/test_real_world_report.py (3.6 or later)."""
