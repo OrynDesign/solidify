@@ -51,6 +51,9 @@ const MAX_FACET_COS: f64 = 0.866_025_403_784_438_6;
 const MIN_FACETS_RING: usize = 8;
 /// Facets in an arc (a fillet).
 const MIN_FACETS_ARC: usize = 3;
+/// Where an end of an arc is cut by several flat faces (planes that meet in a crease), each has at
+/// least this many edges of the chain.
+const MIN_CUT_EDGES: usize = 3;
 /// How far from parallel to the axis the edge between two facets may be (radians).
 pub(crate) const AXIS_ANGLE: f64 = 5e-3;
 /// How far from perpendicular or parallel to the axis an end plane may be (radians).
@@ -1427,15 +1430,37 @@ pub(crate) fn analyse_arc_cuts(
         let (flats, others): (Vec<u32>, Vec<u32>) =
             across.iter().partition(|&&t| flat(t).is_some());
         match (flats.first(), others.is_empty()) {
-            // one flat face all along the chain, and it cuts the cylinder obliquely
-            (Some(&t), true) => {
-                let region = flat(t)?;
-                if flats.iter().any(|&u| flat(u) != Some(region)) {
+            // flat faces all along the chain, each cutting the cylinder obliquely
+            (Some(_), true) => {
+                // The flat faces across the chain and how many of its edges each has. One is a plane
+                // cutting the cylinder. Several are planes that meet in a crease on the arc (a
+                // rounded wall that ends against two chamfers) only if each is a cut of its own, a
+                // good few edges of the chain: the facets of a sphere beside one of its strips are
+                // flat regions one beside another with an edge or two each, and a strip of them is
+                // no cylinder (a first version that took them for ends found 241 bogus arcs on a
+                // dome, see `doc/walls-design.md` 4.4).
+                let mut regions: Vec<u32> =
+                    flats.iter().map(|&t| flat(t)).collect::<Option<_>>()?;
+                regions.sort_unstable();
+                let mut cuts: Vec<(u32, usize)> = Vec::new();
+                for &region in &regions {
+                    match cuts.last_mut() {
+                        Some((r, n)) if *r == region => *n += 1,
+                        _ => cuts.push((region, 1)),
+                    }
+                }
+                if cuts.len() > 1 && cuts.iter().any(|&(_, n)| n < MIN_CUT_EDGES) {
                     return None;
                 }
-                let along = dot(cx.regions.planes[region as usize].normal, axis).abs();
-                if along >= perpendicular || along <= parallel {
-                    return None;
+                for &(region, _) in &cuts {
+                    let along = dot(cx.regions.planes[region as usize].normal, axis).abs();
+                    // A plane along the axis is a line, never the end of a chain. One across it
+                    // is a ring and stays one (`boundary`), except as a stretch of a chain that
+                    // goes on into a tilted plane (a chamfer that ends half way along the arc: a
+                    // circle and an ellipse that meet at a node).
+                    if along <= parallel || (along >= perpendicular && cuts.len() == 1) {
+                        return None;
+                    }
                 }
             }
             // no flat face: what is there has to be found as a surface of its own
@@ -1446,6 +1471,52 @@ pub(crate) fn analyse_arc_cuts(
     loops.chain_sides.sort_unstable();
     loops.chain_sides.dedup();
     Some(loops)
+}
+
+/// Is a group that has fewer ends than a band (`rings + winding + chains` is below two: its rings go
+/// on into its cuts, so its whole boundary is one closed loop) a face of its own bounded by that
+/// loop? Only if every edge of the loop is justified by what lies across it: a flat face that
+/// another surface has not taken, and for a slanted edge a flat face that has at least
+/// `MIN_CUT_EDGES` edges of the loop, however many flat faces there are (a plane that cuts a
+/// surface has a good few edges of its curve; a facet of a sphere or a torus beside a strip has one
+/// or two, and a strip of them is no cylinder: see [`analyse_arc_cuts`]). Loose triangles across
+/// any edge, or a surface that is not found yet, say no.
+pub(crate) fn is_a_patch_between_flat_faces(
+    cx: &Context,
+    cuts: &[Cut],
+    loops: &Loops,
+    owned: &dyn Fn(u32) -> bool,
+) -> bool {
+    if !loops.chain_sides.is_empty() || !loops.sides.is_empty() {
+        return false;
+    }
+    let planar = cx.regions.planes.len() as u32;
+    let flat = |t: u32| {
+        let r = cx.regions.region_of[t as usize];
+        (r < planar && !owned(t)).then_some(r)
+    };
+    let mut slanted: Vec<u32> = Vec::new();
+    for cut in cuts {
+        match flat(cut.across) {
+            None => return false,
+            Some(r) if !cut.fine => slanted.push(r),
+            Some(_) => {}
+        }
+    }
+    slanted.sort_unstable();
+    let mut run = 0usize;
+    for (k, &r) in slanted.iter().enumerate() {
+        run = if k > 0 && slanted[k - 1] == r {
+            run + 1
+        } else {
+            1
+        };
+        let last = k + 1 == slanted.len() || slanted[k + 1] != r;
+        if last && run < MIN_CUT_EDGES {
+            return false;
+        }
+    }
+    !slanted.is_empty()
 }
 
 /// The rings a group of facets ends at, lowest first, and what else it borders.

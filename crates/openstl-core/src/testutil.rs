@@ -943,6 +943,477 @@ pub fn rounded_sector(
     triangles
 }
 
+/// A block whose upper right corner is a quarter of a cylinder, with its foot cut by two tilted
+/// planes that meet in a crease, the wall of the arc written as a zigzag of triangles.
+///
+/// The footprint is the square `[-side, radius]` in x and y with its corner at `(radius, radius)`
+/// rounded by the arc of `radius` about the origin (angles 0 to 90 degrees, tangent to the flats
+/// `x = radius` and `y = radius`). The top is flat at `z = height`; the foot is the upper envelope of
+/// the planes `z = 1 + x / 2` and `z = 1 + y / 2`, which meet along the line `x = y` and so cut the
+/// arc in two arcs of ellipses that meet at 45 degrees (what a rounded wall that ends against two
+/// chamfer planes looks like). The wall has `steps.0` points along the arc at the top and `steps.1`
+/// at the foot (the point at 45 degrees is one of them, so `steps.1` is even), rows at angles of
+/// their own that zigzag, so that no two triangles are coplanar and the facets are no flat
+/// regions: the way some exporters write a cylinder. Seven flat faces and one cylinder.
+pub fn zigzag_corner_with_creased_foot(dims: (f64, f64, f64), steps: (usize, usize)) -> Vec<Tri> {
+    zigzag_corner(dims, steps, [(1.0, 0.5, 0.0), (1.0, 0.0, 0.5)])
+}
+
+/// [`zigzag_corner_with_creased_foot`] with the foot made rough: the corners at the foot are moved along the
+/// axis by up to `roughness` (a function of their place, so that a corner shared by several triangles
+/// moves once), which keeps the corners of the wall on its cylinder and those of the flat sides in their
+/// planes, and leaves the triangles of the foot with no plane in common: loose triangles, against which
+/// the arc ends in a chain of edges that run up and down (the foot of a bore against the fillet of the
+/// model E of the real-world models).
+pub fn zigzag_corner_with_rough_foot(
+    dims: (f64, f64, f64),
+    steps: (usize, usize),
+    roughness: f64,
+) -> Vec<Tri> {
+    let height = dims.2 as f32;
+    let mut triangles = zigzag_corner_with_creased_foot(dims, steps);
+    for triangle in &mut triangles {
+        for corner in triangle.iter_mut() {
+            if corner[2] < height - 1e-4 {
+                let (x, y) = (f64::from(corner[0]), f64::from(corner[1]));
+                let wobble = (37.0 * x + 91.0 * y).sin() * (13.0 * x - 29.0 * y).cos();
+                corner[2] += (roughness * wobble) as f32;
+            }
+        }
+    }
+    triangles
+}
+
+/// A quarter of a disc of `radius` and `height` whose wall along the arc is a zigzag of triangles (no two
+/// coplanar: the way some exporters write a cylinder) and that stands on a skirt that flares out from the
+/// foot of the wall, as a fillet does: its row of points at the foot wanders up and down by `rough` along the
+/// axis (the wall stays on its cylinder), and the skirt is a ruled strip of quads (two coplanar triangles
+/// each, a flat region of two) through one apex, except where the outer corner is moved by 0.04 and
+/// the quads either side of it are made of two loose triangles: the arc of the wall ends at the foot in a
+/// chain of edges against loose triangles and quads, which is what the foot of a bore of the model E of
+/// the real-world models has. `steps` are the points of the arc at the top and at the foot (the rows
+/// zigzag); the sides are the two planes through the axis, the top is flat.
+pub fn zigzag_wedge_on_a_skirt(
+    radius: f64,
+    height: f64,
+    steps: (usize, usize),
+    rough: f64,
+) -> Vec<Tri> {
+    use std::f64::consts::FRAC_PI_2;
+    let p3 = |x: f64, y: f64, z: f64| -> [f32; 3] { [x as f32, y as f32, z as f32] };
+    let flare = 1.25;
+    let apex = 3.0;
+    let bottom = -0.75;
+    let top_angle = |j: usize| FRAC_PI_2 * j as f64 / steps.0 as f64;
+    let foot_angle = |i: usize| FRAC_PI_2 * i as f64 / steps.1 as f64;
+    let wobble = |t: f64| rough * (23.0 * t).sin();
+    let top: Vec<[f32; 3]> = (0..=steps.0)
+        .map(|j| {
+            p3(
+                radius * top_angle(j).cos(),
+                radius * top_angle(j).sin(),
+                height,
+            )
+        })
+        .collect();
+    let foot: Vec<[f32; 3]> = (0..=steps.1)
+        .map(|i| {
+            let t = foot_angle(i);
+            p3(radius * t.cos(), radius * t.sin(), wobble(t))
+        })
+        .collect();
+    // The outer corners: on the line from the apex through each corner of the foot; every third one
+    // is moved off it.
+    let outer: Vec<[f32; 3]> = foot
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let (x, y, z) = (f64::from(a[0]), f64::from(a[1]), f64::from(a[2]));
+            let moved = if i % 3 == 0 { 0.04 } else { 0.0 };
+            p3(flare * x, flare * y, apex + flare * (z - apex) + moved)
+        })
+        .collect();
+    let axis_top = p3(0.0, 0.0, height);
+    let axis_bottom = p3(0.0, 0.0, bottom);
+    // Every triangle faces the way its part of the surface does (the part is not convex: the skirt
+    // faces up and out).
+    let mut triangles: Vec<Tri> = Vec::new();
+    let mut push = |triangle: Tri, towards: &dyn Fn([f64; 3]) -> [f64; 3]| {
+        let [a, b, c] = triangle.map(|v| v.map(f64::from));
+        let n = cross(sub(b, a), sub(c, a));
+        let middle: [f64; 3] = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0);
+        if dot(n, towards(middle)) < 0.0 {
+            triangles.push([triangle[0], triangle[2], triangle[1]]);
+        } else {
+            triangles.push(triangle);
+        }
+    };
+    let up = |_: [f64; 3]| [0.0, 0.0, 1.0];
+    let down = |_: [f64; 3]| [0.0, 0.0, -1.0];
+    let round = |m: [f64; 3]| [m[0], m[1], 0.0];
+    // The top: a fan.
+    for pair in top.windows(2) {
+        push([axis_top, pair[0], pair[1]], &up);
+    }
+    // The wall: the two rows, advancing along whichever has the nearer next point.
+    let (mut j, mut i) = (0, 0);
+    while j < steps.0 || i < steps.1 {
+        let advance_top =
+            i == steps.1 || (j < steps.0 && top_angle(j + 1) <= foot_angle(i + 1) + 1e-12);
+        if advance_top {
+            push([top[j], foot[i], top[j + 1]], &round);
+            j += 1;
+        } else {
+            push([top[j], foot[i], foot[i + 1]], &round);
+            i += 1;
+        }
+    }
+    // The skirt (it faces up and out), and the bottom: a fan.
+    for k in 0..steps.1 {
+        let (a, b, c, d) = (foot[k], foot[k + 1], outer[k + 1], outer[k]);
+        push([a, b, c], &up);
+        push([a, c, d], &up);
+        push([axis_bottom, d, c], &down);
+    }
+    // The sides, each a polygon in a plane through the axis, in three triangles.
+    let (along_x, along_y) = (
+        |_: [f64; 3]| [0.0, -1.0, 0.0],
+        |_: [f64; 3]| [-1.0, 0.0, 0.0],
+    );
+    for (side, (t, a, o)) in [
+        (
+            &along_x as &dyn Fn([f64; 3]) -> [f64; 3],
+            (top[0], foot[0], outer[0]),
+        ),
+        (&along_y, (top[steps.0], foot[steps.1], outer[steps.1])),
+    ] {
+        push([axis_top, t, a], side);
+        push([axis_top, a, axis_bottom], side);
+        push([a, o, axis_bottom], side);
+    }
+    triangles
+}
+
+/// As [`zigzag_corner_with_creased_foot`] with a foot that is one tilted plane `z = 1 + x / 2` and
+/// a level one, `z = 3`: the arc ends in an arc of an ellipse (for `x > 4`) and then in a circle
+/// (a plane perpendicular to the axis), one chain of cut edges across two kinds of plane. They
+/// meet at 60 degrees, so `steps.1` should be a multiple of 3 (and even).
+pub fn zigzag_corner_with_stepped_foot(dims: (f64, f64, f64), steps: (usize, usize)) -> Vec<Tri> {
+    zigzag_corner(dims, steps, [(1.0, 0.5, 0.0), (3.0, 0.0, 0.0)])
+}
+
+/// [`zigzag_corner_with_creased_foot`] for a foot that is the upper envelope of two planes, each
+/// `z = c + a x + b y` as `(c, a, b)`. The two cut the footprint along a line, which the arc crosses
+/// at a point that is a node of the row of the foot.
+fn zigzag_corner(
+    (side, radius, height): (f64, f64, f64),
+    steps: (usize, usize),
+    planes: [(f64, f64, f64); 2],
+) -> Vec<Tri> {
+    use std::f64::consts::FRAC_PI_2;
+    let at = |(c, a, b): (f64, f64, f64), x: f64, y: f64| c + a * x + b * y;
+    let foot = |x: f64, y: f64| at(planes[0], x, y).max(at(planes[1], x, y));
+    // Positive where the first plane is the higher.
+    let h = |x: f64, y: f64| at(planes[0], x, y) - at(planes[1], x, y);
+    let p3 = |x: f64, y: f64, z: f64| -> [f32; 3] { [x as f32, y as f32, z as f32] };
+    // The ends of the arc exactly on the flats (not 5e-16 off them), which the walls there use.
+    let on_arc = |t: f64| {
+        let (c, s) = (t.cos(), t.sin());
+        (
+            if c.abs() < 1e-12 { 0.0 } else { radius * c },
+            if s.abs() < 1e-12 { 0.0 } else { radius * s },
+        )
+    };
+    // The angle where the planes cross on the arc, a node of the foot row.
+    let crease = {
+        let (mut lo, mut hi) = (0.0f64, FRAC_PI_2);
+        let sign = |t: f64| {
+            let (x, y) = on_arc(t);
+            h(x, y)
+        };
+        assert!(
+            sign(lo) * sign(hi) < 0.0,
+            "the planes must cross on the arc"
+        );
+        for _ in 0..80 {
+            let mid = 0.5 * (lo + hi);
+            if sign(mid) * sign(lo) > 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    };
+    let mut foot_angles: Vec<f64> = (0..=steps.1)
+        .map(|k| FRAC_PI_2 * k as f64 / steps.1 as f64)
+        .collect();
+    match foot_angles.iter().position(|&t| (t - crease).abs() < 1e-9) {
+        Some(k) => foot_angles[k] = crease,
+        None => {
+            let k = foot_angles.partition_point(|&t| t < crease);
+            foot_angles.insert(k, crease);
+        }
+    }
+    // The rows of the wall: the top at angles `k / steps.0` of the quarter, the foot at its own.
+    let top: Vec<(f64, [f32; 3])> = (0..=steps.0)
+        .map(|k| {
+            let t = FRAC_PI_2 * k as f64 / steps.0 as f64;
+            let (x, y) = on_arc(t);
+            (t, p3(x, y, height))
+        })
+        .collect();
+    let low: Vec<(f64, (f64, f64))> = foot_angles.iter().map(|&t| (t, on_arc(t))).collect();
+    let low3: Vec<(f64, [f32; 3])> = low
+        .iter()
+        .map(|&(t, (x, y))| (t, p3(x, y, foot(x, y))))
+        .collect();
+    let mut triangles: Vec<Tri> = Vec::new();
+    triangles.extend(zigzag_strip(&low3, &top));
+    // The outline of the footprint counter-clockwise, the straight sides cut where the planes
+    // cross on them (the node has to be on the sides too).
+    let straight = |from: (f64, f64), to: (f64, f64)| -> Vec<(f64, f64)> {
+        let (a, b) = (h(from.0, from.1), h(to.0, to.1));
+        let mut points = vec![from];
+        if a * b < 0.0 {
+            let t = a / (a - b);
+            points.push((from.0 + t * (to.0 - from.0), from.1 + t * (to.1 - from.1)));
+        }
+        points
+    };
+    let corner = (-side, -side);
+    let ends = ((radius, 0.0), (0.0, radius));
+    // (the straight stretches, then the arc is added between the second and the third)
+    let mut first: Vec<(f64, f64)> = straight(corner, (radius, -side));
+    first.extend(straight((radius, -side), ends.0));
+    let mut last: Vec<(f64, f64)> = straight(ends.1, (-side, radius));
+    last.extend(straight((-side, radius), corner));
+    // The outline of the foot and of the top: the straight stretches, the arc, the straight
+    // stretches (the arc has both its ends).
+    let arc_foot: Vec<(f64, f64)> = low.iter().map(|&(_, p)| p).collect();
+    let arc_top: Vec<(f64, f64)> = top.iter().map(|&(t, _)| on_arc(t)).collect();
+    let outline = |arc: &[(f64, f64)]| -> Vec<(f64, f64)> {
+        let mut o = first.clone();
+        o.extend_from_slice(arc);
+        o.extend_from_slice(&last[1..]);
+        o
+    };
+    // The top: a fan from the last point (the first side may have a node in the middle of it,
+    // and a fan from its start would have a triangle with its three corners on a line).
+    let fan = |triangles: &mut Vec<Tri>, points: &[[f32; 3]]| {
+        let apex = points[points.len() - 1];
+        for pair in points[..points.len() - 1].windows(2) {
+            triangles.push([apex, pair[0], pair[1]]);
+        }
+    };
+    let top_outline = outline(&arc_top);
+    let top3: Vec<[f32; 3]> = top_outline.iter().map(|&(x, y)| p3(x, y, height)).collect();
+    fan(&mut triangles, &top3);
+    // The foot: the part where each plane is the higher is one flat face, a fan from its last
+    // point (the footprint is convex and the planes cross it along a line).
+    let foot_outline = outline(&arc_foot);
+    for sign in [1.0, -1.0] {
+        let part: Vec<[f32; 3]> = foot_outline
+            .iter()
+            .filter(|&&(x, y)| sign * h(x, y) > -1e-9)
+            .map(|&(x, y)| p3(x, y, foot(x, y)))
+            .collect();
+        fan(&mut triangles, &part);
+    }
+    // The flats round the footprint: one quad between the foot and the top for every stretch of
+    // the straight sides (the stretches in line are coplanar and one face).
+    let mut sides: Vec<(f64, f64)> = first.clone();
+    sides.push(ends.0);
+    let mut other: Vec<(f64, f64)> = last.clone();
+    other.push(corner);
+    for list in [sides, other] {
+        for w in list.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let q = [
+                p3(a.0, a.1, foot(a.0, a.1)),
+                p3(b.0, b.1, foot(b.0, b.1)),
+                p3(b.0, b.1, height),
+                p3(a.0, a.1, height),
+            ];
+            triangles.push([q[0], q[1], q[2]]);
+            triangles.push([q[0], q[2], q[3]]);
+        }
+    }
+    face_outwards(&mut triangles, [0.0, 0.0, 0.5 * (height + 1.0)]);
+    triangles
+}
+
+/// A block with a rounded corner whose arc is cut off lengthwise by a plane that is slightly tilted
+/// against the axis, the wall of the arc written as a zigzag of triangles.
+///
+/// The footprint is the square `[-side, radius]` with its corner at `(radius, radius)` rounded by
+/// the arc of `radius` about the origin; the block stands on `z = 0` and is `height` tall. The plane
+/// `y = 6 + 0.12 z` (for `radius` 8) cuts the arc off where it is 49 degrees round at the foot and 64
+/// at the top, so the arc is bounded by one line along the axis (where it is tangent to the flat
+/// `x = radius`), the rings at the top and the foot, and that cut, which is an arc of an ellipse
+/// across 4 edges: one closed loop of edges, each against a flat face, none of the ends counted as two.
+/// The wall is 5 rows of nodes at heights of their own and angles of their own, so no two triangles
+/// are coplanar. Six flat faces and one cylinder.
+pub fn zigzag_corner_cut_lengthwise((side, radius, height): (f64, f64, f64)) -> Vec<Tri> {
+    use std::f64::consts::FRAC_PI_2;
+    let rows = 4usize;
+    let (d, t) = (0.75 * radius, 0.015 * radius);
+    let p3 = |x: f64, y: f64, z: f64| -> [f32; 3] { [x as f32, y as f32, z as f32] };
+    // Height of row `k`, where the cut is (y), and the angle on the arc it meets.
+    let z_of = |k: usize| height * k as f64 / rows as f64;
+    let y_of = |k: usize| d + t * z_of(k);
+    let angle_of = |k: usize| (y_of(k) / radius).asin();
+    debug_assert!(angle_of(rows) < FRAC_PI_2);
+    let on_arc = |a: f64| {
+        let (c, s) = (a.cos(), a.sin());
+        (
+            if c.abs() < 1e-12 { 0.0 } else { radius * c },
+            if s.abs() < 1e-12 { 0.0 } else { radius * s },
+        )
+    };
+    // The nodes of row `k` along the arc, `20 + 3 k` steps, and the cut point as the last one (by
+    // construction the node at the end has the y of the cut exactly).
+    let row = |k: usize| -> Vec<(f64, [f32; 3])> {
+        let n = 20 + 3 * k;
+        (0..=n)
+            .map(|j| {
+                let a = angle_of(k) * j as f64 / n as f64;
+                let (x, y) = on_arc(a);
+                let y = if j == n { y_of(k) } else { y };
+                (a, p3(x, y, z_of(k)))
+            })
+            .collect()
+    };
+    let wall_rows: Vec<Vec<(f64, [f32; 3])>> = (0..=rows).map(row).collect();
+    let mut triangles: Vec<Tri> = Vec::new();
+    for pair in wall_rows.windows(2) {
+        triangles.extend(zigzag_strip(&pair[0], &pair[1]));
+    }
+    let quad = |t: &mut Vec<Tri>, q: [[f32; 3]; 4]| {
+        t.push([q[0], q[1], q[2]]);
+        t.push([q[0], q[2], q[3]]);
+    };
+    let fan_last = |t: &mut Vec<Tri>, points: &[[f32; 3]]| {
+        let apex = points[points.len() - 1];
+        for pair in points[..points.len() - 1].windows(2) {
+            t.push([apex, pair[0], pair[1]]);
+        }
+    };
+    // The foot and the top: the footprint cut at the height of the row, a fan from the cut's end
+    // on the left side.
+    for k in [0, rows] {
+        let mut outline: Vec<[f32; 3]> =
+            vec![p3(-side, -side, z_of(k)), p3(radius, -side, z_of(k))];
+        outline.extend(wall_rows[k].iter().map(|&(_, p)| p));
+        outline.push(p3(-side, y_of(k), z_of(k)));
+        fan_last(&mut triangles, &outline);
+    }
+    // The flats along the sides, in strips between the rows so that the nodes of the wall are on
+    // their edges too (the strips of one plane are one face).
+    for k in 0..rows {
+        let (z0, z1) = (z_of(k), z_of(k + 1));
+        // x = radius, from the corner to the start of the arc
+        quad(
+            &mut triangles,
+            [
+                p3(radius, -side, z0),
+                p3(radius, 0.0, z0),
+                p3(radius, 0.0, z1),
+                p3(radius, -side, z1),
+            ],
+        );
+        // y = -side
+        quad(
+            &mut triangles,
+            [
+                p3(-side, -side, z0),
+                p3(radius, -side, z0),
+                p3(radius, -side, z1),
+                p3(-side, -side, z1),
+            ],
+        );
+        // x = -side, up to the cut
+        quad(
+            &mut triangles,
+            [
+                p3(-side, -side, z0),
+                p3(-side, -side, z1),
+                p3(-side, y_of(k + 1), z1),
+                p3(-side, y_of(k), z0),
+            ],
+        );
+        // the cut: between the end of row k and of row k + 1 and the left side
+        let (a, b) = (
+            wall_rows[k].last().unwrap().1,
+            wall_rows[k + 1].last().unwrap().1,
+        );
+        quad(
+            &mut triangles,
+            [a, b, p3(-side, y_of(k + 1), z1), p3(-side, y_of(k), z0)],
+        );
+    }
+    face_outwards(&mut triangles, [0.0, 0.0, height / 2.0]);
+    triangles
+}
+
+/// A pin of `radius` and `height` standing on `z = 0` whose arcs of the cylinder are
+/// `arcs` (from angle, to angle in degrees, nodes at the top, nodes at the foot), counter-clockwise,
+/// with a flat along the chord between one arc and the next. The wall of every arc is a zigzag of
+/// triangles (the rows of nodes are not alike), so no two are coplanar and the facets are no flat
+/// regions: the way some exporters write a cylinder. The top and the foot are fans round the axis.
+pub fn zigzag_pin_with_flats(
+    radius: f64,
+    height: f64,
+    arcs: &[(f64, f64, usize, usize)],
+) -> Vec<Tri> {
+    let p3 = |a: f64, z: f64| -> [f32; 3] {
+        [
+            (radius * a.cos()) as f32,
+            (radius * a.sin()) as f32,
+            z as f32,
+        ]
+    };
+    let rad = f64::to_radians;
+    let mut triangles: Vec<Tri> = Vec::new();
+    let mut top_outline: Vec<[f32; 3]> = Vec::new();
+    let mut foot_outline: Vec<[f32; 3]> = Vec::new();
+    for &(from, to, n_top, n_foot) in arcs {
+        let (from, to) = (rad(from), rad(to));
+        let row = |n: usize, z: f64| -> Vec<(f64, [f32; 3])> {
+            (0..=n)
+                .map(|k| {
+                    let a = from + (to - from) * k as f64 / n as f64;
+                    (a, p3(a, z))
+                })
+                .collect()
+        };
+        let (top, foot) = (row(n_top, height), row(n_foot, 0.0));
+        triangles.extend(zigzag_strip(&foot, &top));
+        top_outline.extend(top.iter().map(|&(_, p)| p));
+        foot_outline.extend(foot.iter().map(|&(_, p)| p));
+    }
+    // The flats along the chords: from the end of one arc to the start of the next.
+    for (k, arc) in arcs.iter().enumerate() {
+        let next = arcs[(k + 1) % arcs.len()].0;
+        let (from, mut to) = (rad(arc.1), rad(next));
+        if to <= from {
+            to += std::f64::consts::TAU;
+        }
+        let q = [p3(from, 0.0), p3(to, 0.0), p3(to, height), p3(from, height)];
+        triangles.push([q[0], q[1], q[2]]);
+        triangles.push([q[0], q[2], q[3]]);
+    }
+    // The top and the foot, convex polygons: a fan round a point of the axis.
+    for (outline, z) in [(&top_outline, height), (&foot_outline, 0.0)] {
+        let centre = [0.0f32, 0.0, z as f32];
+        for k in 0..outline.len() {
+            triangles.push([centre, outline[k], outline[(k + 1) % outline.len()]]);
+        }
+    }
+    face_outwards(&mut triangles, [0.0, 0.0, height / 2.0]);
+    triangles
+}
+
 /// As [`holed_prism`], with the wall of the hole made of triangles that zigzag between
 /// rows of points at different angles (at `z0`, half way up and at `z1`), the way some
 /// exporters write a cylinder: no two of them are coplanar.

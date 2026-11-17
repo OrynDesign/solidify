@@ -101,6 +101,8 @@ const INTERIOR: f64 = 3.0;
 /// A fillet turns by at least this angle about its axis, and a profile arc spans at least this
 /// much: a surface that bends by less is a plane that the noise has bent.
 const MIN_TURN: f64 = 0.15;
+/// Two neighbouring flat facets of a round surface turn by at most thirty degrees (a cosine).
+const MAX_FACET_COS: f64 = 0.866_025_403_784_438_6;
 
 /// A model with more units than this that nothing took is not searched at all: the model E has 70,000,
 /// the model A 170,000, the model B 155,000, which is a few seconds on a conversion of one, and what is
@@ -1409,6 +1411,22 @@ fn settle(
     if turn_about(&surface, &patch) > std::f64::consts::TAU * 0.92 {
         return None;
     }
+    // A polygon is no round surface: two flat facets that touch turn by 30 degrees at most
+    // (`cylinder.rs` takes the same, so that a ten-sided prism stays a prism).
+    let mut near = Vec::new();
+    for &u in &members {
+        if u >= planar {
+            continue;
+        }
+        neighbours(units, u, &mut near);
+        if near.iter().any(|&o| {
+            o < planar
+                && inside_unit.contains(&o)
+                && dot(units.normal(u), units.normal(o)) < MAX_FACET_COS
+        }) {
+            return None;
+        }
+    }
     // Which side of the surface the facets are on, all the same.
     let mut outward = 0;
     for &u in &members {
@@ -1876,6 +1894,16 @@ mod tests {
         assert!(left > 0 && left < all / 2, "{left} of {all} units");
         let (all, left) = units_left_with_a_loose_wall(90);
         assert_eq!(left, Some(all), "{all} units");
+    }
+
+    #[test]
+    fn a_polygon_is_no_round_surface_for_fitting_either() {
+        use crate::testutil::{polygon, prism};
+        // Ten flat walls that turn by 36 degrees have all their corners on a circle; a designer drew a
+        // prism, as `cylinder.rs` takes it (a facet of a round surface turns by 30 degrees at most).
+        let prism10 = prism(&polygon(10, 5.0, [0.0, 0.0], 0.0), 0.0, 4.0);
+        let found = found_in(&prism10);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

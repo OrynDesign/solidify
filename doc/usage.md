@@ -246,6 +246,8 @@ openstl convert model.stl --no-repair    refuse a model that is not a closed sol
 openstl convert model.stl --shapes       recognise the shapes but do not align them (parallel, perpendicular...)
 openstl convert model.stl --planar       merge flat areas but keep cylinders as rings of small flat faces
 openstl convert model.stl --triangles    one face per triangle, without merging flat areas
+openstl convert model.stl --fit          EXPERIMENTAL: also look for cylinders, cones, spheres and tori in the triangles that no other search took
+                                         (model F 5,390 to 1,692 faces); off by default; `info`, `--report` and a batch refuse it
 openstl convert model.stl --report faces.json   also write what every face became (JSON, or CSV)
 openstl convert a.stl b.3mf models/ -r   several files and folders: a batch (see below)
 ```

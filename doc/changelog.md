@@ -9,6 +9,15 @@ The maintainer decided the licence of the project (nothing had been published): 
 Copyright (c) 2026 Edoardo Guerra. The texts are drafts that no lawyer has reviewed; the questions for the lawyer are in the report
 of the work. See [Licensing](licensing.md).
 
+**Also on 2026-11-17: recognition on the real models, the opt-in finder, a study** (two engineers; [walls-design.md](walls-design.md) sections 9-10, [rounds-design.md](rounds-design.md) sections 6-7, [solidcraft-study.md](solidcraft-study.md); numbers in [the samples](../samples/real-world/README.md))
+
+- **Arcs that end against flat faces** (open chains against one or several oblique planes, a perpendicular plane in a chain, one closed loop of flat faces; a face is accepted only if every edge of its loop is justified by what lies across it and at least three edges across a slanted flat face, so that the strips of a sphere or a torus stay refused), **a pin with one flat** (a D-shaft: 183 faces to 4 on a synthetic pin) and **the patches of an already found cylinder**: the model C 2,978 to 2,632 faces, model D 2,315 to 2,131.
+- **Cylinders that end in chords against loose triangles and the quads of a fillet** (twelve holes of the model E; its declared uncertainty 5.6e-3 to 7.0e-3 mm): the model E 75,456 to 74,508.
+- **`openstl convert --fit`** (experimental, off by default): the finder of surfaces from loose triangles is valid in OpenCASCADE on the real models (positions keep 7 decimals with it; two grazing pieces of one fillet are written in chords; neighbouring flat facets turn by at most 30 degrees) and takes the model F from 5,390 to 1,692 faces; it stays off because two repository tests fail with it on. A latent crash (a curved face across the straight edge of a cone read as a plane) was fixed.
+- **A read-only study of SolidCraft** ([solidcraft-study.md](solidcraft-study.md)): no recognition of surfaces from meshes, the same STEP entity graph as ours, nothing to reuse now.
+- **Dead ends, recorded:** a per-patch cap or a bigger budget for the finder on the model E (four times slower, no gain), the arch of the model F and its 45-degree cones (they need the arcs, the cones, the end fillets and the resolution at once), the R5 bore of the model E (a chord of radius 5 sags 6.8e-3, 3.4 times the cap: it needs the fillets beside it to carry the exact circle, that is B-spline patches).
+- **Not verified:** Fusion on any of these files; the window (the About card in particular) on any screen.
+
 **Added**
 
 - **`LICENSE` is the GPL v3** (verbatim, replacing Apache-2.0) and **`NOTICE`** adds the only terms that section 7 allows (the

@@ -54,8 +54,8 @@ use std::process::ExitCode;
 use openstl_core::inspect::{REPORT_VERSION, report_is_csv};
 use openstl_core::{
     Analysis, Error, ExportOptions, FaceKind, FaceMode, InputFormat, LengthUnit, LoadedModel,
-    OutputFormat, analyse, export_blockers, export_with, format_distance, human_size, prepare,
-    repair,
+    OutputFormat, analyse, export_blockers, export_with, export_with_fit, format_distance,
+    human_size, prepare, repair,
 };
 
 /// What the user asked for.
@@ -88,6 +88,9 @@ struct Convert {
     shapes: bool,
     /// Do not repair a model that is not a closed solid: refuse it.
     no_repair: bool,
+    /// EXPERIMENTAL: look for fillets and chamfers by fitting the loose triangles (`convert` of a
+    /// single model only).
+    fit: bool,
     /// Where to write what every face became (JSON, or CSV when the name ends in `.csv`).
     report: Option<PathBuf>,
     /// What only a batch has.
@@ -175,6 +178,9 @@ fn parse_info(args: Vec<OsString>) -> Result<Command, String> {
             "`info` writes no model: `-o` is for `convert` (the face report has `--report`)".into(),
         );
     }
+    if options.fit {
+        return Err("`--fit` is for `convert`: `info` and the face report do not have it".into());
+    }
     let others = options.unit.is_some()
         || options.overwrite
         || options.triangles
@@ -201,6 +207,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
     let mut planar = false;
     let mut shapes = false;
     let mut no_repair = false;
+    let mut fit = false;
     let mut report = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -228,6 +235,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
             Some("--planar") => planar = true,
             Some("--shapes") => shapes = true,
             Some("--no-repair") => no_repair = true,
+            Some("--fit") => fit = true,
             Some("--report") => {
                 let value = args.next().ok_or("`--report` needs a file name")?;
                 if report.replace(PathBuf::from(value)).is_some() {
@@ -310,6 +318,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
         planar,
         shapes,
         no_repair,
+        fit,
         report,
     })
 }
@@ -480,6 +489,12 @@ fn is_single(convert: &Convert) -> bool {
 }
 
 fn run_convert(convert: Convert) -> Result<ExitCode, Failure> {
+    if convert.fit && (!is_single(&convert) || convert.report.is_some()) {
+        return Err(Failure::Usage(
+            "`--fit` is experimental: it is for a single model, with no `--report` and no batch"
+                .into(),
+        ));
+    }
     if is_single(&convert) {
         return run_single(convert)
             .map(|()| ExitCode::SUCCESS)
@@ -535,7 +550,12 @@ fn run_single(convert: Convert) -> Result<(), String> {
     // from them, so the report is about the file that was written.
     let (report, analysis) = match &convert.report {
         None => (
-            export_with(&model, format, &output, &options, faces).map_err(explain)?,
+            if convert.fit {
+                export_with_fit(&model, format, &output, &options, faces, true)
+            } else {
+                export_with(&model, format, &output, &options, faces)
+            }
+            .map_err(explain)?,
             None,
         ),
         Some(_) => {
@@ -741,6 +761,12 @@ fn help() -> String {
          \x20                         fillets stay rings of small flat faces)\n\
          \x20       --triangles       write one face per triangle, merging nothing\n\
          \x20       --no-repair       do not repair a model that is not a closed solid: refuse it\n\
+         \x20       --fit             EXPERIMENTAL, off by default: also look for the cylinders,\n\
+         \x20                         cones, spheres and tori that no circle leads to (a fillet\n\
+         \x20                         round a tilted hole, a chamfer cut by another surface) by\n\
+         \x20                         fitting the loose triangles. One model at a time, not for\n\
+         \x20                         `info`. Slower (about half a second on a few thousand\n\
+         \x20                         triangles); not tried in a CAD tool yet\n\
          \x20       --report <FILE>   also write what every face became, for a program to read: JSON\n\
          \x20                         (CSV when FILE ends in .csv). `info` takes it too, with the\n\
          \x20                         options above that shape the faces, and writes the report\n\
@@ -818,6 +844,7 @@ mod tests {
             planar: false,
             shapes: false,
             no_repair: false,
+            fit: false,
             report: None,
         }
     }
@@ -886,6 +913,20 @@ mod tests {
             parse(args(&["a.stl", "-o", "b.step", "-u", "IN", "--overwrite"])),
             expected
         );
+    }
+
+    #[test]
+    fn fit_is_asked_for_by_convert_and_refused_by_info() {
+        assert_eq!(
+            parse(args(&["a.stl", "--fit"])),
+            Ok(Command::Convert(Convert {
+                fit: true,
+                ..convert("a.stl")
+            }))
+        );
+        assert!(!convert("a.stl").fit, "off unless asked for");
+        let refused = parse(args(&["info", "a.stl", "--report", "f.json", "--fit"])).unwrap_err();
+        assert!(refused.contains("`--fit` is for `convert`"), "{refused}");
     }
 
     #[test]

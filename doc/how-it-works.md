@@ -162,7 +162,7 @@ A piece that encloses (almost) no volume is still refused: it is neither a solid
 **Checked** (tried with the command line on nested cubes for this page, and in the [design note](voids-design.md)):
 a cube of 10 with a cube of 4 inside it facing inwards is `1 solid(s), 12 faces` with one `BREP_WITH_VOIDS`; a ball in
 the cavity is 2 solids; a cavity that is cut by the wall, or two cavities that overlap, exit 1 with the reasons above; a
-single flipped cube beside a solid is turned by the repair. The model C (3 solids and 1 void, 2,978 faces) and the model B
+single flipped cube beside a solid is turned by the repair. The model C (3 solids and 1 void, 2,632 faces) and the model B
 (4 solids and 1 void, 155,389 faces) of the real models convert; OpenCASCADE reads the model C as valid with the volume of the
 mesh to 8e-5 (the gate of 2026-11-16) and read the model B of the voids work, 154,954 faces, to 1.6e-7 (the design note; the
 file of today was not judged again), and the test reader reads `BREP_WITH_VOIDS` and fails a void written the wrong way

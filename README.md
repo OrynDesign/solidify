@@ -40,7 +40,7 @@ Design goals:
 > of the mesh had to move: see [Usage](doc/usage.md#command-line) for what it does and does not measure)
 > and lets you look at it: a map of that deviation, a map of what each face became, a list
 > of the faces and a report for a program. Organic surfaces stay flat triangles, and so do most faces of the maintainer's biggest
-> models (5.5% of the triangles of the model A and 9.9% of the model E's are in a real face, against 94% for model G, 68% for model D
+> models (5.5% of the triangles of the model A and 11.0% of the model E's are in a real face, against 94% for model G, 71% for model D
 > and 55% for model F; a STEP file weighs about 800 bytes a face, 147 MB for the model A): the recognition on them and the weight of
 > the files are in progress (the fillet networks need B-spline patches, which exist as a library that nothing uses yet), and the
 > numbers of the seven real models are in [their table](samples/real-world/README.md). See the

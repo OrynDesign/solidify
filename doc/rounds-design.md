@@ -203,3 +203,104 @@ them at first; why the cap exists, and why the faces found should be looked at),
 fillet (several cylinders where a designer drew one fillet), and the declared uncertainty grows with every chord that is
 let in (it cannot grow beyond the 2e-3 that the chords already allow: the chord check of `brep` judges the faces of
 fitting like any other).
+
+## 7. 2026-11-17: `fit` valid on the five real models, the cap, the walls of the model E (Garnet, `fillets-dev`)
+
+In progress: partially implemented (`fit` is still OFF by default: `fit::BY_DEFAULT` = false). Numbers: release CLI of
+`sw-dev` f57eedc plus this branch, `fit` switched on in the build that is named; every file judged by OpenCASCADE
+(`verify_step.py`, through `hv.sh`). Nothing here was opened in Fusion.
+
+**What made model F invalid with `fit` on** (section 6 said: a sliver triangle of a tab rim turned over, one two-edge
+cylinder). Neither of the two rules proposed there was needed. The sliver (triangle 1274 of the mesh, 0.53 mm long and
+0.4 micron wide, area 8.5e-5 mm2, edges all straight, neighbours all loose triangles) is in the STL, and it was valid in the
+baseline. With `fit` on the corners of the file are *computed* (moved onto the surfaces that were found), the placed corners
+deviate by up to 2.3e-3, the writer declares four times that and rounds a computed position to a thousandth of it: three
+decimals, which is 5e-4 mm, more than the width of the sliver. The file of the same model with the digits at seven is valid.
+This is the rule of section 4 again (a change of the rounding of positions re-runs OpenCASCADE). Now `write_brep_with` keeps
+seven decimals at least when `StepOptions.fit` is on (`step/writer.rs`, with the chords' rule). A planar triangle that turns
+over once its corners are placed was written as a rule in `brep` and measured: it did not fire on this sliver (its placed area
+is 1.3 times its area in the mesh) and was removed. A smallest area for a face found (1e-5 of the square of the diagonal) was
+written and also removed: with the digits fixed it changed nothing.
+
+The two-edge cylinder is a face found by fitting (R 1.4417, 29 triangles) whose two B-spline edges came out with an edge
+tolerance of 0.068 mm in OpenCASCADE: it is a piece of a fillet beside another piece of the same fillet, the two surfaces
+meet at a few degrees, and the "intersection curve" that `crossing_segment` builds through the corners placed on both of them
+slides along them. `brep::grazes`: when the normals of the two sides make less than ten degrees at the middle corner of the
+chain, with `fit` on, the edge is the chain of chords (judged by the chord rule) and no B-spline. A crossing (a hole across a
+cylinder) makes large angles along its curve and is not touched.
+
+Also: `fit` took the walls of a ten-sided prism for a cylinder (their corners are on a circle): two neighbouring flat facets
+of a round surface turn by 30 degrees at most, as in `cylinder.rs` (`MAX_FACET_COS` in `settle`); and `brep` panicked with an
+index out of bounds when a cone had a free-form wall across a straight edge (`cone_plane_border`; only seen on the model E
+with the cap on its units lifted).
+
+Result with `fit` on (`openstl convert --fit` of `sw-dev` f57eedc plus this branch; faces; OpenCASCADE: valid solid, volume and area from the STL's; the times are those of a measure on 729602b, before Jade's last pieces):
+
+| model | `sw-dev` | `fit` on | volume | area | `convert`, off -> on |
+|---|---|---|---|---|---|
+| Model G | 91 | 76 | 9.2e-4 | 5.3e-6 | 0.01 -> 0.02 s |
+| Model D | 2,243 | 2,194 | 2.0e-4 | 9.9e-5 | 0.10 -> 0.56 s |
+| model F | 5,390 | **1,692** | 3.5e-5 | 5.6e-5 | 0.17 -> 0.85 s |
+| Model C (3 solids, 1 void) | 2,806 | 2,584 | 1.4e-4 | 5.0e-5 | 0.21 -> 0.64 s |
+| model E | 75,407 | 75,407 (skipped by the cap) | 2.7e-5 | 3.0e-5 | 1.2 -> 1.2 s |
+
+Why it is still off: (1) the rule of the cost (at most about +10% of the conversion time, or it skips itself) is not met: the
+parts that it changes take four to five times as long (0.4 to 0.7 s more); the absolute cost is small and bounded (the work
+counter), but it is not 10%; (2) with `fit::BY_DEFAULT` = true two unit tests of the repository fail: the fine sphere with thousands
+of unrelated planes (`regular::tests::a_fine_sphere_with_thousands_of_unrelated_planes_is_quick`: a corner farther than 1.6
+tolerances from a surface) and `step::writer::tests::corners_beyond_the_limit_of_a_boundary_are_not_the_curve_of_a_countersink`
+(the independent reader: a circle edge that does not lie in the plane of its face); two more that failed (the walls of a ten-sided
+prism, in `bands.rs` and `cylinder.rs`) are fixed by the facet rule above. (3) `regress.sh` with it on was not run. It is available as an opt-in: `openstl convert --fit` (CLI only,
+experimental, one model at a time, no `info`, no `--report`, no batch; `export_with_fit` in the core; the window is not
+touched), so that the maintainer can open model F with 1,692 faces in Fusion.
+
+**The cap, measured (negative result).** The model E's walls with a vertical axis (the central bore R5.000 with 91 tall
+triangles and 189 mm2, R2.4, R3.7, R1.7, R1.5, R1.0: 2,896 tall triangles and 1,282 of the 1,920 mm2 that are left, circle
+fits with rms 3e-7 mm; section 9 of `walls-design.md` has them inside "the fillet network") are not found by lifting the cap or
+raising the work budget: cap lifted, budget as it is: 75,456 -> 70,922 faces, `convert` 1.3 -> 4.3 s, `Deviation` 2.0e-4 ->
+1.04e-3, leftover area 1,920 -> 1,913 mm2; budget times a hundred as well (9.5 s): leftover area 1,774 mm2. The budget is
+spent on the canal blob before the seeds of the walls come (1,368 of 71,076 seeds are processed). Three things stand in
+the way of a wall: (a) the neighbourhood of 24 triangles round a seed on a tall wall contains the foot fillet, the axis of
+`Patch::cylinder_axis` comes out as the tangent direction and the fit runs away (an axis from pairs of normals, with the
+inliers of a hundredth of a radian, fixes the start; it was tried and not kept: the fit was then still short of a face); (b) the
+march from the top arc does reach the whole wall (179 units) and dies in `analyse_arc_cuts`: the foot is a chain of 159
+slanted edges, 150 against loose triangles and 9 against pair faces of the fillet, and an end against a mix of flat faces and
+loose triangles is refused; (c) the corners of the ring are up to four degrees apart, a chord of R5 sags by 3.2e-3 (median
+4.5e-4), more than the 2e-3 cap of the chord rule, so `trim_ends` would take the coarse stretches off. (b) and (c) are a rule
+to be decided, not a cap: see the next section when it exists.
+
+**The model E's walls: (b) done, (c) measured and refused by the numbers.** (b) An end against loose triangles and the
+quads of a tessellated fillet (flat regions of two triangles) is accepted for an arc that the march found
+(`bands.rs::march_pass`, after `analyse_arc_cuts`), and a cylinder that meets such a quad has the chords of the chain for its
+edge instead of an ellipse through the plane of the quad (`brep::classify`, with the list of the flat regions of two
+triangles). A first version without the second rule raised the declared uncertainty of the model E from 5.6e-3 to 5.4e-2 and the
+file was INVALID in OpenCASCADE (the curve through the plane of a fillet's quad left the fillet by 1.4e-2). With both: of the
+seven models only the model E changes, 75,407 -> 74,520 faces, leftover 66,574 -> 65,714 triangles, 12 new cylinders (R1.5 x2,
+R1.0 x6 with a vertical axis, R0.3 x3, R0.5), declared uncertainty 5.6e-3 -> 7.0e-3 (chords of the new faces, under four times the
+2e-3 cap), `Deviation` 5.3e-4 -> 6.3e-4, valid solid in OpenCASCADE (volume 2.3e-5, area 3.0e-5), the other six files byte for byte
+the same, `regress.sh` 0 differences, fitting on: all five valid as before.
+(c) Peeling the coarse stretches of a wall by whole units would take off the whole wall of the R5.000 bore, and the cap
+is not what is wrong with the rule: its 346 triangles (220 mm2) have 1,038 edges, 310 of them over 2e-3, and they are the ring edges
+(the mesh steps 5.99 degrees round the circle, a chord of R5 sags by 6.8e-3, 3.4 times the cap); the top ring against the flat
+top is an exact circle, the foot ring against loose triangles is nothing but chords. By radius, for the ring steps of the model E (6
+degrees at most): R1.0 1.4e-3 (passes), R1.5 2.1e-3 (the edge of the cap), R1.7 2.3e-3, R2.4 3.3e-3, R3.7 5.1e-3, R5 6.8e-3. So the
+vertical fillets of radius 1 and 1.5 are cylinders now, and the bores of radius 1.7 and more stay triangles under the cap. To take
+R5 the declared uncertainty would be at least 4 x 6.8e-3 = 2.7e-2 mm, five times what the model E declares today, and the first
+version of (b) shows what a large uncertainty did to the model E's validity: not proposed. The way out of it is to give the
+neighbours of such a bore an exact edge (the fillets as faces: `doc/nurbs-design.md`), after which the circle is the edge of both.
+
+**The 45-degree chamfer cones of model F (14 patches, 359 triangles): not feasible in the time, and why.** Each of the four
+rows (z 11.6, 15.1, 18.8 and 22.4) is a 153-degree arc of a cone about the bore axis, 1 mm high, made of pair quads and loose
+triangles. The march does start from the arc of the flat face (seeds at R6.9 on the bottom face and R7.1 on the top face) and takes
+116 units, then stops for two reasons: (1) one loose triangle of the ring has its three corners on the profile line but its normal is
+off the surface's by 67 degrees (a sliver across the quads: side 0.39 against a limit of 0.5), and the cone case refuses the
+whole march for one such unit where the cylinder case leaves the unit out; leaving it out (tried: `continue` for cones) is not
+enough; (2) `boundary()` then finds no ring at all: the level arc at the top, 153 degrees long, goes on at both ends into slanted
+cuts, and a ring that goes on in a cut is taken away (`goes_on` in `cylinder.rs::boundary_with`), which leaves `rings` empty and a cone
+needs one or two. It would need what `analyse_arc_cuts` is for the cylinders, for a cone (an arc with a level end against a flat face
+and a chain end), and then the lower end of the ring lies against the arch wall, the pair quads of the three 153-degree arcs that are
+no cylinder yet (they are the arcs of Jade's list, and `resolve` needs the neighbour of a ring to be flat or kept): the two have to
+be found together. Nothing was committed for it.
+
+**The synthetic part for (b).** `testutil::zigzag_wedge_on_a_skirt` (see the commit): a quarter of a disc standing on a
+skirt of quads and loose triangles; its test fails with the arm of `march_pass` off (no cylinder) and passes with it on.

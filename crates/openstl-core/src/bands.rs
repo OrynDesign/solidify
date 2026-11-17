@@ -40,12 +40,15 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::curved::{Cone, Curved, Sphere, Torus};
 use crate::cylinder::{
-    Context, Cylinder, Edges, Found, PLANE_ANGLE, ROUGH, STRICT, analyse_cuts, axis_of, boundary,
-    design, finish, fit_circle, frame_of, start_direction,
+    Context, Cylinder, Edges, Found, PLANE_ANGLE, ROUGH, STRICT, analyse_arc_cuts, analyse_cuts,
+    axis_of, boundary, design, finish, fit_circle, frame_of, is_a_patch_between_flat_faces,
+    start_direction,
 };
 use crate::planar::FREE;
 use crate::validate::{dot, norm, sub};
 
+/// A flat region of at most this many triangles is a facet of a curved surface, not a flat face.
+const MAX_FACET_TRIANGLES: usize = 2;
 /// A ring of facets has at least this many units.
 pub(crate) const MIN_UNITS: usize = 8;
 /// A band marched from a circle that is already known (the end of a cylinder, the edge of a flat
@@ -74,6 +77,9 @@ const MIN_CIRCLE_POINTS: usize = 5;
 /// (the sag of a facet that takes up 84 degrees): a unit whose corners lie on the cylinder but
 /// whose middle is farther is a chord across it, not a facet.
 pub(crate) const MAX_SAG: f64 = 0.25;
+/// A flat face along the axis whose middle is farther from a cylinder than this fraction of its
+/// radius is a chord across it, not a facet of it (the sag of a facet of 36 degrees).
+const CHORD_SAG: f64 = 0.05;
 /// Of the units of a cylinder that another surface cuts, one in this many may take up more than
 /// a small angle about its axis (the rest are the facets of the circle: a polygon has none).
 const MAX_WIDE_SHARE: usize = 2;
@@ -267,7 +273,27 @@ pub(crate) fn candidates(cx: &Context, cylinders: &[Found], taken: &mut [bool]) 
     // ring to march from, and every march would walk over the whole sphere.
     let mut explored = vec![false; taken.len()];
     let mut found: Vec<Found> = Vec::new();
-    while let Some(seed) = queue.pop_front() {
+    // When the queue is empty the cylinders that are known (found by the search for strips of facets
+    // or by a march) are looked at once more for loose triangles that lie on them: other patches of
+    // the same cylinder, which have no circle of eight corners to start a march from.
+    let mut known_looked_at = false;
+    loop {
+        let Some(seed) = queue.pop_front() else {
+            if known_looked_at {
+                break;
+            }
+            known_looked_at = true;
+            let surfaces: Vec<Cylinder> = cylinders
+                .iter()
+                .chain(found.iter())
+                .filter_map(|g| match g.surface {
+                    Curved::Cylinder(c) => Some(c),
+                    _ => None,
+                })
+                .collect();
+            queue.extend(known_cylinder_seeds(&units, &surfaces, taken));
+            continue;
+        };
         let starts: Vec<u32> = seed
             .starts
             .iter()
@@ -292,6 +318,85 @@ pub(crate) fn candidates(cx: &Context, cylinders: &[Found], taken: &mut [bool]) 
         found.push(band);
     }
     found
+}
+
+/// The most work that looking for loose triangles on the known cylinders may take: triangles times
+/// cylinders (a model with many of both skips it).
+const MAX_KNOWN_WORK: usize = 100_000_000;
+
+/// The patches of loose triangles whose corners all lie on one of the `cylinders` that are known, as
+/// places to march from: a cylinder that was found has other patches that nothing started a march
+/// from (they lie between flat faces and have only a few corners in the outline of any of them).
+/// Each patch is a set of loose triangles joined along edges, at least `MIN_BAND_UNITS` of them,
+/// none lying across the axis; whether it is a face is for the march and its ends to say.
+fn known_cylinder_seeds(units: &Units, cylinders: &[Cylinder], taken: &[bool]) -> Vec<Seed> {
+    let cx = units.cx;
+    let free: Vec<u32> = (0..cx.triangles.len() as u32)
+        .filter(|&t| {
+            let u = units.of(t);
+            !units.is_region(u) && !taken[u as usize]
+        })
+        .collect();
+    if free.len().saturating_mul(cylinders.len()) > MAX_KNOWN_WORK {
+        return Vec::new();
+    }
+    let limit = ROUGH * cx.tolerance;
+    let mut seeds = Vec::new();
+    let mut stamp = vec![0u32; cx.triangles.len()];
+    for (k, cylinder) in cylinders.iter().enumerate() {
+        let mark = k as u32 + 1;
+        let rho = |p: [f64; 3]| {
+            let r = sub(p, cylinder.origin);
+            let h = dot(r, cylinder.axis);
+            norm(std::array::from_fn::<f64, 3, _>(|i| {
+                r[i] - h * cylinder.axis[i]
+            }))
+        };
+        // The loose triangles whose corners are on the cylinder and that do not lie across the axis.
+        let on: Vec<u32> = free
+            .iter()
+            .copied()
+            .filter(|&t| {
+                cx.triangles[t as usize]
+                    .iter()
+                    .all(|&v| (rho(cx.positions[v as usize]) - cylinder.radius).abs() <= limit)
+                    && dot(cx.triangle_normal(t), cylinder.axis).abs() < 0.5
+            })
+            .collect();
+        for &t in &on {
+            stamp[t as usize] = mark;
+        }
+        // The patches: the triangles of `on` joined along edges.
+        let mut done: HashSet<u32> = HashSet::new();
+        for &first in &on {
+            if !done.insert(first) {
+                continue;
+            }
+            let mut patch = vec![first];
+            let mut at = 0;
+            while at < patch.len() {
+                let t = patch[at];
+                at += 1;
+                for side in 0..3 {
+                    let e = cx.topology.sides[t as usize][side].0 as usize;
+                    let [a, b] = cx.topology.edge_triangles[e];
+                    let y = if a == t { b } else { a };
+                    if stamp[y as usize] == mark && done.insert(y) {
+                        patch.push(y);
+                    }
+                }
+            }
+            if patch.len() >= MIN_BAND_UNITS {
+                seeds.push(Seed {
+                    axis: cylinder.axis,
+                    origin: cylinder.origin,
+                    rho: cylinder.radius,
+                    starts: patch.iter().map(|&t| units.planar + t).collect(),
+                });
+            }
+        }
+    }
+    seeds
 }
 
 /// The circles where `found` ends against facets: places to march from.
@@ -901,7 +1006,20 @@ fn march_pass(
         // hole that crosses it has no corner of its own, its facets are chords between the two
         // rims, which cross the axis or lie across the surface. They belong to the other surface.
         let apart = radius.is_some_and(|r| surface.distance(centroid).abs() > MAX_SAG * r);
-        if side.abs() < 0.5 || apart {
+        // A flat face along the axis that takes up a good angle about it and whose middle is well
+        // off the cylinder (a twentieth of the radius: a facet of 36 degrees), with its corners on
+        // it, is a chord across it (the D of a shaft, the flat that arcs end against), not a facet of
+        // it: the wall of the cylinder ends there and the flat is its own face. The facets round
+        // the opening of a hole across the cylinder take up a wide angle too, but their middle is on
+        // it, and the triangles of the wall of the hole are loose or lean across the axis: they stay
+        // for `wide_facets`. A prism has nothing but such flats and is left with fewer than a band.
+        let wide = radius.is_some_and(|r| {
+            units.is_region(m)
+                && surface.distance(centroid).abs() > CHORD_SAG * r
+                && dot(units.normal(m), seed.axis).abs() <= PLANE_ANGLE.sin()
+                && is_wide(units, m, seed.axis, seed.origin, tolerance)
+        });
+        if side.abs() < 0.5 || apart || wide {
             if radius.is_some() {
                 continue;
             }
@@ -922,6 +1040,36 @@ fn march_pass(
         members = kept;
         if members.len() < MIN_BAND_UNITS {
             return None;
+        }
+    }
+    // A face is one patch. The march starts from every unit across the outline of a flat face whose
+    // corners lie on one circle (the corners of the chords between the arcs do), so it may have gone
+    // over several patches of the cylinder that nothing joins (the flats between them are no part of
+    // it): the largest is the group, the others are looked for again from the cylinder.
+    {
+        let mut best: Vec<u32> = Vec::new();
+        let mut seen: HashSet<u32> = HashSet::new();
+        for &start in &seed.starts {
+            if seen.contains(&start) || !walk.in_group[start as usize] {
+                continue;
+            }
+            let part = connected(units, &members, &[start]);
+            seen.extend(part.iter().copied());
+            if part.len() > best.len() {
+                best = part;
+            }
+        }
+        if best.len() < members.len() {
+            let alive: HashSet<u32> = best.iter().copied().collect();
+            for &m in &members {
+                walk.in_group[m as usize] = alive.contains(&m);
+                explored[m as usize] &= alive.contains(&m);
+            }
+            faces_out.retain(|(m, _)| alive.contains(m));
+            members = best;
+            if members.len() < MIN_BAND_UNITS {
+                return None;
+            }
         }
     }
     let outward = faces_out.iter().filter(|&&(_, out)| out).count();
@@ -1006,10 +1154,38 @@ fn march_pass(
     let cylinder = radius.is_some();
     // Where another surface cuts a cylinder: the rim of a hole across it, or a tilted plane.
     let owned = |t: u32| taken[units.of(t) as usize];
-    let loops = analyse_cuts(cx, &ends.cuts, surface.axis(), surface.origin(), &owned)?;
-    // A cylinder ends at exactly two heights, or in curves that go round it, as `cylinder.rs`
-    // demands.
-    if cylinder && rings.len() + loops.winding != 2
+    let loops = match analyse_cuts(cx, &ends.cuts, surface.axis(), surface.origin(), &owned) {
+        Some(loops) => loops,
+        // An arc that goes only part of the way round (a rounded corner, a fillet) ends in chains
+        // of edges that run from one line along its axis to the other, where planes cut it
+        // obliquely: `cylinder.rs` reads them for the facets that are flat regions, and so does
+        // the march for the facets that are not.
+        None if cylinder => match analyse_arc_cuts(cx, &ends.cuts, surface.axis(), &owned) {
+            Some(loops) => loops,
+            // An end against the loose triangles of a fillet and the few small flat faces that its
+            // quads make (two triangles each) is a chain of chords, judged by `brep` like any other:
+            // those flat faces are facets of the fillet and no plane cuts the wall there.
+            None if cx.regions.chords => {
+                let facet_of_a_fillet = |t: u32| {
+                    owned(t) || {
+                        let r = cx.regions.region_of[t as usize] as usize;
+                        r < cx.regions.planes.len()
+                            && cx.tris_of(r as u32).len() <= MAX_FACET_TRIANGLES
+                    }
+                };
+                analyse_arc_cuts(cx, &ends.cuts, surface.axis(), &facet_of_a_fillet)?
+            }
+            None => return None,
+        },
+        None => return None,
+    };
+    // A cylinder ends at exactly two heights, or in curves that go round it or end it, as
+    // `cylinder.rs` demands; or its rings go on into its cuts and the whole boundary is loops of
+    // edges that lie all against flat faces (see `is_a_patch_between_flat_faces`).
+    let ends_made = rings.len() + loops.winding + loops.chains;
+    if cylinder
+        && ends_made != 2
+        && !(ends_made < 2 && is_a_patch_between_flat_faces(cx, &ends.cuts, &loops, &owned))
         || !cylinder && !sphere && (rings.is_empty() || rings.len() > 2)
     {
         return None;
@@ -1113,30 +1289,33 @@ pub(crate) fn wide_facets(
     origin: [f64; 3],
     tolerance: f64,
 ) -> usize {
-    let (u, v) = frame_of(axis);
     members
         .iter()
-        .filter(|&&m| {
-            let mut angles: Vec<f64> = Vec::new();
-            units.corners(m, |c| {
-                let r = sub(units.cx.positions[c as usize], origin);
-                let h = dot(r, axis);
-                let flat: [f64; 3] = std::array::from_fn(|i| r[i] - h * axis[i]);
-                if norm(flat) > 20.0 * tolerance {
-                    angles.push(dot(flat, v).atan2(dot(flat, u)));
-                }
-            });
-            let Some(&first) = angles.first() else {
-                return false;
-            };
-            let wrapped = angles.iter().map(|&a| {
-                let d = a - first;
-                (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
-            });
-            let (low, high) = wrapped.fold((0.0f64, 0.0f64), |(lo, hi), d| (lo.min(d), hi.max(d)));
-            high - low > MAX_ARC_TURN
-        })
+        .filter(|&&m| is_wide(units, m, axis, origin, tolerance))
         .count()
+}
+
+/// Does the unit `m` take up more than a small angle about the axis (see [`wide_facets`])?
+fn is_wide(units: &Units, m: u32, axis: [f64; 3], origin: [f64; 3], tolerance: f64) -> bool {
+    let (u, v) = frame_of(axis);
+    let mut angles: Vec<f64> = Vec::new();
+    units.corners(m, |c| {
+        let r = sub(units.cx.positions[c as usize], origin);
+        let h = dot(r, axis);
+        let flat: [f64; 3] = std::array::from_fn(|i| r[i] - h * axis[i]);
+        if norm(flat) > 20.0 * tolerance {
+            angles.push(dot(flat, v).atan2(dot(flat, u)));
+        }
+    });
+    let Some(&first) = angles.first() else {
+        return false;
+    };
+    let wrapped = angles.iter().map(|&a| {
+        let d = a - first;
+        (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
+    });
+    let (low, high) = wrapped.fold((0.0f64, 0.0f64), |(lo, hi), d| (lo.min(d), hi.max(d)));
+    high - low > MAX_ARC_TURN
 }
 
 /// The numbers of the surface as the design most likely had them: the radii, and the

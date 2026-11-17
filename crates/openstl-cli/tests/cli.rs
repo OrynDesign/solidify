@@ -2698,3 +2698,69 @@ fn a_hollow_part_is_one_solid_with_one_void_and_the_command_line_says_so() {
         text(&out.stdout)
     );
 }
+
+/// The number of faces that a `convert` line says (`1 solid(s), 91 faces (...)`).
+fn faces_said(stdout: &str) -> usize {
+    let line = stdout
+        .lines()
+        .find(|l| l.contains("solid(s), "))
+        .unwrap_or_else(|| panic!("no result line in {stdout}"));
+    let after = &line[line.find("solid(s), ").unwrap() + "solid(s), ".len()..];
+    after
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap_or_else(|_| panic!("no number of faces in {line}"))
+}
+
+#[test]
+fn fit_is_experimental_off_unless_asked_for_and_only_for_one_model() {
+    let model_g = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../samples/real-world/model-g.stl");
+    let (plain, fitted) = (
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fit-plain.step"),
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fit-fitted.step"),
+    );
+    for file in [&plain, &fitted] {
+        fresh(file);
+    }
+    let without = openstl(&[
+        "convert",
+        model_g.to_str().unwrap(),
+        "-o",
+        plain.to_str().unwrap(),
+    ]);
+    assert!(without.status.success(), "{}", text(&without.stderr));
+    let with = openstl(&[
+        "convert",
+        model_g.to_str().unwrap(),
+        "-o",
+        fitted.to_str().unwrap(),
+        "--fit",
+    ]);
+    assert!(with.status.success(), "{}", text(&with.stderr));
+    // Fitting finds the fillets and chamfers that the circles do not lead to: fewer faces.
+    let (a, b) = (
+        faces_said(&text(&without.stdout)),
+        faces_said(&text(&with.stdout)),
+    );
+    assert!(b < a, "{b} faces with --fit against {a} without");
+    // It is for one model, and `--help` says it is experimental.
+    let help = openstl(&["--help"]);
+    assert!(text(&help.stdout).contains("--fit             EXPERIMENTAL, off by default"));
+    let info = openstl(&["info", model_g.to_str().unwrap(), "--fit"]);
+    assert_eq!(info.status.code(), Some(2));
+    let batch = openstl(&[
+        "convert",
+        model_g.to_str().unwrap(),
+        model_g.to_str().unwrap(),
+        "--fit",
+    ]);
+    assert_eq!(batch.status.code(), Some(2), "{}", text(&batch.stderr));
+    assert!(
+        text(&batch.stderr).contains("`--fit` is experimental"),
+        "{}",
+        text(&batch.stderr)
+    );
+}

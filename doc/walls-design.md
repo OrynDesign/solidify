@@ -382,3 +382,128 @@ are the same ones, with the same sizes and places). `left` = faces of one triang
   strips of a sphere or a torus look like long arcs again. Reverted. What it needs is something that tells the neighbours of a
   fillet from those of a sphere's strip (half a day), or Indigo's finder. For the record, ac7335a itself: model F and the model E
   are valid solids in OpenCASCADE (volumes 7.9e-5 and 2.7e-5, areas 8.1e-5 and 2.9e-5 from the STL's).
+
+## 10. The ends of an arc against several flat faces (2026-11-17, Jade, `edges-dev`)
+
+Why: the maintainer's review of the model C (3 solids, 2,978 faces) showed its rounded walls as fine triangle strips. Read with
+a dump of the owner of every triangle (scratch, outside the repository): of its 2,531 loose triangles about 940 are walls
+that are **exact cylinders** (the corners lie on a cylinder to 1e-6 to 1e-3 mm) meshed as strips of single triangles that
+zigzag between rows of points at different angles, so no two are coplanar and `cylinder.rs` has no flat facet to start from:
+r = 14 (the rounded front of the base, axis z, 45 + 15 triangles at each end), r = 11.54 (the inner wall of the two posts, six
+patches), r = 12 (their outer wall, with 45 degree chamfer cones, 151 triangles each), r = 5 (the pins) and a few smaller. The
+census of section 9 did not list the model C at all.
+
+What stopped them, from a traced copy of the core (scratch): the band march of `bands.rs` finds them (they are free triangles
+on a circle: it starts from the arc in the outline of the flat top) and refuses them at the ends.
+
+* **r = 14, the rounded front (4 patches, 120 triangles).** An arc of 70 degrees: a ring at the top, two lines along the axis
+  against flat faces tangent to it, and at the foot a chain of cut edges that runs from one line to the other against **two**
+  flat faces that cut the axis obliquely (34 and 11 triangles, a crease where they meet). `march_pass` called `analyse_cuts`,
+  which knows only closed loops, and it gave `None` for an open chain; `analyse_arc_cuts`, which reads open chains, was called by
+  `cylinder.rs` for facets that are flat regions and never by the march. And `analyse_arc_cuts` itself refused an end with two
+  flat faces on purpose (4.4: the facets of a sphere beside one of its strips are flat regions one beside another).
+* **The change.** In `march_pass`, for a cylinder, when `analyse_cuts` gives `None` the open-arc reading is tried
+  (`analyse_arc_cuts`) and the ends are counted `rings + winding + chains == 2` as in `cylinder.rs`. `analyse_arc_cuts` takes an
+  end with several flat faces across it if **each of them has at least three edges of the chain** (`MIN_CUT_EDGES`) and cuts the
+  axis obliquely: a plane that cuts an arc has a good few edges of it, the facet of a sphere beside a strip has one or two.
+  `brep.rs` needed no change: each (cylinder, plane) pair is its own chain and its own B-spline (`open_crossing_segment`).
+* **Test**: `testutil::zigzag_corner_with_creased_foot` (a block with a rounded corner of radius 8 whose wall is a zigzag of 24
+  points at the top and 20 at the foot, the foot cut by two tilted planes that meet in a crease at 45 degrees) is 8 faces, one
+  cylinder, with the volume of the true quarter circle to 1e-4, at the origin and 150 mm away; it was 51 faces (the wall as 44
+  triangles). It fails without either half of the change.
+* **Result** (`edges-dev` on `sw-dev` 0c02deb; the model C at the maintainer's seven models): model C 2,978 -> **2,858** faces (the four
+  patches are two cylinder faces: 120 triangles), declared deviation unchanged (6.7e-4), 3 solids and 1 void, valid in
+  OpenCASCADE (volume 3.5e-5, area 5.0e-6); the model E 75,456 -> 75,407 (one cylinder of radius 0.5, 50 triangles), valid
+  (volume 2.7e-5, area 3.0e-5, the same as before); model G, model D, model F unchanged; `regress.sh` 0 differences of 88;
+  `--ignored real_` (the independent reader on the model C, the model B, the Bambu file and the survey) passes.
+* **A chain across a perpendicular plane and a tilted one** (second commit of the day). Model D has four arcs (axis y, radius
+  5.5 and 3.5) whose end is one chain of cut edges across a plane perpendicular to the axis (12 to 17 chords: an arc of a circle)
+  and a tilted one (4 edges: an arc of an ellipse), which meet at a node. `boundary` had demoted the chords from a ring to cuts
+  because the chain goes on from them; `analyse_arc_cuts` refused the perpendicular plane (a ring, not a cut). In a chain of
+  several flat faces it is now taken (a plane along the axis is still a line, never the end of a chain; one perpendicular plane
+  alone is still a ring). `brep.rs` again needed no change (a circle and a B-spline edge meeting at a node). Test:
+  `testutil::zigzag_corner_with_stepped_foot` (foot `z = 1 + x/2` and `z = 3`, the two meet at 60 degrees on the arc): 8 faces,
+  one cylinder, volume of the true quarter circle to 1e-4, at the origin and 150 mm away; it was 49 faces. The generator is
+  now one function of two foot planes (`zigzag_corner`). Result: model D 2,315 -> **2,299** faces (two cylinders, 16
+  triangles); the model C, the model E, model G and model F unchanged; OpenCASCADE valid on all five (model D volume 1.8e-4, area
+  7.7e-5); `regress.sh` 0 differences; the ignored real tests pass.
+* **An arc bounded by one closed loop of flat faces** (third commit of the day). When the rings of an arc go on into its cuts, the
+  whole boundary is one closed loop of edges (a line along the axis, chords across the perpendicular planes at the top and the
+  foot, and a lengthwise cut by a plane that is a little tilted: an ellipse arc), and the arc has fewer than two ends to count.
+  `analyse_cuts` reads such a loop as a hole (winding 0), `rings + winding + chains` is 0 or 1 and the cylinder was refused. It is
+  now a face bounded by its loop if `cylinder::is_a_patch_between_flat_faces` says every edge of the loop is justified by what lies
+  across it: a flat face that no other surface took, for a slanted edge one that has at least three edges of the loop (a plane
+  that cuts a surface has a good few edges of its curve, the facets of a sphere or a torus beside a strip have one or two:
+  the revert of section 9 is why), and no loose triangles, curved neighbours or `sides` anywhere. Test:
+  `testutil::zigzag_corner_cut_lengthwise` (the arc cut off by `y = 6 + 0.12 z`, five rows of nodes of their own): 7 faces, one
+  cylinder, the volume to 1e-4 at the origin and at 150 mm; it was 214 faces. Result: model C 2,858 -> **2,806** (the r = 11.54 wall
+  of the posts, two cylinders of 27 units), model D 2,299 -> **2,243** (the radius-7 bores, two cylinders of 29 units);
+  Model G, model F and the model E unchanged; OpenCASCADE valid on all five (model C volume 4.3e-5, model D 2.0e-4 and area
+  9.7e-5); `regress.sh` 0 differences; the ignored real tests pass; the declared deviation does not move (6.7e-4, 5.4e-4).
+* **A pin with a flat: the D face and the chord that is no facet** (fourth commit of the day; found while writing the test of
+  the next item). `brep::attempt` refused a flat face whose loop is **two edges, an arc of a circle and a line** (the cap of a
+  D-shaft: a pin with one flat), so the cylinder was demoted with it: a pin of 60 quad facets with one flat was **183 faces and
+  no cylinder** (it is 4 now: two caps, the flat, one cylinder; the check had allowed two edges only when one is a spline). And
+  the march of `bands.rs` took the flat itself for a facet of the cylinder (its four corners lie on it) and went through it,
+  and `wide_facets` then refused the whole wall: a flat face along the axis that takes up more than 30 degrees about it and whose
+  middle is more than a twentieth of the radius off the cylinder (`CHORD_SAG`: a facet of 36 degrees) is a chord across it and
+  the end of the wall, not a facet; the facets round the opening of a hole across a pin (also wide, but on the cylinder) and the
+  loose triangles of the wall of a hole stay with `wide_facets`: a first version without the sag test broke
+  `a_hole_across_a_pin_is_two_cylinders_that_meet_along_saddle_curves`. Tests: `a_pin_with_a_flat_is_a_cylinder_a_flat_and_two_caps`
+  (quad wall, fails without the first half) and `a_zigzag_wall_that_ends_against_a_flat_is_one_cylinder`
+  (`testutil::zigzag_pin_with_flats`, zigzag wall, 4 faces, volume to 1e-4 at the origin and 150 mm; it was 202 faces; and
+  401 with only the exclusion of the chord and not the D face: the two go together). Result: model D 2,243 -> **2,131**
+  (two cylinders of radius 3.5, 40 units each, and the loose triangles round them, -116); model C, model E, model G and model F
+  unchanged; OpenCASCADE valid on all five (model D volume 2.1e-4, area 9.9e-5); `regress.sh` 0 differences; the
+  ignored real tests pass; declared deviation unchanged.
+* **Other patches of a cylinder that is found** (fifth commit of the day). The traces showed the rest of the model C's r = 11.54 wall
+  (four patches of 29 and 35 triangles) and the pins' 52 loose triangles to lie on cylinders that are found, with nothing to
+  start a march from (three chords against a perpendicular plane: no arc of eight corners in the outline of any flat face).
+  `bands::candidates` now looks, when its queue is empty, at the loose triangles whose corners all lie on a known cylinder (the
+  ones `cylinder.rs` and the marches found) and do not lie across its axis, groups them along their edges (at least six) and
+  marches from each group as from a circle, with the same checks and the same ends as any march
+  (`known_cylinder_seeds`; skipped above 1e8 triangles times cylinders). It also needed a rule that a face is one patch:
+  the march starts from every unit across the outline of a flat face whose corners lie on one circle (the corners of the chords
+  between two arcs do), so it could go over two patches that nothing joins and make one group of them, which `brep` cannot build
+  (a face of two loops): the largest patch is the group now and the others are left for the march from the cylinder.
+  Test: `testutil::zigzag_pin_with_flats` with two arcs between flats of 60 and 40 degrees (a long arc that is found from the top
+  and a short one of four corners): 6 faces, two cylinders, the volume to 1e-4 at the origin and at 150 mm. (The test passes
+  with the rule of one patch alone, because the short arc is also found from a ring seed here: it does not isolate the march
+  from the known cylinder; the model C does.) Result: model C 2,806 -> **2,632** (six cylinders: the r = 11.54 wall four times, the
+  pins' r = 5 twice; loose 2,357 -> 2,177; recog 77.0%), model E 75,407 -> 75,395 (a cone of 26 units that a group of two patches
+  hid); model D, model G, model F, model A, model B unchanged; OpenCASCADE valid on all five (model C volume 1.5e-4, area 4.6e-5;
+  model E 2.8e-5 and 3.0e-5); `regress.sh` 0 differences; the ignored real tests pass; declared deviation unchanged.
+* **Not done, with the reason** (from the same traces): the r = 12 outer walls of the posts end against **loose triangles** (47
+  edges: the small fillets of the windows), which is the chord and finder side (Garnet). The model G notch (a cylinder of radius 1 on a
+  tilted axis: four pair facets that are refused and twelve zigzag triangles) is not found at all, so there is no known cylinder to
+  start from; it stays. Fusion has not seen any of this.
+
+### 10.1 In progress: the arch of model F, not done (2026-11-17, Jade; nothing of it is in the code)
+
+Time-boxed look after Garnet's chord arm reached `sw-dev` (4a53436), with the rule that every edge of a loop is justified by what
+lies across it and the 3-edge test for a slanted flat face. A traced copy of the core (scratch) says, for the four arcs
+(radius 6.1, 7.1, 6.1 and 10.3; 63, 57, 57 and 49 facets):
+
+* **Where they die**: `cylinder::grow_group`, `analyse_arc_cuts` returns `None` with **no fine cut at all** (63 facets, 128 cuts;
+  57, 116; 49, 124): every chord of both rings has become a cut, because each ring goes on into slanted edges at its ends, and
+  the whole boundary is one closed loop (winding 0) of chords and ends, not an arc with two rings. The slanted edges are the
+  end facets, 0.04 mm wide against a median of 0.286: their corners are 2e-3 off the heights of the rings (z 16.0815 to 18.7521
+  for the end facet, 16.0835 to 18.7502 for the others: eight tolerances at x = 590, where the gap of a ring is four, 9.8e-4,
+  and the boundary tolerance 1e-3): the fillet that closes the arc starts there and the exporter's corners are on it.
+* **A prototype** (patch kept in `<scratch>/work/jade/arch-wip.patch`, not committed): leave a narrow end facet (under a third
+  of the median width, touching one other facet) out of the group when its corners are off the heights of the others by more than
+  the gap and by at most a tenth of its width, and only when no other facet is off (so a sphere's strip, whose facets are not at
+  one height, is not touched). The 7.1 arc (63 facets, 61 left) is then an arc with two rings and two lines against the dropped
+  facets, and passes `grow_group`. `resolve` kills it: its rings have loose triangles across (the 45 degree cones of 112 and
+  100 zigzag triangles between the bands) that are no candidate, and it has no side. The other three arcs do not match the rule
+  (not traced why).
+* **The cones are the next wall**: the marches from the rings of the arcs all end in `return None` of `march_pass`, on loose
+  triangles beyond the end of the cone (the zigzag fillets: their corners lie on the cone profile, their normals agree with it by
+  0.39 to 0.47 only). Letting the march drop such loose triangles for a cone (an experiment, not kept) takes it to the analysis of
+  its ends, which fails there: across its rings are the facets of the other arcs, which are not candidates yet.
+
+So the arch needs, at once: the arcs with their narrow ends (all four), the cones with loose triangles beyond their ends (the
+bands of `bands.rs`: Garnet's side), the fillets at the ends of the arcs as chords or candidates, and `resolve` to confirm the
+whole set. Nothing is gained by one of them alone (model F is 5,390 faces with each, checked), and the earlier attempt shows
+the danger of taking the arcs without the rest. The next try starts from the four traces (the 57 and 49 facet arcs first).
+

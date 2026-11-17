@@ -236,8 +236,31 @@ pub fn export_with(
     options: &ExportOptions,
     faces: FaceMode,
 ) -> Result<ExportReport> {
+    export_with_fit(
+        model,
+        format,
+        output,
+        options,
+        faces,
+        crate::fit::BY_DEFAULT,
+    )
+}
+
+/// [`export_with`] with the switch of fitting (EXPERIMENTAL): the cylinders, cones, spheres and tori
+/// that no circle leads to (the fillet round a tilted hole, a chamfer cut by another surface) are
+/// looked for in the loose triangles by fitting. Off unless asked for: it costs about half a second
+/// on a part of a few thousand triangles, the files of the real models are valid in OpenCASCADE
+/// with it on, and nothing made with it has been opened in a CAD tool (`doc/rounds-design.md`).
+pub fn export_with_fit(
+    model: &LoadedModel,
+    format: OutputFormat,
+    output: &Path,
+    options: &ExportOptions,
+    faces: FaceMode,
+    fit: bool,
+) -> Result<ExportReport> {
     match format {
-        OutputFormat::Step => export_step(model, output, options, faces),
+        OutputFormat::Step => export_step(model, output, options, faces, fit),
     }
 }
 
@@ -246,11 +269,13 @@ fn export_step(
     output: &Path,
     options: &ExportOptions,
     faces: FaceMode,
+    fit: bool,
 ) -> Result<ExportReport> {
     check_output(&model.path, output, options)?;
     let solid = prepare(model)?;
     let warnings = solid_warnings(solid.flipped, solid.dropped_triangles);
-    let step_options = step_options(&part_name(&model.path), output, options.unit, faces);
+    let mut step_options = step_options(&part_name(&model.path), output, options.unit, faces);
+    step_options.fit = fit;
     let stats = write_atomically(output, |writer| write_step(&solid, &step_options, writer))?;
     Ok(report_of(&stats, output, warnings))
 }

@@ -54,6 +54,10 @@ use crate::validate::{cross, dot, norm, sub};
 const NONE: u32 = u32::MAX;
 /// How many times regions are given up before all of them are.
 const MAX_ROUNDS: usize = 6;
+/// A flat region of at most this many triangles that a cylinder ends against is a facet of a fillet.
+const MAX_FACET_TRIANGLES: u32 = 2;
+/// Two surfaces whose normals along a chain make an angle with this sine (ten degrees) or less graze.
+const GRAZING_SINE: f64 = 0.1736;
 /// A node is not moved further than this many tolerances to reach its planes.
 const MAX_MOVE: f64 = 8.0;
 /// An edge shorter than this many tolerances is not an edge.
@@ -449,7 +453,7 @@ enum Boundary {
 }
 
 /// How the regions `surface` and `other` meet along an edge.
-fn classify(regions: &Regions, surface: u32, other: u32) -> Boundary {
+fn classify(regions: &Regions, facets: &[bool], surface: u32, other: u32) -> Boundary {
     // Where no exact edge is known: chords, if the faces are allowed them (a free-form wall
     // keeps to its own rules).
     let inexact = |own: &Curved| {
@@ -534,11 +538,24 @@ fn classify(regions: &Regions, surface: u32, other: u32) -> Boundary {
         // along a chord of a conic (the miter of two chamfers): the mesh has it as a
         // short chain of straight edges, whose ends are placed on both surfaces.
         Boundary::Line
+    } else if own.kind() == Kind::Cylinder && regions.chords && facets[other as usize] {
+        // A flat region of two triangles that a cylinder ends against is a facet of a fillet, not a
+        // plane that cuts it: the ellipse it would make is not the curve where they meet.
+        inexact(own)
     } else if own.kind() == Kind::Cylinder {
         Boundary::Crossing // a tilted plane cuts a cylinder along an ellipse
     } else {
         inexact(own) // a tilted plane cuts a torus or a sphere along a curve of its own
     }
+}
+
+/// The cone and the flat face of a straight edge between them (`Boundary::Line`), whose ends are
+/// put on both surfaces afterwards ([`cone_lines`]): where a plane cuts a cone the mesh has a chord of
+/// a conic, where it is tangent a line of the cone. Across a curved face (a free-form wall that
+/// runs along the cone's axis) there is no plane to cut it and the straight edge is what it is.
+fn cone_plane_border(regions: &Regions, cone: u32, other: u32) -> Option<(u32, u32)> {
+    (regions.curved(cone).kind() == Kind::Cone && !regions.is_curved(other))
+        .then_some((cone, other))
 }
 
 /// Do the axes of two surfaces whose axes are parallel lie along one line (to within `limit`)?
@@ -802,6 +819,33 @@ impl Side<'_> {
             Side::Curved(surface) => surface.distance(p),
         }
     }
+
+    /// The unit normal at `p`.
+    fn normal(&self, p: [f64; 3]) -> Option<[f64; 3]> {
+        match self {
+            Side::Plane(plane) => Some(plane.normal),
+            Side::Curved(surface) => surface.gradient(p),
+        }
+    }
+}
+
+/// Do the two sides graze one another along the chain: the angle between their normals is under ten
+/// degrees at half of its corners or more?
+fn grazes(cx: &Context, chain: &Chain, sides: &[Side; 2]) -> bool {
+    let mut sines: Vec<f64> = chain
+        .vertices
+        .iter()
+        .filter_map(|&v| {
+            let p = cx.positions[v as usize];
+            let (a, b) = (sides[0].normal(p)?, sides[1].normal(p)?);
+            Some(norm(cross(a, b)))
+        })
+        .collect();
+    if sines.is_empty() {
+        return false;
+    }
+    sines.sort_by(f64::total_cmp);
+    sines[sines.len() / 2] < GRAZING_SINE
 }
 
 /// The point nearest to `guess` that lies on every one of `planes` and `surfaces`, found by
@@ -1210,6 +1254,19 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         deviation: 0.0,
     };
     let mut chain = Chain::default();
+    // The flat regions that are no more than two triangles: the quads of a tessellated fillet.
+    let mut facets = vec![false; regions.planes.len()];
+    if regions.chords {
+        let mut count = vec![0u32; regions.planes.len()];
+        for &r in region.iter() {
+            if (r as usize) < count.len() {
+                count[r as usize] += 1;
+            }
+        }
+        for (flag, &n) in facets.iter_mut().zip(&count) {
+            *flag = n <= MAX_FACET_TRIANGLES;
+        }
+    }
     // The straight edges between a cone and a plane: (segment, cone, plane). They are
     // exact where the plane is tangent to the cone, and a chord of a conic where it cuts it.
     let mut cone_lines: Vec<(u32, u32, u32)> = Vec::new();
@@ -1227,7 +1284,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         let mut chord_border = None;
         if let Some(c) = [ra, rb].into_iter().find(|&r| regions.is_curved(r)) {
             let other = if ra == c { rb } else { ra };
-            match classify(regions, c, other) {
+            match classify(regions, &facets, c, other) {
                 Boundary::Circle(owner) => {
                     chain.collect(e as u32, topology, &held, &is_node);
                     let (own, across) = if owner == c {
@@ -1293,13 +1350,13 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                     } else {
                         Side::Plane(&regions.planes[other as usize])
                     };
-                    if crossing_segment(
-                        cx,
-                        [Side::Curved(regions.curved(c)), across],
-                        tolerance,
-                        &mut chain,
-                        &mut segments,
-                    ) {
+                    let sides = [Side::Curved(regions.curved(c)), across];
+                    // Two surfaces that graze one another along the chain (the neighbouring pieces
+                    // of one fillet that fitting found) have no curve of their own to speak of: the
+                    // corners put on both of them slide along them. Their edge is the chords.
+                    let grazing = regions.fit && grazes(cx, &chain, &sides);
+                    if !grazing && crossing_segment(cx, sides, tolerance, &mut chain, &mut segments)
+                    {
                         continue;
                     }
                     if regions.chords {
@@ -1319,11 +1376,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                         continue;
                     }
                 }
-                Boundary::Line => {
-                    if regions.curved(c).kind() == Kind::Cone {
-                        cone_border = Some((c, other));
-                    }
-                }
+                Boundary::Line => cone_border = cone_plane_border(regions, c, other),
                 Boundary::Chords => chord_border = Some((c, other)),
                 Boundary::Unsupported => {
                     bad[c as usize] = true;
@@ -1889,13 +1942,11 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             let l = &raw[i];
             let ring = &buffer[l.first..l.first + l.len];
             // A loop needs three edges, or is a circle (one edge, or arcs), or is two edges at
-            // least one of which is a free curve (the flat end of a D: a spline and a line).
-            let is_spline = |&(segment, _): &(u32, bool)| {
-                matches!(segments.curve[segment as usize], Curve::Spline(_))
-            };
+            // least one of which is a curve of its own: the flat end of a D (an arc of a circle
+            // or a spline, and a line).
             if ring.len() < 3
                 && !ring.iter().all(is_circle)
-                && !(ring.len() == 2 && ring.iter().any(is_spline))
+                && !(ring.len() == 2 && ring.iter().any(is_circle))
             {
                 valid = false;
                 break;
@@ -2489,6 +2540,164 @@ mod tests {
 
     fn holes(brep: &Brep) -> usize {
         brep.faces.iter().map(|f| f.loop_count as usize - 1).sum()
+    }
+
+    #[test]
+    fn an_arc_that_ends_against_a_rough_foot_of_loose_triangles_is_one_cylinder() {
+        use crate::testutil::zigzag_corner_with_rough_foot;
+        // A quarter of a cylinder of radius 6 written as a zigzag of triangles, ending at the foot against
+        // triangles that lie in no plane (a rough foot, 0.03 up and down): its ends are a ring against
+        // the flat top and a chain of chords against loose triangles, each chord of 2.5 degrees sagging by
+        // 6e-4, under what a chord may be off.
+        let part = zigzag_corner_with_rough_foot((12.0, 6.0, 8.0), (36, 36), 0.03);
+        let brep = brep_with_cylinders(&part);
+        assert_eq!(brep.cylindrical_faces, 1, "{} faces", brep.faces.len());
+        assert!(
+            brep.deviation > 0.0 && brep.deviation < 2e-3,
+            "{}",
+            brep.deviation
+        );
+    }
+
+    #[test]
+    fn an_arc_that_ends_against_loose_triangles_and_the_quads_of_a_fillet_is_one_cylinder() {
+        use crate::testutil::zigzag_wedge_on_a_skirt;
+        // A quarter of a cylinder of radius 6, a zigzag wall, ending at the foot in a skirt of quads (two
+        // coplanar triangles: a flat region of two) and loose triangles, the chain of chords sagging by 9e-4.
+        let part = zigzag_wedge_on_a_skirt(6.0, 8.0, (60, 45), 0.03);
+        let brep = brep_with_cylinders(&part);
+        assert_eq!(brep.cylindrical_faces, 1, "{} faces", brep.faces.len());
+        assert!(
+            brep.deviation > 0.0 && brep.deviation < 2e-3,
+            "{}",
+            brep.deviation
+        );
+    }
+
+    #[test]
+    fn a_cylinder_ends_in_chords_against_the_quad_of_a_fillet_and_in_an_ellipse_against_a_plane() {
+        // A flat region of two triangles across the end of a cylinder, not square to its axis, is a facet
+        // of a fillet (the model E of the real-world models has dozens along the foot of a bore): the
+        // edge between them is a chain of chords, which the chord rule judges. A bigger flat region is
+        // a plane that cuts the cylinder along an ellipse, as before.
+        let mut builder = MeshBuilder::new();
+        for t in cube([0.0; 3], 10.0, false) {
+            builder.push_triangle(t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let mut regions = grow(&mesh, &topology);
+        let planes = regions.planes.len();
+        assert!(planes >= 1);
+        regions
+            .curved
+            .push(Curved::Cylinder(crate::cylinder::Cylinder {
+                origin: [0.0; 3],
+                axis: [0.6, 0.0, 0.8],
+                ref_dir: [0.0, 1.0, 0.0],
+                radius: 1.0,
+                concave: false,
+            }));
+        let cylinder = planes as u32;
+        let mut facets = vec![false; planes];
+        assert!(matches!(
+            classify(&regions, &facets, cylinder, 0),
+            Boundary::Crossing
+        ));
+        facets[0] = true;
+        assert!(matches!(
+            classify(&regions, &facets, cylinder, 0),
+            Boundary::Chords
+        ));
+        // Without chords there is no such thing: the plane cuts.
+        regions.chords = false;
+        assert!(matches!(
+            classify(&regions, &facets, cylinder, 0),
+            Boundary::Crossing
+        ));
+    }
+
+    #[test]
+    fn two_surfaces_that_graze_one_another_have_no_crossing_curve() {
+        // The neighbouring pieces of one fillet that fitting found meet at a few degrees: the corners
+        // of the chain put on both of them slide along them, and the B-spline through them leaves the
+        // surfaces by tens of microns (model F: an edge tolerance of 0.068 on a face 0.3 across).
+        // Two surfaces that cross, as a hole across a cylinder does, make a large angle.
+        let mut builder = MeshBuilder::new();
+        for t in cube([0.0; 3], 10.0, false) {
+            builder.push_triangle(t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let cx = Context {
+            mesh: &mesh,
+            topology: &topology,
+            positions: mesh.vertices.iter().map(|v| v.map(f64::from)).collect(),
+        };
+        let chain = Chain {
+            vertices: (0..mesh.vertices.len() as u32).collect(),
+            ..Chain::default()
+        };
+        let (a, b) = (
+            Plane {
+                normal: [0.0, 0.0, 1.0],
+                offset: 0.0,
+            },
+            Plane {
+                normal: [0.0, (0.1f64).sin(), (0.1f64).cos()],
+                offset: 0.0,
+            },
+        );
+        assert!(grazes(&cx, &chain, &[Side::Plane(&a), Side::Plane(&b)]));
+        let c = Plane {
+            normal: [0.0, 1.0, 0.0],
+            offset: 0.0,
+        };
+        assert!(!grazes(&cx, &chain, &[Side::Plane(&a), Side::Plane(&c)]));
+    }
+
+    #[test]
+    fn a_straight_edge_between_a_cone_and_a_curved_face_has_no_plane_to_correct_it() {
+        // The conic of a cone and a plane is looked for where `other` is a flat face. With a curved
+        // face across (the model E, with fitting on: a cone beside a free-form wall along its axis)
+        // `other` is no index of the planes, and reading it as one was an index out of bounds.
+        let mut builder = MeshBuilder::new();
+        for t in cube([0.0; 3], 10.0, false) {
+            builder.push_triangle(t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let mut regions = grow(&mesh, &topology);
+        let planes = regions.planes.len() as u32;
+        assert!(planes >= 2);
+        let cone = |apex_z: f64| {
+            Curved::Cone(crate::curved::Cone {
+                apex: [0.0, 0.0, apex_z],
+                axis: [0.0, 0.0, 1.0],
+                ref_dir: [1.0, 0.0, 0.0],
+                half_angle: 0.5,
+                base: 1.0,
+                concave: false,
+            })
+        };
+        regions.curved.push(cone(0.0));
+        regions.curved.push(cone(5.0));
+        // A cone and a plane: the pair is kept for the correction of the conic.
+        assert_eq!(cone_plane_border(&regions, planes, 0), Some((planes, 0)));
+        // A cone and another curved face: nothing to correct, and no panic.
+        assert!(regions.is_curved(planes + 1));
+        assert_eq!(cone_plane_border(&regions, planes, planes + 1), None);
+        // A cylinder is no cone.
+        regions
+            .curved
+            .push(Curved::Cylinder(crate::cylinder::Cylinder {
+                origin: [0.0; 3],
+                axis: [0.0, 0.0, 1.0],
+                ref_dir: [1.0, 0.0, 0.0],
+                radius: 1.0,
+                concave: false,
+            }));
+        assert_eq!(cone_plane_border(&regions, planes + 2, 0), None);
     }
 
     /// Euler-Poincare: V - E + F - holes = 2 - 2 * genus, for one shell.

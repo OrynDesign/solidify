@@ -248,7 +248,7 @@ pub(crate) fn write_brep_with<W: Write>(
     let mut exact = MIN_UNCERTAINTY
         .max(UNCERTAINTY_MARGIN * brep.exact_deviation.max(edge_mismatch(brep)))
         .min(uncertainty);
-    if brep.deviation > brep.exact_deviation {
+    if brep.deviation > brep.exact_deviation || options.fit {
         exact = exact.min(CHORD_POSITION_UNCERTAINTY);
     }
     let style = Style {
@@ -1297,6 +1297,256 @@ mod tests {
         assert!(stats.max_distance < 1e-4, "{}", stats.max_distance);
     }
 
+    /// The volume of `zigzag_corner_with_creased_foot((10, 8, 10), _)`: the true quarter circle
+    /// of the corner, between the top and the foot `z = 1 + max(x, y) / 2`.
+    fn creased_corner_volume() -> f64 {
+        let (side, r, height) = (10.0f64, 8.0f64, 10.0f64);
+        let area = (side + r) * (side + r) - r * r * (1.0 - PI / 4.0);
+        // The integral of max(x, y) over the footprint, twice what lies below the line x = y.
+        let a = r / 2.0f64.sqrt();
+        let below = -side.powi(3) / 6.0
+            + (a.powi(3) / 3.0 + side * a * a / 2.0)
+            + ((r * r - a * a).powf(1.5) / 3.0 + side * (r * r - a * a) / 2.0);
+        (height - 1.0) * area - 0.5 * 2.0 * below
+    }
+
+    #[test]
+    fn a_zigzag_arc_that_ends_against_two_planes_is_one_cylinder_with_two_ellipse_arcs() {
+        use crate::testutil::zigzag_corner_with_creased_foot;
+        // The wall of the rounded corner is a strip of triangles that zigzag between a row of 24
+        // points at the top and one of 20 at the foot, so that no two are coplanar and `cylinder.rs`
+        // has no flat facet to start from: the march over the loose triangles finds the cylinder,
+        // and its foot is an open chain of cut edges, from one line along the axis to the other,
+        // against two planes that meet in a crease. Also 150 mm from the origin, where the real
+        // parts are.
+        for shift in [[0.0; 3], [150.0, -150.0, 5.0]] {
+            let part = turned(
+                &zigzag_corner_with_creased_foot((10.0, 8.0, 10.0), (24, 20)),
+                [0.0; 3],
+                shift,
+            );
+            let (text, stats) = write(&part, &fixed_time());
+            let found = verify(&StepFile::parse(&text));
+            // the top, the two planes of the foot, the four sides, and the arc
+            assert_eq!(
+                (found.faces, found.cylinders, found.solids),
+                (8, 1, 1),
+                "shift {shift:?}"
+            );
+            assert_eq!(
+                (stats.planar_faces, stats.cylindrical_faces),
+                (7, 1),
+                "shift {shift:?}"
+            );
+            let exact = creased_corner_volume();
+            assert!(
+                (found.volume - exact).abs() < 1e-4 * exact,
+                "shift {shift:?}: {} vs {exact}",
+                found.volume
+            );
+            assert!(stats.max_distance < 2e-4, "{}", stats.max_distance);
+        }
+    }
+
+    /// The volume of `zigzag_corner_with_stepped_foot((10, 8, 10), _)`: the true quarter circle of
+    /// the corner, between the top and the foot, which is `z = 3` for `x < 4` and `z = 1 + x / 2` after.
+    fn stepped_corner_volume() -> f64 {
+        let (side, r, height) = (10.0f64, 8.0f64, 10.0f64);
+        // The integral of the root of r^2 - x^2, and of x times it.
+        let f = |x: f64| 0.5 * (x * (r * r - x * x).sqrt() + r * r * (x / r).asin());
+        let g = |x: f64| -(r * r - x * x).powf(1.5) / 3.0;
+        let left = (height - 3.0) * (r + side) * side;
+        let middle = (height - 3.0) * (f(4.0) - f(0.0) + 4.0 * side);
+        let right = (height - 1.0) * (f(r) - f(4.0) + side * (r - 4.0))
+            - 0.5 * (g(r) - g(4.0))
+            - 0.5 * side * (r * r - 16.0) / 2.0;
+        left + middle + right
+    }
+
+    #[test]
+    fn a_zigzag_arc_that_ends_against_a_tilted_and_a_level_plane_is_one_cylinder() {
+        use crate::testutil::zigzag_corner_with_stepped_foot;
+        // One chain of cut edges, from the line along the axis at one end to the one at the other,
+        // across a plane that is tilted (an arc of an ellipse) and a plane that is perpendicular to
+        // the axis (an arc of a circle).
+        for shift in [[0.0; 3], [150.0, -150.0, 5.0]] {
+            let part = turned(
+                &zigzag_corner_with_stepped_foot((10.0, 8.0, 10.0), (24, 18)),
+                [0.0; 3],
+                shift,
+            );
+            let (text, stats) = write(&part, &fixed_time());
+            let found = verify(&StepFile::parse(&text));
+            assert_eq!(
+                (found.faces, found.cylinders, found.solids),
+                (8, 1, 1),
+                "shift {shift:?}"
+            );
+            assert_eq!(
+                (stats.planar_faces, stats.cylindrical_faces),
+                (7, 1),
+                "shift {shift:?}"
+            );
+            let exact = stepped_corner_volume();
+            assert!(
+                (found.volume - exact).abs() < 1e-4 * exact,
+                "shift {shift:?}: {} vs {exact}",
+                found.volume
+            );
+            assert!(stats.max_distance < 2e-4, "{}", stats.max_distance);
+        }
+    }
+
+    #[test]
+    fn a_zigzag_arc_cut_off_lengthwise_is_one_cylinder_bounded_by_one_loop() {
+        use crate::testutil::zigzag_corner_cut_lengthwise;
+        // The arc is bounded by a line along its axis, a ring at each end and a tilted plane that
+        // cuts it off lengthwise (an arc of an ellipse over 4 edges): the rings go on into the cut,
+        // so the boundary is one closed loop of edges and not two ends. Every edge of it lies
+        // against a flat face.
+        let (side, r, height) = (10.0f64, 8.0f64, 10.0f64);
+        let (d, t) = (0.75 * r, 0.015 * r);
+        // The area of the footprint below the line y = c, and the volume between the planes.
+        let area = |c: f64| {
+            let root = |y: f64| 0.5 * (y * (r * r - y * y).sqrt() + r * r * (y / r).asin());
+            (r + side) * side + side * c + root(c)
+        };
+        let exact = integral(0.0, height, |z| area(d + t * z));
+        for shift in [[0.0; 3], [150.0, -150.0, 5.0]] {
+            let part = turned(
+                &zigzag_corner_cut_lengthwise((side, r, height)),
+                [0.0; 3],
+                shift,
+            );
+            let (text, stats) = write(&part, &fixed_time());
+            let found = verify(&StepFile::parse(&text));
+            // the top, the foot, three sides, the cut, and the arc
+            assert_eq!(
+                (found.faces, found.cylinders, found.solids),
+                (7, 1, 1),
+                "shift {shift:?}"
+            );
+            assert_eq!(
+                (stats.planar_faces, stats.cylindrical_faces),
+                (6, 1),
+                "shift {shift:?}"
+            );
+            assert!(
+                (found.volume - exact).abs() < 1e-4 * exact,
+                "shift {shift:?}: {} vs {exact}",
+                found.volume
+            );
+            assert!(stats.max_distance < 2e-4, "{}", stats.max_distance);
+        }
+    }
+
+    /// The volume of a pin of radius `r` and height `h` with a flat along a chord that subtends
+    /// `degrees`: the disc less the segment.
+    fn pin_with_flats_volume(r: f64, h: f64, flats: &[f64]) -> f64 {
+        let segment = |degrees: f64| {
+            let a = degrees.to_radians();
+            0.5 * r * r * (a - a.sin())
+        };
+        h * (PI * r * r - flats.iter().map(|&d| segment(d)).sum::<f64>())
+    }
+
+    #[test]
+    fn a_pin_with_a_flat_is_a_cylinder_a_flat_and_two_caps() {
+        // A D-shaft: the cap is a D, one arc of a circle and one line, a loop of two edges.
+        let (r, h) = (8.0f64, 10.0f64);
+        let mut profile: Vec<[f32; 2]> = Vec::new();
+        for k in 0..=60 {
+            let a = (30.0 + 300.0 * k as f64 / 60.0).to_radians();
+            profile.push([(r * a.cos()) as f32, (r * a.sin()) as f32]);
+        }
+        let (text, stats) = write(&prism(&profile, 0.0, h as f32), &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!(
+            (found.faces, found.cylinders, found.solids),
+            (4, 1, 1),
+            "{text}"
+        );
+        assert_eq!((stats.planar_faces, stats.cylindrical_faces), (3, 1));
+        let exact = pin_with_flats_volume(r, h, &[60.0]);
+        assert!(
+            (found.volume - exact).abs() < 1e-4 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn a_zigzag_wall_that_ends_against_a_flat_is_one_cylinder() {
+        use crate::testutil::zigzag_pin_with_flats;
+        // The flat is a chord of 60 degrees whose four corners lie on the cylinder as well: the march
+        // over the triangles of the wall takes it for a facet and goes through it, and a flat that takes
+        // up that much of the circle is no facet: it is where the wall ends.
+        let (r, h) = (8.0f64, 10.0f64);
+        let exact = pin_with_flats_volume(r, h, &[60.0]);
+        for shift in [[0.0; 3], [150.0, -150.0, 5.0]] {
+            let part = turned(
+                &zigzag_pin_with_flats(r, h, &[(30.0, 330.0, 100, 99)]),
+                [0.0; 3],
+                shift,
+            );
+            let (text, stats) = write(&part, &fixed_time());
+            let found = verify(&StepFile::parse(&text));
+            assert_eq!(
+                (found.faces, found.cylinders, found.solids),
+                (4, 1, 1),
+                "shift {shift:?}"
+            );
+            assert_eq!(
+                (stats.planar_faces, stats.cylindrical_faces),
+                (3, 1),
+                "shift {shift:?}"
+            );
+            assert!(
+                (found.volume - exact).abs() < 1e-4 * exact,
+                "shift {shift:?}: {} vs {exact}",
+                found.volume
+            );
+            assert!(stats.max_distance < 2e-4, "{}", stats.max_distance);
+        }
+    }
+
+    #[test]
+    fn another_patch_of_a_found_cylinder_is_found_from_the_cylinder() {
+        use crate::testutil::zigzag_pin_with_flats;
+        // Two arcs of one cylinder between two flats of 60 and 40 degrees. The long arc is found by the
+        // march from the arc in the outline of the top. The short one has four corners there, too few to
+        // start a march from, but its triangles lie on the cylinder that the long one is: the march starts
+        // from that cylinder.
+        let (r, h) = (8.0f64, 10.0f64);
+        let exact = pin_with_flats_volume(r, h, &[60.0, 40.0]);
+        for shift in [[0.0; 3], [150.0, -150.0, 5.0]] {
+            let part = turned(
+                &zigzag_pin_with_flats(r, h, &[(10.0, 28.0, 3, 4), (88.0, 330.0, 100, 99)]),
+                [0.0; 3],
+                shift,
+            );
+            let (text, stats) = write(&part, &fixed_time());
+            let found = verify(&StepFile::parse(&text));
+            // the top, the foot, the two flats, and the two arcs
+            assert_eq!(
+                (found.faces, found.cylinders, found.solids),
+                (6, 2, 1),
+                "shift {shift:?}"
+            );
+            assert_eq!(
+                (stats.planar_faces, stats.cylindrical_faces),
+                (4, 2),
+                "shift {shift:?}"
+            );
+            assert!(
+                (found.volume - exact).abs() < 1e-4 * exact,
+                "shift {shift:?}: {} vs {exact}",
+                found.volume
+            );
+            assert!(stats.max_distance < 2e-4, "{}", stats.max_distance);
+        }
+    }
+
     /// The volume of the plate of `counterbore_beside_countersink`: a cylinder of radius 10 and
     /// height 8, less the pocket, the hole, the countersink and plus what the last two share (the
     /// part of the cone that is inside the pocket).
@@ -2244,6 +2494,10 @@ mod tests {
         // A thin triangle of the model E of the real-world models (3.3 long, 0.04 wide) is no longer a
         // valid face for OpenCASCADE when its corners are rounded to a micron, as the chords of a model
         // that declare an uncertainty of 7e-3 would have them: the digits follow the placed corners.
+        let without_fitting = StepOptions {
+            fit: false,
+            ..fixed_time()
+        };
         let (outer, inner) = square_with_round_hole(20.0, 16, 6.0);
         let part = turned(
             &holed_prism(&outer, &inner, 0.0, 8.0),
@@ -2255,7 +2509,7 @@ mod tests {
         brep.exact_deviation = 5e-6;
         brep.deviation = 1.8e-3; // a chord that is that far from its surfaces
         let mut out = Vec::new();
-        write_brep(&brep, &fixed_time(), &mut out).unwrap();
+        write_brep(&brep, &without_fitting, &mut out).unwrap();
         let file = StepFile::parse(&String::from_utf8(out).unwrap());
         assert_eq!(crate::step::same::uncertainty(&file), 7.2e-3);
         assert_eq!(
@@ -2267,7 +2521,7 @@ mod tests {
         // chords keep seven whatever the corners say.
         brep.exact_deviation = 1e-3;
         let mut out = Vec::new();
-        write_brep(&brep, &fixed_time(), &mut out).unwrap();
+        write_brep(&brep, &without_fitting, &mut out).unwrap();
         let file = StepFile::parse(&String::from_utf8(out).unwrap());
         assert_eq!(
             most_decimals(&file),
@@ -2276,9 +2530,24 @@ mod tests {
         );
         brep.deviation = brep.exact_deviation;
         let mut out = Vec::new();
-        write_brep(&brep, &fixed_time(), &mut out).unwrap();
+        write_brep(&brep, &without_fitting, &mut out).unwrap();
         let file = StepFile::parse(&String::from_utf8(out).unwrap());
         assert_eq!(most_decimals(&file), 6, "without chords the corners decide");
+        // The corners that fitting moved onto the surfaces it found are the same: faces as thin as a
+        // few microns exist beside them (model F, with fitting on, had a sliver 0.4 micron wide that
+        // three decimals turned inside out), so a file made with fitting keeps seven decimals too.
+        let fitting = StepOptions {
+            fit: true,
+            ..fixed_time()
+        };
+        let mut out = Vec::new();
+        write_brep(&brep, &fitting, &mut out).unwrap();
+        let file = StepFile::parse(&String::from_utf8(out).unwrap());
+        assert_eq!(
+            most_decimals(&file),
+            7,
+            "seven decimals at least with fitting"
+        );
     }
 
     #[test]
