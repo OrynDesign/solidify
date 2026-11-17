@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Free-form walls: facets that are one surface swept by a smooth curve that is no circle.
 //!
 //! A CAD part that is an outline extruded (a plate cut to a spline, an oval slot, the

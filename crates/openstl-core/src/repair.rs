@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Repair of meshes that cannot be exported as a solid yet.
 //!
 //! Most STL files found in the wild are not closed: a face is missing, two

@@ -35,7 +35,7 @@
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Apache License 2.0</string>
+	<string>Copyright (c) 2026 Edoardo Guerra. GNU General Public License, version 3 or later.</string>
 	<!-- One document type for each input format of the program (the tests of
 	     src/macos.rs insist on it): the extension decides. Apple names a type for STL
 	     (public.standard-tesselated-geometry-format); for 3MF, OBJ and PLY no system type

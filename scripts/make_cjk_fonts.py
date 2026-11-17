@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Builds the two small CJK fonts that the window embeds.
 
 egui brings fonts for Latin, Greek and Cyrillic but none for Chinese or

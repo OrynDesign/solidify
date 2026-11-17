@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Solids with cavities (voids), written and read back by the independent reader.
 //!
 //! The reader (`testkit`) is the judge of the orientation convention: OpenCASCADE reads a hollow

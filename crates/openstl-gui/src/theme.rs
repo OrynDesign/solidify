@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The look of the window, in one place: colours of the light and dark themes,
 //! sizes, the type scale and the egui style built from them.
 //!

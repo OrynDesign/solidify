@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Drawing the queue (see `queue.rs` for what it is): a card in place of the drop
 //! area, with a row for each model, and at its foot what depends on where the batch
 //! is:

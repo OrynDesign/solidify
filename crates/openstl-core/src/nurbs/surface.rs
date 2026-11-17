@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Bicubic B-spline surfaces: the type, its evaluation and the point of it nearest to a point.
 //!
 //! A surface is a grid of control points with a clamped knot vector in each direction, so it

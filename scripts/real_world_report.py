@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Measure how well openstl recognises the faces of the real-world sample models.
 
 The models in `samples/real-world/` come from real projects. For each one this script runs

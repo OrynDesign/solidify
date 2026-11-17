@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Cylinders: rings of flat facets that are really one cylinder.
 //!
 //! A CAD exporter tessellates a cylinder as a strip of flat quads whose corners

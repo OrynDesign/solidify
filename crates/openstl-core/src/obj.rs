@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! OBJ reader (Wavefront): polygon meshes as text.
 //!
 //! OBJ is what many CAD systems, 3D scanners, photogrammetry programs and

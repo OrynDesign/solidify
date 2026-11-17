@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The text of a report: what the person wrote, the facts the maintainer needs, and a block
 //! that a script can read.
 //!

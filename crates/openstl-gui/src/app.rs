@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The converter window.
 //!
 //! One calm flow: drop a model, see it large in the 3D view, read what the

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Writes a binary or ASCII STL as a PLY file, to try the PLY reader of openSTL.
 
 It is an independent writer (numpy and plain Python): whatever it makes, the Rust

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Turns the words of the README pictures into outlines (`scripts/wordmark.json`).
 
 An SVG shown through `<img>` (how GitHub shows a picture) cannot load fonts, so

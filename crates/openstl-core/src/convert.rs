@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! High-level entry points shared by the command line and the GUI.
 //!
 //! The flow is always the same: [`load`] a file (read, weld, validate), then

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Looking at the result before it is written: the state of the analysis of the loaded
 //! model, and the data the 3D view and the panels draw from it. Nothing here touches
 //! OpenGL or egui widgets, so all of it is tested on every platform; the OpenGL part is

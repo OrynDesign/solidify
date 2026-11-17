@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Tests of make_status.py and readme_images.py (standard library only).
 
     python -m unittest discover -s scripts        (from the repository root)

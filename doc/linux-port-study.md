@@ -568,7 +568,7 @@ $XDG_CURRENT_DESKTOP`, the graphics driver (`glxinfo -B` or `eglinfo -B`), and a
 
 Added to the window in this round (the maintainer accepted dependencies that are pure Rust,
 need no system development package, build on Windows, Linux and macOS with Rust 1.92, have a
-licence compatible with Apache-2.0 and few transitive crates). `crates/openstl-gui/Cargo.toml`:
+licence compatible with the licence of the project (Apache-2.0 when this was written, GPL-3.0-or-later now) and few transitive crates). `crates/openstl-gui/Cargo.toml`:
 
 | Dependency | Version | Licence | Where | Why | New crates it brings |
 |---|---|---|---|---|---|

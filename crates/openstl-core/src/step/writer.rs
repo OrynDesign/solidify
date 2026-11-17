@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The STEP writer.
 //!
 //! The faces of a solid (see [`crate::brep`]) are written the way CAD systems

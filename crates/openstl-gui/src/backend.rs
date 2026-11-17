@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Which window system the window opens on, when a Linux session offers two.
 //!
 //! A Wayland session usually also runs XWayland, so both `WAYLAND_DISPLAY` and

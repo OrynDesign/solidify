@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 3D preview of the loaded model: OpenGL drawing inside an egui panel plus
 //! mouse navigation.
 //!

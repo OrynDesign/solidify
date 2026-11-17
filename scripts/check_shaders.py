@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Checks the two OpenGL programs of the window on Mesa, with no display and no window.
 
 The window draws the model with two shader programs: the plain preview (`viewer.rs`) and

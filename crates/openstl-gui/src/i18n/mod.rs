@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The languages of the window.
 //!
 //! Every text the window shows is a [`Msg`]. Each language is a module of

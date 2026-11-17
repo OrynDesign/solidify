@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The inspector: a slim floating panel at the right of the 3D view that holds
 //! everything about the loaded model. What scrolls, top to bottom: which file,
 //! whether it can be exported (and why not), its measurements, what the check

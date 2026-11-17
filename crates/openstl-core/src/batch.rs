@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Batch conversion: many models in one go, for the command line and the window.
 //!
 //! Everything about a batch that is not drawing or printing is here, so that the two

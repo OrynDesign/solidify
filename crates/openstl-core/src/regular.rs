@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Regularisation: faces that the numbers cannot tell apart are made to agree.
 //!
 //! Every plane and every curved surface is fitted on its own, so the faces of a

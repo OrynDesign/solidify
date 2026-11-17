@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The edges of a solid: a straight line, a circle or a free-form curve between two vertices.
 //!
 //! Each function writes the curve and then the `EDGE_CURVE` that bounds the faces, children first

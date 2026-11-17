@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """The look of the README: its colours and the SVG pictures drawn with them.
 
 GitHub removes CSS and scripts from a README, so the look of the project page can

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The XML of a 3MF package: a model part (`3D/3dmodel.model` and the parts that
 //! the production extension points to) and the relationships of the package.
 //!

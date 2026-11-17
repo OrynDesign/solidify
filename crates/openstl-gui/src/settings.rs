@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! What the window remembers between runs: the look (dark, light, or the same as
 //! the computer), the language, how triangles become faces (the surfaces), the colour
 //! of the model when the person chose one, and the files opened last.

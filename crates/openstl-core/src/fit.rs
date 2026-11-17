@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Surfaces found by fitting: the cylinders, cones, spheres and tori that no circle leads to.
 //!
 //! [`crate::bands`] marches from a circle that is known (the edge of a flat face, the end of a

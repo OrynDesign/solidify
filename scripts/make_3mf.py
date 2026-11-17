@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Writes a binary or ASCII STL as a 3MF file, to try the 3MF reader of openSTL.
 
 The package is made with Python's `zipfile` and `xml`-free string building, so it is

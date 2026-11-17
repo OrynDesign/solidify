@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! PLY reader (the Polygon File Format, or Stanford Triangle Format).
 //!
 //! PLY is what 3D scanners, photogrammetry programs and mesh tools such as MeshLab

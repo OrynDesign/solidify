@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! `openstl convert` with several models: what is asked, how it runs, what is printed.
 //!
 //! The work is done by `openstl_core::batch`, which the window uses too; this module

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Tests of the 3MF reader. Every package is built here, in code, from the
 //! triangles of the test cubes: no third-party file is involved.
 

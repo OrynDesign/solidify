@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Shared helpers for unit tests (compiled only for tests).
 
 use std::path::{Path, PathBuf};

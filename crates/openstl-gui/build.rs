@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Embeds the icon and the version information in the Windows executable, so
 //! Explorer, the taskbar and the file properties show openSTL instead of a
 //! generic program. The icon is `assets/icons/openstl.ico`, built from the logo
@@ -116,7 +119,10 @@ fn embed_windows_resources() {
         .set("FileDescription", "openSTL, STL to CAD converter")
         .set("InternalName", "openstl-gui")
         .set("OriginalFilename", "openstl-gui.exe")
-        .set("LegalCopyright", "Apache License 2.0");
+        .set(
+            "LegalCopyright",
+            "Copyright (c) 2026 Edoardo Guerra. GNU GPL version 3 or later",
+        );
     if let Err(error) = resources.compile() {
         println!("cargo:warning=the icon was not embedded in the executable: {error}");
     }

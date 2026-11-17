@@ -65,7 +65,7 @@ scripts/package-linux.sh --check-only BINARY...   only the two checks, on files 
   static build; the command line could be one (not tried).
 - **What is in it:** `bin/openstl`, `bin/openstl-gui`, `share/applications/openstl.desktop`, the
   logo as the scalable icon and 64, 128 and 256 pixel PNGs (cut out of `openstl.ico` with
-  Python 3), `LICENSE` (no third-party notices yet: see the [roadmap](roadmap.md#before-any-release-third-party-notices)),
+  Python 3), `LICENSE` and `NOTICE` (no third-party notices yet: see the [roadmap](roadmap.md#before-any-release-third-party-notices)),
   a `README.txt` with what the desktop has to provide and `install.sh`, which
   adds the entry and the icons under `~/.local/share` for the current user (the `Exec` line holds
   the whole path of the program, so do not move the folder afterwards; the line passes `%F`, so a file
@@ -97,7 +97,7 @@ python3 scripts/make_icns.py              # rebuilds the icon from the logo (nee
 - **What it makes:** `openstl-<version>-macos-<arch>.zip` (and its `.sha256`) holding
   `openSTL.app` (the window; `Contents/MacOS/openSTL`, `Info.plist`, `PkgInfo` and the icon
   `openstl.icns`), `bin/openstl` (the command line, outside the bundle because the two names differ
-  only in case), `LICENSE` (no third-party notices yet: see the [roadmap](roadmap.md#before-any-release-third-party-notices))
+  only in case), `LICENSE` and `NOTICE` (no third-party notices yet: see the [roadmap](roadmap.md#before-any-release-third-party-notices))
   and a `README.txt`. It builds both targets with
   `MACOSX_DEPLOYMENT_TARGET=11.0`, joins them with `lipo`, refuses a program that links to
   anything but the system's libraries, makes the bundle with `scripts/make_macos_bundle.py`

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Builds CAD-like test parts with OpenCASCADE and writes them as binary STL.
 
 The parts are tessellated the way a CAD system exports them (nodes shared along
