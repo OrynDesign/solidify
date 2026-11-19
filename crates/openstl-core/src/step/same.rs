@@ -357,9 +357,12 @@ mod tests {
         )
     }
 
+    /// The oracle writes the usual entities (a `LINE` for every straight edge), so the writer is asked
+    /// for them too.
     fn fixed_time() -> StepOptions {
         StepOptions {
             created: Some(0),
+            compact: crate::step::Compact::OFF,
             ..StepOptions::default()
         }
     }

@@ -291,6 +291,7 @@ impl Queue {
             faces: settings.surfaces.mode(),
             repair: true,
             overwrite: self.overwrite,
+            ..Options::default()
         };
 
         let (tx, events) = mpsc::channel();
@@ -811,6 +812,47 @@ mod tests {
         replace.start(settings(), quiet());
         finish(&mut replace);
         assert_eq!(replace.counts().converted, 3);
+    }
+
+    #[test]
+    fn the_queue_follows_the_default_of_the_library_for_fitting() {
+        use openstl_core::{ExportOptions, FaceMode, OutputFormat, export_with, export_with_fit};
+        // A real model that fitting makes lighter: 76 faces with it, 91 without.
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../samples/real-world/model-g.stl");
+        let dir = Dir::new();
+        let file = dir.file("model-g.stl", &std::fs::read(sample).unwrap());
+        let mut queue = Queue::new(rows(std::slice::from_ref(&file)));
+        queue.start(settings(), quiet());
+        finish(&mut queue);
+        let State::Done(result) = state_of(&queue, "model-g.stl") else {
+            panic!("not done");
+        };
+        let faces = result.report.as_ref().expect("converted").faces;
+        let model = openstl_core::load(&file).unwrap();
+        let (step, options) = (dir.at("library.step"), ExportOptions::default());
+        let by_default = export_with(
+            &model,
+            OutputFormat::Step,
+            &step,
+            &options,
+            FaceMode::Aligned,
+        );
+        assert_eq!(faces, by_default.unwrap().faces);
+        let options = ExportOptions {
+            overwrite: true,
+            ..options
+        };
+        let without = export_with_fit(
+            &model,
+            OutputFormat::Step,
+            &step,
+            &options,
+            FaceMode::Aligned,
+            false,
+        );
+        let without = without.unwrap().faces;
+        assert!(faces < without, "{faces} faces against {without}");
     }
 
     #[test]

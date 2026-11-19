@@ -10,7 +10,8 @@
 //! edges, planes, cylinders, cones, tori, spheres, circles and the volume of the
 //! solid (a plane by the area of its loops, a surface of revolution by integrating
 //! along its profile, a wall swept by a free-form curve by integrating along that
-//! curve, so none of it depends on how the writer computed anything).
+//! curve, a B-spline surface by evaluating it and integrating over the parameters
+//! that its loops enclose, so none of it depends on how the writer computed anything).
 
 use std::collections::{HashMap, HashSet};
 
@@ -124,6 +125,61 @@ impl StepFile {
         );
         SplineCurve {
             degree,
+            controls,
+            knots,
+        }
+    }
+
+    /// A `B_SPLINE_SURFACE_WITH_KNOTS`: its degrees, grid of control points and knots.
+    fn surface(&self, id: u64) -> SplineSurface {
+        assert_eq!(
+            self.entities[&id].name, "B_SPLINE_SURFACE_WITH_KNOTS",
+            "#{id}"
+        );
+        let parts = fields(self.args(id));
+        assert_eq!(parts.len(), 13, "#{id}: the fields of a B-spline surface");
+        let degree = [parts[1], parts[2]].map(|d| d.parse::<usize>().expect("a degree"));
+        assert!(
+            degree.iter().all(|&d| (1..=MAX_DEGREE).contains(&d)),
+            "#{id}: degrees {degree:?}"
+        );
+        assert!(
+            parts[5..8].iter().all(|flag| *flag == ".F."),
+            "#{id}: a closed surface, or one that crosses itself, is not what the writer writes"
+        );
+        let rows: Vec<Vec<u64>> = fields(parts[3]).iter().map(|row| refs(row)).collect();
+        let count = [rows.len(), rows[0].len()];
+        assert!(
+            rows.iter().all(|row| row.len() == count[1]),
+            "#{id}: the rows of control points are not all as long"
+        );
+        let controls: Vec<[f64; 3]> = rows.iter().flatten().map(|&c| self.triple(c)).collect();
+        let knots = [0, 1].map(|d| {
+            let multiplicities = numbers(parts[8 + d]);
+            let distinct = numbers(parts[10 + d]);
+            assert_eq!(multiplicities.len(), distinct.len(), "#{id}: knots");
+            let mut knots = Vec::new();
+            for (m, k) in multiplicities.iter().zip(&distinct) {
+                knots.extend(std::iter::repeat_n(*k, *m as usize));
+            }
+            assert_eq!(
+                knots.len(),
+                count[d] + degree[d] + 1,
+                "#{id}: knots and control points do not fit"
+            );
+            assert!(
+                knots.windows(2).all(|w| w[0] <= w[1]),
+                "#{id}: knots go back"
+            );
+            assert!(
+                knots[degree[d]] < knots[count[d]],
+                "#{id}: a surface with no extent"
+            );
+            knots
+        });
+        SplineSurface {
+            degree,
+            count,
             controls,
             knots,
         }
@@ -304,8 +360,289 @@ fn basis(i: usize, p: usize, u: f64, knots: &[f64]) -> f64 {
     value
 }
 
+/// A `B_SPLINE_SURFACE_WITH_KNOTS` as the file gives it: the evaluator of the tests, written from the
+/// textbook (the triangle of Cox and de Boor), nothing like the code that fitted and wrote the surface.
+struct SplineSurface {
+    /// The degree along `u` and along `v`.
+    degree: [usize; 2],
+    /// The control points along `u` and along `v`.
+    count: [usize; 2],
+    /// The control points, row by row: the one at `(i, j)` is `controls[i * count[1] + j]`.
+    controls: Vec<[f64; 3]>,
+    /// All the knots along `u` and along `v`, each as many times as its multiplicity says.
+    knots: [Vec<f64>; 2],
+}
+
+/// The span of the knots that holds `t`: the `k` of `degree..count` with `knots[k] <= t < knots[k + 1]`
+/// (the last span for the end of the domain).
+fn span(knots: &[f64], degree: usize, count: usize, t: f64) -> usize {
+    let mut k = degree;
+    while k + 1 < count && knots[k + 1] <= t {
+        k += 1;
+    }
+    k
+}
+
+/// The highest degree that a surface read here may have.
+const MAX_DEGREE: usize = 7;
+
+/// The `degree + 1` basis functions of `degree` that are not zero in span `k` at `t` (the first `degree + 1`
+/// of the array).
+fn basis_functions(knots: &[f64], k: usize, t: f64, degree: usize) -> [f64; MAX_DEGREE + 1] {
+    let mut n = [0.0; MAX_DEGREE + 1];
+    n[0] = 1.0;
+    let (mut left, mut right) = ([0.0; MAX_DEGREE + 1], [0.0; MAX_DEGREE + 1]);
+    for j in 1..=degree {
+        left[j] = t - knots[k + 1 - j];
+        right[j] = knots[k + j] - t;
+        let mut saved = 0.0;
+        for r in 0..j {
+            let part = n[r] / (right[r + 1] + left[j - r]);
+            n[r] = saved + right[r + 1] * part;
+            saved = left[j - r] * part;
+        }
+        n[j] = saved;
+    }
+    n
+}
+
+/// The same basis functions and their derivatives: `N'(i, p) = p (N(i, p - 1) / (t[i + p] - t[i])
+/// - N(i + 1, p - 1) / (t[i + p + 1] - t[i + 1]))`.
+fn basis_with_derivative(
+    knots: &[f64],
+    k: usize,
+    t: f64,
+    degree: usize,
+) -> ([f64; MAX_DEGREE + 1], [f64; MAX_DEGREE + 1]) {
+    let n = basis_functions(knots, k, t, degree);
+    let lower = basis_functions(knots, k, t, degree - 1);
+    let slope = |value: f64, width: f64| if width > 0.0 { value / width } else { 0.0 };
+    let mut d = [0.0; MAX_DEGREE + 1];
+    for (a, slot) in d.iter_mut().enumerate().take(degree + 1) {
+        let i = k - degree + a;
+        let mut x = 0.0;
+        if a >= 1 {
+            x += slope(lower[a - 1], knots[i + degree] - knots[i]);
+        }
+        if a < degree {
+            x -= slope(lower[a], knots[i + degree + 1] - knots[i + 1]);
+        }
+        *slot = degree as f64 * x;
+    }
+    (n, d)
+}
+
+/// Gauss-Legendre over `[-1, 1]`, ten points (the five on one side and their mirror images): exact for
+/// polynomials up to degree 19.
+const GAUSS: [(f64, f64); 5] = [
+    (0.148_874_338_981_631_2, 0.295_524_224_714_752_9),
+    (0.433_395_394_129_247_2, 0.269_266_719_309_996_3),
+    (0.679_409_568_299_024_4, 0.219_086_362_515_982),
+    (0.865_063_366_688_984_5, 0.149_451_349_150_580_6),
+    (0.973_906_528_517_171_7, 0.066_671_344_308_688_1),
+];
+
+/// The integral of `f` over `[a, b]` by ten Gauss points.
+fn gauss(a: f64, b: f64, mut f: impl FnMut(f64) -> f64) -> f64 {
+    let (half, middle) = ((b - a) / 2.0, (a + b) / 2.0);
+    GAUSS
+        .iter()
+        .map(|&(x, w)| w * (f(middle - half * x) + f(middle + half * x)))
+        .sum::<f64>()
+        * half
+}
+
+impl SplineSurface {
+    /// `[[u_low, u_high], [v_low, v_high]]`.
+    fn domain(&self) -> [[f64; 2]; 2] {
+        [0, 1].map(|d| [self.knots[d][self.degree[d]], self.knots[d][self.count[d]]])
+    }
+
+    /// The point of the surface at `(u, v)` and the two partial derivatives there; the parameters are
+    /// held inside the domain.
+    fn derivatives(&self, u: f64, v: f64) -> ([f64; 3], [f64; 3], [f64; 3]) {
+        let domain = self.domain();
+        let t = [u, v];
+        let t = [0, 1].map(|d| t[d].clamp(domain[d][0], domain[d][1]));
+        let k = [0, 1].map(|d| span(&self.knots[d], self.degree[d], self.count[d], t[d]));
+        let (nu, du) = basis_with_derivative(&self.knots[0], k[0], t[0], self.degree[0]);
+        let (nv, dv) = basis_with_derivative(&self.knots[1], k[1], t[1], self.degree[1]);
+        let (mut p, mut pu, mut pv) = ([0.0; 3], [0.0; 3], [0.0; 3]);
+        for a in 0..=self.degree[0] {
+            for b in 0..=self.degree[1] {
+                let i = k[0] - self.degree[0] + a;
+                let j = k[1] - self.degree[1] + b;
+                let c = self.controls[i * self.count[1] + j];
+                for x in 0..3 {
+                    p[x] += nu[a] * nv[b] * c[x];
+                    pu[x] += du[a] * nv[b] * c[x];
+                    pv[x] += nu[a] * dv[b] * c[x];
+                }
+            }
+        }
+        (p, pu, pv)
+    }
+
+    fn at(&self, u: f64, v: f64) -> [f64; 3] {
+        self.derivatives(u, v).0
+    }
+
+    /// The nearest point of the surface to `p`: its parameters and its distance. Without a first guess
+    /// the surface is sampled on a grid, so that the nearest of its folds is the one found; then Gauss
+    /// and Newton, a step being halved until it does not take the point farther.
+    fn nearest(&self, p: [f64; 3], guess: Option<[f64; 2]>) -> ([f64; 2], f64) {
+        let [[u_low, u_high], [v_low, v_high]] = self.domain();
+        let distance = |at: [f64; 2]| length(sub(self.at(at[0], at[1]), p));
+        let mut at = guess.unwrap_or_else(|| {
+            let cells = [0, 1].map(|d| 4 * (self.count[d] - self.degree[d]));
+            let mut best = (f64::MAX, [u_low, v_low]);
+            for i in 0..=cells[0] {
+                for j in 0..=cells[1] {
+                    let g = [
+                        u_low + (u_high - u_low) * i as f64 / cells[0] as f64,
+                        v_low + (v_high - v_low) * j as f64 / cells[1] as f64,
+                    ];
+                    let d = distance(g);
+                    if d < best.0 {
+                        best = (d, g);
+                    }
+                }
+            }
+            best.1
+        });
+        let mut best = distance(at);
+        for _ in 0..60 {
+            let (s, su, sv) = self.derivatives(at[0], at[1]);
+            let r = sub(s, p);
+            let (a, b, c) = (dot(su, su), dot(su, sv), dot(sv, sv));
+            let (f, g) = (-dot(su, r), -dot(sv, r));
+            let det = a * c - b * b;
+            if det.abs() < 1e-30 {
+                break;
+            }
+            let step = [(f * c - g * b) / det, (a * g - b * f) / det];
+            let mut scale = 1.0;
+            let mut moved = false;
+            for _ in 0..8 {
+                let next = [
+                    (at[0] + scale * step[0]).clamp(u_low, u_high),
+                    (at[1] + scale * step[1]).clamp(v_low, v_high),
+                ];
+                let d = distance(next);
+                if d <= best {
+                    at = next;
+                    best = d;
+                    moved = true;
+                    break;
+                }
+                scale *= 0.5;
+            }
+            if !moved || (scale * step[0]).abs() + (scale * step[1]).abs() < 1e-14 {
+                break;
+            }
+        }
+        (at, best)
+    }
+
+    /// The distinct knots strictly inside the domain along `u` (`d = 0`) or `v` (`d = 1`): the places
+    /// where what is integrated stops being one polynomial.
+    fn cuts(&self, d: usize) -> impl Iterator<Item = f64> + '_ {
+        let [low, high] = self.domain()[d];
+        self.knots[d]
+            .iter()
+            .copied()
+            .filter(move |&k| k > low && k < high)
+    }
+
+    /// The integral of `f(s, v)` for `s` from the start of the domain to `u`, span by span.
+    fn along_u(&self, f: &dyn Fn(f64, f64) -> f64, u: f64, v: f64) -> f64 {
+        let mut from = self.domain()[0][0];
+        let mut total = 0.0;
+        for cut in self.cuts(0) {
+            if cut >= u {
+                break;
+            }
+            if cut > from {
+                total += gauss(from, cut, |s| f(s, v));
+                from = cut;
+            }
+        }
+        total + gauss(from, u, |s| f(s, v))
+    }
+
+    /// The integral of `f` over the part of the parameter square that the `loops` enclose, the way
+    /// Green's theorem gives it: with `F(u, v)` the integral of `f` along `u` from the start of the
+    /// domain, `f` integrates to the sum over the loops of the integral of `F dv` along them. It has the
+    /// sign of the way the loops turn in `(u, v)` (counter-clockwise is positive, a hole turns the other
+    /// way). The loops are polygons of parameters; every side is cut where it crosses a knot line, so
+    /// that what is integrated (the volume's integrand is a polynomial of degree 8 in each of `u` and
+    /// `v` between knots) is smooth in every piece, and each piece is integrated by ten Gauss points.
+    fn loop_integral(&self, loops: &[Vec<[f64; 2]>], f: &dyn Fn(f64, f64) -> f64) -> f64 {
+        let mut total = 0.0;
+        for polygon in loops {
+            for k in 0..polygon.len() {
+                let (a, b) = (polygon[k], polygon[(k + 1) % polygon.len()]);
+                let dv = b[1] - a[1];
+                if dv == 0.0 {
+                    continue;
+                }
+                let mut ts = vec![0.0, 1.0];
+                for d in 0..2 {
+                    for cut in self.cuts(d) {
+                        let t = (cut - a[d]) / (b[d] - a[d]);
+                        if t > 0.0 && t < 1.0 {
+                            ts.push(t);
+                        }
+                    }
+                }
+                ts.sort_by(f64::total_cmp);
+                ts.dedup();
+                for w in ts.windows(2) {
+                    total += gauss(w[0], w[1], |t| {
+                        self.along_u(f, a[0] + t * (b[0] - a[0]), a[1] + t * dv)
+                    }) * dv;
+                }
+            }
+        }
+        total
+    }
+}
+
+/// The volume and the area that a face on a B-spline surface adds, from its loops as polygons of the
+/// parameters of the surface (the corners, and the points of the arcs and curves, each taken to its
+/// nearest point of the surface; the pieces of a chord are measured against the surface, not integrated
+/// along). With `n dA = +- (S_u x S_v) du dv`, the sign being the sense of the face, a third of
+/// `p . n` integrates over the parameters that the loops enclose, and so does `|S_u x S_v|` for the area.
+/// The loops of a face turn about its normal, so in `(u, v)` they turn counter-clockwise when the normal
+/// of the face is that of the surface: the signed area they enclose says whether the sense that the
+/// face declares is right, and the volume does not depend on it (the sign of the integral and the sign of
+/// the sense cancel).
+fn nurbs_contribution(
+    face: u64,
+    surface: &SplineSurface,
+    same_sense: bool,
+    loops: &[Vec<[f64; 2]>],
+) -> (f64, f64) {
+    let signed = surface.loop_integral(loops, &|_, _| 1.0);
+    assert_eq!(
+        signed > 0.0,
+        same_sense,
+        "face #{face}: its loops turn {} the normal of its surface but it says it agrees ({same_sense})",
+        if signed > 0.0 { "about" } else { "against" }
+    );
+    let volume = surface.loop_integral(loops, &|u, v| {
+        let (p, su, sv) = surface.derivatives(u, v);
+        dot(p, cross(su, sv))
+    });
+    let area = surface.loop_integral(loops, &|u, v| {
+        let (_, su, sv) = surface.derivatives(u, v);
+        length(cross(su, sv))
+    });
+    (volume / 3.0, signed.signum() * area)
+}
+
 /// The fields of the arguments of an entity, split at the commas outside brackets.
-fn fields(args: &str) -> Vec<&str> {
+pub(crate) fn fields(args: &str) -> Vec<&str> {
     let inner = args.trim();
     let inner = &inner[1..inner.len() - 1];
     let (mut depth, mut start, mut out) = (0usize, 0usize, Vec::new());
@@ -325,7 +662,7 @@ fn fields(args: &str) -> Vec<&str> {
 }
 
 /// The numbers of a bracketed list: `(0.,0.5,1.)`.
-fn numbers(list: &str) -> Vec<f64> {
+pub(crate) fn numbers(list: &str) -> Vec<f64> {
     list.trim()
         .trim_start_matches('(')
         .trim_end_matches(')')
@@ -365,7 +702,7 @@ pub(crate) fn refs(args: &str) -> Vec<u64> {
 }
 
 /// What [`verify`] found in a file.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Verified {
     pub faces: usize,
     pub edges: usize,
@@ -385,6 +722,10 @@ pub(crate) struct Verified {
     pub spheres: usize,
     /// Faces that are free-form walls (a curve swept along a line).
     pub extrusions: usize,
+    /// Faces on a B-spline surface.
+    pub nurbs: usize,
+    /// The area of those faces, from the surfaces and their loops.
+    pub nurbs_area: f64,
     /// Edges that are circles or arcs.
     pub circles: usize,
     /// Edges that are B-splines.
@@ -624,10 +965,16 @@ enum Surface {
         profile: Vec<[f64; 3]>,
         closed: bool,
     },
+    /// A B-spline surface, its control points relative to the first vertex.
+    Nurbs(SplineSurface),
 }
 
 /// How many points of its curve the surface of an extrusion is made of.
 const PROFILE_SAMPLES: usize = 2000;
+
+/// In how many pieces a straight edge of a face on a B-spline surface is followed: it is a chord, which
+/// may leave the surface between its ends.
+const NURBS_EDGE_PIECES: usize = 8;
 
 /// The distance of `p`, taken to the plane of the curve along `axis`, from the polyline of the
 /// curve, and where on it (the parameter of the nearest point, a fraction of the whole).
@@ -663,10 +1010,22 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
     verify_with(file, 1.0)
 }
 
+/// What the reader says of the faces on B-spline surfaces alone, for a file that has faces it cannot
+/// read yet (the real model F has tori that end in chords): every edge and every corner of those faces
+/// within the declared uncertainty of their surfaces, the sense of their loops, their area. The other
+/// faces, the shells and the volume are not looked at.
+pub(crate) fn verify_nurbs_faces(file: &StepFile) -> Verified {
+    verify_inner(file, 1.0, true)
+}
+
 /// [`verify`], allowing a vertex to lie `leeway` times the uncertainty the file declares from its
 /// surface or curve. The writer declares four times the largest distance of a vertex from its
 /// surfaces and from the curves of its edges, so a leeway of 1 is what a file must meet.
 pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
+    verify_inner(file, leeway, false)
+}
+
+fn verify_inner(file: &StepFile, leeway: f64, only_nurbs: bool) -> Verified {
     // The uncertainty the file declares: how far a vertex may lie from a surface.
     let declared = {
         let measure = file.ids_named("UNCERTAINTY_MEASURE_WITH_UNIT");
@@ -843,10 +1202,14 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
     let mut shell_volume: HashMap<u64, f64> = HashMap::new();
     let mut holes = 0;
     let (mut cylinders, mut cones, mut tori, mut spheres, mut extrusions) = (0, 0, 0, 0, 0);
+    let (mut nurbs, mut nurbs_area) = (0, 0.0);
     for &face in &faces {
         let r = file.refs_of(face);
         assert!(r.len() >= 2, "face #{face}: bounds and a surface");
         let (&surface_id, bounds) = r.split_last().expect("a face has a surface");
+        if only_nurbs && file.entities[&surface_id].name != "B_SPLINE_SURFACE_WITH_KNOTS" {
+            continue;
+        }
         let surface_args = file.refs_of(surface_id);
         let same_sense = file.args(face).ends_with(".T.)");
         let revolved = |shape: Shape| {
@@ -910,6 +1273,14 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
                     closed,
                 }
             }
+            "B_SPLINE_SURFACE_WITH_KNOTS" => {
+                nurbs += 1;
+                let mut spline = file.surface(surface_id);
+                for c in &mut spline.controls {
+                    *c = sub(*c, origin);
+                }
+                Surface::Nurbs(spline)
+            }
             other => panic!("face #{face}: surface {other}"),
         };
 
@@ -921,6 +1292,8 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
         let mut seam_span: Option<f64> = None;
         // The points the loops of the face run through, loop by loop.
         let mut traced: Vec<Vec<[f64; 3]>> = Vec::new();
+        // The same loops as polygons of the parameters of a B-spline surface.
+        let mut parameters: Vec<Vec<[f64; 2]>> = Vec::new();
         // A free-form curve on a surface of revolution: where it meets another surface.
         let mut has_curve = false;
         for (i, &bound) in bounds.iter().enumerate() {
@@ -944,6 +1317,8 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
             let mut area = [0.0; 3];
             let mut has_circle = false;
             let mut trace: Vec<[f64; 3]> = Vec::new();
+            // The points of `trace` that are in a chord, between its ends: measured, not integrated along.
+            let mut between: Vec<usize> = Vec::new();
             for oriented in file.refs_of(lp) {
                 let edge = file.refs_of(oriented)[0];
                 let ends = file.refs_of(edge);
@@ -967,7 +1342,17 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
                 chain.push((from, to));
                 match &curves[&edge] {
                     Curve::Line => {
-                        trace.push(p);
+                        if matches!(surface, Surface::Nurbs(_)) {
+                            for k in 0..NURBS_EDGE_PIECES {
+                                let t = k as f64 / NURBS_EDGE_PIECES as f64;
+                                if k > 0 {
+                                    between.push(trace.len());
+                                }
+                                trace.push(std::array::from_fn(|j| p[j] + t * (q[j] - p[j])));
+                            }
+                        } else {
+                            trace.push(p);
+                        }
                         area = add(area, cross(p, q));
                         if let Surface::Revolved(rev) = &surface {
                             // A straight edge of a surface of revolution lies on it.
@@ -1085,6 +1470,8 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
                             Surface::Extruded { .. } => {
                                 panic!("face #{face}: a circle on a free-form wall")
                             }
+                            // its points are measured with the rest of the loop
+                            Surface::Nurbs(_) => {}
                         }
                     }
                     Curve::Spline { samples } => {
@@ -1113,6 +1500,8 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
                                     let (_, z, rho) = rev.frame.polar(*at);
                                     rev.distance(rho, z).abs()
                                 }
+                                // its points are measured with the rest of the loop
+                                Surface::Nurbs(_) => 0.0,
                             };
                             assert!(
                                 off <= slack(1.0 + length(*at)),
@@ -1187,6 +1576,25 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
                         );
                     }
                 }
+                Surface::Nurbs(spline) => {
+                    // Every point of the loop, the corners and the chords alike, is within the
+                    // uncertainty the file declares of the surface of the face: each is taken to its
+                    // nearest point, from the one before it.
+                    let mut guess = None;
+                    let mut polygon = Vec::with_capacity(trace.len());
+                    for (k, p) in trace.iter().enumerate() {
+                        let (at, off) = spline.nearest(*p, guess);
+                        assert!(
+                            off <= slack(scale),
+                            "face #{face}: an edge is {off:e} off its surface (declared {uncertainty:e})"
+                        );
+                        guess = Some(at);
+                        if between.binary_search(&k).is_err() {
+                            polygon.push(at);
+                        }
+                    }
+                    parameters.push(polygon);
+                }
             }
             if i > 0 {
                 holes += 1;
@@ -1229,8 +1637,24 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
                 profile,
                 closed,
             } => extruded_volume(face, *axis, profile, *closed, same_sense, &traced),
+            Surface::Nurbs(spline) => {
+                let (volume, area) = nurbs_contribution(face, spline, same_sense, &parameters);
+                nurbs_area += area;
+                volume
+            }
         };
         *shell_volume.entry(shell_of_face[&face]).or_insert(0.0) += contribution;
+    }
+
+    if only_nurbs {
+        return Verified {
+            faces: faces.len(),
+            nurbs,
+            nurbs_area,
+            uncertainty: declared,
+            edge_mismatch: mismatch,
+            ..Verified::default()
+        };
     }
 
     // Shells and solids. A solid is a `MANIFOLD_SOLID_BREP` over one closed shell, or a
@@ -1362,6 +1786,8 @@ pub(crate) fn verify_with(file: &StepFile, leeway: f64) -> Verified {
         tori,
         spheres,
         extrusions,
+        nurbs,
+        nurbs_area,
         circles: curves
             .values()
             .filter(|c| matches!(c, Curve::Circle { .. }))
@@ -1755,5 +2181,206 @@ mod tests {
         rings.extend(arcs(1.0, -TAU, 1));
         rings.extend(arcs(2.0, TAU, 1));
         wall(&rings);
+    }
+
+    /// A small deterministic stream of numbers in `[0, 1)`.
+    fn stream(seed: u64) -> impl FnMut() -> f64 {
+        let mut state = seed;
+        move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) as f64) / (1u64 << 31) as f64
+        }
+    }
+
+    /// A bicubic surface with these knots whose control points are a random net about a plane.
+    fn wavy(knots_u: Vec<f64>, knots_v: Vec<f64>) -> SplineSurface {
+        let (nu, nv) = (knots_u.len() - 4, knots_v.len() - 4);
+        let mut next = stream(7);
+        let mut controls = Vec::new();
+        for i in 0..nu {
+            for j in 0..nv {
+                controls.push([i as f64, j as f64, 0.6 * next()]);
+            }
+        }
+        SplineSurface {
+            degree: [3, 3],
+            count: [nu, nv],
+            controls,
+            knots: [knots_u, knots_v],
+        }
+    }
+
+    /// Knots over `[0, 2]` with a double knot inside and a single one.
+    fn knots() -> Vec<f64> {
+        vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0]
+    }
+
+    #[test]
+    fn the_basis_functions_add_up_to_one_and_their_derivatives_to_nothing() {
+        let knots = knots();
+        let count = knots.len() - 4;
+        for step in 0..=200 {
+            let t = 2.0 * step as f64 / 200.0;
+            let k = span(&knots, 3, count, t);
+            assert!(knots[k] <= t && (t < knots[k + 1] || k == count - 1));
+            let (n, d) = basis_with_derivative(&knots, k, t, 3);
+            assert!((n.iter().sum::<f64>() - 1.0).abs() < 1e-14, "{t}");
+            assert!(d.iter().sum::<f64>().abs() < 1e-12, "{t}");
+            assert!(n.iter().all(|&x| x >= -1e-15));
+        }
+    }
+
+    #[test]
+    fn a_surface_is_evaluated_like_the_library_that_fits_it_and_its_derivatives_agree_with_differences()
+     {
+        use crate::nurbs::BSplineSurface;
+        let surface = wavy(knots(), knots());
+        let library = BSplineSurface::new(
+            surface.knots[0].clone(),
+            surface.knots[1].clone(),
+            surface.count[0],
+            surface.count[1],
+            surface.controls.clone(),
+        );
+        let h = 1e-6;
+        for &(u, v) in &[
+            (0.0, 0.0),
+            (0.3, 1.7),
+            (0.5, 1.07),
+            (1.0, 0.5),
+            (1.2, 0.5),
+            (1.99, 2.0),
+            (2.0, 2.0),
+        ] {
+            let (p, pu, pv) = surface.derivatives(u, v);
+            let q = library.point(u, v);
+            assert!(length(sub(p, q)) < 1e-12, "{p:?} {q:?}");
+            let (a, b) = (surface.at(u + h, v), surface.at(u - h, v));
+            let (c, d) = (surface.at(u, v + h), surface.at(u, v - h));
+            for k in 0..3 {
+                if u > 0.01 && u < 1.98 {
+                    assert!(
+                        (pu[k] - (a[k] - b[k]) / (2.0 * h)).abs() < 1e-6,
+                        "u {k} at {u} {v}"
+                    );
+                }
+                if v > 0.01 && v < 1.98 {
+                    assert!(
+                        (pv[k] - (c[k] - d[k]) / (2.0 * h)).abs() < 1e-6,
+                        "v {k} at {u} {v}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ten_gauss_points_integrate_a_polynomial_of_degree_nineteen_exactly() {
+        let weights: f64 = GAUSS.iter().map(|g| 2.0 * g.1).sum();
+        assert!((weights - 2.0).abs() < 1e-15, "{weights}");
+        for degree in [0, 1, 6, 13, 19] {
+            let found = gauss(-1.0, 1.0, |x| x.powi(degree));
+            let exact = if degree % 2 == 1 {
+                0.0
+            } else {
+                2.0 / (degree + 1) as f64
+            };
+            assert!((found - exact).abs() < 1e-14, "{degree}: {found} {exact}");
+        }
+        let found = gauss(0.0, 2.0, |x| 3.0 * x * x);
+        assert!((found - 8.0).abs() < 1e-13, "{found}");
+    }
+
+    #[test]
+    fn the_nearest_point_is_found_with_a_guess_and_without_one() {
+        let surface = wavy(knots(), knots());
+        for &(u, v) in &[(0.4, 0.6), (1.7, 0.3), (1.0, 1.9)] {
+            let (p, pu, pv) = surface.derivatives(u, v);
+            let normal = cross(pu, pv);
+            let n = normal.map(|x| x / length(normal));
+            let target = std::array::from_fn(|k| p[k] + 0.01 * n[k]);
+            let (guess, off) = surface.nearest(target, Some([u + 0.05, v - 0.04]));
+            assert!((off - 0.01).abs() < 1e-9, "{off}");
+            assert!(
+                (guess[0] - u).abs() < 1e-6 && (guess[1] - v).abs() < 1e-6,
+                "{guess:?}"
+            );
+            let (found, off) = surface.nearest(target, None);
+            assert!(
+                (off - 0.01).abs() < 1e-9 && (found[0] - u).abs() < 1e-6,
+                "{found:?} {off}"
+            );
+        }
+        // far above the surface, over its corner: the nearest point is the corner
+        let corner = surface.at(0.0, 0.0);
+        let (at, off) = surface.nearest([corner[0] - 1.0, corner[1] - 1.0, corner[2]], None);
+        assert!(
+            at[0] < 1e-9 && at[1] < 1e-9 && (off - 2f64.sqrt()).abs() < 1e-6,
+            "{at:?} {off}"
+        );
+    }
+
+    /// A flat square over `[0, 2]^2`: `S(u, v) = (u, v, 0)`, which a bicubic surface is exactly.
+    fn flat() -> SplineSurface {
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+        let greville = |i: usize| (knots[i + 1] + knots[i + 2] + knots[i + 3]) / 3.0;
+        let mut controls = Vec::new();
+        for i in 0..5 {
+            for j in 0..5 {
+                controls.push([greville(i), greville(j), 0.0]);
+            }
+        }
+        SplineSurface {
+            degree: [3, 3],
+            count: [5, 5],
+            controls,
+            knots: [knots.clone(), knots],
+        }
+    }
+
+    #[test]
+    fn the_loops_enclose_what_they_say_and_a_hole_takes_its_area_out() {
+        let surface = flat();
+        let square = |a: f64, b: f64| vec![[a, a], [b, a], [b, b], [a, b]];
+        let outer = square(0.0, 2.0);
+        let mut hole = square(0.5, 1.5);
+        hole.reverse();
+        let measure = |u: f64, v: f64| {
+            let (_, su, sv) = surface.derivatives(u, v);
+            length(cross(su, sv))
+        };
+        let one = |_: f64, _: f64| 1.0;
+        assert!((surface.loop_integral(std::slice::from_ref(&outer), &one) - 4.0).abs() < 1e-12);
+        assert!((surface.loop_integral(&[outer.clone(), hole.clone()], &one) - 3.0).abs() < 1e-12);
+        assert!(
+            (surface.loop_integral(&[outer.clone(), hole.clone()], &measure) - 3.0).abs() < 1e-12
+        );
+        // clockwise loops give the area with a minus sign
+        let mut turned = outer.clone();
+        turned.reverse();
+        assert!((surface.loop_integral(&[turned], &one) + 4.0).abs() < 1e-12);
+        // a triangle that crosses the knot line at 1: half of the product of its legs
+        let triangle = vec![[0.2, 0.3], [1.8, 0.3], [0.2, 1.9]];
+        assert!((surface.loop_integral(&[triangle], &one) - 0.5 * 1.6 * 1.6).abs() < 1e-12);
+        // the volume under the plane `z = 1` by `p . normal / 3` over the top of a box is its third
+        let top = SplineSurface {
+            controls: surface.controls.iter().map(|c| [c[0], c[1], 1.0]).collect(),
+            ..flat()
+        };
+        let (volume, area) = nurbs_contribution(1, &top, true, &[outer]);
+        assert!(
+            (volume - 4.0 / 3.0).abs() < 1e-12 && (area - 4.0).abs() < 1e-12,
+            "{volume} {area}"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "but it says it agrees (false)")]
+    fn a_sense_that_the_loops_do_not_follow_is_found() {
+        let surface = flat();
+        let loops = vec![vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]];
+        nurbs_contribution(1, &surface, false, &loops);
     }
 }

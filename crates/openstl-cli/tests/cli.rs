@@ -66,6 +66,73 @@ fn write_cube(name: &str) -> PathBuf {
     path
 }
 
+/// Writes a binary STL of a closed plate, 20 by 15, whose top is the free-form surface
+/// `z = 3 + 0.4 sin(x / 3) cos(y / 4)` (a grid of 24 by 18 cells, 864 triangles) over a flat bottom and
+/// four straight walls: the top is no plane, cylinder, cone, torus or sphere.
+fn write_bump_plate(name: &str) -> PathBuf {
+    let (nx, ny) = (24usize, 18usize);
+    let z = |x: f64, y: f64| 3.0 + 0.4 * (x / 3.0).sin() * (y / 4.0).cos();
+    let p = |i: usize, j: usize, top: bool| -> [f32; 3] {
+        let (x, y) = (i as f64 * 20.0 / nx as f64, j as f64 * 15.0 / ny as f64);
+        [x as f32, y as f32, if top { z(x, y) as f32 } else { 0.0 }]
+    };
+    let mut triangles: Vec<[[f32; 3]; 3]> = Vec::new();
+    for i in 0..nx {
+        for j in 0..ny {
+            triangles.push([p(i, j, true), p(i + 1, j, true), p(i + 1, j + 1, true)]);
+            triangles.push([p(i, j, true), p(i + 1, j + 1, true), p(i, j + 1, true)]);
+        }
+    }
+    let tops = triangles.len();
+    for i in 0..nx {
+        for j in 0..ny {
+            triangles.push([p(i, j, false), p(i + 1, j, false), p(i + 1, j + 1, false)]);
+            triangles.push([p(i, j, false), p(i + 1, j + 1, false), p(i, j + 1, false)]);
+        }
+    }
+    for i in 0..nx {
+        for y in [0, ny] {
+            triangles.push([p(i, y, false), p(i + 1, y, false), p(i + 1, y, true)]);
+            triangles.push([p(i, y, false), p(i + 1, y, true), p(i, y, true)]);
+        }
+    }
+    for j in 0..ny {
+        for x in [0, nx] {
+            triangles.push([p(x, j, false), p(x, j + 1, false), p(x, j + 1, true)]);
+            triangles.push([p(x, j, false), p(x, j + 1, true), p(x, j, true)]);
+        }
+    }
+    // the bottom and the walls are flat: turn each so that it faces away from the middle of the plate
+    let middle = [10f32, 7.5, 1.5];
+    for t in &mut triangles[tops..] {
+        let (a, b) = (
+            std::array::from_fn::<f32, 3, _>(|k| t[1][k] - t[0][k]),
+            std::array::from_fn::<f32, 3, _>(|k| t[2][k] - t[0][k]),
+        );
+        let n = [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ];
+        let c: [f32; 3] = std::array::from_fn(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0 - middle[k]);
+        if n[0] * c[0] + n[1] * c[1] + n[2] * c[2] < 0.0 {
+            t.swap(1, 2);
+        }
+    }
+    let mut bytes = vec![0u8; 80];
+    bytes.extend_from_slice(&(triangles.len() as u32).to_le_bytes());
+    for triangle in &triangles {
+        bytes.extend_from_slice(&[0u8; 12]);
+        for coordinate in triangle.iter().flatten() {
+            bytes.extend_from_slice(&coordinate.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[0u8; 2]);
+    }
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
 /// Writes a binary STL of a hollow cube: the cube of edge 10 and, inside it, a cube of edge 4
 /// facing inwards (a cavity): 24 triangles, two shells, one solid with one void.
 fn write_hollow_cube(name: &str) -> PathBuf {
@@ -273,6 +340,142 @@ fn convert_writes_a_step_solid_next_to_the_input() {
     assert!(content.starts_with("ISO-10303-21;"));
     assert!(content.contains("MANIFOLD_SOLID_BREP("));
     assert!(content.ends_with("END-ISO-10303-21;\n"));
+}
+
+#[test]
+fn straight_edges_are_polylines_unless_no_compact_is_asked_for_and_it_is_the_same_solid() {
+    let file = write_cube("compact.stl");
+    let step = fresh(&file.with_extension("step"));
+    let compact = openstl(&["convert", file.to_str().unwrap()]);
+    assert!(compact.status.success(), "{}", text(&compact.stderr));
+    let small = std::fs::read_to_string(&step).unwrap();
+    // 12 edges as polylines, and a plane without a reference direction (`$`)
+    assert_eq!(small.matches("POLYLINE(").count(), 12, "{small}");
+    assert!(
+        !small.contains("LINE('',#") && small.contains(",$)"),
+        "{small}"
+    );
+    let usual = openstl(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--overwrite",
+        "--no-compact",
+    ]);
+    assert!(usual.status.success(), "{}", text(&usual.stderr));
+    let large = std::fs::read_to_string(&step).unwrap();
+    assert!(
+        large.contains("LINE('',#") && !large.contains("POLYLINE("),
+        "{large}"
+    );
+    assert!(!large.contains(",$)"), "{large}");
+    // the same solid: faces, edges and corners
+    for out in [&compact, &usual] {
+        assert!(
+            text(&out.stdout).contains("1 solid(s), 6 faces (6 planar), 12 edges, 8 vertices"),
+            "{}",
+            text(&out.stdout)
+        );
+    }
+    // `info` has no file to write the entities of
+    let refused = openstl(&["info", file.to_str().unwrap(), "--no-compact"]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(text(&refused.stderr).contains("`--no-compact` is for `convert`"));
+}
+
+#[test]
+fn nurbs_makes_the_free_top_of_a_plate_one_face_and_is_off_unless_asked_for() {
+    let file = write_bump_plate("nurbs-plate.stl");
+    let step = fresh(&file.with_extension("step"));
+    let plain = openstl(&["convert", file.to_str().unwrap()]);
+    assert!(plain.status.success(), "{}", text(&plain.stderr));
+    let before = std::fs::read_to_string(&step).unwrap();
+    assert!(!before.contains("B_SPLINE_SURFACE"), "off unless asked for");
+    assert!(!text(&plain.stdout).contains("B-spline faces:"));
+    let out = openstl(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--overwrite",
+        "--nurbs=0.002",
+    ]);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{}{}", stdout, text(&out.stderr));
+    let after = std::fs::read_to_string(&step).unwrap();
+    assert_eq!(after.matches("=B_SPLINE_SURFACE_WITH_KNOTS(").count(), 1);
+    // the top (864 triangles, most of them faces of their own) is one face with the walls and the bottom
+    assert!(
+        stdout.contains("1 solid(s), 6 faces (5 planar, 1 B-spline)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("B-spline faces: 1 patch(es) of 864 triangles"),
+        "{stdout}"
+    );
+    // where a wall cuts the top the rim is a B-spline curve of the file, and the line says how many
+    assert!(
+        stdout.contains("with 2 edge(s) on curves where a flat face cuts the surface"),
+        "{stdout}"
+    );
+    assert_eq!(after.matches("=B_SPLINE_CURVE_WITH_KNOTS(").count(), 2);
+    assert!(
+        after.len() * 10 < before.len(),
+        "{} against {}",
+        after.len(),
+        before.len()
+    );
+    // the deviation line is that of the vertices, within the distance asked for
+    let line = stdout
+        .lines()
+        .find(|l| l.starts_with("Deviation: "))
+        .unwrap();
+    assert!(
+        line.contains("e-4 mm at most") || line.contains("0.001"),
+        "{line}"
+    );
+    // the same file twice
+    let again = openstl(&[
+        "convert",
+        file.to_str().unwrap(),
+        "-o",
+        step.with_extension("again.step").to_str().unwrap(),
+        "--overwrite",
+        "--nurbs=0.002",
+    ]);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    let strip = |text: &str| {
+        text.lines().skip(5).collect::<Vec<_>>().join(
+            "
+",
+        )
+    };
+    let second = std::fs::read_to_string(step.with_extension("again.step")).unwrap();
+    assert_eq!(strip(&after), strip(&second));
+    let _ = std::fs::remove_file(step.with_extension("again.step"));
+}
+
+#[test]
+fn nurbs_is_for_one_model_and_for_convert_only() {
+    let file = write_cube("nurbs-usage.stl");
+    let path = file.to_str().unwrap();
+    for args in [
+        vec!["convert", path, "--nurbs", "--report", "x.json"],
+        vec!["convert", path, "--nurbs", "-r"],
+        vec!["convert", path, "--nurbs", "--out-dir", "x"],
+        vec!["convert", path, "--nurbs=0"],
+        vec!["info", path, "--nurbs"],
+    ] {
+        let out = openstl(&args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        assert!(
+            text(&out.stderr).contains("--nurbs"),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+    }
 }
 
 #[test]
@@ -2715,52 +2918,60 @@ fn faces_said(stdout: &str) -> usize {
 }
 
 #[test]
-fn fit_is_experimental_off_unless_asked_for_and_only_for_one_model() {
+fn fitting_is_on_by_default_and_no_fit_turns_it_off_for_every_kind_of_run() {
     let model_g = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../samples/real-world/model-g.stl");
-    let (plain, fitted) = (
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fit-plain.step"),
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fit-fitted.step"),
+    let model_g = model_g.to_str().unwrap();
+    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let (fitted, plain) = (
+        fresh(&tmp.join("fit-on.step")),
+        fresh(&tmp.join("fit-off.step")),
     );
-    for file in [&plain, &fitted] {
-        fresh(file);
-    }
-    let without = openstl(&[
-        "convert",
-        model_g.to_str().unwrap(),
-        "-o",
-        plain.to_str().unwrap(),
-    ]);
-    assert!(without.status.success(), "{}", text(&without.stderr));
-    let with = openstl(&[
-        "convert",
-        model_g.to_str().unwrap(),
-        "-o",
-        fitted.to_str().unwrap(),
-        "--fit",
-    ]);
-    assert!(with.status.success(), "{}", text(&with.stderr));
-    // Fitting finds the fillets and chamfers that the circles do not lead to: fewer faces.
+    let on = openstl(&["convert", model_g, "-o", fitted.to_str().unwrap()]);
+    assert!(on.status.success(), "{}", text(&on.stderr));
+    let off = openstl(&["convert", model_g, "-o", plain.to_str().unwrap(), "--no-fit"]);
+    assert!(off.status.success(), "{}", text(&off.stderr));
+    // Fitting finds the fillets and chamfers that no circle leads to: fewer faces than without it.
     let (a, b) = (
-        faces_said(&text(&without.stdout)),
-        faces_said(&text(&with.stdout)),
+        faces_said(&text(&off.stdout)),
+        faces_said(&text(&on.stdout)),
     );
-    assert!(b < a, "{b} faces with --fit against {a} without");
-    // It is for one model, and `--help` says it is experimental.
-    let help = openstl(&["--help"]);
-    assert!(text(&help.stdout).contains("--fit             EXPERIMENTAL, off by default"));
-    let info = openstl(&["info", model_g.to_str().unwrap(), "--fit"]);
+    assert!(b < a, "{b} faces by default against {a} with --no-fit");
+    // `--help` says how to turn it off.
+    assert!(text(&openstl(&["--help"]).stdout).contains("--no-fit "));
+    // A batch and a conversion with a face report take the switch as a single conversion does.
+    let (many, report) = (tmp.join("fit-batch"), tmp.join("fit-report.step"));
+    for (flag, same_as) in [(Some("--no-fit"), &plain), (None, &fitted)] {
+        let _ = std::fs::remove_dir_all(&many);
+        let mut args = vec!["convert", model_g, "--out-dir", many.to_str().unwrap()];
+        args.extend(flag);
+        let batch = openstl(&args);
+        assert!(batch.status.success(), "{}", text(&batch.stderr));
+        assert_eq!(
+            step_without_time(&many.join("model-g.step")),
+            step_without_time(same_as),
+            "a batch, {flag:?}"
+        );
+        fresh(&report);
+        let json = fresh(&tmp.join("fit-report.json"));
+        let mut args = vec!["convert", model_g, "-o", report.to_str().unwrap()];
+        args.extend(["--report", json.to_str().unwrap()]);
+        args.extend(flag);
+        let with_report = openstl(&args);
+        assert!(
+            with_report.status.success(),
+            "{}",
+            text(&with_report.stderr)
+        );
+        assert_eq!(
+            step_without_time(&report),
+            step_without_time(same_as),
+            "a report, {flag:?}"
+        );
+    }
+    // `info` says nothing about faces unless it writes the report.
+    let info = openstl(&["info", model_g, "--no-fit"]);
     assert_eq!(info.status.code(), Some(2));
-    let batch = openstl(&[
-        "convert",
-        model_g.to_str().unwrap(),
-        model_g.to_str().unwrap(),
-        "--fit",
-    ]);
-    assert_eq!(batch.status.code(), Some(2), "{}", text(&batch.stderr));
-    assert!(
-        text(&batch.stderr).contains("`--fit` is experimental"),
-        "{}",
-        text(&batch.stderr)
-    );
+    let gone = openstl(&["convert", model_g, "--fit"]);
+    assert_eq!(gone.status.code(), Some(2), "{}", text(&gone.stderr));
 }

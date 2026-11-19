@@ -16,6 +16,7 @@ import io
 import math
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -458,6 +459,28 @@ def box_step(x, y, z, at=(0.0, 0.0, 0.0)):
     return head + "\n".join(lines) + "\nENDSEC;\nEND-ISO-10303-21;\n"
 
 
+def box_with_a_flat_spline_top(x, y, z):
+    """The STEP file of the box with the plane of its top face (the last face) replaced by a flat bicubic
+    patch over it: the same solid, the top a face on a B-spline surface."""
+    text = box_step(x, y, z)
+    last = max(int(n) for n in re.findall(r"^#(\d+)=", text, flags=re.M))
+    plane = list(re.finditer(r"^#(\d+)=PLANE\('',#\d+\);$", text, flags=re.M))[-1]
+    points, rows = [], []
+    for i in range(4):
+        row = []
+        for j in range(4):
+            last += 1
+            points.append("#%d=CARTESIAN_POINT('',(%r,%r,%r));" % (last, x * i / 3.0, y * j / 3.0, z))
+            row.append("#%d" % last)
+        rows.append("(" + ",".join(row) + ")")
+    spline = (
+        "#%s=B_SPLINE_SURFACE_WITH_KNOTS('',3,3,(%s),.UNSPECIFIED.,.F.,.F.,.F.,(4,4),(4,4),(0.,1.),(0.,1.),"
+        ".UNSPECIFIED.);" % (plane.group(1), ",".join(rows))
+    )
+    text = text[: plane.start()] + spline + text[plane.end():]
+    return text.replace("ENDSEC;\nEND-ISO-10303-21;", "\n".join(points) + "\nENDSEC;\nEND-ISO-10303-21;")
+
+
 @unittest.skipUnless(vs.HAVE_OCC, "OpenCASCADE is not installed (pip install cadquery-ocp)")
 class OneSolidEndToEnd(unittest.TestCase):
     """A box, judged by the script itself: the counts, the verdicts, the lines the callers read."""
@@ -489,10 +512,25 @@ class OneSolidEndToEnd(unittest.TestCase):
         for label in ("solids", "faces", "voids", "valid shape", "surfaces", "aligned", "bounding box", "volume", "area"):
             self.assertTrue(any(l.startswith("  [ok] " + label + ":") for l in lines), (label, out))
         self.assertIn("  [ok] surfaces: 6 planes, no curved faces, 0 other", lines)
-        self.assertIn("  edges: 12 lines, 0 circles, 0 B-splines, 0 other", lines)
+        self.assertIn("  edges: 12 lines, 0 polylines, 0 circles, 0 B-splines, 0 other", lines)
         self.assertIn("  faces with a hole: 0; with a hole or more than four edges: 0", lines)
         self.assertIn("  directions: 6; worst departure from parallel or perpendicular 0.00e+00", lines)
         self.assertFalse(any("[FAIL]" in l or "skipped" in l for l in lines))
+
+    def test_a_face_on_a_bspline_surface_is_a_kind_of_its_own(self):
+        step = os.path.join(self.dir, "box-spline-top.step")
+        with open(step, "w") as f:
+            f.write(box_with_a_flat_spline_top(10.0, 20.0, 30.0))
+        status, out, _ = self.run_script("--faces", "6", "--bsplines", "1", step=step)
+        self.assertEqual(status, 0, out)
+        lines = out.splitlines()
+        self.assertIn("  [ok] surfaces: 5 planes, 1 bsplines, 0 other", lines)
+        self.assertIn("  [ok] bsplines: 1 (expected 1)", lines)
+        self.assertIn("    B-spline surface of 4 by 4 control points, degrees 3 and 3", lines)
+        self.assertEqual(lines[-1], "PASS")
+        status, out, _ = self.run_script("--bsplines", "2", step=step)
+        self.assertEqual(status, 1)
+        self.assertIn("  [FAIL] bsplines: 1 (expected 2)", out)
 
     def test_a_wrong_count_fails_and_says_so(self):
         status, out, _ = self.run_script("--faces", "7", "--solids", "2")

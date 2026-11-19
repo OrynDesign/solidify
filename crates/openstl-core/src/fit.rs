@@ -37,16 +37,15 @@
 
 use std::collections::VecDeque;
 
-/// Whether the surfaces are looked for by fitting unless the options say otherwise. Off until the
-/// cost on the big models and the validity of every real model are known (`doc/rounds-design.md`).
-pub(crate) const BY_DEFAULT: bool = false;
+/// Whether the surfaces are looked for by fitting unless the options say otherwise.
+pub(crate) const BY_DEFAULT: bool = true;
 
 use crate::bands::Units;
 use crate::curved::{Cone, Curved, Sphere, Torus};
 use crate::cylinder::{
     Context, Cylinder, Found, axis_of, design, fit_circle, frame_of, start_direction,
 };
-use crate::planar::smallest_eigenvector;
+use crate::planar::{FREE, Regions, smallest_eigenvector};
 use crate::validate::{cross, dot, norm, sub};
 
 /// The most triangles a planar region may have and still be taken for a facet of a curved
@@ -98,6 +97,14 @@ const DEPTH: u32 = 4;
 const REFIT_GROWTH: f64 = 1.6;
 /// The corners inside a face are within this many tolerances of it.
 const INTERIOR: f64 = 3.0;
+/// The median corner of a face is within this many tolerances of its surface. The corners that an
+/// exporter puts off it, on the edge it shares with another surface, are a few tolerances off (model G 1.5 to
+/// 4, model F 1.7 to 3) and are a minority of a face. A strip one facet wide has nothing but corners on
+/// its edges and none inside to judge, so the limit of the boundary alone lets it be a piece of anything
+/// smooth: a row of the facets of a sphere is a cone to within a thousandth of a millimetre, a hundred
+/// tolerances. The fits of the real models have a median of 5.4 tolerances at most, those of the rows
+/// of a sphere 24 at least.
+const TYPICAL: f64 = 3.0 * INTERIOR;
 /// A fillet turns by at least this angle about its axis, and a profile arc spans at least this
 /// much: a surface that bends by less is a plane that the noise has bent.
 const MIN_TURN: f64 = 0.15;
@@ -737,6 +744,27 @@ fn smallest_eigenvector_6(mut a: [[f64; 6]; 6]) -> [f64; 6] {
     std::array::from_fn(|k| v[k][smallest])
 }
 
+/// Is there something for fitting to look at, and not more than it may look at ([`MAX_UNITS`])? `regions`
+/// are those of the search without it: what it has left is the triangles that are in no region and the
+/// small flat regions.
+pub(crate) fn worth_trying(regions: &Regions) -> bool {
+    let planar = regions.planes.len();
+    let mut size = vec![0usize; planar];
+    let mut units = 0;
+    for &r in &regions.region_of {
+        if r == FREE {
+            units += 1;
+        } else if (r as usize) < planar {
+            size[r as usize] += 1;
+        }
+    }
+    units += size
+        .iter()
+        .filter(|&&n| 0 < n && n <= MAX_FACET_TRIANGLES)
+        .count();
+    0 < units && units <= MAX_UNITS
+}
+
 /// The units that can be part of a fitted surface: loose triangles, and the small flat regions
 /// that are facets of a curved surface.
 fn eligible(units: &Units, taken: &[bool]) -> Vec<bool> {
@@ -921,7 +949,7 @@ pub(crate) fn candidates(cx: &Context, limit: f64, taken: &mut [bool]) -> Vec<Fo
                 if weights_of(&units, &inside) < MIN_TRIANGLES.min(size) {
                     continue;
                 }
-                if !plausible(&surface, &patch_of(&units, &inside)) {
+                if !plausible(&surface, &patch_of(&units, &inside), cx.tolerance) {
                     continue;
                 }
                 best = Some((surface, inside));
@@ -1208,8 +1236,18 @@ fn sag_ok(surface: &Surface, middle: [f64; 3]) -> bool {
 }
 
 /// Could the surface be one a designer drew? Not a radius smaller than a twentieth of a
-/// millimetre, nor a cone that is a cylinder or a plane.
-fn plausible(surface: &Surface, patch: &Patch) -> bool {
+/// millimetre, nor a cone that is a cylinder or a plane, nor one that its own corners are
+/// typically far from (see [`TYPICAL`]).
+fn plausible(surface: &Surface, patch: &Patch, tolerance: f64) -> bool {
+    let mut off: Vec<f64> = patch
+        .points
+        .iter()
+        .map(|&x| surface.distance(x).abs())
+        .collect();
+    off.sort_by(f64::total_cmp);
+    if off[off.len() / 2] > TYPICAL * tolerance {
+        return false;
+    }
     let p = &surface.p;
     match surface.family {
         Family::Cylinder => p[6] >= MIN_RADIUS && turn_about(surface, patch) >= MIN_TURN,
@@ -1376,7 +1414,7 @@ fn settle(
     } else {
         first
     };
-    if worst(&surface) > limit || !plausible(&surface, &patch) {
+    if worst(&surface) > limit || !plausible(&surface, &patch, tolerance) {
         return None;
     }
     // The corners inside the group: every triangle round them is in it.
@@ -1904,6 +1942,41 @@ mod tests {
         let prism10 = prism(&polygon(10, 5.0, [0.0, 0.0], 0.0), 0.0, 4.0);
         let found = found_in(&prism10);
         assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn a_surface_that_its_own_corners_are_typically_far_from_is_not_plausible() {
+        // Sixteen corners about a cylinder of radius 5, a radian of it round.
+        let cylinder = surface(Family::Cylinder, &[0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0]);
+        let patch = |off: f64| Patch {
+            points: (0..16)
+                .map(|k| {
+                    let angle = 0.07 * f64::from(k);
+                    let radius = 5.0 + off;
+                    [radius * angle.cos(), radius * angle.sin(), f64::from(k % 4)]
+                })
+                .collect(),
+            middles: Vec::new(),
+            normals: Vec::new(),
+            weights: Vec::new(),
+            corners: Vec::new(),
+        };
+        let tolerance = 1e-5;
+        assert!(plausible(&cylinder, &patch(0.0), tolerance));
+        // The corners on an edge of a face are a few tolerances off its surface...
+        assert!(plausible(&cylinder, &patch(5.0 * tolerance), tolerance));
+        // ...a hundred is a row of the facets of a sphere that a cone takes in.
+        assert!(!plausible(&cylinder, &patch(100.0 * tolerance), tolerance));
+    }
+
+    #[test]
+    fn fitting_looks_at_what_is_left_and_not_at_too_much_of_it() {
+        assert!(!worth_trying(&Regions::none(0)), "nothing is left");
+        assert!(worth_trying(&Regions::none(100)));
+        assert!(
+            !worth_trying(&Regions::none(MAX_UNITS + 1)),
+            "a hull, not a part"
+        );
     }
 
     #[test]

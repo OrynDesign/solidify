@@ -169,9 +169,9 @@ file of today was not judged again), and the test reader reads `BREP_WITH_VOIDS`
 round. The interfaces say the cavities: the command line writes `1 solid(s) and 1 void(s), 12 faces` and `info` a line
 `Solids        : 1 and 1 void(s)` (only when there is a cavity: a model without one prints what it always printed), the card
 of the result in the window says "Solids: 4. Voids: 1." and a row of the queue "Done. Faces: 6. Voids: 2. Deviation: up to
-0 mm.", and the report of the Help menu says ", voids N" after the solids (`ExportReport.voids`). **Not verified: Fusion**
-(whether it opens the solid with a void as one body with a cavity, and what it does with a cavity 0.0105 mm thick: a kit of
-test files was handed to the maintainer and his answer is awaited; the window was never seen on a screen). **Not done:** a
+0 mm.", and the report of the Help menu says ", voids N" after the solids (`ExportReport.voids`). **Fusion**
+(the maintainer, 2026-11-17: a hollow block opens as one body with the cavity; the model C, with a cavity 0.0105 mm thick at its thick end,
+opens with two solids and its largest body as a surface body, which is open and not blocking; the window was never seen on a screen). **Not done:** a
 boolean operation anywhere (overlapping solids stay overlapping).
 
 ## How text files with few digits are read
@@ -740,7 +740,7 @@ torus that ends against flat faces is 6 faces (1,728 triangles without chords), 
 closed solid with the volume of the sector within 1e-6, and a profile circle a hair off the axis is a sphere. **Not opened in Fusion.**
 **What is left** is in [walls-design.md](walls-design.md) section 9 and in the table of [the real models](../samples/real-world/README.md):
 the canal fillets (model F, the model E) need B-spline patches, the C-shaped rings round bores and the tangent blobs need a finder of
-surfaces from loose triangles (`fit.rs`: in the code but **off**, work in progress, see [rounds-design.md](rounds-design.md) section 6), and a long arc that ends against loose triangles was tried and reverted because it made the
+surfaces from loose triangles (`fit.rs`: **on by default since 2026-11-18**, see [rounds-design.md](rounds-design.md) sections 6-8), and a long arc that ends against loose triangles was tried and reverted because it made the
 model E invalid in OpenCASCADE.
 
 ## What is not recognised yet
@@ -780,15 +780,16 @@ has the numbers and says which were tried again and which are the reviewer's):
   faces of the model A, the model E and the model B, about 800 bytes each in the STEP file. A study of 2026-11-16 found that
   a smooth patch of thousands of triangles can be one trimmed B-spline surface face within a stated deviation, which
   would make the faces it replaces 8 to 30 times smaller (the survey of the real models, counting the bytes of the
-  fitted patches only); a library for it exists (`nurbs/`) and **nothing calls it**:
-  no output changes, and writing such faces waits for the maintainer to say whether Fusion opens them
-  ([the note](nurbs-design.md)).
+  fitted patches only); a library for it exists (`nurbs/`) and the opt-in `openstl convert --nurbs` writes the
+  patches that it fits as faces on B-spline surfaces, with a B-spline curve where a flat face cuts a patch (the model F
+  2,055 faces to 1,726, the model E 74,508 to 43,050, the model A 192,646 to 141,096; no such file was opened in Fusion yet;
+  [the note](nurbs-design.md)).
 - **What is left on the seven real models** ([the table](../samples/real-world/README.md); the evidence is in
   [walls-design.md](walls-design.md) sections 5 and 9): the networks of rolling-ball fillets of the model E (30,776
   triangles) and the fillets at the ends of the arch of model F are canal surfaces, tori of equal minor radius whose axes
   wander by up to 90 degrees, which no analytic surface is: they need B-spline patches; the C-shaped rings round the bores
   of the model E, the flanks of the arch and the blobs of model D, where bores, fillet tori and corner walls join by
-  tangent junctions, need a finder of surfaces from loose triangles (`fit.rs`, which is in the code and **off**, work in progress: [rounds-design.md](rounds-design.md) section 6);
+  tangent junctions, need a finder of surfaces from loose triangles (`fit.rs`, **on by default since 2026-11-18**: [rounds-design.md](rounds-design.md) sections 6-8);
   the three arcs of the stepped bore of model F are refused for their ends; the right fillet of the notch of model G (12
   zigzag triangles beside four pairs) is the case of the same finder. A long arc that ends against loose triangles was
   tried and **reverted**: it found the arch but made the model E file invalid in OpenCASCADE. The model A hull is organic

@@ -11,8 +11,9 @@
 
 use std::fmt;
 
+use super::boundary::{Across, BoundaryStudy, Edge, EdgeShape, Kept, lerp, lerp2, outline_edges};
 use super::check::{Checks, check};
-use super::fit::{Settings, fit_adaptive};
+use super::fit::{Settings, fit_adaptive, refine};
 use super::param::{align, area_spread, folds, lscm, pin_pair};
 use super::surface::BSplineSurface;
 use crate::Mesh;
@@ -107,6 +108,22 @@ pub enum Skip {
     },
 }
 
+impl Skip {
+    /// The reason in two or three words, to count patches by.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Skip::TooSmall => "too small",
+            Skip::NotManifold => "not manifold",
+            Skip::Closed => "closed",
+            Skip::Unmappable => "no parametrisation",
+            Skip::Folded { .. } => "folded",
+            Skip::Unsolvable => "unsolvable",
+            Skip::OffTheMesh { .. } => "surface wanders",
+            Skip::ToleranceNotReached { .. } => "tolerance not reached",
+        }
+    }
+}
+
 impl fmt::Display for Skip {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -148,8 +165,14 @@ pub struct Fit {
     /// What the faces of the patch take in the file today, and what the surface and its loops
     /// would take (a guess from the sizes of the entities, see the `BYTES_` constants).
     pub bytes_before: u64,
-    /// See `bytes_before`.
+    /// See `bytes_before` (it counts the control points of the curves of the outline as well).
     pub bytes_after: u64,
+    /// The weight of the fairness term the fit was made with: 1e-6 for a surface that did not need to be smoothed,
+    /// more for one that wandered between its vertices (a canal fillet).
+    pub fairness: f64,
+    /// What the outline comes to when the flat faces across it cut the surface; `None` when the faces across
+    /// are not known (see [`study_patch`]).
+    pub boundary: Option<Box<BoundaryStudy>>,
 }
 
 impl Fit {
@@ -210,12 +233,16 @@ impl PatchStudy {
 /// The patch as a small mesh of its own, with its boundary.
 pub(crate) struct LocalPatch {
     pub positions: Vec<[f64; 3]>,
+    /// The number in the mesh of every local vertex.
+    pub vertex_ids: Vec<u32>,
     /// The triangles, numbered by the local vertices.
     pub triangles: Vec<[u32; 3]>,
     /// The local vertices on the boundary, in ascending order.
     pub boundary: Vec<u32>,
     pub boundary_edges: usize,
     pub loops: usize,
+    /// The boundary loops: the local vertices of each in order, the patch on the left of every edge.
+    pub outlines: Vec<Vec<u32>>,
     pub edges: usize,
     pub manifold: bool,
     pub pinched: bool,
@@ -265,13 +292,13 @@ impl LocalPatch {
         let pinched = directed.windows(2).any(|w| w[0].0 == w[1].0);
         // Loops: follow the directed boundary edges from edge to edge.
         let mut used = vec![false; directed.len()];
-        let mut loops = 0;
+        let mut outlines: Vec<Vec<u32>> = Vec::new();
         for start in 0..directed.len() {
             if used[start] {
                 continue;
             }
-            loops += 1;
             let first = directed[start].0;
+            let mut outline = vec![first];
             let mut at = start;
             loop {
                 used[at] = true;
@@ -279,6 +306,7 @@ impl LocalPatch {
                 if head == first {
                     break;
                 }
+                outline.push(head);
                 let low = directed.partition_point(|e| e.0 < head);
                 match (low..directed.len())
                     .take_while(|&k| directed[k].0 == head)
@@ -288,13 +316,16 @@ impl LocalPatch {
                     None => break,
                 }
             }
+            outlines.push(outline);
         }
         LocalPatch {
             positions,
+            vertex_ids: vertices,
             triangles: tris,
             boundary,
             boundary_edges: directed.len(),
-            loops,
+            loops: outlines.len(),
+            outlines,
             edges,
             manifold,
             pinched,
@@ -332,13 +363,17 @@ impl LocalPatch {
 /// A patch fitted: the surface, the parameters of its vertices and the measurements.
 pub(crate) struct PatchFit {
     pub surface: BSplineSurface,
-    /// The parameters of the vertices on the surface (the trim of a later slice is made of them).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The parameters of the vertices on the surface (a curve of the outline starts from them).
     pub uv: Vec<[f64; 2]>,
     pub rounds: usize,
     pub area_spread: f64,
     pub checks: Checks,
+    /// The weight of the fairness term that gave the surface.
+    pub fairness: f64,
 }
+
+/// The weights of the fairness term that a fit is tried with in turn.
+pub(crate) const FAIRNESS: [f64; 3] = [1e-6, 1e-4, 1e-3];
 
 /// Maps and fits a patch, or says why not.
 pub(crate) fn fit_local(patch: &LocalPatch, options: &StudyOptions) -> Result<PatchFit, Skip> {
@@ -366,34 +401,154 @@ pub(crate) fn fit_local(patch: &LocalPatch, options: &StudyOptions) -> Result<Pa
         max_control: options.max_control_points,
         ..Settings::default()
     };
-    let fitted = fit_adaptive(&uv, &patch.positions, &settings).ok_or(Skip::Unsolvable)?;
+    // A surface that wanders between sparse vertices is smoothed harder (and needs more control points) before
+    // it is given up.
+    let mut skip = Skip::Unsolvable;
+    for fairness in FAIRNESS {
+        let settings = Settings {
+            fairness,
+            ..settings
+        };
+        let fitted = fit_adaptive(&uv, &patch.positions, &settings).ok_or(Skip::Unsolvable)?;
+        if !fitted.reached {
+            // Smoothing harder takes more control points, not fewer: the plain fit failing is the answer.
+            if fairness == FAIRNESS[0] {
+                skip = Skip::ToleranceNotReached {
+                    worst: fitted.distances.iter().copied().fold(0.0, f64::max),
+                    control_points: fitted.surface.nu * fitted.surface.nv,
+                };
+            }
+            break;
+        }
+        let checks = check(
+            &fitted.surface,
+            &fitted.uv,
+            &patch.positions,
+            &patch.triangles,
+            &fitted.distances,
+            options.check_samples,
+        );
+        if checks.off_mesh <= options.max_off_mesh {
+            return Ok(PatchFit {
+                area_spread: area_spread(&patch.positions, &patch.triangles, &fitted.uv),
+                rounds: fitted.rounds,
+                surface: fitted.surface,
+                uv: fitted.uv,
+                checks,
+                fairness,
+            });
+        }
+        skip = Skip::OffTheMesh {
+            fraction: checks.off_mesh,
+            surface_to_mesh: checks.surface_to_mesh.max.max(checks.mesh_to_surface.max),
+        };
+    }
+    Err(skip)
+}
+
+/// The surface is asked to come within this many tolerances of the points of the chords it follows (the chord of a
+/// tangent contact is within a few thousandths of a millimetre of the true surface, which is a few tolerances).
+const CHORD_FACTOR: f64 = 5.0;
+/// Rounds of [`follow_chords`] at most: where the surface has been made to follow the chords, between the points it
+/// followed it may still be off, and the points it is off at join them.
+const CHORD_ROUNDS: usize = 4;
+/// The points of a chord that the surface is followed at: an eighth of its length apart. shortcut: eight to a chord however
+/// long, so a chord over knots closer than an eighth of it can still be off between the points; the rounds add the points it is
+/// off at, and a chord that needs more than the rounds give stays as the last round left it.
+const CHORD_POINTS: usize = 8;
+/// Refinement rounds that a surface made again to follow the chords may take.
+const CHORD_REFINEMENTS: usize = 8;
+
+/// The surface of `fit` made again so that it passes near the chords of the runs that stay chords because the plane
+/// across is (nearly) tangent to it. Such a chord is within `s * s / (2 r)` of the true surface (`s` the sag of the true
+/// rim from the chord, `r` the radius of the fillet across it: a few thousandths of a millimetre), where a surface
+/// controlled at the vertices only is a tenth of a millimetre off it between two vertices a few millimetres apart. The
+/// points of every such chord that are farther than the tolerance from the surface, at the eighths of its length, join
+/// `points` (the ones of the earlier rounds stay), and the surface is fitted to them as well as to the vertices, refined
+/// from the knots it has until the vertices are within the tolerance and the points within [`CHORD_FACTOR`] times it.
+/// `None` when there is nothing new to follow, or when that cannot be had, or makes the surface leave the facets.
+fn follow_chords(
+    patch: &LocalPatch,
+    fit: &PatchFit,
+    edges: &[Edge],
+    points: &mut Vec<([f64; 3], [f64; 2])>,
+    options: &StudyOptions,
+) -> Option<PatchFit> {
+    let (n, known) = (patch.positions.len(), points.len());
+    for e in edges {
+        if !matches!(e.shape, EdgeShape::Chords(Kept::Tangent(_) | Kept::NoCut)) {
+            continue;
+        }
+        for w in e.vertices.windows(2) {
+            let (a, b) = (w[0] as usize, w[1] as usize);
+            for j in 1..CHORD_POINTS {
+                let s = j as f64 / CHORD_POINTS as f64;
+                let x = lerp(patch.positions[a], patch.positions[b], s);
+                let h = lerp2(fit.uv[a], fit.uv[b], s);
+                if fit.surface.nearest(x, h[0], h[1]).2 > options.tolerance
+                    && points.iter().all(|p| p.0 != x)
+                {
+                    points.push((x, h));
+                }
+            }
+        }
+    }
+    if points.len() == known {
+        return None;
+    }
+    let mut xyz = patch.positions.clone();
+    let mut uv = fit.uv.clone();
+    xyz.extend(points.iter().map(|p| p.0));
+    uv.extend(points.iter().map(|p| p.1));
+    let settings = Settings {
+        tolerance: options.tolerance,
+        max_control: options.max_control_points,
+        fairness: fit.fairness,
+        max_rounds: CHORD_REFINEMENTS,
+        loose: Some((n, CHORD_FACTOR)),
+        ..Settings::default()
+    };
+    let (knots_u, knots_v) = (fit.surface.knots_u.clone(), fit.surface.knots_v.clone());
+    let fitted = refine(knots_u, knots_v, &uv, &xyz, None, &settings)?;
     if !fitted.reached {
-        return Err(Skip::ToleranceNotReached {
-            worst: fitted.distances.iter().copied().fold(0.0, f64::max),
-            control_points: fitted.surface.nu * fitted.surface.nv,
-        });
+        return None;
     }
     let checks = check(
         &fitted.surface,
-        &fitted.uv,
+        &fitted.uv[..n],
         &patch.positions,
         &patch.triangles,
-        &fitted.distances,
+        &fitted.distances[..n],
         options.check_samples,
     );
-    if checks.off_mesh > options.max_off_mesh {
-        return Err(Skip::OffTheMesh {
-            fraction: checks.off_mesh,
-            surface_to_mesh: checks.surface_to_mesh.max.max(checks.mesh_to_surface.max),
-        });
-    }
-    Ok(PatchFit {
-        area_spread: area_spread(&patch.positions, &patch.triangles, &fitted.uv),
+    (checks.off_mesh <= options.max_off_mesh).then(|| PatchFit {
+        area_spread: area_spread(&patch.positions, &patch.triangles, &fitted.uv[..n]),
         rounds: fitted.rounds,
+        uv: fitted.uv[..n].to_vec(),
         surface: fitted.surface,
-        uv: fitted.uv,
         checks,
+        fairness: fit.fairness,
     })
+}
+
+/// [`fit_local`], and the runs of the outline of the fitted patch ([`outline_edges`]) with the surface made again to
+/// follow the chords that stay (see [`follow_chords`]): the surface and its edges, which belong together.
+pub(crate) fn fit_with_edges(
+    patch: &LocalPatch,
+    options: &StudyOptions,
+    across: Across,
+) -> Result<(PatchFit, Vec<Edge>), Skip> {
+    let mut fit = fit_local(patch, options)?;
+    let mut edges = outline_edges(patch, &fit.surface, &fit.uv, across, options.tolerance);
+    let mut points = Vec::new();
+    for _ in 0..CHORD_ROUNDS {
+        let Some(better) = follow_chords(patch, &fit, &edges, &mut points, options) else {
+            break;
+        };
+        fit = better;
+        edges = outline_edges(patch, &fit.surface, &fit.uv, across, options.tolerance);
+    }
+    Ok((fit, edges))
 }
 
 /// The study of the patch made of `triangles` (numbers of triangles of `mesh`), which the file
@@ -407,19 +562,39 @@ pub fn study_patch(
     faces: usize,
     options: &StudyOptions,
 ) -> PatchStudy {
+    study_patch_across(mesh, triangles, faces, options, None)
+}
+
+/// [`study_patch`], and when `across` says what lies across the edges of the outline, the study of the outline
+/// too ([`Fit::boundary`]).
+pub(crate) fn study_patch_across(
+    mesh: &Mesh,
+    triangles: &[u32],
+    faces: usize,
+    options: &StudyOptions,
+    across: Option<Across>,
+) -> PatchStudy {
     let patch = LocalPatch::new(mesh, triangles);
-    let outcome = match fit_local(&patch, options) {
-        Ok(fit) => {
+    let fitted = match across {
+        Some(across) => fit_with_edges(&patch, options, across)
+            .map(|(fit, edges)| (fit, Some(Box::new(BoundaryStudy::of(&edges))))),
+        None => fit_local(&patch, options).map(|fit| (fit, None)),
+    };
+    let outcome = match fitted {
+        Ok((fit, boundary)) => {
             let control = (fit.surface.nu * fit.surface.nv) as u64;
+            let curves = boundary.as_ref().map_or(0, |b| b.curve_points as u64);
             Outcome::Fitted(Fit {
                 control_points: [fit.surface.nu, fit.surface.nv],
                 rounds: fit.rounds,
                 area_spread: fit.area_spread,
                 checks: fit.checks,
                 bytes_before: faces as u64 * BYTES_PER_FACE,
-                bytes_after: control * BYTES_PER_CONTROL_POINT
+                bytes_after: (control + curves) * BYTES_PER_CONTROL_POINT
                     + patch.boundary_edges as u64 * BYTES_PER_LOOP_EDGE
                     + BYTES_PER_SURFACE,
+                fairness: fit.fairness,
+                boundary,
             })
         }
         Err(skip) => Outcome::Skipped(skip),
@@ -444,7 +619,8 @@ pub fn study_patch(
 mod tests {
     use super::*;
     use crate::MeshBuilder;
-    use crate::nurbs::testing::{annulus, bump, grid, mesh_of};
+    use crate::nurbs::boundary::Plane;
+    use crate::nurbs::testing::{annulus, bump, grid, mesh_of, plate_top};
     use crate::testutil::uv_sphere;
 
     /// A tube (a cylinder wall with no seam: both ends open) as a patch.
@@ -465,17 +641,6 @@ mod tests {
             }
         }
         (positions, triangles)
-    }
-
-    /// The top of a test plate 40 by 30: a grid of nodes moved a little in the plane, every vertex
-    /// on the true surface `bump`.
-    fn plate_top(nx: usize, ny: usize) -> (crate::Mesh, usize) {
-        let (positions, triangles) = grid(nx, ny, |u, v| {
-            let x = 40.0 * u + 0.35 * (1.0 - (2.0 * u - 1.0).powi(2)) * (17.0 * v + 3.0 * u).sin();
-            let y = 30.0 * v + 0.35 * (1.0 - (2.0 * v - 1.0).powi(2)) * (13.0 * u).cos();
-            [x, y, bump(x, y, 40.0, 30.0)]
-        });
-        (mesh_of(&positions, &triangles), triangles.len())
     }
 
     fn all(n: usize) -> Vec<u32> {
@@ -686,6 +851,197 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// How far from the facets the plate top is with each weight of the fairness term in turn.
+    fn off_mesh_by_fairness(patch: &LocalPatch) -> Vec<f64> {
+        let pins = pin_pair(&patch.positions, &patch.boundary).expect("pins");
+        let uv = lscm(&patch.positions, &patch.triangles, pins)
+            .and_then(|uv| align(&uv))
+            .expect("map");
+        FAIRNESS
+            .iter()
+            .map(|&fairness| {
+                let settings = Settings {
+                    tolerance: StudyOptions::default().tolerance,
+                    fairness,
+                    ..Settings::default()
+                };
+                let fit = fit_adaptive(&uv, &patch.positions, &settings).expect("fits");
+                let all = (&fit.surface, &fit.uv, &fit.distances);
+                check(all.0, all.1, &patch.positions, &patch.triangles, all.2, 3).off_mesh
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_surface_that_wanders_is_smoothed_harder_before_it_is_given_up() {
+        let (mesh, count) = plate_top(24, 18);
+        let patch = LocalPatch::new(&mesh, &all(count));
+        let off = off_mesh_by_fairness(&patch);
+        // On this plate the three weights give slightly different surfaces: the second is nearer the facets
+        // than the first. A limit between them takes the second.
+        assert!(off[1] < off[0], "{off:?}");
+        let options = StudyOptions {
+            max_off_mesh: 0.5 * (off[0] + off[1]),
+            ..StudyOptions::default()
+        };
+        let fit = fit_local(&patch, &options).expect("the second weight fits");
+        assert_eq!(fit.checks.off_mesh, off[1]);
+        // A limit below all three is not met: the answer is what the last weight gave.
+        let low = off.iter().copied().fold(f64::INFINITY, f64::min);
+        let options = StudyOptions {
+            max_off_mesh: 0.5 * low,
+            ..StudyOptions::default()
+        };
+        match fit_local(&patch, &options) {
+            Err(Skip::OffTheMesh { fraction, .. }) => assert_eq!(fraction, off[2]),
+            other => panic!("{:?}", other.map(|f| f.checks)),
+        }
+        // A first attempt that cannot reach the tolerance is the answer without any other: smoothing harder
+        // takes more control points, not fewer.
+        let options = StudyOptions {
+            tolerance: 1e-9,
+            max_control_points: 16,
+            ..StudyOptions::default()
+        };
+        assert!(matches!(
+            fit_local(&patch, &options),
+            Err(Skip::ToleranceNotReached { .. })
+        ));
+    }
+
+    /// A strip 20 by 6 over `height(x)` in `cells` columns, as a patch, and the run of its outline along `y = 0` that a
+    /// tangent contact leaves as chords: every fourth vertex of the rim.
+    fn strip(height: impl Fn(f64) -> f64, cells: usize) -> (LocalPatch, Edge) {
+        let (positions, triangles) = grid(cells, 6, |u, v| [20.0 * u, 6.0 * v, height(20.0 * u)]);
+        let patch = LocalPatch::new(&mesh_of(&positions, &triangles), &all(triangles.len()));
+        let rim = (0..=cells / 4).map(|i| (4 * i * 7) as u32).collect();
+        let run = Edge {
+            vertices: rim,
+            face: Some(1),
+            shape: EdgeShape::Chords(Kept::Tangent(1.0)),
+            chords: 0.05,
+        };
+        (patch, run)
+    }
+
+    /// The largest distance of the points of the chords of `run`, between the points that are fitted to, from the surface.
+    fn chords_off(patch: &LocalPatch, fit: &PatchFit, run: &Edge) -> f64 {
+        let mut worst: f64 = 0.0;
+        for w in run.vertices.windows(2) {
+            let (a, b) = (w[0] as usize, w[1] as usize);
+            for k in 0..8 {
+                let s = (2.0 * f64::from(k) + 1.0) / 16.0;
+                let h = lerp2(fit.uv[a], fit.uv[b], s);
+                let x = lerp(patch.positions[a], patch.positions[b], s);
+                worst = worst.max(fit.surface.nearest(x, h[0], h[1]).2);
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn a_surface_that_leaves_a_chord_of_a_tangent_run_is_made_to_follow_it() {
+        let (patch, run) = strip(|_| 0.0, 20);
+        let options = StudyOptions::default();
+        let mut fit = fit_local(&patch, &options).expect("fits");
+        // Pushed off the plane in the middle, as a surface fitted through sparse vertices wanders between them.
+        for p in &mut fit.surface.points {
+            p[2] -= 0.05 * (-((p[0] - 10.0) / 4.0).powi(2)).exp();
+        }
+        let before = chords_off(&patch, &fit, &run);
+        assert!(before > 0.01, "{before}");
+        let mut points = Vec::new();
+        let better = follow_chords(
+            &patch,
+            &fit,
+            std::slice::from_ref(&run),
+            &mut points,
+            &options,
+        )
+        .expect("the chords are on the true surface");
+        // Seven points to a chord at most, on the chords, and the surface is within the tolerance of the vertices
+        // and within five of the chords, between the points that it was fitted to as well.
+        assert!(
+            !points.is_empty() && points.len() <= 7 * 5,
+            "{}",
+            points.len()
+        );
+        assert!(points.iter().all(|p| p.0[1] == 0.0 && p.0[2] == 0.0));
+        assert!(better.checks.vertices.max <= options.tolerance);
+        let after = chords_off(&patch, &better, &run);
+        assert!(
+            after < CHORD_FACTOR * options.tolerance,
+            "{after} from {before}"
+        );
+        // Nothing is new the second time: the points that are on the surface now are not fitted to again.
+        assert!(
+            follow_chords(
+                &patch,
+                &better,
+                std::slice::from_ref(&run),
+                &mut points,
+                &options
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn chords_that_the_vertices_contradict_are_not_followed() {
+        // The rim is a sine whose vertices are every half unit: the chords between every fourth of them are off the
+        // surface that all the vertices make by their sag (0.017), which no surface that passes through the vertices
+        // can follow to five tolerances.
+        let (patch, run) = strip(|x| 0.3 * (x / 3.0).sin(), 40);
+        let options = StudyOptions::default();
+        let fit = fit_local(&patch, &options).expect("fits");
+        assert!(chords_off(&patch, &fit, &run) > 0.01);
+        assert!(
+            follow_chords(
+                &patch,
+                &fit,
+                std::slice::from_ref(&run),
+                &mut Vec::new(),
+                &options
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_patch_with_no_chord_to_follow_is_the_fit_and_the_outline_it_always_was() {
+        // The walls of the plate: its rim is a cut or chords within the tolerance, never a tangent contact.
+        let (mesh, count) = plate_top(36, 27);
+        let patch = LocalPatch::new(&mesh, &all(count));
+        let across = |from: u32, to: u32| -> Option<(usize, Plane)> {
+            let (a, b) = (mesh.vertices[from as usize], mesh.vertices[to as usize]);
+            [(0, 0.0, 0), (0, 40.0, 1), (1, 0.0, 2), (1, 30.0, 3)]
+                .into_iter()
+                .find(|&(axis, at, _)| a[axis] == at && b[axis] == at)
+                .map(|(axis, at, face)| {
+                    let (mut point, mut normal) = ([0.0; 3], [0.0; 3]);
+                    (point[axis], normal[axis]) = (f64::from(at), 1.0);
+                    (face, Plane { point, normal })
+                })
+        };
+        let options = StudyOptions::default();
+        let plain = fit_local(&patch, &options).expect("fits");
+        let edges = outline_edges(
+            &patch,
+            &plain.surface,
+            &plain.uv,
+            &across,
+            options.tolerance,
+        );
+        assert!(
+            edges
+                .iter()
+                .all(|e| !matches!(e.shape, EdgeShape::Chords(Kept::Tangent(_) | Kept::NoCut)))
+        );
+        let (fit, again) = fit_with_edges(&patch, &options, &across).expect("fits");
+        assert_eq!(fit.surface.to_bytes(), plain.surface.to_bytes());
+        assert_eq!(again, edges);
     }
 
     #[test]

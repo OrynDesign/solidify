@@ -147,9 +147,11 @@ Entities of the solid section, per solid: the `CLOSED_SHELL` of the outer shell,
   The models without cavities are untouched: 96 conversions (44 parts in two modes, `model G`, `model D`, `model F`, `model E`) are byte for byte those of
   `sw-dev` (apart from the time in the header), `regress.sh` (88 conversions judged by OpenCASCADE) gives 0 differences for both, and the table of the seven models is the same for
   the five that have no cavity.
-* **Not verified:** Fusion (nobody here has it): whether it opens `BREP_WITH_VOIDS` as one body with a cavity, shows it in a section, and
-  what it does with a void 0.0105 mm thick against the declared uncertainty of the model C (6.3e-4 mm: the slit is 17 times thicker at its
-  thick end and 6 times at its mean). A kit of five small STEP files and a note on what to look for was prepared for him (outside the repository).
+* **Fusion (the maintainer, 2026-11-17):** a hollow block opens as one body with the cavity, in both orientations of the cavity shell
+  (volume 21,760). The model C (a void 0.0105 mm thick against the declared uncertainty of 6.3e-4 mm at the time: the slit is 17 times thicker at its
+  thick end and 6 times at its mean) opens with two solids of the three, and the largest body stays a *surface body* (1,917 faces in the file, 1,916 in Fusion;
+  Stitch at 0.01 and 0.1 mm changes nothing; the shell is closed in the file and valid in OpenCASCADE). Not chased: the model C is a test model, and the
+  maintainer will try it again with a newer version.
 
 ## The repair uses the same rule
 

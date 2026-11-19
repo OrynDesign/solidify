@@ -20,6 +20,7 @@ use crate::brep::{self, Brep};
 use crate::nesting::{self, Refusal, Role};
 use crate::planar::{self, Regions};
 use crate::precision;
+use crate::step::edge_mismatch;
 use crate::topology::Topology;
 use crate::validate::{DEGENERATE_RATIO, cross, dot, norm, sub};
 use crate::{Error, LoadedModel, Mesh, Result};
@@ -77,16 +78,8 @@ impl Solid {
         self.topology.edges.len()
     }
 
-    /// The faces of the solid. With `merge_planes`, neighbouring triangles in
-    /// one plane are one face (and with `cylinders` the facets of a cylinder
-    /// are one face too, and the cones, tori and spheres next to it); otherwise
-    /// every triangle is a face of its own. With `align` the planes and the
-    /// surfaces that the numbers cannot tell apart are made parallel,
-    /// perpendicular, coaxial and equal in radius (see [`crate::regular`]).
-    ///
-    /// The cavities are built turned the other way, as the shells round the empty space that
-    /// the STEP file wants (see [`Solid::with_cavities_turned`]), so every shell is recognised
-    /// like a solid.
+    /// [`Solid::brep_chords`] with chords and the default for fitting.
+    #[cfg(test)]
     pub(crate) fn brep(
         &self,
         merge_planes: bool,
@@ -99,6 +92,7 @@ impl Solid {
     /// [`Solid::brep`], with the cavities left facing the way the file has them when
     /// `turn_cavities` is false: a B-rep that the STEP standard does not accept, which only
     /// the tests ask for, to see that its check fails.
+    #[cfg(test)]
     pub(crate) fn brep_with(
         &self,
         merge_planes: bool,
@@ -115,10 +109,23 @@ impl Solid {
         )
     }
 
-    /// [`Solid::brep`], with `chords`: a curved face may end against what no exact edge is known
-    /// for (a flat face that cuts it, loose triangles) along straight chords, which the result
-    /// declares the deviation of; without it such a face is given up, as it was before chords
-    /// existed (for diagnosis).
+    /// The faces of the solid. With `merge_planes`, neighbouring triangles in
+    /// one plane are one face (and with `cylinders` the facets of a cylinder
+    /// are one face too, and the cones, tori and spheres next to it); otherwise
+    /// every triangle is a face of its own. With `align` the planes and the
+    /// surfaces that the numbers cannot tell apart are made parallel,
+    /// perpendicular, coaxial and equal in radius (see [`crate::regular`]).
+    ///
+    /// With `chords` a curved face may end against what no exact edge is known for (a flat face
+    /// that cuts it, loose triangles) along straight chords, which the result declares the
+    /// deviation of; without it such a face is given up, as it was before chords existed (for
+    /// diagnosis). With `fit` the cylinders, cones, spheres and tori that no circle leads to are
+    /// looked for by fitting too (see [`crate::fit`]), and kept where they leave fewer faces and no
+    /// more uncertainty than the search without it.
+    ///
+    /// The cavities are built turned the other way, as the shells round the empty space that
+    /// the STEP file wants (see [`Solid::with_cavities_turned`]), so every shell is recognised
+    /// like a solid.
     pub(crate) fn brep_chords(
         &self,
         merge_planes: bool,
@@ -161,22 +168,10 @@ impl Solid {
         Ok(brep)
     }
 
-    /// [`Solid::brep`] with the faces where the file puts them: a mesh that was read about a
+    /// [`Solid::brep_chords`] with the faces where the file puts them: a mesh that was read about a
     /// centre ([`Mesh::offset`]) has its faces moved back by it, in `f64`, once they are
     /// recognised (the cavities and the shells of the faces stay as they are). What is written,
     /// and what the analysis reports, comes from here.
-    pub(crate) fn placed_brep(
-        &self,
-        merge_planes: bool,
-        cylinders: bool,
-        align: bool,
-    ) -> std::result::Result<Brep, String> {
-        let mut brep = self.brep(merge_planes, cylinders, align)?;
-        brep.translate(self.mesh.offset);
-        Ok(brep)
-    }
-
-    /// [`Solid::placed_brep`], with the switch of the chords (see [`Solid::brep_chords`]).
     pub(crate) fn placed_brep_chords(
         &self,
         merge_planes: bool,
@@ -210,6 +205,13 @@ impl Solid {
     }
 }
 
+/// What one search at one tolerance found: the regions of the search without fitting, and those of the
+/// search with it when that found something (see [`crate::fit`]).
+struct Looked {
+    plain: Regions,
+    fitted: Option<Regions>,
+}
+
 /// Recognises the surfaces of the closed shells of `mesh` and builds their faces; `again` says whether
 /// a mesh whose numbers were rounded may be looked at a second time with the tolerance of that rounding
 /// (see [`second_look`]).
@@ -222,33 +224,66 @@ fn build_faces(
     again: bool,
     (chords, fit): (bool, bool),
 ) -> std::result::Result<Brep, String> {
-    let recognise = |tolerance: f64| {
+    let recognise = |tolerance: f64, fit: bool| {
         let mut regions = planar::grow_at(mesh, topology, tolerance);
         regions.chords = chords;
-        regions.fit = fit && chords;
+        regions.fit = fit;
         if cylinders {
             shapes::find(mesh, topology, &mut regions);
         }
         regions
     };
-    let finish = |mut regions: Regions| {
+    // The search without fitting, and with it where there is something for it to look at.
+    let look = |tolerance: f64| {
+        let plain = recognise(tolerance, false);
+        let fitted = (fit && chords && cylinders && crate::fit::worth_trying(&plain))
+            .then(|| recognise(tolerance, true))
+            .filter(|fitted| fitted.faces() < plain.faces());
+        Looked { plain, fitted }
+    };
+    let build = |mut regions: Regions| {
         if merge_planes && align {
             regular::align(mesh, &mut regions);
         }
         brep::build(mesh, topology, regions)
     };
+    // Fitting adds faces and no uncertainty: the faces it finds are kept where they leave fewer faces than
+    // the search without it, and each of them where nothing about it is off the surfaces beside it by
+    // more than what that result declares (`Regions::budget`: or a tolerance, which is noise).
+    let finish = |looked: Looked| {
+        let plain = build(looked.plain);
+        let (Ok(base), Some(mut fitted)) = (&plain, looked.fitted) else {
+            return plain;
+        };
+        let budget = base
+            .deviation
+            .max(edge_mismatch(base))
+            .max(fitted.tolerance);
+        let reach = base.max_distance.max(fitted.tolerance);
+        (fitted.budget, fitted.reach) = (budget, reach);
+        match build(fitted) {
+            Ok(found)
+                if found.faces.len() < base.faces.len()
+                    && found.deviation.max(edge_mismatch(&found)) <= budget
+                    && found.max_distance <= reach =>
+            {
+                Ok(found)
+            }
+            _ => plain,
+        }
+    };
     if !merge_planes {
-        return finish(Regions::none(mesh.triangles.len()));
+        return build(Regions::none(mesh.triangles.len()));
     }
-    let exact = recognise(planar::tolerance(mesh));
+    let exact = look(planar::tolerance(mesh));
     // The numbers of a text file written with few digits are not flat to the precision of
     // an `f32`: the surfaces are looked for again with a tolerance that follows the
     // digits, if that finds clearly fewer regions.
     let rounded = planar::rounded_tolerance(mesh)
         .filter(|_| again)
         .and_then(|tolerance| {
-            let coarse = recognise(tolerance);
-            ((coarse.faces() as f64) <= planar::MIN_GAIN * exact.faces() as f64)
+            let coarse = look(tolerance);
+            ((coarse.plain.faces() as f64) <= planar::MIN_GAIN * exact.plain.faces() as f64)
                 .then_some((coarse, tolerance))
         });
     let Some((coarse, tolerance)) = rounded else {
@@ -601,6 +636,74 @@ mod tests {
         let solid = prepare(&model).unwrap();
         assert_eq!(solid.brep(true, true, true).unwrap().faces.len(), 6);
     }
+    #[test]
+    fn fitting_leaves_fewer_faces_and_declares_no_more_than_the_search_without_it() {
+        use crate::testutil::{
+            Tri, counterbore_beside_countersink, pin_with_cross_hole, rounded_box, rounded_sector,
+            turned, uv_sphere,
+        };
+        let skew = |t: Vec<Tri>| turned(&t, [0.4, -0.7, 1.1], [35.0, -20.0, 15.0]);
+        let sector = || rounded_sector((20.0, std::f64::consts::FRAC_PI_2, 10.0), 1.0, (36, 24));
+        let sink = |noise: f64| {
+            turned(
+                &counterbore_beside_countersink(noise),
+                [0.0; 3],
+                [150.0, -150.0, 5.0],
+            )
+        };
+        let parts: Vec<(&str, Vec<Tri>)> = vec![
+            ("rounded box", rounded_box((40.0, 30.0, 20.0), 4.0, 8)),
+            (
+                "rounded box, turned",
+                skew(rounded_box((40.0, 30.0, 20.0), 4.0, 8)),
+            ),
+            ("sector", sector()),
+            ("sector, turned", skew(sector())),
+            ("countersink", sink(4e-4)),
+            ("countersink off its surfaces", sink(2e-3)),
+            (
+                "octagonal hole",
+                pin_with_cross_hole(6.0, 30.0, 2.5, 15.0, 96, 8, true),
+            ),
+            ("sphere", uv_sphere(40, 60, 10.0)),
+        ];
+        let declared = |b: &Brep| b.deviation.max(crate::step::edge_mismatch(b));
+        let mut found = Vec::new();
+        for (name, part) in parts {
+            let solid = prepare(&model_of(&part)).unwrap();
+            let plain = solid.brep_chords(true, true, true, true, false).unwrap();
+            let fitted = solid.brep_chords(true, true, true, true, true).unwrap();
+            assert!(
+                fitted.faces.len() <= plain.faces.len(),
+                "{name}: {} faces against {}",
+                fitted.faces.len(),
+                plain.faces.len()
+            );
+            let noise = planar::tolerance(&solid.mesh);
+            assert!(
+                declared(&fitted) <= declared(&plain).max(noise),
+                "{name}: {:e} against {:e}",
+                declared(&fitted),
+                declared(&plain)
+            );
+            assert!(
+                fitted.max_distance <= plain.max_distance.max(noise),
+                "{name}: a vertex {:e} from the result against {:e}",
+                fitted.max_distance,
+                plain.max_distance
+            );
+            if fitted.fitted {
+                found.push((name, plain.faces.len(), fitted.faces.len()));
+            }
+        }
+        // It is not always the search without fitting that is kept: the flat walls of the octagonal
+        // hole leave the round pin round them with no circle to be found from.
+        assert!(
+            matches!(found[..], [("octagonal hole", plain, fitted)] if fitted < plain),
+            "{found:?}"
+        );
+    }
+
     use super::*;
     use crate::analyze;
     use crate::testutil::{Tri, cube, model_of, unit_cube};

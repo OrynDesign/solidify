@@ -246,8 +246,21 @@ openstl convert model.stl --no-repair    refuse a model that is not a closed sol
 openstl convert model.stl --shapes       recognise the shapes but do not align them (parallel, perpendicular...)
 openstl convert model.stl --planar       merge flat areas but keep cylinders as rings of small flat faces
 openstl convert model.stl --triangles    one face per triangle, without merging flat areas
-openstl convert model.stl --fit          EXPERIMENTAL: also look for cylinders, cones, spheres and tori in the triangles that no other search took
-                                         (model F 5,390 to 1,692 faces); off by default; `info`, `--report` and a batch refuse it
+openstl convert model.stl --nurbs[=TOL]  EXPERIMENTAL: replace the free-form patches of triangles that a bicubic B-spline surface follows
+                                         to within TOL (default 0.001, in the unit of the model; every vertex is that close to its
+                                         surface) by faces on such surfaces: a smooth top of 1,000 triangles becomes one face (an
+                                         approximation: the program says how far every vertex and every edge is from its surface, and
+                                         the file declares four times the largest distance of an edge). Where a flat face cuts a patch the edge is a
+                                         B-spline curve, elsewhere the straight edges of the mesh, so a patch whose edges are more than ten times TOL
+                                         from its surface stays triangles, and so does one whose surface leaves the facets between the vertices (the
+                                         program says why, patch by patch); one model at a time, with no `--report`, built on the same search as the
+                                         plain conversion (`--no-fit` goes with it); off by default; nothing of this kind was opened in a CAD tool yet
+openstl convert model.stl --no-compact   write a LINE for every straight edge and a reference direction for every plane, as before
+                                         2026-11-18 (the default writes a POLYLINE through the two end points and leaves the direction
+                                         out: about a fifth smaller, opened in Fusion on 2026-11-17); `info` refuses it
+openstl convert model.stl --no-fit       do not look for cylinders, cones, spheres and tori in the triangles that no other search took
+                                         (done by default, where it leaves fewer faces and no more uncertainty: model F 5,390 to 2,055
+                                         faces); a batch, `--report` and `info --report` take it too
 openstl convert model.stl --report faces.json   also write what every face became (JSON, or CSV)
 openstl convert a.stl b.3mf models/ -r   several files and folders: a batch (see below)
 ```

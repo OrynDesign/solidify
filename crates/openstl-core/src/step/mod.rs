@@ -19,11 +19,13 @@ mod writer;
 #[cfg(test)]
 mod legacy;
 #[cfg(test)]
+mod nurbs_tests;
+#[cfg(test)]
 mod same;
 #[cfg(test)]
 pub(crate) mod testkit;
 #[cfg(test)]
 mod void_tests;
 
-pub(crate) use writer::write_brep;
 pub use writer::{Compact, StepOptions, StepStats, write_step};
+pub(crate) use writer::{edge_mismatch, write_brep};

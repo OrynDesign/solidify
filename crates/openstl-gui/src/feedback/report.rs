@@ -1157,6 +1157,7 @@ mod tests {
             toroidal_faces: 0,
             spherical_faces: 0,
             extruded_faces: 1,
+            nurbs_faces: 0,
             solids: 1,
             voids: 0,
             bytes: 2048,

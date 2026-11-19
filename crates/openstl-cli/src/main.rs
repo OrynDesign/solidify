@@ -52,10 +52,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use openstl_core::inspect::{REPORT_VERSION, report_is_csv};
+use openstl_core::nurbs::StudyOptions;
+use openstl_core::step::Compact;
 use openstl_core::{
     Analysis, Error, ExportOptions, FaceKind, FaceMode, InputFormat, LengthUnit, LoadedModel,
-    OutputFormat, analyse, export_blockers, export_with, export_with_fit, format_distance,
-    human_size, prepare, repair,
+    OutputFormat, analyse_with_fit, export_blockers, export_with_fit, format_distance, human_size,
+    prepare, repair,
 };
 
 /// What the user asked for.
@@ -88,9 +90,14 @@ struct Convert {
     shapes: bool,
     /// Do not repair a model that is not a closed solid: refuse it.
     no_repair: bool,
-    /// EXPERIMENTAL: look for fillets and chamfers by fitting the loose triangles (`convert` of a
-    /// single model only).
-    fit: bool,
+    /// Do not look for fillets and chamfers by fitting the loose triangles.
+    no_fit: bool,
+    /// Write every straight edge as a `LINE` and every plane with its reference direction, as the
+    /// older versions did, instead of the smaller entities that are the default.
+    no_compact: bool,
+    /// Replace the free-form patches that fit within this distance (in the unit of the model) by faces on
+    /// B-spline surfaces (`convert` of a single model only).
+    nurbs: Option<f64>,
     /// Where to write what every face became (JSON, or CSV when the name ends in `.csv`).
     report: Option<PathBuf>,
     /// What only a batch has.
@@ -178,19 +185,25 @@ fn parse_info(args: Vec<OsString>) -> Result<Command, String> {
             "`info` writes no model: `-o` is for `convert` (the face report has `--report`)".into(),
         );
     }
-    if options.fit {
-        return Err("`--fit` is for `convert`: `info` and the face report do not have it".into());
+    if options.no_compact {
+        return Err(
+            "`--no-compact` is for `convert`: the face report does not depend on it".into(),
+        );
+    }
+    if options.nurbs.is_some() {
+        return Err("`--nurbs` is for `convert`: `info` and the face report do not have it".into());
     }
     let others = options.unit.is_some()
         || options.overwrite
         || options.triangles
         || options.planar
         || options.shapes
-        || options.no_repair;
+        || options.no_repair
+        || options.no_fit;
     if others && options.report.is_none() {
         return Err(
-            "`info` takes `--unit`, `--overwrite`, `--shapes`, `--planar`, `--triangles` \
-                    and `--no-repair` only together with `--report`"
+            "`info` takes `--unit`, `--overwrite`, `--shapes`, `--planar`, `--triangles`, \
+                    `--no-repair` and `--no-fit` only together with `--report`"
                 .into(),
         );
     }
@@ -207,7 +220,9 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
     let mut planar = false;
     let mut shapes = false;
     let mut no_repair = false;
-    let mut fit = false;
+    let mut no_fit = false;
+    let mut no_compact = false;
+    let mut nurbs = None;
     let mut report = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -235,7 +250,23 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
             Some("--planar") => planar = true,
             Some("--shapes") => shapes = true,
             Some("--no-repair") => no_repair = true,
-            Some("--fit") => fit = true,
+            Some("--no-fit") => no_fit = true,
+            Some("--no-compact") => no_compact = true,
+            Some(flag) if flag == "--nurbs" || flag.starts_with("--nurbs=") => {
+                let tolerance = match flag.strip_prefix("--nurbs=") {
+                    None => StudyOptions::default().tolerance,
+                    Some(text) => text
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|t| t.is_finite() && *t > 0.0)
+                        .ok_or_else(|| {
+                            format!("`--nurbs=` needs a distance above zero, such as 0.002, not `{text}`")
+                        })?,
+                };
+                if nurbs.replace(tolerance).is_some() {
+                    return Err("`--nurbs` given more than once".into());
+                }
+            }
             Some("--report") => {
                 let value = args.next().ok_or("`--report` needs a file name")?;
                 if report.replace(PathBuf::from(value)).is_some() {
@@ -318,7 +349,9 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
         planar,
         shapes,
         no_repair,
-        fit,
+        no_fit,
+        no_compact,
+        nurbs,
         report,
     })
 }
@@ -350,10 +383,12 @@ fn run_info(options: Convert) -> Result<(), String> {
     check_report_path(report, &options.inputs[0], &options, None)?;
     let model = repaired(model, &options, false);
     let (unit, _) = choose_unit(options.unit, model.declared_unit);
-    let analysis = analyse(&model, face_mode(&options)).map_err(explain)?;
+    let analysis =
+        analyse_with_fit(&model, face_mode(&options), !options.no_fit).map_err(explain)?;
     let export = ExportOptions {
         unit,
         overwrite: options.overwrite,
+        ..ExportOptions::default()
     };
     analysis.write_report(report, &export).map_err(explain)?;
     outln!("{}", report_line(&analysis, report));
@@ -373,6 +408,15 @@ fn repaired(model: LoadedModel, options: &Convert, announce: bool) -> LoadedMode
             done.model
         }
         None => model,
+    }
+}
+
+/// The compact entities, unless told not to.
+fn compact_of(options: &Convert) -> Compact {
+    if options.no_compact {
+        Compact::OFF
+    } else {
+        Compact::default()
     }
 }
 
@@ -489,9 +533,9 @@ fn is_single(convert: &Convert) -> bool {
 }
 
 fn run_convert(convert: Convert) -> Result<ExitCode, Failure> {
-    if convert.fit && (!is_single(&convert) || convert.report.is_some()) {
+    if convert.nurbs.is_some() && (!is_single(&convert) || convert.report.is_some()) {
         return Err(Failure::Usage(
-            "`--fit` is experimental: it is for a single model, with no `--report` and no batch"
+            "`--nurbs` is experimental: it is for a single model, with no `--report` and no batch"
                 .into(),
         ));
     }
@@ -519,6 +563,8 @@ fn run_convert(convert: Convert) -> Result<ExitCode, Failure> {
         faces: face_mode(&convert),
         repair: !convert.no_repair,
         overwrite: convert.overwrite,
+        compact: compact_of(&convert),
+        fit: !convert.no_fit,
     };
     batch::run(&convert.inputs, &convert.batch, &options).map_err(Failure::Runtime)
 }
@@ -544,22 +590,31 @@ fn run_single(convert: Convert) -> Result<(), String> {
     let options = ExportOptions {
         unit,
         overwrite: convert.overwrite,
+        compact: compact_of(&convert),
     };
-    let faces = face_mode(&convert);
+    let (faces, fit) = (face_mode(&convert), !convert.no_fit);
     // With a report the faces are recognised once and both the file and the report come
     // from them, so the report is about the file that was written.
+    let mut patches = None;
     let (report, analysis) = match &convert.report {
+        None if convert.nurbs.is_some() => {
+            let analysis = analyse_with_fit(&model, faces, fit).map_err(explain)?;
+            let study = StudyOptions {
+                tolerance: convert.nurbs.unwrap_or_default(),
+                ..StudyOptions::default()
+            };
+            let (report, found) = analysis
+                .export_nurbs(&output, &options, &study)
+                .map_err(explain)?;
+            patches = Some(found);
+            (report, None)
+        }
         None => (
-            if convert.fit {
-                export_with_fit(&model, format, &output, &options, faces, true)
-            } else {
-                export_with(&model, format, &output, &options, faces)
-            }
-            .map_err(explain)?,
+            export_with_fit(&model, format, &output, &options, faces, fit).map_err(explain)?,
             None,
         ),
         Some(_) => {
-            let analysis = analyse(&model, faces).map_err(explain)?;
+            let analysis = analyse_with_fit(&model, faces, fit).map_err(explain)?;
             (
                 analysis.export(&output, &options).map_err(explain)?,
                 Some(analysis),
@@ -576,6 +631,7 @@ fn run_single(convert: Convert) -> Result<(), String> {
         (report.toroidal_faces, "toroidal"),
         (report.spherical_faces, "spherical"),
         (report.extruded_faces, "free-form"),
+        (report.nurbs_faces, "B-spline"),
     ];
     let named: Vec<String> = kinds
         .iter()
@@ -607,6 +663,31 @@ fn run_single(convert: Convert) -> Result<(), String> {
         unit = unit.symbol(),
         format = model.format,
     );
+    if let Some(patches) = &patches {
+        let unit = unit.symbol();
+        outln!(
+            "B-spline faces: {} patch(es) of {} triangles, {} face(s) of the mesh, became {} face(s) \
+             on surfaces of {} control points, with {} edge(s) on curves where a flat face cuts the \
+             surface; every vertex is within {} {unit} of its surface and every edge within {} {unit} \
+             (the file declares four times that).",
+            patches.replaced,
+            patches.triangles,
+            patches.faces,
+            patches.replaced,
+            patches.control_points,
+            patches.curves,
+            format_distance(patches.vertex_distance),
+            format_distance(patches.edge_distance),
+        );
+        if patches.fitted > patches.replaced || !patches.kept.is_empty() {
+            let kept: Vec<String> = patches
+                .kept
+                .iter()
+                .map(|(why, n, triangles)| format!("{n} {why} ({triangles} triangles)"))
+                .collect();
+            outln!("Kept as triangles: {}.", kept.join(", "));
+        }
+    }
     outln!("Units: {} ({}).", unit.name(), origin.explanation());
     if let (Some(path), Some(analysis)) = (&convert.report, &analysis) {
         analysis.write_report(path, &options).map_err(explain)?;
@@ -761,12 +842,26 @@ fn help() -> String {
          \x20                         fillets stay rings of small flat faces)\n\
          \x20       --triangles       write one face per triangle, merging nothing\n\
          \x20       --no-repair       do not repair a model that is not a closed solid: refuse it\n\
-         \x20       --fit             EXPERIMENTAL, off by default: also look for the cylinders,\n\
-         \x20                         cones, spheres and tori that no circle leads to (a fillet\n\
-         \x20                         round a tilted hole, a chamfer cut by another surface) by\n\
-         \x20                         fitting the loose triangles. One model at a time, not for\n\
-         \x20                         `info`. Slower (about half a second on a few thousand\n\
-         \x20                         triangles); not tried in a CAD tool yet\n\
+         \x20       --no-compact      write every straight edge as a LINE and every plane with its\n\
+         \x20                         reference direction, as older versions did\n\
+         \x20                         (the file is about a fifth larger; not for `info`)\n\
+         \x20       --nurbs[=TOL]     EXPERIMENTAL, off by default: replace the free-form patches of\n\
+         \x20                         triangles that a bicubic B-spline surface follows to within TOL\n\
+         \x20                         (the distance of every vertex of the model from it, in the unit\n\
+         \x20                         of the model; default 0.001) by faces on such surfaces: files\n\
+         \x20                         several times smaller, an approximation (the report says how far\n\
+         \x20                         every vertex and every edge is from its surface, and the file\n\
+         \x20                         declares it). One model at a time, with no --report, not for `info`;\n\
+         \x20                         the search for surfaces is that of the plain conversion (--no-fit turns\n\
+         \x20                         the fitting off). Where a flat face cuts a patch the edge is a B-spline\n\
+         \x20                         curve; elsewhere it is the straight edges of the mesh, and a patch that is\n\
+         \x20                         farther than ten times TOL from its surface stays triangles\n\
+         \x20       --no-fit          do not look for the cylinders, cones, spheres and tori that\n\
+         \x20                         no circle leads to (a fillet round a tilted hole, a chamfer\n\
+         \x20                         cut by another surface) by fitting the loose triangles: that\n\
+         \x20                         is done by default, where it leaves fewer faces and no more\n\
+         \x20                         uncertainty, at a cost of about half a second on a few\n\
+         \x20                         thousand triangles\n\
          \x20       --report <FILE>   also write what every face became, for a program to read: JSON\n\
          \x20                         (CSV when FILE ends in .csv). `info` takes it too, with the\n\
          \x20                         options above that shape the faces, and writes the report\n\
@@ -844,7 +939,9 @@ mod tests {
             planar: false,
             shapes: false,
             no_repair: false,
-            fit: false,
+            no_fit: false,
+            no_compact: false,
+            nurbs: None,
             report: None,
         }
     }
@@ -916,17 +1013,94 @@ mod tests {
     }
 
     #[test]
-    fn fit_is_asked_for_by_convert_and_refused_by_info() {
+    fn no_fit_turns_fitting_off_for_convert_and_for_the_report_of_info() {
         assert_eq!(
-            parse(args(&["a.stl", "--fit"])),
+            parse(args(&["a.stl", "--no-fit"])),
             Ok(Command::Convert(Convert {
-                fit: true,
+                no_fit: true,
                 ..convert("a.stl")
             }))
         );
-        assert!(!convert("a.stl").fit, "off unless asked for");
-        let refused = parse(args(&["info", "a.stl", "--report", "f.json", "--fit"])).unwrap_err();
-        assert!(refused.contains("`--fit` is for `convert`"), "{refused}");
+        assert!(!convert("a.stl").no_fit, "fitting is on unless said");
+        let alone = parse(args(&["info", "a.stl", "--no-fit"])).unwrap_err();
+        assert!(alone.contains("only together with `--report`"), "{alone}");
+        assert!(parse(args(&["info", "a.stl", "--report", "f.json", "--no-fit"])).is_ok());
+        assert!(
+            parse(args(&["a.stl", "--fit"])).is_err(),
+            "it is the default now"
+        );
+    }
+
+    #[test]
+    fn no_compact_is_asked_for_by_convert_and_refused_by_info() {
+        assert_eq!(
+            parse(args(&["a.stl", "--no-compact"])),
+            Ok(Command::Convert(Convert {
+                no_compact: true,
+                ..convert("a.stl")
+            }))
+        );
+        assert!(
+            !convert("a.stl").no_compact,
+            "the compact entities are the default"
+        );
+        assert_eq!(compact_of(&convert("a.stl")), Compact::default());
+        assert_eq!(
+            compact_of(&Convert {
+                no_compact: true,
+                ..convert("a.stl")
+            }),
+            Compact::OFF
+        );
+        let refused = parse(args(&[
+            "info",
+            "a.stl",
+            "--report",
+            "f.json",
+            "--no-compact",
+        ]))
+        .unwrap_err();
+        assert!(
+            refused.contains("`--no-compact` is for `convert`"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn nurbs_is_asked_for_with_or_without_a_distance_and_refused_by_info() {
+        let nurbs = |list: &[&str]| parse(args(list));
+        assert_eq!(
+            nurbs(&["a.stl", "--nurbs"]),
+            Ok(Command::Convert(Convert {
+                nurbs: Some(0.001),
+                ..convert("a.stl")
+            }))
+        );
+        assert_eq!(
+            nurbs(&["a.stl", "--nurbs=0.002"]),
+            Ok(Command::Convert(Convert {
+                nurbs: Some(0.002),
+                ..convert("a.stl")
+            }))
+        );
+        assert_eq!(convert("a.stl").nurbs, None, "off unless asked for");
+        for bad in [
+            "--nurbs=0",
+            "--nurbs=-1",
+            "--nurbs=abc",
+            "--nurbs=",
+            "--nurbs=inf",
+        ] {
+            let refused = nurbs(&["a.stl", bad]).unwrap_err();
+            assert!(
+                refused.contains("`--nurbs=` needs a distance above zero"),
+                "{refused}"
+            );
+        }
+        let twice = nurbs(&["a.stl", "--nurbs", "--nurbs=0.1"]).unwrap_err();
+        assert!(twice.contains("more than once"), "{twice}");
+        let refused = nurbs(&["info", "a.stl", "--report", "f.json", "--nurbs"]).unwrap_err();
+        assert!(refused.contains("`--nurbs` is for `convert`"), "{refused}");
     }
 
     #[test]

@@ -19,15 +19,27 @@
 //! the result in both directions. Everything is `+ - * /`, comparisons and square roots with fixed
 //! loop orders and bounds, so the same input gives the same bytes every time.
 
+mod boundary;
 mod check;
 mod fit;
 mod param;
+#[cfg(test)]
+mod real;
 mod study;
 mod surface;
 mod survey;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 
+// What the B-rep, the STEP writer and `nurbs_faces.rs` need of the library: the surface type and its degree, the fit of
+// one patch with the runs of its outline, the check in both directions, and the flat face across every edge of an outline.
+pub(crate) use boundary::Plane;
+pub(crate) use check::check;
+pub(crate) use study::{LocalPatch, fit_with_edges};
+pub(crate) use surface::{BSplineSurface, DEGREE};
+pub(crate) use survey::{faces_across, plane_faces};
+
+pub use boundary::{BoundaryStudy, Curve, Edge, EdgeShape, Kept};
 pub use check::{Checks, Distances};
 pub use study::{
     BYTES_PER_CONTROL_POINT, BYTES_PER_FACE, BYTES_PER_LOOP_EDGE, BYTES_PER_SURFACE, Fit, Outcome,

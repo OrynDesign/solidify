@@ -34,10 +34,10 @@ use super::faces::Faces;
 use super::format::{DERIVED_DECIMALS, real, string, timestamp};
 use super::shells::{write_representation, write_solids};
 use super::sink::{Digits, Id, Sink, invalid};
-use crate::brep::{Brep, Curve};
+use crate::brep::{Brep, Curve, off_circle};
 use crate::solid::Solid;
 use crate::unit::LengthUnit;
-use crate::validate::{dot, norm, sub};
+use crate::validate::{norm, sub};
 
 /// Smallest uncertainty written into the file, in the file's length unit.
 const MIN_UNCERTAINTY: f64 = 1e-7;
@@ -80,20 +80,20 @@ pub struct StepOptions {
     /// hole, a chamfer cut by another surface) by fitting them to the loose triangles; their faces end
     /// along chords, so it needs `chords`. Off by default: see `doc/rounds-design.md`.
     pub fit: bool,
-    /// Variants of the entities that make the file smaller and that a CAD system may read
-    /// differently from the usual ones: off unless asked for.
+    /// Variants of the entities that make the file smaller (on by default: the maintainer opened
+    /// such files in Fusion on 2026-11-17).
     pub compact: Compact,
 }
 
 /// Ways of writing the same solid in fewer bytes that change the entities a CAD system reads,
-/// not what they say. **Nobody has opened a file written with them in Fusion**, so they stay off
-/// until the maintainer has tried them; `step_options` in `convert.rs` leaves them at their default.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// not what they say: **on by default** since the maintainer opened files written with them in
+/// Fusion (one solid, the right volume, chamfer and fillet work); [`Compact::OFF`] writes the
+/// usual entities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Compact {
     /// A straight edge is a `POLYLINE` through its two end points instead of a `LINE` with a
     /// `VECTOR` and a `DIRECTION` of its own (about 18% of the bytes of the models of
-    /// `samples/real-world`). OpenCASCADE reads such an edge as a B-spline of degree 1, so a CAD
-    /// system may no longer treat it as a straight line.
+    /// `samples/real-world`). OpenCASCADE reads such an edge as a B-spline of degree 1.
     pub polyline_edges: bool,
     /// The placement of a plane has no reference direction (`$`: the standard makes it optional
     /// and the reader chooses one, which a plane does not care about). It saves a `DIRECTION` per
@@ -101,6 +101,23 @@ pub struct Compact {
     /// the direction of its first edge, which a polyline does not have: without this switch the
     /// polylines save little).
     pub omit_plane_reference: bool,
+}
+
+impl Compact {
+    /// The usual entities: a `LINE` for every straight edge, a reference direction for every plane.
+    pub const OFF: Compact = Compact {
+        polyline_edges: false,
+        omit_plane_reference: false,
+    };
+}
+
+impl Default for Compact {
+    fn default() -> Self {
+        Compact {
+            polyline_edges: true,
+            omit_plane_reference: true,
+        }
+    }
 }
 
 impl Default for StepOptions {
@@ -141,6 +158,8 @@ pub struct StepStats {
     pub spherical_faces: usize,
     /// Faces on a free-form wall.
     pub extruded_faces: usize,
+    /// Faces on a B-spline surface.
+    pub nurbs_faces: usize,
     /// Separate solids. A solid with cavities is one (a `BREP_WITH_VOIDS`).
     pub solids: usize,
     /// Cavities (voids) of those solids.
@@ -179,7 +198,7 @@ fn position_digits(uncertainty: f64) -> Digits {
 /// the surfaces of its faces and does not say how well the circle of a ring passes through the
 /// corners that the surfaces put on it (the model C of the real-world models has one 2.9e-4 mm off
 /// against the 2.7e-4 that four times the deviation declared).
-fn edge_mismatch(brep: &Brep) -> f64 {
+pub(crate) fn edge_mismatch(brep: &Brep) -> f64 {
     let mut worst = 0.0f64;
     for (e, &[from, to]) in brep.edges.iter().enumerate() {
         let (a, b) = (brep.points[from as usize], brep.points[to as usize]);
@@ -192,10 +211,7 @@ fn edge_mismatch(brep: &Brep) -> f64 {
                 ..
             } => {
                 for p in [a, b] {
-                    let from_centre = sub(p, centre);
-                    let along = dot(from_centre, axis);
-                    let round = norm(sub(from_centre, axis.map(|x| x * along)));
-                    worst = worst.max(along.hypot(round - radius));
+                    worst = worst.max(off_circle(p, centre, axis, radius));
                 }
             }
             Curve::Spline(i) => {
@@ -239,8 +255,8 @@ pub(crate) fn write_brep_with<W: Write>(
     share: bool,
 ) -> io::Result<StepStats> {
     let mut sink = Sink::new(out, share);
-    let uncertainty =
-        MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * brep.deviation.max(edge_mismatch(brep)));
+    let mismatch = edge_mismatch(brep).max(brep.nurbs_mismatch());
+    let uncertainty = MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * brep.deviation.max(mismatch));
     // The digits of the coordinates follow what the placed corners are known to, not the chords
     // that widen the uncertainty, and a file with chords keeps seven decimals at least: a thin
     // triangle rounded to a micron is no longer a valid face (three of the model E of the
@@ -248,7 +264,7 @@ pub(crate) fn write_brep_with<W: Write>(
     let mut exact = MIN_UNCERTAINTY
         .max(UNCERTAINTY_MARGIN * brep.exact_deviation.max(edge_mismatch(brep)))
         .min(uncertainty);
-    if brep.deviation > brep.exact_deviation || options.fit {
+    if brep.deviation > brep.exact_deviation || brep.fitted || brep.nurbs_faces > 0 {
         exact = exact.min(CHORD_POSITION_UNCERTAINTY);
     }
     let style = Style {
@@ -322,6 +338,7 @@ pub(crate) fn write_brep_with<W: Write>(
         toroidal_faces: brep.toroidal_faces,
         spherical_faces: brep.spherical_faces,
         extruded_faces: brep.extruded_faces,
+        nurbs_faces: brep.nurbs_faces,
         solids: solids.len(),
         voids: brep.shells - solids.len(),
         bytes: sink.bytes(),
@@ -470,6 +487,22 @@ mod tests {
         StepOptions {
             created: Some(0),
             ..StepOptions::default()
+        }
+    }
+
+    /// The usual entities: a `LINE` for every straight edge, a reference direction for every plane.
+    fn usual() -> StepOptions {
+        StepOptions {
+            compact: Compact::OFF,
+            ..fixed_time()
+        }
+    }
+
+    /// The surfaces that no circle leads to are looked for by fitting, whatever the default is.
+    fn fitting() -> StepOptions {
+        StepOptions {
+            fit: true,
+            ..fixed_time()
         }
     }
 
@@ -1620,7 +1653,7 @@ mod tests {
             [0.0; 3],
             [150.0, -150.0, 5.0],
         );
-        let (text, _) = write(&part, &fixed_time());
+        let (text, _) = write(&part, &fitting());
         let found = verify(&StepFile::parse(&text));
         assert_eq!(found.cones, 0);
         assert!(found.faces > 100, "{}", found.faces);
@@ -1719,20 +1752,54 @@ mod tests {
         assert!(stats.max_distance < 1e-2, "{}", stats.max_distance);
     }
 
+    /// The radii of the cylinders a file has.
+    fn cylinder_radii(file: &StepFile) -> Vec<f64> {
+        file.ids_named("CYLINDRICAL_SURFACE")
+            .into_iter()
+            .map(|id| {
+                let args = &file.entities[&id].args;
+                args[args.rfind(',').unwrap() + 1..]
+                    .trim_end_matches(')')
+                    .trim()
+                    .parse()
+                    .expect("a radius")
+            })
+            .collect()
+    }
+
     #[test]
     fn a_hole_with_flat_sides_across_a_pin_is_not_a_cylinder() {
         use crate::testutil::pin_with_cross_hole;
         // Eight points go round each rim: the walls of an octagonal hole have all their corners
-        // on a circle, but they are flat and each takes up 45 degrees of it.
-        let (text, stats) = write(
-            &pin_with_cross_hole(6.0, 30.0, 2.5, 15.0, 96, 8, true),
-            &fixed_time(),
+        // on a circle, but they are flat and each takes up 45 degrees of it. The pin round it has 96
+        // facets of under four degrees, a cylinder for the finder of surfaces from loose triangles as
+        // for `cylinder.rs`: the only one there is.
+        let part = pin_with_cross_hole(6.0, 30.0, 2.5, 15.0, 96, 8, true);
+        let (text, stats) = write(&part, &fitting());
+        let file = StepFile::parse(&text);
+        let found = verify(&file);
+        let radii = cylinder_radii(&file);
+        assert!(
+            radii.len() == 1 && (radii[0] - 6.0).abs() < 1e-3,
+            "the pin and nothing else: {radii:?}"
         );
-        let found = verify(&StepFile::parse(&text));
-        assert_eq!(found.cylinders, 0);
-        assert_eq!(stats.cylindrical_faces, 0);
+        assert!(stats.cylindrical_faces > 0);
         assert_eq!(found.splines, 0);
-        assert!(found.faces > 100, "everything stays flat: {}", found.faces);
+        assert!(found.faces > 100, "the hole stays flat: {}", found.faces);
+        // The same part as without fitting, to what the round pin is rounder than its facets by.
+        let plain = StepOptions {
+            fit: false,
+            ..fixed_time()
+        };
+        let (text, stats) = write(&part, &plain);
+        let before = verify(&StepFile::parse(&text));
+        assert_eq!(stats.cylindrical_faces, 0);
+        assert!(
+            (found.volume - before.volume).abs() < 2e-3 * before.volume,
+            "{} against {}",
+            found.volume,
+            before.volume
+        );
     }
 
     /// The area a closed curve (a function of the angle in a turn) encloses, from its points.
@@ -2278,27 +2345,34 @@ mod tests {
             rounded_box((40.0, 30.0, 20.0), 4.0, 12),
             prism(&polygon(24, 5.0, [1.0, 2.0], 0.3), 0.0, 12.0),
         ];
-        for triangles in parts {
-            let solid = prepare(&model_of(&triangles)).expect("a valid solid");
-            let brep = solid.brep(true, true, true).expect("a B-rep");
-            let (mut shared, mut apart) = (Vec::new(), Vec::new());
-            let a = write_brep_with(&brep, &fixed_time(), &mut shared, true).unwrap();
-            let b = write_brep_with(&brep, &fixed_time(), &mut apart, false).unwrap();
-            assert_eq!(a.bytes, shared.len() as u64);
-            assert_eq!(b.bytes, apart.len() as u64);
-            assert!(
-                a.bytes < b.bytes,
-                "sharing saves bytes: {} against {}",
-                a.bytes,
-                b.bytes
-            );
-            let (x, y) = (
-                StepFile::parse(&String::from_utf8(apart).unwrap()),
-                StepFile::parse(&String::from_utf8(shared).unwrap()),
-            );
-            assert!(y.entities.len() < x.entities.len());
-            if let Err(why) = crate::step::same::same_solid(&x, &y, Default::default()) {
-                panic!("{why}");
+        // With the usual entities every part repeats directions and vectors; with the compact ones a
+        // part whose faces all look different (the sphere of quads) repeats nothing.
+        for (options, repeats) in [(usual(), true), (fixed_time(), false)] {
+            for triangles in &parts {
+                let solid = prepare(&model_of(triangles)).expect("a valid solid");
+                let brep = solid.brep(true, true, true).expect("a B-rep");
+                let (mut shared, mut apart) = (Vec::new(), Vec::new());
+                let a = write_brep_with(&brep, &options, &mut shared, true).unwrap();
+                let b = write_brep_with(&brep, &options, &mut apart, false).unwrap();
+                assert_eq!(a.bytes, shared.len() as u64);
+                assert_eq!(b.bytes, apart.len() as u64);
+                assert!(
+                    a.bytes < b.bytes || (!repeats && a.bytes == b.bytes),
+                    "sharing saves bytes: {} against {}",
+                    a.bytes,
+                    b.bytes
+                );
+                let (x, y) = (
+                    StepFile::parse(&String::from_utf8(apart).unwrap()),
+                    StepFile::parse(&String::from_utf8(shared).unwrap()),
+                );
+                assert!(
+                    y.entities.len() < x.entities.len()
+                        || (!repeats && y.entities.len() == x.entities.len())
+                );
+                if let Err(why) = crate::step::same::same_solid(&x, &y, Default::default()) {
+                    panic!("{why}");
+                }
             }
         }
     }
@@ -2314,10 +2388,12 @@ mod tests {
     }
 
     #[test]
-    fn the_variants_are_off_unless_asked_for() {
+    fn the_compact_entities_are_the_default_and_off_gives_the_usual_ones() {
         assert_eq!(StepOptions::default().compact, Compact::default());
-        assert!(!Compact::default().polyline_edges && !Compact::default().omit_plane_reference);
+        assert!(Compact::default().polyline_edges && Compact::default().omit_plane_reference);
         let (text, _) = write(&unit_cube(), &fixed_time());
+        assert!(text.contains("POLYLINE") && text.contains(",$)") && !text.contains("LINE('',#"));
+        let (text, _) = write(&unit_cube(), &usual());
         assert!(text.contains("LINE('',#") && !text.contains("POLYLINE") && !text.contains(",$)"));
     }
 
@@ -2333,7 +2409,7 @@ mod tests {
             ("a rounded box", rounded_box((40.0, 30.0, 20.0), 4.0, 12)),
             ("a sphere of quads", uv_sphere(12, 18, 5.0)),
         ] {
-            let (usual, usual_stats) = write(&triangles, &fixed_time());
+            let (usual, usual_stats) = write(&triangles, &usual());
             let a = verify(&StepFile::parse(&usual));
             for omit in [false, true] {
                 let (variant, stats) = write(&triangles, &compact(true, omit));
@@ -2377,7 +2453,7 @@ mod tests {
     fn a_plane_without_a_reference_direction_ends_its_placement_with_a_dollar() {
         let (outer, inner) = square_with_round_hole(20.0, 16, 6.0);
         let triangles = holed_prism(&outer, &inner, 0.0, 8.0);
-        let (usual, usual_stats) = write(&triangles, &fixed_time());
+        let (usual, usual_stats) = write(&triangles, &usual());
         let (variant, stats) = write(&triangles, &compact(false, true));
         let file = StepFile::parse(&variant);
         let planes = file.ids_named("PLANE");
@@ -2408,7 +2484,7 @@ mod tests {
 
     #[test]
     fn both_variants_together_leave_no_direction_but_the_normals_and_the_axes() {
-        let (usual, usual_stats) = write(&uv_sphere(12, 18, 5.0), &fixed_time());
+        let (usual, usual_stats) = write(&uv_sphere(12, 18, 5.0), &usual());
         let (variant, stats) = write(&uv_sphere(12, 18, 5.0), &compact(true, true));
         let (a, b) = (StepFile::parse(&usual), StepFile::parse(&variant));
         let faces = a.ids_named("ADVANCED_FACE").len();
@@ -2494,10 +2570,7 @@ mod tests {
         // A thin triangle of the model E of the real-world models (3.3 long, 0.04 wide) is no longer a
         // valid face for OpenCASCADE when its corners are rounded to a micron, as the chords of a model
         // that declare an uncertainty of 7e-3 would have them: the digits follow the placed corners.
-        let without_fitting = StepOptions {
-            fit: false,
-            ..fixed_time()
-        };
+        let options = fixed_time();
         let (outer, inner) = square_with_round_hole(20.0, 16, 6.0);
         let part = turned(
             &holed_prism(&outer, &inner, 0.0, 8.0),
@@ -2509,7 +2582,7 @@ mod tests {
         brep.exact_deviation = 5e-6;
         brep.deviation = 1.8e-3; // a chord that is that far from its surfaces
         let mut out = Vec::new();
-        write_brep(&brep, &without_fitting, &mut out).unwrap();
+        write_brep(&brep, &options, &mut out).unwrap();
         let file = StepFile::parse(&String::from_utf8(out).unwrap());
         assert_eq!(crate::step::same::uncertainty(&file), 7.2e-3);
         assert_eq!(
@@ -2521,7 +2594,7 @@ mod tests {
         // chords keep seven whatever the corners say.
         brep.exact_deviation = 1e-3;
         let mut out = Vec::new();
-        write_brep(&brep, &without_fitting, &mut out).unwrap();
+        write_brep(&brep, &options, &mut out).unwrap();
         let file = StepFile::parse(&String::from_utf8(out).unwrap());
         assert_eq!(
             most_decimals(&file),
@@ -2530,18 +2603,15 @@ mod tests {
         );
         brep.deviation = brep.exact_deviation;
         let mut out = Vec::new();
-        write_brep(&brep, &without_fitting, &mut out).unwrap();
+        write_brep(&brep, &options, &mut out).unwrap();
         let file = StepFile::parse(&String::from_utf8(out).unwrap());
         assert_eq!(most_decimals(&file), 6, "without chords the corners decide");
         // The corners that fitting moved onto the surfaces it found are the same: faces as thin as a
         // few microns exist beside them (model F, with fitting on, had a sliver 0.4 micron wide that
         // three decimals turned inside out), so a file made with fitting keeps seven decimals too.
-        let fitting = StepOptions {
-            fit: true,
-            ..fixed_time()
-        };
+        brep.fitted = true;
         let mut out = Vec::new();
-        write_brep(&brep, &fitting, &mut out).unwrap();
+        write_brep(&brep, &options, &mut out).unwrap();
         let file = StepFile::parse(&String::from_utf8(out).unwrap());
         assert_eq!(
             most_decimals(&file),

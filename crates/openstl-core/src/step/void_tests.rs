@@ -301,8 +301,26 @@ fn real_the_model_c_is_three_solids_and_a_void() {
 }
 
 #[test]
+#[ignore = "reads samples/real-world/model-g.stl (79 KB)"]
+fn real_model_g_is_one_solid_with_the_surfaces_that_fitting_finds() {
+    // Fitting is the default: 76 faces, 91 without it, and the independent reader reads both (1.6e-3 off
+    // the mesh's volume: the surfaces are rounder than the facets). It refuses model D and model F
+    // with and without fitting, for faces that the search without it has too (see `rounds-design.md`).
+    real_file("model-g.stl", 1, 0, 2e-3);
+}
+
+#[test]
 #[ignore = "reads samples/real-world/model-b.3mf (3 MB) and checks 115 MB of STEP: run it alone"]
 fn real_the_model_b_is_four_solids_and_a_void() {
     // Four pieces of a figure and a cavity of 486 triangles inside one of them: all planar faces.
     real_file("model-b.3mf", 4, 1, 1e-6);
+}
+
+#[test]
+#[ignore = "reads samples/real-world/model-g.stl (79 KB) and checks 0.1 MB of STEP"]
+fn real_model_g_is_one_solid_for_the_independent_reader() {
+    // No cavity; the volume of the mesh to the sagitta of its curved faces (a true cylinder is rounder
+    // than its facets). The independent reader does not yet take every face of the larger real models
+    // (model D: a cylinder whose arcs lie on three circles; model F: a torus ending in chords).
+    real_file("model-g.stl", 1, 0, 2e-3);
 }

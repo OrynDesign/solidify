@@ -45,6 +45,7 @@ use crate::chords;
 use crate::curved::{Curved, Extrusion, Kind};
 use crate::cylinder::{axis_of, design};
 use crate::nesting::Role;
+use crate::nurbs::BSplineSurface;
 use crate::planar::{FREE, Plane, Regions};
 use crate::spline::{self, BSpline};
 use crate::step::format::snap;
@@ -105,6 +106,8 @@ pub(crate) enum Surface {
     Plane,
     /// A curved surface: its number in [`Brep::curved`].
     Curved(u32),
+    /// A bicubic B-spline surface: its number in [`Brep::nurbs`]. Only one face lies on it.
+    Nurbs(u32),
 }
 
 /// A face: its loops are a range of [`Brep::loops`], the outer loop first, then
@@ -128,7 +131,7 @@ pub(crate) struct Face {
 }
 
 /// The faces, edges and vertices of a solid.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Brep {
     /// Position of every vertex.
     pub points: Vec<[f64; 3]>,
@@ -141,6 +144,8 @@ pub(crate) struct Brep {
     pub curves: Vec<Curve>,
     /// The curved surfaces the faces lie on.
     pub curved: Vec<Curved>,
+    /// The B-spline surfaces the faces lie on (see `nurbs_faces.rs`).
+    pub nurbs: Vec<BSplineSurface>,
     pub faces: Vec<Face>,
     pub loops: Vec<Loop>,
     pub oriented: Vec<Oriented>,
@@ -163,6 +168,8 @@ pub(crate) struct Brep {
     pub spherical_faces: usize,
     /// Faces on a free-form wall (an extrusion of a B-spline curve).
     pub extruded_faces: usize,
+    /// Faces on a B-spline surface.
+    pub nurbs_faces: usize,
     /// The free-form curves of the edges.
     pub splines: Vec<BSpline>,
     /// The largest distance of a vertex from the surface of a face it bounds. It
@@ -180,11 +187,17 @@ pub(crate) struct Brep {
     pub max_distance: f64,
     /// The mean of that distance over all the vertices of the mesh.
     pub mean_distance: f64,
+    /// Were the surfaces found with fitting (`fit.rs`) on? The positions of such a file keep seven
+    /// decimals at least (see the writer).
+    pub fitted: bool,
     /// The face of every triangle of the mesh (a number in [`Brep::faces`]).
     pub triangle_face: Vec<u32>,
     /// The distance of every vertex of the mesh from the result (the numbers
     /// [`vertex_distances`] reduces to `max_distance` and `mean_distance`).
     pub vertex_distance: Vec<f32>,
+    /// The vertex of the B-rep that every vertex of the mesh became (`u32::MAX` for a vertex that is no corner):
+    /// what a curve found on the mesh needs to find its ends here.
+    pub node_of: Vec<u32>,
 }
 
 impl Brep {
@@ -196,6 +209,77 @@ impl Brep {
     /// The edges of a loop in order.
     pub(crate) fn edges_of(&self, l: &Loop) -> &[Oriented] {
         &self.oriented[l.first as usize..(l.first + l.len) as usize]
+    }
+
+    /// `n + 1` points of the curve of edge `e`, evenly spread from its first vertex to its second.
+    pub(crate) fn edge_points(&self, e: usize, n: usize) -> Vec<[f64; 3]> {
+        let [from, to] = self.edges[e];
+        let (a, b) = (self.points[from as usize], self.points[to as usize]);
+        let along = |t: f64| -> [f64; 3] {
+            match self.curves[e] {
+                Curve::Line => std::array::from_fn(|k| a[k] + t * (b[k] - a[k])),
+                Curve::Spline(i) => self.splines[i as usize].point(t),
+                Curve::Circle {
+                    centre,
+                    axis,
+                    ref_dir,
+                    radius,
+                } => {
+                    // counter-clockwise from the first vertex to the second (all round when they are one)
+                    let side = cross(axis, ref_dir);
+                    let angle = |p: [f64; 3]| {
+                        let d = sub(p, centre);
+                        dot(d, side).atan2(dot(d, ref_dir))
+                    };
+                    let sweep = if from == to {
+                        std::f64::consts::TAU
+                    } else {
+                        (angle(b) - angle(a)).rem_euclid(std::f64::consts::TAU)
+                    };
+                    let (sin, cos) = (angle(a) + t * sweep).sin_cos();
+                    std::array::from_fn(|k| centre[k] + radius * (cos * ref_dir[k] + sin * side[k]))
+                }
+            }
+        };
+        (0..=n).map(|k| along(k as f64 / n as f64)).collect()
+    }
+
+    /// How far the corners and the edges of the faces that lie on B-spline surfaces are from them: the
+    /// largest distance of a corner, or of a point along an edge (the straight chords that a patch ends
+    /// in are not on the surface where the mesh is coarse), from the surface of the face they bound.
+    /// The file declares four times it as its uncertainty.
+    pub(crate) fn nurbs_mismatch(&self) -> f64 {
+        let mut worst = 0.0f64;
+        for face in &self.faces {
+            if let Surface::Nurbs(i) = face.surface {
+                let uses = self.loops_of(face).iter().flat_map(|l| self.edges_of(l));
+                worst = worst.max(self.offset_from(&self.nurbs[i as usize], uses.copied()));
+            }
+        }
+        worst
+    }
+
+    /// The largest distance from `surface` of the ends and of [`EDGE_SAMPLES`] points between them of the
+    /// edges that `uses` runs along.
+    pub(crate) fn offset_from(
+        &self,
+        surface: &BSplineSurface,
+        uses: impl IntoIterator<Item = Oriented>,
+    ) -> f64 {
+        let mut worst = 0.0f64;
+        for o in uses {
+            for p in self.edge_points(o.edge as usize, EDGE_SAMPLES) {
+                worst = worst.max(distance_to_surface(surface, p));
+            }
+        }
+        worst
+    }
+
+    /// [`Brep::offset_from`] for a curve that is not in the B-rep yet: the same points of it, the same distances.
+    pub(crate) fn offset_of_curve(surface: &BSplineSurface, curve: &BSpline) -> f64 {
+        (0..=EDGE_SAMPLES)
+            .map(|k| distance_to_surface(surface, curve.point(k as f64 / EDGE_SAMPLES as f64)))
+            .fold(0.0, f64::max)
     }
 
     /// The vertex a loop reaches the use `o` from.
@@ -243,7 +327,34 @@ impl Brep {
         for spline in &mut self.splines {
             *spline = spline.translated(by);
         }
+        for surface in &mut self.nurbs {
+            for p in &mut surface.points {
+                *p = add(*p);
+            }
+        }
     }
+}
+
+/// The points of an edge that are measured against the surface of a face on a B-spline surface, besides
+/// its ends: a chord can leave the surface between its ends.
+const EDGE_SAMPLES: usize = 4;
+
+/// The distance from `p` to the surface: Newton's method from the point of the surface that the control
+/// point nearest to `p` belongs to (the control net follows the surface).
+fn distance_to_surface(surface: &BSplineSurface, p: [f64; 3]) -> f64 {
+    let squared = |c: [f64; 3]| (0..3).map(|k| (c[k] - p[k]).powi(2)).sum::<f64>();
+    let nearest = (0..surface.points.len())
+        .min_by(|&i, &j| squared(surface.points[i]).total_cmp(&squared(surface.points[j])))
+        .expect("a surface has control points");
+    let greville = |knots: &[f64], i: usize| (knots[i + 1] + knots[i + 2] + knots[i + 3]) / 3.0;
+    let (i, j) = (nearest / surface.nv, nearest % surface.nv);
+    surface
+        .nearest(
+            p,
+            greville(&surface.knots_u, i),
+            greville(&surface.knots_v, j),
+        )
+        .2
 }
 
 /// `value` rounded to nine decimals, as the nearest `f64` to that decimal (an integer divided by
@@ -607,7 +718,7 @@ fn circle_segment(
     cx: &Context,
     surface: &Curved,
     across: Across,
-    tolerance: f64,
+    (tolerance, limit): (f64, f64),
     chain: &mut Chain,
     is_node: &[bool],
     segments: &mut Segments,
@@ -622,7 +733,7 @@ fn circle_segment(
         radius += rho / count;
     }
     // Every corner of the chain must be on one circle about the axis.
-    let spread = 8.0 * tolerance;
+    let spread = (8.0 * tolerance).min(limit);
     for &v in &chain.vertices {
         let (h, rho) = surface.profile(cx.positions[v as usize]);
         if (h - height).abs() > spread || (rho - radius).abs() > spread {
@@ -668,6 +779,7 @@ fn circle_segment(
         }
         sampled.push(pair[0] + step / 2.0);
     }
+    let mut worst = 0.0f64;
     for angle in sampled {
         let at = surface.ring_point(angle, height, radius);
         let mut off = surface.distance(at).abs();
@@ -675,8 +787,15 @@ fn circle_segment(
             Across::Plane(plane) => plane.distance(at).abs(),
             Across::Curved(other) => other.distance(at).abs(),
         });
-        segments.deviation = segments.deviation.max(off);
+        worst = worst.max(off);
     }
+    // The ring of a surface whose axis is tilted by a few thousandths of a radian against the plane
+    // that cuts it (a surface that was fitted, and not found from its circle) is a circle about the
+    // axis and not in the plane: it is no edge of the two faces, whose chords it is left to.
+    if worst > limit {
+        return false;
+    }
+    segments.deviation = segments.deviation.max(worst);
 
     // Run it counter-clockwise about the axis.
     let mut total = 0.0;
@@ -912,6 +1031,26 @@ fn winding(surface: &Curved, ring: &[[f64; 3]]) -> i64 {
     (total / std::f64::consts::TAU).round() as i64
 }
 
+/// How far `p` is from the circle about `axis` through `centre`: its distance from the plane of the circle
+/// and from the circle in that plane, together.
+pub(crate) fn off_circle(p: [f64; 3], centre: [f64; 3], axis: [f64; 3], radius: f64) -> f64 {
+    let from_centre = sub(p, centre);
+    let along = dot(from_centre, axis);
+    let round = norm(sub(from_centre, axis.map(|x| x * along)));
+    along.hypot(round - radius)
+}
+
+/// How far a curve is from the surfaces on its two `sides`, at the points that it is sampled at.
+fn off_curve(curve: &BSpline, sides: &[Side; 2]) -> f64 {
+    let samples = 4 * curve.points.len();
+    (0..=samples)
+        .flat_map(|k| {
+            let at = curve.point(k as f64 / samples as f64);
+            sides.map(|side| side.distance(at).abs())
+        })
+        .fold(0.0, f64::max)
+}
+
 /// Turns the chain that `chain` holds, which is a closed curve where two surfaces meet and no
 /// circle or line (the rim of a hole drilled across a cylinder, the ellipse where a plane cuts
 /// it), into one edge: a B-spline through its corners taken onto both surfaces.
@@ -923,13 +1062,13 @@ fn winding(surface: &Curved, ring: &[[f64; 3]]) -> i64 {
 fn crossing_segment(
     cx: &Context,
     sides: [Side; 2],
-    tolerance: f64,
+    (tolerance, limit): (f64, f64),
     chain: &mut Chain,
     segments: &mut Segments,
 ) -> bool {
     let count = chain.vertices.len();
     if chain.vertices.first() != chain.vertices.last() {
-        return open_crossing_segment(cx, sides, tolerance, chain, segments);
+        return open_crossing_segment(cx, sides, (tolerance, limit), chain, segments);
     }
     if count < 2 * spline::MIN_POINTS {
         return false;
@@ -1024,12 +1163,11 @@ fn crossing_segment(
         return false;
     };
     // How far the curve is from the surfaces on its two sides.
-    for k in 0..=4 * curve.points.len() {
-        let at = curve.point(k as f64 / (4 * curve.points.len()) as f64);
-        for side in &sides {
-            segments.deviation = segments.deviation.max(side.distance(at).abs());
-        }
+    let worst = off_curve(&curve, &sides);
+    if worst > limit {
+        return false;
     }
+    segments.deviation = segments.deviation.max(worst);
     let id = (cx.mesh.vertices.len() + segments.extras.len()) as u32;
     segments.extras.push(start);
     let edge = segments.push([id, id], Curve::Spline(segments.splines.len() as u32));
@@ -1049,7 +1187,7 @@ fn crossing_segment(
 fn open_crossing_segment(
     cx: &Context,
     sides: [Side; 2],
-    tolerance: f64,
+    (tolerance, limit): (f64, f64),
     chain: &mut Chain,
     segments: &mut Segments,
 ) -> bool {
@@ -1082,12 +1220,11 @@ fn open_crossing_segment(
     let Some(curve) = BSpline::thinned(&through, &miss, tolerance / 4.0) else {
         return false;
     };
-    for k in 0..=4 * curve.points.len() {
-        let at = curve.point(k as f64 / (4 * curve.points.len()) as f64);
-        for side in &sides {
-            segments.deviation = segments.deviation.max(side.distance(at).abs());
-        }
+    let worst = off_curve(&curve, &sides);
+    if worst > limit {
+        return false;
     }
+    segments.deviation = segments.deviation.max(worst);
     let ends = [chain.vertices[0], chain.vertices[count - 1]];
     let id = segments.push(ends, Curve::Spline(segments.splines.len() as u32));
     segments.splines.push(curve);
@@ -1273,6 +1410,8 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     // The straight edges where a curved face ends against what no exact edge is known for:
     // (segment, the curved region, what is across: a plane, a curved region or `FREE`).
     let mut chord_lines: Vec<(u32, u32, u32)> = Vec::new();
+    // The circles and free-form curves that were found: (segment, the curved region, what is across).
+    let mut curves: Vec<(u32, u32, u32)> = Vec::new();
     for (e, &on_boundary) in boundary.iter().enumerate() {
         if !on_boundary || segments.of[e] != NONE {
             continue;
@@ -1301,11 +1440,12 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                         cx,
                         own,
                         across,
-                        tolerance,
+                        (tolerance, regions.budget),
                         &mut chain,
                         &is_node,
                         &mut segments,
                     ) {
+                        curves.push((segments.curve.len() as u32 - 1, c, other));
                         continue;
                     }
                     if regions.chords {
@@ -1355,8 +1495,16 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                     // of one fillet that fitting found) have no curve of their own to speak of: the
                     // corners put on both of them slide along them. Their edge is the chords.
                     let grazing = regions.fit && grazes(cx, &chain, &sides);
-                    if !grazing && crossing_segment(cx, sides, tolerance, &mut chain, &mut segments)
+                    if !grazing
+                        && crossing_segment(
+                            cx,
+                            sides,
+                            (tolerance, regions.budget),
+                            &mut chain,
+                            &mut segments,
+                        )
                     {
+                        curves.push((segments.curve.len() as u32 - 1, c, other));
                         continue;
                     }
                     if regions.chords {
@@ -1516,8 +1664,9 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         cursor[v] += 1;
     });
 
-    // How far a corner on the boundary of a surface may lie from it (`Regions::boundary_tolerance`).
-    let ceiling = regions.boundary_tolerance;
+    // How far a corner on the boundary of a surface may lie from it (`Regions::boundary_tolerance`),
+    // and never more than what fitting was allowed to add (`Regions::budget`).
+    let ceiling = regions.boundary_tolerance.min(regions.budget);
     let mut brep_id = vec![NONE; vertices];
     let mut deviation = 0.0f64;
     let mut points: Vec<[f64; 3]> = Vec::new();
@@ -1548,7 +1697,13 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                     planes.push(regions.planes[r as usize]);
                 }
             }
-            let at = place_on(cx.positions[v], &planes, &curved, tolerance);
+            // No corner moves farther than a vertex did in the search without fitting (`Regions::reach`).
+            let at = place_on(
+                cx.positions[v],
+                &planes,
+                &curved,
+                tolerance.min(regions.reach / MAX_MOVE),
+            );
             for plane in &planes {
                 deviation = deviation.max(plane.distance(at).abs());
             }
@@ -1556,10 +1711,17 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                 deviation = deviation.max(surface.distance(at).abs());
             }
             // A corner that could not be put on a curved surface within the limit of the
-            // boundary (see `chords::boundary_limit`) is not on it: the face goes back.
+            // boundary (see `chords::boundary_limit`) is not on it: the face goes back. So does a
+            // curved face at a corner that a plane is off by more than fitting may add.
             if regions.chords {
+                let too_far = norm(sub(at, cx.positions[v])) > regions.reach
+                    || planes
+                        .iter()
+                        .any(|plane| plane.distance(at).abs() > regions.budget);
                 for &r in &touching {
-                    if regions.is_curved(r) && regions.curved(r).distance(at).abs() > ceiling {
+                    if regions.is_curved(r)
+                        && (too_far || regions.curved(r).distance(at).abs() > ceiling)
+                    {
                         bad[r as usize] = true;
                         any_bad = true;
                     }
@@ -1569,6 +1731,20 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             moved.push(true);
         }
     }
+    // A corner of a curved face that lies farther off its surface than the vertices of the search without
+    // fitting did (`Regions::reach`) takes the face back to triangles.
+    if regions.reach.is_finite() {
+        for (t, &r) in region.iter().enumerate() {
+            if regions.is_curved(r)
+                && mesh.triangles[t].iter().any(|&v| {
+                    regions.curved(r).distance(cx.positions[v as usize]).abs() > regions.reach
+                })
+            {
+                bad[r as usize] = true;
+                any_bad = true;
+            }
+        }
+    }
     // The vertices that are not corners of the mesh: where a full circle starts.
     for &p in &segments.extras {
         brep_id.push(points.len() as u32);
@@ -1576,18 +1752,46 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         moved.push(true);
     }
 
+    // A curve whose ends were placed off it by more than fitting may add (`Regions::budget`) is no edge
+    // of the two faces beside it.
+    let mut owners = vec![[NONE; 2]; segments.ends.len()];
+    for &(segment, c, other) in &curves {
+        owners[segment as usize] = [c, other];
+    }
+    let mut give_up = |segment: usize, off: f64| {
+        if off > regions.budget && owners[segment][0] != NONE {
+            for r in owners[segment] {
+                if regions.is_curved(r) {
+                    bad[r as usize] = true;
+                }
+            }
+            any_bad = true;
+        }
+    };
     // An open free-form curve runs from one vertex to the other, where they were placed: the
     // curve was made through the corners of the mesh, which the placing moved by a hair.
     for segment in 0..segments.ends.len() {
         let [a, b] = segments.ends[segment];
-        if let Curve::Spline(k) = segments.curve[segment]
-            && a != b
-        {
-            let (start, end) = (
-                points[brep_id[a as usize] as usize],
-                points[brep_id[b as usize] as usize],
-            );
-            deviation = deviation.max(segments.splines[k as usize].set_ends(start, end));
+        let (start, end) = (
+            points[brep_id[a as usize] as usize],
+            points[brep_id[b as usize] as usize],
+        );
+        match segments.curve[segment] {
+            Curve::Spline(k) if a != b => {
+                let moved = segments.splines[k as usize].set_ends(start, end);
+                give_up(segment, moved);
+                deviation = deviation.max(moved);
+            }
+            Curve::Circle {
+                centre,
+                axis,
+                radius,
+                ..
+            } => give_up(
+                segment,
+                off_circle(start, centre, axis, radius).max(off_circle(end, centre, axis, radius)),
+            ),
+            _ => {}
         }
     }
 
@@ -1623,6 +1827,10 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             segments.splines.push(curve);
         } else {
             chord_deviation = chord_deviation.max(off);
+            if off > regions.budget {
+                bad[c as usize] = true;
+                any_bad = true;
+            }
         }
     }
 
@@ -1659,7 +1867,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         if regions.is_curved(across) {
             facets = facets.max(sag[across as usize - regions.planes.len()]);
         }
-        if off > chords::chord_limit(ceiling, facets) {
+        if off > chords::chord_limit(ceiling, facets).min(regions.budget) {
             bad[c as usize] = true;
             if regions.is_curved(across) {
                 bad[across as usize] = true;
@@ -2142,7 +2350,6 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     let (max_distance, mean_distance, vertex_distance) =
         vertex_distances(cx, regions, &points, &brep_id[..vertices]);
     let triangle_face = faces_of_triangles(region, &first_triangle, faces.len());
-
     Ok(Attempt::Done(Box::new(Brep {
         points,
         moved,
@@ -2153,6 +2360,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             .collect(),
         curves: segments.curve,
         curved: regions.curved.clone(),
+        nurbs: Vec::new(),
         faces,
         loops,
         oriented,
@@ -2164,13 +2372,16 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         toroidal_faces,
         spherical_faces,
         extruded_faces,
+        nurbs_faces: 0,
         splines: segments.splines,
         deviation: deviation.max(segments.deviation).max(chord_deviation),
         exact_deviation: deviation.max(segments.deviation),
         max_distance,
         mean_distance,
+        fitted: regions.fit,
         triangle_face,
         vertex_distance,
+        node_of: brep_id[..vertices].to_vec(),
     })))
 }
 
@@ -2540,6 +2751,24 @@ mod tests {
 
     fn holes(brep: &Brep) -> usize {
         brep.faces.iter().map(|f| f.loop_count as usize - 1).sum()
+    }
+
+    #[test]
+    fn every_vertex_of_the_mesh_names_the_node_that_it_became() {
+        // The corners of a cube are all nodes, and each is where its vertex is.
+        let triangles = cube([1.0, 2.0, 3.0], 4.0, false);
+        let mut builder = MeshBuilder::new();
+        for t in &triangles {
+            builder.push_triangle(*t);
+        }
+        let mesh = builder.finish();
+        let brep = brep_of(&triangles, true);
+        assert_eq!(brep.node_of.len(), mesh.vertices.len());
+        for (v, &node) in brep.node_of.iter().enumerate() {
+            assert_ne!(node, u32::MAX, "vertex {v}");
+            let at = brep.points[node as usize];
+            assert!((0..3).all(|k| (at[k] - f64::from(mesh.vertices[v][k])).abs() < 1e-9));
+        }
     }
 
     #[test]

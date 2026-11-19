@@ -16,8 +16,9 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-use super::study::{Outcome, PatchStudy, Skip, StudyOptions, study_patch};
-use crate::inspect::{FaceKind, Owner};
+use super::boundary::Plane;
+use super::study::{Outcome, PatchStudy, StudyOptions, study_patch_across};
+use crate::inspect::{FaceKind, Geometry, Owner};
 use crate::topology::Topology;
 use crate::validate::{DisjointSets, cross, dot, norm, sub};
 use crate::{Analysis, Mesh};
@@ -31,6 +32,8 @@ pub struct SurveyPatch {
     pub first_triangle: u32,
     /// The lowest and the highest coordinates of its vertices.
     pub bounds: [[f64; 3]; 2],
+    /// Its triangles (numbers of triangles of the mesh), in ascending order.
+    pub triangles: Vec<u32>,
     /// The study.
     pub study: PatchStudy,
 }
@@ -62,6 +65,17 @@ pub struct SurveyTotals {
     pub worst_vertex_distance: f64,
     /// The largest distance of a surface from the facets over the fitted patches.
     pub worst_surface_to_mesh: f64,
+    /// The outlines of the fitted patches, edge by edge: how many edges there are, and how many of them are on
+    /// a curve (against a flat face that cuts the surface), are chords within the tolerance already, are
+    /// against a flat face but nearly tangent to it, are against one where the cut was not found, or are
+    /// against anything else (see [`BoundaryStudy`](super::BoundaryStudy)).
+    pub outline_edges: [usize; 6],
+    /// The control points of the curves of those outlines.
+    pub curve_points: usize,
+    /// The largest distance from the surface of a chord against a flat face (today), of an edge against one
+    /// after the cuts, of a curve, of a chord against a flat face that stays, and of a chord against anything
+    /// else.
+    pub outline_worst: [f64; 5],
 }
 
 /// The result of a survey.
@@ -79,16 +93,7 @@ impl Survey {
         let mut counts: Vec<(&'static str, usize)> = Vec::new();
         for p in &self.patches {
             if let Outcome::Skipped(skip) = &p.study.outcome {
-                let name = match skip {
-                    Skip::TooSmall => "too small",
-                    Skip::NotManifold => "not manifold",
-                    Skip::Closed => "closed",
-                    Skip::Unmappable => "no parametrisation",
-                    Skip::Folded { .. } => "folded",
-                    Skip::Unsolvable => "unsolvable",
-                    Skip::OffTheMesh { .. } => "surface wanders",
-                    Skip::ToleranceNotReached { .. } => "tolerance not reached",
-                };
+                let name = skip.name();
                 match counts.iter_mut().find(|(n, _)| *n == name) {
                     Some(entry) => entry.1 += 1,
                     None => counts.push((name, 1)),
@@ -254,15 +259,14 @@ fn cut_by_shape(
     pieces
 }
 
-/// Surveys the free-form regions of `analysis`: for every patch what it is and what a fitted
-/// surface would do to the file. Nothing is written and nothing changes.
-///
-/// # Errors
-/// The mesh of the analysis is not a closed, consistently oriented surface (it always is for an
-/// analysis made by the exporter's own pipeline).
-pub fn survey(analysis: &Analysis, options: &StudyOptions) -> Result<Survey, String> {
+/// The patches of the free-form regions of `analysis`: the smooth region each belongs to and its triangles
+/// in ascending order, region by region; the number of candidate triangles and of regions.
+pub(crate) fn layout(
+    analysis: &Analysis,
+    topology: &Topology,
+    options: &StudyOptions,
+) -> (Vec<(usize, Vec<u32>)>, usize, usize) {
     let mesh = analysis.mesh();
-    let topology = Topology::build(mesh)?;
     let mask = candidates(analysis, options);
     let normals = unit_normals(mesh);
     let cosine = options.crease_degrees.to_radians().cos();
@@ -293,11 +297,6 @@ pub fn survey(analysis: &Analysis, options: &StudyOptions) -> Result<Survey, Str
     }
     let centroid = centroids(mesh);
     let mut local = vec![u32::MAX; mesh.triangles.len()];
-    let mut totals = SurveyTotals {
-        candidate_triangles: mask.iter().filter(|&&m| m).count(),
-        regions: regions.len(),
-        ..SurveyTotals::default()
-    };
     let mut patches = Vec::new();
     for (index, region) in regions.iter().enumerate() {
         let pieces: Vec<Vec<u32>> = if region.len() <= options.max_patch_triangles {
@@ -349,45 +348,144 @@ pub fn survey(analysis: &Analysis, options: &StudyOptions) -> Result<Survey, Str
                 options.min_triangles,
             )
         };
-        for piece in pieces {
-            if piece.is_empty() {
-                continue;
+        patches.extend(
+            pieces
+                .into_iter()
+                .filter(|piece| !piece.is_empty())
+                .map(|piece| (index, piece)),
+        );
+    }
+    let candidate_triangles = mask.iter().filter(|&&m| m).count();
+    (patches, candidate_triangles, regions.len())
+}
+
+/// The plane of every recognised flat face that is no candidate (the facets of a curved surface are no faces to
+/// cut against), in the frame of the mesh.
+pub(crate) fn plane_faces(analysis: &Analysis, options: &StudyOptions) -> Vec<Option<Plane>> {
+    let shift = analysis.mesh().offset;
+    analysis
+        .faces()
+        .iter()
+        .map(|face| match face.geometry {
+            Geometry::Plane { normal, offset } if face.triangles > options.max_facet_triangles => {
+                Some(Plane {
+                    point: normal.map(|c| c * (offset - dot(normal, shift))),
+                    normal,
+                })
             }
-            let faces = faces_of(analysis, &piece);
-            totals.candidate_faces += faces;
-            let study = study_patch(mesh, &piece, faces, options);
-            let mut low = [f64::INFINITY; 3];
-            let mut high = [f64::NEG_INFINITY; 3];
-            for &t in &piece {
-                for &v in &mesh.triangles[t as usize] {
-                    let p = mesh.vertices[v as usize];
-                    for k in 0..3 {
-                        low[k] = low[k].min(f64::from(p[k]));
-                        high[k] = high[k].max(f64::from(p[k]));
-                    }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The flat face across every edge of the outline of `piece` that has one, as a function of the edge (the
+/// mesh vertices it runs from and to, in the direction the piece runs along it).
+pub(crate) fn faces_across(
+    analysis: &Analysis,
+    topology: &Topology,
+    piece: &[u32],
+    planes: &[Option<Plane>],
+) -> impl Fn(u32, u32) -> Option<(usize, Plane)> {
+    let mesh = analysis.mesh();
+    let mut sides: Vec<(u32, u32, usize)> = Vec::new();
+    for &t in piece {
+        let corners = mesh.triangles[t as usize];
+        for (k, &(edge, _)) in topology.sides[t as usize].iter().enumerate() {
+            let [x, y] = topology.edge_triangles[edge as usize];
+            let other = if x == t { y } else { x };
+            if piece.binary_search(&other).is_err()
+                && let Owner::Face(i) = analysis.owner(other as usize)
+                && planes[i].is_some()
+            {
+                sides.push((corners[k], corners[(k + 1) % 3], i));
+            }
+        }
+    }
+    sides.sort_unstable();
+    move |from, to| {
+        let at = sides
+            .binary_search_by_key(&(from, to), |&(a, b, _)| (a, b))
+            .ok()?;
+        let face = sides[at].2;
+        Some((face, planes[face]?))
+    }
+}
+
+/// Surveys the free-form regions of `analysis`: for every patch what it is and what a fitted
+/// surface would do to the file. Nothing is written and nothing changes.
+///
+/// # Errors
+/// The mesh of the analysis is not a closed, consistently oriented surface (it always is for an
+/// analysis made by the exporter's own pipeline).
+pub fn survey(analysis: &Analysis, options: &StudyOptions) -> Result<Survey, String> {
+    let mesh = analysis.mesh();
+    let topology = Topology::build(mesh)?;
+    let (pieces, candidate_triangles, regions) = layout(analysis, &topology, options);
+    let mut totals = SurveyTotals {
+        candidate_triangles,
+        regions,
+        ..SurveyTotals::default()
+    };
+    let planes = plane_faces(analysis, options);
+    let mut patches = Vec::new();
+    for (index, piece) in pieces {
+        let faces = faces_of(analysis, &piece);
+        totals.candidate_faces += faces;
+        let study = {
+            let across = faces_across(analysis, &topology, &piece, &planes);
+            study_patch_across(mesh, &piece, faces, options, Some(&across))
+        };
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        for &t in &piece {
+            for &v in &mesh.triangles[t as usize] {
+                let p = mesh.vertices[v as usize];
+                for k in 0..3 {
+                    low[k] = low[k].min(f64::from(p[k]));
+                    high[k] = high[k].max(f64::from(p[k]));
                 }
             }
-            totals.patches += 1;
-            if let Outcome::Fitted(fit) = &study.outcome {
-                totals.fitted += 1;
-                totals.fitted_triangles += study.triangles;
-                totals.fitted_faces += study.faces;
-                totals.control_points += fit.total_control_points();
-                totals.bytes_before += fit.bytes_before;
-                totals.bytes_after += fit.bytes_after;
-                totals.worst_vertex_distance =
-                    totals.worst_vertex_distance.max(fit.checks.vertices.max);
-                totals.worst_surface_to_mesh = totals
-                    .worst_surface_to_mesh
-                    .max(fit.checks.surface_to_mesh.max);
-            }
-            patches.push(SurveyPatch {
-                region: index,
-                first_triangle: piece[0],
-                bounds: [low, high],
-                study,
-            });
         }
+        totals.patches += 1;
+        if let Outcome::Fitted(fit) = &study.outcome {
+            totals.fitted += 1;
+            totals.fitted_triangles += study.triangles;
+            totals.fitted_faces += study.faces;
+            totals.control_points += fit.total_control_points();
+            totals.bytes_before += fit.bytes_before;
+            totals.bytes_after += fit.bytes_after;
+            totals.worst_vertex_distance =
+                totals.worst_vertex_distance.max(fit.checks.vertices.max);
+            totals.worst_surface_to_mesh = totals
+                .worst_surface_to_mesh
+                .max(fit.checks.surface_to_mesh.max);
+            if let Some(b) = &fit.boundary {
+                for (sum, n) in totals
+                    .outline_edges
+                    .iter_mut()
+                    .zip([b.edges, b.cut, b.close, b.tangent, b.failed, b.other])
+                {
+                    *sum += n;
+                }
+                totals.curve_points += b.curve_points;
+                for (worst, x) in totals.outline_worst.iter_mut().zip([
+                    b.chords_max,
+                    b.after_max,
+                    b.cut_max,
+                    b.kept_max,
+                    b.other_max,
+                ]) {
+                    *worst = worst.max(x);
+                }
+            }
+        }
+        patches.push(SurveyPatch {
+            region: index,
+            first_triangle: piece[0],
+            bounds: [low, high],
+            study,
+            triangles: piece,
+        });
     }
     Ok(Survey { patches, totals })
 }
@@ -447,6 +545,35 @@ mod tests {
     }
 
     #[test]
+    fn the_outline_of_the_top_of_a_plate_is_cut_where_the_walls_meet_it() {
+        // The top meets four walls, which are flat faces with many triangles: every edge of the outline is
+        // against a plane. The chords leave the surface by the sag of the facets (1e-2 on this plate); where
+        // that is more than the tolerance the edge is a curve, and nothing is left but the ends of the
+        // curves, which are mesh vertices.
+        let analysis = analysis_of(36, 27);
+        let survey = survey(&analysis, &StudyOptions::default()).expect("a survey");
+        let t = &survey.totals;
+        let [edges, cut, close, tangent, failed, other] = t.outline_edges;
+        assert_eq!(edges, 2 * (36 + 27), "{t:?}");
+        assert_eq!((tangent, failed, other), (0, 0, 0), "{t:?}");
+        assert_eq!(cut + close, edges, "{t:?}");
+        assert!(cut >= edges / 2, "{t:?}");
+        let [chords, after, curves, kept, elsewhere] = t.outline_worst;
+        assert!(chords > 5e-3, "{chords}");
+        assert!(
+            after < 5e-4 && curves < 5e-4 && kept < 1e-3 && elsewhere == 0.0,
+            "{t:?}"
+        );
+        // About a control point to an edge.
+        assert!(t.curve_points >= cut && t.curve_points < 3 * cut, "{t:?}");
+        // Every fitted patch has its outline studied, and a study that is not asked for has none.
+        assert!(survey.patches.iter().all(|p| match &p.study.outcome {
+            Outcome::Fitted(f) => f.boundary.is_some(),
+            Outcome::Skipped(_) => true,
+        }));
+    }
+
+    #[test]
     fn a_big_region_is_cut_by_shape_and_every_piece_is_fitted() {
         let analysis = analysis_of(90, 70);
         let options = StudyOptions {
@@ -481,44 +608,6 @@ mod tests {
                 .windows(2)
                 .all(|w| w[0].region <= w[1].region)
         );
-    }
-
-    /// The survey of the real-world models, one line each, to compare with `doc/nurbs-design.md`:
-    /// `cargo test -p openstl-core --release nurbs::survey::tests::real_world -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "reads the real-world models (11 MB, 225,000 triangles at most): about a minute"]
-    fn real_world_models_are_surveyed() {
-        let folder =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/real-world");
-        for name in [
-            "model-g.stl",
-            "model-d.stl",
-            "model-f.stl",
-            "model-e.STL",
-            "model-a.stl",
-        ] {
-            let mut model = crate::load(&folder.join(name)).expect("a model");
-            if let Some(done) = crate::repair(&model) {
-                model = done.model;
-            }
-            let analysis = analyse(&model, FaceMode::Aligned).expect("a valid solid");
-            let started = std::time::Instant::now();
-            let survey = survey(&analysis, &StudyOptions::default()).expect("a survey");
-            let t = &survey.totals;
-            println!(
-                "{name}: {} candidate triangles, {} patches, {} fitted ({} triangles), {} control points, {} -> {} bytes, {:.1} s, skipped {:?}",
-                t.candidate_triangles,
-                t.patches,
-                t.fitted,
-                t.fitted_triangles,
-                t.control_points,
-                t.bytes_before,
-                t.bytes_after,
-                started.elapsed().as_secs_f64(),
-                survey.skipped_by_reason()
-            );
-            assert!(t.worst_vertex_distance <= StudyOptions::default().tolerance);
-        }
     }
 
     #[test]

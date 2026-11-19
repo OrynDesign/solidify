@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime};
 use crate::obj;
 use crate::ply;
 use crate::solid::prepare;
-use crate::step::{StepOptions, StepStats, write_step};
+use crate::step::{Compact, StepOptions, StepStats, write_step};
 use crate::stl::{self, StlKind};
 use crate::threemf;
 use crate::unit::LengthUnit;
@@ -129,6 +129,9 @@ pub struct ExportOptions {
     pub unit: LengthUnit,
     /// Replace the output file if it already exists.
     pub overwrite: bool,
+    /// How the straight edges and the planes are written: the compact entities (the default, about a
+    /// fifth smaller) or the usual ones, [`Compact::OFF`].
+    pub compact: Compact,
 }
 
 /// How the triangles of the model become faces of the CAD file.
@@ -176,6 +179,8 @@ pub struct ExportReport {
     pub spherical_faces: usize,
     /// Faces in the file that are free-form walls: a curve swept along a line.
     pub extruded_faces: usize,
+    /// Faces in the file that lie on a B-spline surface (`openstl convert --nurbs`).
+    pub nurbs_faces: usize,
     /// Separate solids in the file (a solid with cavities counts once).
     pub solids: usize,
     /// Cavities (voids) in those solids: shells that enclose empty space inside a solid.
@@ -201,6 +206,7 @@ impl ExportReport {
             + self.toroidal_faces
             + self.spherical_faces
             + self.extruded_faces
+            + self.nurbs_faces
     }
 
     /// Faces that are a single triangle: what the recognition could not merge into
@@ -274,7 +280,7 @@ fn export_step(
     check_output(&model.path, output, options)?;
     let solid = prepare(model)?;
     let warnings = solid_warnings(solid.flipped, solid.dropped_triangles);
-    let mut step_options = step_options(&part_name(&model.path), output, options.unit, faces);
+    let mut step_options = step_options(&part_name(&model.path), output, options, faces);
     step_options.fit = fit;
     let stats = write_atomically(output, |writer| write_step(&solid, &step_options, writer))?;
     Ok(report_of(&stats, output, warnings))
@@ -378,12 +384,13 @@ pub(crate) fn recognition(faces: FaceMode) -> (bool, bool, bool) {
 pub(crate) fn step_options(
     name: &str,
     output: &Path,
-    unit: LengthUnit,
+    options: &ExportOptions,
     faces: FaceMode,
 ) -> StepOptions {
     let (merge_planes, cylinders, align) = recognition(faces);
     StepOptions {
-        unit,
+        unit: options.unit,
+        compact: options.compact,
         name: name.to_string(),
         file_name: output
             .file_name()
@@ -409,6 +416,7 @@ pub(crate) fn report_of(stats: &StepStats, output: &Path, warnings: Vec<Warning>
         toroidal_faces: stats.toroidal_faces,
         spherical_faces: stats.spherical_faces,
         extruded_faces: stats.extruded_faces,
+        nurbs_faces: stats.nurbs_faces,
         solids: stats.solids,
         voids: stats.voids,
         bytes: stats.bytes,

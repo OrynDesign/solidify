@@ -40,6 +40,8 @@ use crate::convert::{
 };
 use crate::curved::{Curved, Kind};
 use crate::nesting::Role;
+use crate::nurbs::{StudyOptions, survey};
+use crate::nurbs_faces::{NurbsReport, with_nurbs};
 use crate::solid::{Solid, prepare};
 use crate::step::write_brep;
 use crate::unit::LengthUnit;
@@ -49,6 +51,10 @@ use crate::{Error, LoadedModel, Mesh, Result, Warning};
 /// The version of the face report. Raised when a key is removed, renamed or changes its
 /// meaning; adding keys at the end of an object does not change it.
 pub const REPORT_VERSION: u32 = 1;
+
+/// Why `Analysis::new` has no B-spline face to describe: they come from `nurbs_faces.rs`, after the
+/// analysis, into a copy of its B-rep.
+const NO_NURBS: &str = "an analysis is made before any face lies on a B-spline surface";
 
 /// What a face became.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -297,10 +303,18 @@ pub struct Analysis {
 /// # Errors
 /// The same as the export: [`Error::Unsuitable`] when the model cannot be a solid.
 pub fn analyse(model: &LoadedModel, faces: FaceMode) -> Result<Analysis> {
+    analyse_with_fit(model, faces, crate::fit::BY_DEFAULT)
+}
+
+/// [`analyse`] with the switch of fitting (see [`export_with_fit`](crate::export_with_fit)).
+///
+/// # Errors
+/// The same as [`analyse`].
+pub fn analyse_with_fit(model: &LoadedModel, faces: FaceMode, fit: bool) -> Result<Analysis> {
     let solid = prepare(model)?;
     let (merge, cylinders, align) = recognition(faces);
     let brep = solid
-        .placed_brep(merge, cylinders, align)
+        .placed_brep_chords(merge, cylinders, align, true, fit)
         .map_err(|reason| Error::Unsuitable(vec![crate::Blocker::Topology(reason)]))?;
     let Solid {
         mesh,
@@ -417,6 +431,7 @@ impl Analysis {
                     Kind::Sphere => FaceKind::Sphere,
                     Kind::Extrusion => FaceKind::FreeForm,
                 },
+                Surface::Nurbs(_) => unreachable!("{NO_NURBS}"),
             };
             recognised[number] = kinds.len() as u32;
             kinds.push((number, kind));
@@ -429,6 +444,7 @@ impl Analysis {
             .map(|&(number, _)| match brep.faces[number].surface {
                 Surface::Curved(i) => length_axis(&brep.curved[i as usize]),
                 Surface::Plane => None,
+                Surface::Nurbs(_) => unreachable!("{NO_NURBS}"),
             })
             .collect();
 
@@ -543,6 +559,7 @@ impl Analysis {
                             concave: e.material_outside() != void,
                         },
                     },
+                    Surface::Nurbs(_) => unreachable!("{NO_NURBS}"),
                 };
                 make(number, kind, geometry, sum, edge_uses(&brep, face))
             })
@@ -690,9 +707,33 @@ impl Analysis {
     pub fn export(&self, output: &Path, options: &ExportOptions) -> Result<ExportReport> {
         check_output(&self.path, output, options)?;
         let name = part_name(&self.path);
-        let step = step_options(&name, output, options.unit, self.mode);
+        let step = step_options(&name, output, options, self.mode);
         let stats = write_atomically(output, |writer| write_brep(&self.brep, &step, writer))?;
         Ok(report_of(&stats, output, self.warnings()))
+    }
+
+    /// Writes the STEP file like [`Analysis::export`], but with the free-form patches that
+    /// [`nurbs::survey`](crate::nurbs::survey) fits within `study.tolerance` as faces on bicubic B-spline
+    /// surfaces instead of the triangles they are: an approximation, off by default (`openstl convert
+    /// --nurbs`). The file declares how far the edges of the new faces are from their surfaces; the report
+    /// says what became of the patches, and the face report of this analysis is not about this file.
+    ///
+    /// # Errors
+    /// As [`Analysis::export`].
+    pub fn export_nurbs(
+        &self,
+        output: &Path,
+        options: &ExportOptions,
+        study: &StudyOptions,
+    ) -> Result<(ExportReport, NurbsReport)> {
+        check_output(&self.path, output, options)?;
+        let survey = survey(self, study)
+            .map_err(|reason| Error::Unsuitable(vec![crate::Blocker::Topology(reason)]))?;
+        let (brep, patches) = with_nurbs(&self.brep, self, &survey, study);
+        let name = part_name(&self.path);
+        let step = step_options(&name, output, options, self.mode);
+        let stats = write_atomically(output, |writer| write_brep(&brep, &step, writer))?;
+        Ok((report_of(&stats, output, self.warnings()), patches))
     }
 
     /// Writes the face report to `path`: CSV if the name ends in `.csv` (see
@@ -1389,6 +1430,35 @@ mod tests {
     }
 
     #[test]
+    fn the_analysis_follows_the_switch_of_fitting_and_its_default_as_the_export_does() {
+        // The walls of an octagonal hole across a pin are flat: only fitting finds the pin round it.
+        let model = model_of(&pin_with_cross_hole(6.0, 30.0, 2.5, 15.0, 96, 8, true));
+        let faces_of = |analysis: Analysis| {
+            let file = TempFile::new("fit.step", b"");
+            let options = crate::ExportOptions {
+                overwrite: true,
+                ..crate::ExportOptions::default()
+            };
+            analysis.export(file.path(), &options).unwrap().faces
+        };
+        let faces = |fit| faces_of(analyse_with_fit(&model, FaceMode::Aligned, fit).unwrap());
+        let (with, without) = (faces(true), faces(false));
+        assert!(
+            with < without,
+            "{with} faces with fitting, {without} without"
+        );
+        let default = faces_of(analyse(&model, FaceMode::Aligned).unwrap());
+        assert_eq!(
+            default,
+            if crate::fit::BY_DEFAULT {
+                with
+            } else {
+                without
+            }
+        );
+    }
+
+    #[test]
     fn exporting_an_analysis_keeps_the_rules_of_the_export() {
         let file = TempFile::new("model.stl", &binary_stl("", &unit_cube()));
         let model = crate::load(file.path()).unwrap();
@@ -1421,6 +1491,7 @@ mod tests {
         let keep = ExportOptions {
             unit: LengthUnit::Inch,
             overwrite: false,
+            ..ExportOptions::default()
         };
         let json = output_of(&file, "faces.json");
         analysis.write_report(&json, &keep).unwrap();

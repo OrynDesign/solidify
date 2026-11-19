@@ -6,9 +6,11 @@
 //! the bores with their countersinks, the counterbores that the countersinks cut into, the rounded
 //! ends and the notch are curved faces, not thousands of triangles.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use openstl_core::{FaceKind, FaceMode, analyse, load, repair};
+use openstl_core::{
+    ExportOptions, FaceKind, FaceMode, OutputFormat, analyse, export_with_fit, load, repair,
+};
 
 #[test]
 fn model_g_is_about_ninety_faces_and_most_of_it_curved_surfaces() {
@@ -35,4 +37,73 @@ fn model_g_is_about_ninety_faces_and_most_of_it_curved_surfaces() {
         "{}",
         analysis.deviation().max
     );
+}
+
+/// The uncertainty a STEP file declares, in its unit.
+fn declared(file: &Path) -> f64 {
+    let text = std::fs::read_to_string(file).unwrap();
+    let tail = text
+        .split("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(")
+        .nth(1);
+    tail.and_then(|t| t.split(')').next()?.parse().ok())
+        .expect("a declared uncertainty")
+}
+
+#[test]
+#[ignore = "converts four real models twice (run with --release)"]
+fn real_fitting_is_never_worse_than_the_search_without_it() {
+    // Fitting is the default: the file it gives has no more faces, no more bytes, no larger deviation
+    // and no larger declared uncertainty than the one without it (the other three real models have too
+    // many triangles for it and are the same file).
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/real-world");
+    let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("real-fit.step");
+    let options = ExportOptions {
+        overwrite: true,
+        ..ExportOptions::default()
+    };
+    for name in [
+        "model-g.stl",
+        "model-d.stl",
+        "model-f.stl",
+        "model-c.stl",
+    ] {
+        let model = load(&folder.join(name)).expect("the sample is there");
+        let model = repair(&model).map_or(model, |done| done.model);
+        let convert = |fit| {
+            let report = export_with_fit(
+                &model,
+                OutputFormat::Step,
+                &file,
+                &options,
+                FaceMode::Aligned,
+                fit,
+            )
+            .expect("a solid");
+            (report, declared(&file))
+        };
+        let ((with, with_declared), (without, without_declared)) = (convert(true), convert(false));
+        assert!(
+            with.faces < without.faces,
+            "{name}: {} faces against {}",
+            with.faces,
+            without.faces
+        );
+        assert!(
+            with.bytes <= without.bytes,
+            "{name}: {} bytes against {}",
+            with.bytes,
+            without.bytes
+        );
+        assert!(
+            with.max_deviation <= without.max_deviation,
+            "{name}: {:e} against {:e}",
+            with.max_deviation,
+            without.max_deviation
+        );
+        assert!(
+            with_declared <= without_declared,
+            "{name}: declares {with_declared:e} against {without_declared:e}"
+        );
+    }
+    let _ = std::fs::remove_file(&file);
 }

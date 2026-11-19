@@ -28,9 +28,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
+use crate::step::Compact;
 use crate::{
     Error, ExportOptions, ExportReport, FaceMode, InputFormat, LengthUnit, OutputFormat, Warning,
-    analyse, export_with, load, repair,
+    analyse_with_fit, export_with_fit, load, repair,
 };
 
 /// The most files converted at the same time, whatever is asked.
@@ -543,6 +544,11 @@ pub struct Options {
     pub repair: bool,
     /// Replace results that exist.
     pub overwrite: bool,
+    /// How the straight edges and the planes are written (see [`ExportOptions::compact`]).
+    pub compact: Compact,
+    /// Look for the surfaces that no circle leads to by fitting (see
+    /// [`export_with_fit`](crate::export_with_fit)).
+    pub fit: bool,
 }
 
 impl Default for Options {
@@ -552,6 +558,8 @@ impl Default for Options {
             faces: FaceMode::default(),
             repair: true,
             overwrite: false,
+            compact: Compact::default(),
+            fit: crate::fit::BY_DEFAULT,
         }
     }
 }
@@ -566,7 +574,7 @@ pub struct Job {
     pub output: PathBuf,
     /// The face report (JSON, or CSV when the name ends in `.csv`; see
     /// [`crate::inspect::report_is_csv`]): then the file and the report are made from
-    /// the same [`analyse`], so the report is about the file that was written.
+    /// the same [`analyse`](crate::analyse), so the report is about the file that was written.
     pub report: Option<PathBuf>,
 }
 
@@ -786,7 +794,7 @@ pub fn convert_file(input: &Path, output: &Path, options: &Options) -> FileResul
 
 /// [`convert_file`] for a [`Job`]: with a face report when the job has a place for it.
 /// Then neither the file nor the report is replaced unless `options.overwrite`, and
-/// both are made from one [`analyse`] (the faces are recognised once, and the report
+/// both are made from one [`analyse`](crate::analyse) (the faces are recognised once, and the report
 /// says what the file holds).
 pub fn convert_job(job: &Job, options: &Options) -> FileResult {
     let started = Instant::now();
@@ -849,11 +857,19 @@ fn convert_into(result: &mut FileResult, job: &Job, options: &Options) -> Status
     let export = ExportOptions {
         unit,
         overwrite: options.overwrite,
+        compact: options.compact,
     };
     let made = match &job.report {
-        None => export_with(&model, OutputFormat::Step, output, &export, options.faces)
-            .map(|report| (report, None)),
-        Some(_) => analyse(&model, options.faces).and_then(|analysis| {
+        None => export_with_fit(
+            &model,
+            OutputFormat::Step,
+            output,
+            &export,
+            options.faces,
+            options.fit,
+        )
+        .map(|report| (report, None)),
+        Some(_) => analyse_with_fit(&model, options.faces, options.fit).and_then(|analysis| {
             let report = analysis.export(output, &export)?;
             Ok((report, Some(analysis)))
         }),

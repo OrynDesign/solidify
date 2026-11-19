@@ -481,6 +481,11 @@ waiting for the maintainer, and where everything is.
 
 ### 10.4 What the maintainer's answers decide (the kit, section 8)
 
+**Answered on 2026-11-17: `model-g-default.stpZ` does not open in Fusion**, so the second case below holds (the zip stays a
+storage and transfer container, **not built**) and the first one, the plan to build it, is kept only as the record of what
+it would have been. The other answers (the polyline files, the B-spline faces, the voids) are in
+[architecture.md](architecture.md#the-size-of-the-step-file).
+
 - **`model-g-default.stpZ` opens in Fusion as it is** -> reopen the zip option and build it like this. A new file
   `crates/openstl-core/src/step/zipped.rs` (a `mod zipped;` line in `step/mod.rs`, a `pub use` in `lib.rs`) with a
   function beside `convert.rs::export_step`, called `export_step_zipped`: **not** a new field of `ExportOptions` or a new

@@ -206,3 +206,15 @@ pub(crate) fn mesh_of(positions: &[[f64; 3]], triangles: &[[u32; 3]]) -> crate::
         offset: [0.0; 3],
     }
 }
+
+/// The top of a test plate 40 by 30: a grid of nodes moved a little in the plane (the edges of the plate stay
+/// straight), every vertex on the true surface `bump`. Vertex `(i, j)` is number `i * (ny + 1) + j`; the mesh and its
+/// number of triangles.
+pub(crate) fn plate_top(nx: usize, ny: usize) -> (crate::Mesh, usize) {
+    let (positions, triangles) = grid(nx, ny, |u, v| {
+        let x = 40.0 * u + 0.35 * (1.0 - (2.0 * u - 1.0).powi(2)) * (17.0 * v + 3.0 * u).sin();
+        let y = 30.0 * v + 0.35 * (1.0 - (2.0 * v - 1.0).powi(2)) * (13.0 * u).cos();
+        [x, y, bump(x, y, 40.0, 30.0)]
+    });
+    (mesh_of(&positions, &triangles), triangles.len())
+}

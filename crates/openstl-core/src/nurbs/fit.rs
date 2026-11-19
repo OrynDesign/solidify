@@ -21,14 +21,14 @@ use super::surface::{BSplineSurface, DEGREE, basis_at, clamped_uniform, span_of,
 
 /// A symmetric positive definite matrix with a band of `bw` diagonals below the main one,
 /// the lower triangle row by row.
-struct Banded {
+pub(super) struct Banded {
     n: usize,
     bw: usize,
     data: Vec<f64>,
 }
 
 impl Banded {
-    fn new(n: usize, bw: usize) -> Self {
+    pub(super) fn new(n: usize, bw: usize) -> Self {
         Self {
             n,
             bw,
@@ -42,7 +42,7 @@ impl Banded {
     }
 
     /// Adds `value` to entry `(i, j)` of the symmetric matrix (nothing is kept above the diagonal).
-    fn add(&mut self, i: usize, j: usize, value: f64) {
+    pub(super) fn add(&mut self, i: usize, j: usize, value: f64) {
         let (i, j) = if j > i { (j, i) } else { (i, j) };
         debug_assert!(i - j <= self.bw, "outside the band");
         let slot = self.slot(i, j);
@@ -55,7 +55,7 @@ impl Banded {
 
     /// Replaces the matrix by its Cholesky factor `L` (`L L^T` is the matrix); false when a
     /// pivot is not positive.
-    fn factor(&mut self) -> bool {
+    pub(super) fn factor(&mut self) -> bool {
         let (n, bw) = (self.n, self.bw);
         for i in 0..n {
             let low = i.saturating_sub(bw);
@@ -81,7 +81,7 @@ impl Banded {
     }
 
     /// Solves `L L^T x = b` in place, `self` being the factor.
-    fn solve(&self, b: &mut [f64]) {
+    pub(super) fn solve(&self, b: &mut [f64]) {
         let (n, bw) = (self.n, self.bw);
         for i in 0..n {
             let low = i.saturating_sub(bw);
@@ -277,6 +277,9 @@ pub(crate) struct Settings {
     pub start: (usize, usize),
     /// Refinement rounds at most.
     pub max_rounds: usize,
+    /// Points from this index on count as reached within this many times the tolerance (the points of a fit that are no
+    /// vertex of the mesh: the chords that the surface is asked to follow).
+    pub loose: Option<(usize, f64)>,
 }
 
 impl Default for Settings {
@@ -288,6 +291,7 @@ impl Default for Settings {
             corrections: 2,
             start: (4, 4),
             max_rounds: 60,
+            loose: None,
         }
     }
 }
@@ -361,8 +365,20 @@ pub(crate) fn fit_adaptive_weighted(
     weight: Option<&[f64]>,
     settings: &Settings,
 ) -> Option<Fitted> {
-    let mut knots_u = clamped_uniform(settings.start.0.max(DEGREE + 1), 0.0, 1.0);
-    let mut knots_v = clamped_uniform(settings.start.1.max(DEGREE + 1), 0.0, 1.0);
+    let knots_u = clamped_uniform(settings.start.0.max(DEGREE + 1), 0.0, 1.0);
+    let knots_v = clamped_uniform(settings.start.1.max(DEGREE + 1), 0.0, 1.0);
+    refine(knots_u, knots_v, uv, xyz, weight, settings)
+}
+
+/// [`fit_adaptive_weighted`] from the knots it is given instead of the grid of `settings.start`.
+pub(crate) fn refine(
+    mut knots_u: Vec<f64>,
+    mut knots_v: Vec<f64>,
+    uv: &[[f64; 2]],
+    xyz: &[[f64; 3]],
+    weight: Option<&[f64]>,
+    settings: &Settings,
+) -> Option<Fitted> {
     let mut uv = uv.to_vec();
     let mut rounds = 0;
     loop {
@@ -381,7 +397,14 @@ pub(crate) fn fit_adaptive_weighted(
         }
         let (moved, distances) = project_all(&surface, &uv, xyz);
         uv = moved;
-        let worst = distances.iter().copied().fold(0.0, f64::max);
+        let worst = distances
+            .iter()
+            .enumerate()
+            .map(|(m, &d)| match settings.loose {
+                Some((from, factor)) if m >= from => d / factor,
+                _ => d,
+            })
+            .fold(0.0, f64::max);
         let reached = worst <= settings.tolerance;
         let (nu, nv) = (surface.nu, surface.nv);
         if reached || nu * nv >= settings.max_control || rounds + 1 >= settings.max_rounds {
@@ -614,6 +637,48 @@ mod tests {
         let fit = fit_adaptive(&uv, &xyz, &settings).expect("fits");
         assert!(!fit.reached);
         assert!(fit.surface.nu * fit.surface.nv >= 100);
+    }
+
+    #[test]
+    fn points_from_an_index_on_may_be_farther_from_the_surface_than_the_tolerance() {
+        // A plane sampled on a grid, and four points 3e-3 above it. Strict, the fit refines until the surface goes
+        // up to them; with five times the tolerance for them it stops with the grid it starts from.
+        let height = |u: f64, v: f64| 0.1 * u + 0.2 * v;
+        let (mut uv, mut xyz) = (Vec::new(), Vec::new());
+        for i in 0..=8 {
+            for j in 0..=8 {
+                let (u, v) = (f64::from(i) / 8.0, f64::from(j) / 8.0);
+                uv.push([u, v]);
+                xyz.push([u, v, height(u, v)]);
+            }
+        }
+        let grid = uv.len();
+        for (u, v) in [(0.31, 0.27), (0.62, 0.71), (0.45, 0.13), (0.8, 0.5)] {
+            uv.push([u, v]);
+            xyz.push([u, v, height(u, v) + 3e-3]);
+        }
+        let settings = Settings::default();
+        let strict = fit_adaptive(&uv, &xyz, &settings).expect("fits");
+        assert!(!strict.reached || strict.surface.nu * strict.surface.nv > 16);
+        let loose = Settings {
+            loose: Some((grid, 5.0)),
+            ..settings
+        };
+        let fit = fit_adaptive(&uv, &xyz, &loose).expect("fits");
+        assert!(fit.reached);
+        assert_eq!((fit.surface.nu, fit.surface.nv), (4, 4));
+        assert!(fit.distances[grid..].iter().all(|&d| d > 1e-3 && d <= 5e-3));
+        // Started from the knots of that fit, the refinement is the same fit, whatever the loose points say.
+        let again = refine(
+            fit.surface.knots_u.clone(),
+            fit.surface.knots_v.clone(),
+            &uv,
+            &xyz,
+            None,
+            &loose,
+        )
+        .expect("fits");
+        assert_eq!(again.surface.to_bytes(), fit.surface.to_bytes());
     }
 
     #[test]

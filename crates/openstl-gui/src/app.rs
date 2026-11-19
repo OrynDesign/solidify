@@ -619,6 +619,7 @@ impl App {
         let options = ExportOptions {
             unit: self.unit,
             overwrite,
+            ..ExportOptions::default()
         };
         let faces = self.surfaces.mode();
         // The faces on screen, when there are some for these surfaces, are the faces that
@@ -1211,6 +1212,7 @@ pub(crate) mod tests {
             toroidal_faces: 3,
             spherical_faces: 4,
             extruded_faces: 5,
+            nurbs_faces: 0,
             solids: 4,
             voids: 12,
             bytes: 123_456_789,
@@ -1463,6 +1465,7 @@ pub(crate) mod tests {
             let options = ExportOptions {
                 unit: LengthUnit::default(),
                 overwrite: true,
+                ..ExportOptions::default()
             };
             let report =
                 openstl_core::export(model, OutputFormat::Step, &out_path, &options).unwrap();
@@ -1699,6 +1702,7 @@ pub(crate) mod tests {
         let options = ExportOptions {
             unit: LengthUnit::default(),
             overwrite: true,
+            ..ExportOptions::default()
         };
         let step = dir.join("cube.step");
         let report = openstl_core::export(&cube, OutputFormat::Step, &step, &options).unwrap();
@@ -2167,6 +2171,7 @@ pub(crate) mod tests {
         let options = ExportOptions {
             unit: LengthUnit::default(),
             overwrite: true,
+            ..ExportOptions::default()
         };
         let report = openstl_core::export(model, OutputFormat::Step, &output, &options).unwrap();
         app.convert = ConvertState::Done(report);

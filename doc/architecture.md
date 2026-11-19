@@ -83,6 +83,9 @@ crates/
                           of facets or by marching from the outline of a flat face (M5 step 2)
     chords.rs             chords: how far a chain of straight edges may be from the surfaces it bounds where a curved
                           face ends and no exact edge is known (`brep.rs` builds the faces, `Boundary::Chords`)
+    fit.rs                cylinders, cones, spheres and tori found by fitting the triangles that nothing took, with no circle
+                          to start from (on by default; `solid.rs` keeps them only where they leave fewer faces and add no
+                          uncertainty, `Regions::budget`)
     shapes.rs             the order of the search (walls from outlines, cylinders, chains of facets,
                           bands, walls across a cylinder), which candidates are kept, which merge,
                           and the second search with the slivers freed (M5 step 3)
@@ -92,20 +95,26 @@ crates/
                           saddle curves as B-spline edges (M5.2, M5 step 1), the deviation (M4), what each
                           shell is (`Brep::roles`: a solid or a void)
     nurbs.rs, nurbs/      B-spline surface patches fitted to free-form regions (surface, fit, param, check,
-                          study, survey): a study library that NOTHING calls yet, no output uses it
+                          study, survey, boundary: the curves where flat faces cut a patch; real.rs, tests on
+                          the real models); only `openstl convert --nurbs` (opt-in) uses them, through `nurbs_faces.rs`
+    nurbs_faces.rs        the opt-in path: the faces of a fitted patch of the B-rep replaced by one face on its B-spline
+                          surface (`Surface::Nurbs`), with the loops the replaced faces had and one B-spline edge for every
+                          run where a flat face cuts the patch (`fit_with_edges`, `Brep::node_of`); a patch whose surface
+                          leaves the facets at 12 points a side stays triangles; `NurbsReport` says why patches stay
     step/format.rs        STEP numbers, text, dates; snapping f32 to its decimal; a computed value written to a
                           given number of decimals
     step/writer.rs        the STEP writer for any such solid: the options (`StepOptions`, with the `Compact`
-                          variants, off), the stats and the order of the file (streamed in one pass)
+                          variants, on by default), the stats and the order of the file (streamed in one pass)
     step/sink.rs          the entity sink: hands out the numbers as it writes (dense, from 1), children first,
                           and writes once what repeats (points, directions, vectors, placements, curved surfaces)
     step/edges.rs, faces.rs, shells.rs   the entities of each family: curves and edges; planes, curved
                           surfaces, loops and faces; the shells, solids and `BREP_WITH_VOIDS`
     step/testkit.rs       independent STEP reader used by the tests (planes, curved surfaces,
-                          circles, B-splines, voids, volumes)
-    step/legacy.rs, same.rs, void_tests.rs   (tests only) the writer of `sw-dev` 5672f20 kept as the oracle, the
-                          comparer that decides whether two STEP files are the same solid, and the tests that
-                          read hollow parts and the real files with cavities back
+                          circles, B-splines, B-spline surfaces with an evaluator, voids, volumes)
+    step/legacy.rs, same.rs, void_tests.rs, nurbs_tests.rs   (tests only) the writer of `sw-dev` 5672f20 kept as the
+                          oracle, the comparer that decides whether two STEP files are the same solid, the tests that
+                          read hollow parts and the real files with cavities back, and those that write B-spline
+                          faces and read them back (with the negative tests: corrupted files the reader must refuse)
     testutil.rs           (tests only) the builders of the test meshes: cubes, spheres, prisms, plates with holes,
                           solids of revolution, walls meshed in the ways of real exporters, `turned`, STL writers
     convert.rs            load() and export(): the entry points of CLI and GUI
@@ -660,11 +669,12 @@ The design note is [voids-design.md](voids-design.md) (2026-11-16, `cavity-dev`)
   vertices, with every vertex inside, is not seen; no boolean operation anywhere (overlapping solids stay overlapping);
   many cavities in a big shell cost one winding number each (about 4 ms against 100,000 triangles); the recognition of a
   model far from the origin depends on where it sits and the cavity inherits that.
-- **Not verified: Fusion.** Nobody here has it: whether it opens `BREP_WITH_VOIDS` as one body with a cavity and shows it
-  in a section, and what it does with the slit of the model C, a void 0.0105 mm thick at its thick end and a knife edge at the
-  other, against the 1.2e-3 mm that the file declares as its uncertainty with the writer of today. A kit of small STEP files and a note of what to look for was handed
-  to the maintainer; his answer is awaited. If the orientation is wrong there, the one place is `write_solids` of the
-  writer (the flag, and which way the cavity shell faces) and two lines of the test reader.
+- **Fusion (the maintainer, 2026-11-17):** a hollow block (`BREP_WITH_VOIDS`) opens as one body with the cavity, in both orientations
+  of the cavity shell, volume 21,760 as expected. **The model C does not work as well**: of its 3 solids and 1 void two open as solids
+  and the largest stays a surface body (the slit is a void 0.0105 mm thick at its thick end and a knife edge at the other, against the
+  1.2e-3 mm that the file declares as its uncertainty with the writer of today; the shell is closed in the file and valid in OpenCASCADE;
+  Stitch at 0.01 and 0.1 mm changes nothing). Open and not blocking: the model C is a test model. If the orientation is ever wrong, the one
+  place is `write_solids` of the writer (the flag, and which way the cavity shell faces) and two lines of the test reader.
 - **Not done:** a faster test than one winding number per cavity (a ray cast on a grid) if a file with hundreds of cavities
   turns up; the window's card and queue row were never seen on a screen.
 
@@ -685,7 +695,7 @@ edges (curve, `EDGE_CURVE`), the faces (oriented edges, loop, bound, surface, fa
 | Fixed block | product, shape representation, units, uncertainty (`#1`-`#20`, `#23` with inches) | file |
 | Points | `CARTESIAN_POINT` | vertex |
 | Vertices | `VERTEX_POINT` | vertex |
-| Edges | `EDGE_CURVE`, `LINE`, `VECTOR` (magnitude 1), `DIRECTION`; or `CIRCLE`, `AXIS2_PLACEMENT_3D`, `CARTESIAN_POINT` and two `DIRECTION`s | edge shared by two faces (straight, or an arc or circle) |
+| Edges | `EDGE_CURVE` and `POLYLINE` through the two end points (a `LINE`, `VECTOR` (magnitude 1) and `DIRECTION` with `--no-compact`); or `CIRCLE`, `AXIS2_PLACEMENT_3D`, `CARTESIAN_POINT` and two `DIRECTION`s | edge shared by two faces (straight, or an arc or circle) |
 | Faces | `ADVANCED_FACE`; for each loop a `FACE_OUTER_BOUND` (first) or `FACE_BOUND` (a hole), an `EDGE_LOOP` and an `ORIENTED_EDGE` for every edge; `PLANE`, `AXIS2_PLACEMENT_3D`, `DIRECTION` (and one more `DIRECTION` for the reference of a merged face); or `CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `TOROIDAL_SURFACE` or `SPHERICAL_SURFACE` with its placement, point and two directions | face |
 | Shells | `CLOSED_SHELL`, `MANIFOLD_SOLID_BREP`; for a solid with cavities one `BREP_WITH_VOIDS` and, for each void, a `CLOSED_SHELL` and an `ORIENTED_CLOSED_SHELL` (see [Solids with voids](#solids-with-voids)) | separate piece |
 
@@ -847,9 +857,9 @@ tried in Fusion**):
 - [step-size-design.md](step-size-design.md): where the bytes of a file go, and what the writer does about it (merged);
 - [step-lite-design.md](step-lite-design.md): other encodings and containers, a zip, AP242 tessellated and faceted forms
   (**studied, not built**);
-- [nurbs-design.md](nurbs-design.md): B-spline patches for the free-form regions (**a library that nothing calls**);
+- [nurbs-design.md](nurbs-design.md): B-spline patches for the free-form regions (**the library behind the opt-in `convert --nurbs`**);
 - [rounds-design.md](rounds-design.md): curved faces that end along chains of chords (merged, on by default) and the finder of surfaces
-  from loose triangles `fit.rs` (**in the code, off, work in progress**).
+  from loose triangles `fit.rs` (**on by default since 2026-11-18**: section 8).
 
 **Where the bytes go** (`scripts/step_stats.py`, which reads any STEP file). A face of the file costs about 800 bytes and 16
 to 21 entities, whatever is done to the digits, because an entity is what a face is made of: a face, a bound, a loop, an
@@ -867,7 +877,7 @@ thousandth of the declared uncertainty; and an uncertainty that covers the end v
 the kinds of face do not change. Bytes, on the five models that convert, with the recognition of `98472b7` (the faces of
 today are in [samples/real-world](../samples/real-world/README.md)):
 
-| model | faces | writer before | writer now | change | with `Compact` (off by default) |
+| model | faces | writer before | writer now | change | with `Compact` (the default since 2026-11-18) |
 |---|---|---|---|---|---|
 | Model G | 503 | 442,433 | 408,804 | -7.6% | 341,038 (-22.9%) |
 | Model D | 2,888 | 2,394,156 | 2,292,550 | -4.2% | 1,857,793 (-22.4%) |
@@ -879,19 +889,22 @@ The model A converts in 2.81 s of user time against 2.43 s (+16%) and 141 MB of 
 of what was written take memory. **The default file changed**: other numbers and order, shared directions, fewer decimals in
 computed positions, and a larger declared uncertainty on the models whose circles have end vertices off them (model G from
 1.4e-4 to 2.0e-4 mm, the model C from 2.7e-4 to 1.2e-3 mm). It is standard Part 21 and the same solid by the comparer of the
-tests (`step/same.rs`), but **Fusion has not seen it**: the maintainer should open model G and the model C and say whether anything
-differs from the files of before (a message about healing, a face drawn differently, an edge that no longer selects whole).
+tests (`step/same.rs`). **Fusion has seen files of this writer** (the maintainer, 2026-11-17 and 2026-11-18: the model F, the
+Model D and a plate open as one solid each, with chamfers, fillets, extrusions and Press/Pull working), but model G and the model C
+of the files with the larger declared uncertainty were not compared with the files of before (the model C is a special case, see
+the next paragraphs and [the real models](../samples/real-world/README.md)).
 
-**Off by default: `StepOptions::compact`** (`Compact`; no command-line flag, no window setting). Two variants that change which
-entities a CAD system reads and not what they say. `polyline_edges` writes a straight edge as `POLYLINE('',(#from,#to))`
-instead of a `LINE` with a `VECTOR` and a `DIRECTION` of its own: OpenCASCADE judges the file valid with the same faces,
-volume, area and box, but reads each such edge as a B-spline of degree 1 (model G: 0 lines and 1,028 B-splines instead of 1,028
-lines), so a CAD may no longer treat it as a straight line. `omit_plane_reference` ends the placement of a plane with `$` (the
-reference direction is optional in the standard). Together they save 22% to 26% (the last column). They wait for the
-maintainer's Fusion test (model G, model D and a bracket with ten cylindrical faces, each as a usual file and with both
-variants): if Fusion treats the polylines as straight edges the next steps are a switch for the command line and the window
-and, if the curved features misbehave but the flat ones do not, a variant with polylines only between flat faces (not
-built); if it does not, they stay as they are.
+**On by default since 2026-11-18: `StepOptions::compact`** (`Compact`; `ExportOptions::compact` and `batch::Options::compact`;
+`openstl convert --no-compact` turns it off, the window has no setting). Two variants that change which entities a CAD system
+reads and not what they say. `polyline_edges` writes a straight edge as `POLYLINE('',(#from,#to))` instead of a `LINE` with a
+`VECTOR` and a `DIRECTION` of its own: OpenCASCADE judges the file valid with the same faces, volume, area and box, but reads
+each such edge as a B-spline of degree 1 (`verify_step.py` calls them polylines and keeps `--splines` for the free-form
+curves). `omit_plane_reference` ends the placement of a plane with `$` (the reference direction is optional in the standard).
+**The maintainer opened files written with them in Fusion on 2026-11-17** (`fusion-test/opzionale/3-spigoli`: one solid, the
+right volume, a chamfer and a fillet on an edge work), and decided that they become the default. Measured on the seven models of
+`samples/real-world` (release build, the same faces): 12% (model G, a small file with few edges) to 21.5% (the model E) smaller, 20.3%
+in all (342.5 MB to 273.1 MB); with `--no-compact` the seven files are byte for byte those of `sw-dev` 5305661 but for the time
+of the header.
 
 **Measured and not done**, with the gains: a file that is lighter by 35% per face without loss is not reachable in this
 structure (sharing and the digits give 0.9-7.6%, the variants 22-26%); numbering the most referred-to entities first
@@ -906,16 +919,17 @@ The test was "lighter is worthless if Fusion cannot open the result as an editab
 
 | option | MB | what OpenCASCADE reads | verdict of the study |
 |---|---|---|---|
-| a zipped STEP (`.stpZ`) | 34.19 (22.7%) | nothing by itself; the unpacked file is the default one | build, opt-in, small: storage and transfer, not Fusion (nothing documents that Fusion opens a `.stpZ`) |
+| a zipped STEP (`.stpZ`) | 34.19 (22.7%) | nothing by itself; the unpacked file is the default one | **closed**: the maintainer's probe of 2026-11-17 says that Fusion does not open a `.stpZ`; not built |
 | AP242 tessellated | 6.92 | one face with a triangulation and no surface: not valid, not a B-rep | do not build: it is a mesh and cannot share a shell with B-rep faces |
 | `FACETED_BREP`, `FACE` and `POLY_LOOP` | 32.10 | nothing ("Face is not of FaceSurface Type") | do not build |
 | `FACE_SURFACE`, `PLANE` and `POLY_LOOP` | 84.87 | a valid solid, one face per triangle | do not build: heavier than the default wherever the recognition works |
 
 The zip is the one option that loses nothing: with `miniz_oxide`, which the core has already, level 6 takes 5.1 s on the
-Model A and gives 22.7% (the unzipped file is byte for byte the default). **It is not built**: the plan (`step/zipped.rs`, an
-`export_step_zipped` beside `export_step`, streaming deflate to stay near the 105 MB of the conversion, the option `--zip`
-on the command line) is in section 10.4 of the note and goes ahead only if the maintainer's probe shows that Fusion opens a
-`.stpZ` directly. The same study delivered the scalable `scripts/verify_step.py` (see [STEP export](#step-export)).
+Model A and gives 22.7% (the unzipped file is byte for byte the default). **It is not built and the road is closed**: the plan
+(`step/zipped.rs`, an `export_step_zipped` beside `export_step`, streaming deflate, the option `--zip`) was to go ahead only if
+Fusion opened a `.stpZ` directly, and on 2026-11-17 the maintainer tried it: it does not open. The maintainer's choice is the
+B-spline faces and fewer faces, not a container. The same study delivered the scalable `scripts/verify_step.py` (see
+[STEP export](#step-export)).
 
 **B-spline patches for the free-form regions** ([the NURBS study](nurbs-design.md)). Every triangle that no recogniser takes
 is a face of its own, so a smooth region of 150,000 triangles costs 130 MB; a CAD would hold it as a few trimmed B-spline
@@ -923,20 +937,39 @@ surface faces. A feasibility study (a Python prototype, then slice A in Rust) fo
 by shape (least-squares conformal maps, a bicubic B-spline fitted by banded least squares with the knots inserted where the
 error is largest, a check of the distances in both directions) reaches a stated deviation with 0.1 to 1.3 control points per
 vertex, by tolerance. **Slice A exists as `openstl_core::nurbs`** (`surface.rs`, `fit.rs`, `param.rs`, `check.rs`, `study.rs`, `survey.rs`; 37
-tests, one ignored; no new dependency, no `unsafe`; the same input gives the same bytes), **and nothing calls it: no output,
-no command-line option and no STEP entity changes.** Its survey of what the current pipeline leaves (the bytes of the fitted
+tests, one ignored; no new dependency, no `unsafe`; the same input gives the same bytes), **and when slice A was merged nothing called it:
+no output, no command-line option and no STEP entity changed.** Its survey of what the current pipeline leaves (the bytes of the fitted
 patches only, vertex tolerance 1e-3): model G 115 KB to 14 KB, model D 519 to 59 KB, model F 3.4 MB to 115 KB, model E 53 to
 3.8 MB, model A 141 to 7.0 MB. The price: the surface is an approximation, a smooth surface through the vertices, so the volume
 and the area change by the sagitta of the facets (0.02% on a synthetic plate), the edge between a patch and its neighbours
 becomes a curve, and the uncertainty the file declares would go to 4e-3 to 8e-3 mm for the model A. Slice B (an opt-in
-`--nurbs`, `Surface::Nurbs` in `brep.rs`, the entity written through the sink, an evaluator in the test reader) is held until
-the maintainer says whether Fusion opens a trimmed B-spline face whose edges are 3D curves without parameter-space curves,
-and edges that are only tolerant to 1e-3: **nothing of this kind was opened there.**
+`--nurbs`, `Surface::Nurbs` in `brep.rs`, the entity written through the sink, an evaluator in the test reader) was held until
+the maintainer said whether Fusion opens a trimmed B-spline face whose edges are 3D curves without parameter-space curves: it
+does (2026-11-17, `fusion-test/2-bspline-pcurve-razionale`: one solid with the right volume, with and without `PCURVE`s,
+non-rational and rational; a chamfer, a fillet and Press/Pull work). **The writing side of slice B was built on 2026-11-18**
+(`bspline-write-dev`): see [the section of the note](nurbs-design.md#slice-b-the-writing-side-what-exists-2026-11-18).
+`openstl convert --nurbs[=TOL]` (off by default, a single model) replaces the patches that `nurbs::survey` fits to within TOL by
+faces on bicubic B-spline surfaces (`B_SPLINE_SURFACE_WITH_KNOTS`, no `PCURVE`), keeping the straight mesh edges as their
+boundary: the plate of the synthetic bump goes from 869 faces and 465 KB to 6 faces and 29 KB. **Since 2026-11-19** (`bspline-fit-dev`)
+the edge where a flat face cuts a patch is a B-spline curve in the file, a patch whose surface leaves the facets between the vertices
+(checked at 12 points a side, both directions) stays triangles, and `--nurbs` follows the default search (the one by fitting); the
+numbers of the seven models are in [the note](nurbs-design.md#the-writer-run-on-the-seven-models-2026-11-19).
+**Fusion, 2026-11-18** (the files of milestone M1 of the writing side, `fusion-test/4-m1-bspline`: the plate, the model F and the
+Model D, each plain and with `--nurbs`): all six open as one solid, editable, with chamfers and extrusions working; the top of the
+plate in the `--nurbs` file is one smooth face. **No file with B-spline curves for the edges (the M2 files of 2026-11-19,
+`fusion-test/6-m2-model-f-bspline`) was opened in Fusion yet.**
 
-**In progress, and what waits for the maintainer.** The Fusion kit that was handed over (the polyline files, the
-`.stpZ`, a faceted and a tessellated file, a plate and a rim with and without B-spline faces, the hollow parts) decides: the
-zip, the `compact` variants, the B-spline faces and the voids. The recognition work (fewer faces) is the other lever and is
-in progress.
+**What the maintainer's Fusion answers decided** (2026-11-17 and 2026-11-18): the polyline edges are the default (`--no-compact` is the way
+back); the B-spline faces are written, with no `PCURVE` (Fusion opens them with and without); the `.stpZ` is closed; solids with a void
+open as one body with the cavity (the hollow block, in both orientations; the model C is the exception, below); the `fit` search is the
+default (the model F of 1,692 faces opened as one solid). **The model C** (3 solids and 1 void, 1,917 faces in the file, valid in
+OpenCASCADE with a closed shell, every edge used twice in opposite directions): in Fusion two of the three bodies are solids and the
+largest stays a *surface body* (the browser shows 1,916 faces, one less than the file), and Stitch with 0.01 and 0.1 mm does not change it. It is
+**kept as a test model and not chased**: the effort goes to the recognition and the B-spline faces, and the maintainer will try
+the model C again with a newer version. **What waits for the maintainer:** the files of 2026-11-19 (`fusion-test/5-fit-default`, the
+`fit` default on model G, the model D and the model F; `fusion-test/6-m2-model-f-bspline`, the B-spline curves) and the model C as a
+sentinel (its icon and volume, at each milestone). The recognition work (fewer faces) and slice C of the B-spline fitting are the levers
+that are in progress or next.
 
 ## Technology choices
 
@@ -1519,7 +1552,7 @@ Sizes of the Windows executables (release): `openstl.exe` 0.62 MB,
 | Planar faces | coplanar triangles merged into real faces with holes | M2 (done) |
 | Analytic surfaces | cylinders, cones, tori, spheres recognised; edges from surface intersections | M3.1 cylinders, M3.2 cones, tori and spheres round circles, M3.3 the rest (done) |
 | Regularised | parallel/perpendicular/coaxial/equal-radius snapping, deviation report | M4 (done) |
-| Free-form | walls swept by a B-spline (M5.1), the miter of a cone and a plane (M5.2) and the curves of a cylinder that is cut (M5 step 1), all done; NURBS patches for organic regions (a study and a library exist, nothing calls them) and the other crossings (M5) | M5 |
+| Free-form | walls swept by a B-spline (M5.1), the miter of a cone and a plane (M5.2) and the curves of a cylinder that is cut (M5 step 1), all done; NURBS patches for organic regions (the opt-in `--nurbs` writes them, with B-spline edges where a flat face cuts a patch; the layout of big components is what is left) and the other crossings (M5) | M5 |
 
 **Why exact dimensions are realistic.** In a mesh exported from a CAD system the
 vertices lie **on** the true surface and the triangles are chords between them. A
@@ -2314,7 +2347,7 @@ merged that day, with the notes as the sources ([walls-design.md](walls-design.m
   [Where a part sits](#where-a-part-sits).
 - **What is left** ([walls-design.md](walls-design.md) sections 5 and 9): the canal fillets of the model E and model F (tori of
   equal minor radius whose axes wander by up to 90 degrees) need B-spline patches; the C-shaped rings round bores and the tangent
-  blobs need a finder of surfaces from loose triangles (`fit.rs`, which is in the code and **off**, work in progress: [rounds-design.md](rounds-design.md) section 6); the mitre of two
+  blobs need a finder of surfaces from loose triangles (`fit.rs`, **on by default since 2026-11-18**: [rounds-design.md](rounds-design.md) sections 6-8); the mitre of two
   equal fillets needs a finder of the exact mitre curve (not started); a long arc against loose triangles was tried and reverted
   because it made the model E file invalid in OpenCASCADE; the largest deviation of model G is 5.0e-4 mm (7.2e-5 before the arcs of
   radius 14 became cylinders); a binary file far from its origin is not solved (1,000 mm). The model A hull is organic and quantised
@@ -2324,8 +2357,9 @@ merged that day, with the notes as the sources ([walls-design.md](walls-design.m
 
 What is left of M5: the curves that other surfaces make where they meet (a cone, a sphere or a torus across
 a cylinder, open and overlapping cases) and NURBS patches for what remains free-form. See the limits above. For the
-patches there is a study and a library (`nurbs/`, [nurbs-design.md](nurbs-design.md)) that nothing calls; no output uses it,
-and writing B-spline faces waits for the maintainer's answer on Fusion ([The size of the STEP
+patches there is a study, a library (`nurbs/`) and an opt-in `convert --nurbs` that writes them ([nurbs-design.md](nurbs-design.md); slice C,
+the layout of big components, is what keeps the model E, the model B and the model A out); no file of this kind written by openSTL was
+opened in Fusion yet ([The size of the STEP
 file](#the-size-of-the-step-file)).
 The review of 2026-11-13 added to the list, in this order of value for the aim of the project: **the mitre of two
 equal fillets** (open conic arcs between two cylinders, or a cylinder and a cone, that end on planes: a block with its

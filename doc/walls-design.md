@@ -244,7 +244,8 @@ stays a flat (94 facets, an open curve).
 The three items that the lead put after this note (the right notch of model G, the arch of model F, the model E's biggest
 patch) were looked at with traces of the search (an instrumented copy of the core, not committed). None needed a
 change that is small and safe, and all three wait for the same missing piece: a finder of surfaces from loose
-triangles (Indigo's `fit.rs`, not merged) with the exact ends of this note.
+triangles (Indigo's `fit.rs`, not merged then; it is merged and on by default since 2026-11-18, see
+[rounds-design.md](rounds-design.md) section 8) with the exact ends of this note.
 
 ### 5.1 What is left of model G (91 faces)
 

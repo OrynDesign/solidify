@@ -72,6 +72,7 @@ fn face_entities(brep: &Brep, face: &Face) -> u64 {
             Curved::Extrusion(e) => 5 + e.profile.points.len() as u64 + loops,
             _ => 6 + loops,
         },
+        Surface::Nurbs(_) => unreachable!("the oracle is the writer before B-spline faces"),
     }
 }
 
@@ -428,6 +429,7 @@ pub(crate) fn write_brep<W: Write>(
         toroidal_faces: brep.toroidal_faces,
         spherical_faces: brep.spherical_faces,
         extruded_faces: brep.extruded_faces,
+        nurbs_faces: brep.nurbs_faces,
         solids: solids.len(),
         voids: brep.shells - solids.len(),
         bytes: w.bytes,

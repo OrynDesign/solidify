@@ -647,6 +647,7 @@ mod tests {
         let mesh = builder.finish();
         let topology = Topology::build(&mesh).unwrap();
         let mut regions = grow(&mesh, &topology);
+        regions.fit = true; // the finder of surfaces from loose triangles, whatever the default is
         crate::shapes::find(&mesh, &topology, &mut regions);
         (mesh, regions)
     }

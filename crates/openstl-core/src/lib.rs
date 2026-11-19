@@ -28,6 +28,7 @@ pub mod inspect;
 pub mod mesh;
 mod nesting;
 pub mod nurbs;
+mod nurbs_faces;
 pub mod obj;
 mod planar;
 pub mod ply;
@@ -57,8 +58,9 @@ pub use convert::{
 };
 pub use error::{Error, Result};
 pub use format::{InputFormat, OutputFormat, format_distance, human_size};
-pub use inspect::{Analysis, FaceKind, analyse};
+pub use inspect::{Analysis, FaceKind, analyse, analyse_with_fit};
 pub use mesh::{Mesh, MeshBuilder};
+pub use nurbs_faces::NurbsReport;
 pub use obj::ParsedObj;
 pub use ply::ParsedPly;
 pub use repair::{Repaired, Repairs, repair};

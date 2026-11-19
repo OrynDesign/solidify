@@ -135,7 +135,9 @@ ran on the baseline once): touch the sources of the tree before every release bu
   model F): not tried in Fusion.
 * Files whose numbers were quantised (lattice) get a coarser boundary limit and, with the digits rule, are unchanged.
 
-## 6. In progress: partially implemented, off: `fit.rs`
+## 6. `fit.rs`, the finder from loose triangles (written 2026-11-16; on by default since 2026-11-18, see section 8)
+
+*What follows is the state of 2026-11-16, when the switch was off; the failures it lists are the ones that section 8 fixed.*
 
 What exists (`crates/openstl-core/src/fit.rs`, switch `StepOptions.fit` -> `Regions.fit`, default `fit::BY_DEFAULT` =
 false; with the switch off `shapes::find` takes the old path and the output of the seven real models and of the 88
@@ -206,7 +208,7 @@ fitting like any other).
 
 ## 7. 2026-11-17: `fit` valid on the five real models, the cap, the walls of the model E (Garnet, `fillets-dev`)
 
-In progress: partially implemented (`fit` is still OFF by default: `fit::BY_DEFAULT` = false). Numbers: release CLI of
+Partially implemented, `fit` still OFF by default at the time (it is on since 2026-11-18: section 8). Numbers: release CLI of
 `sw-dev` f57eedc plus this branch, `fit` switched on in the build that is named; every file judged by OpenCASCADE
 (`verify_step.py`, through `hv.sh`). Nothing here was opened in Fusion.
 
@@ -304,3 +306,104 @@ be found together. Nothing was committed for it.
 
 **The synthetic part for (b).** `testutil::zigzag_wedge_on_a_skirt` (see the commit): a quarter of a disc standing on a
 skirt of quads and loose triangles; its test fails with the arm of `march_pass` off (no cylinder) and passes with it on.
+
+## 8. 2026-11-18: `fit` is the default, and it adds no uncertainty (Giallo, `recog-dev`)
+
+`sw-dev` `b36d9ff` (the polyline edges are the default there) plus this branch, rebased onto it; the first measurements of the day were on 5305661 and
+the faces, the `Deviation:` and the uncertainties are the same to the digit on `b36d9ff`, only the bytes changed (about a fifth fewer); the release CLI of the branch, one thread, on a PC that three workers share (the times are
+rough); every file that changed was judged by OpenCASCADE (`verify_step.py`, the model C with `--solids 3 --voids 1`) and the
+independent reader (`cargo test -p openstl-core --release -- --ignored real_`, see the end of the section). Nothing was opened in
+Fusion, and the model F that the maintainer opened with `--fit` (1,692 faces) is not the file of today (2,055, see below).
+
+**With the switch on three tests failed, not two, and the real files declared more than they should.** The first run with
+`fit::BY_DEFAULT` = true (a scratch change) gave 659 passed and 5 failed. Two of the five write a file named `we,ird "name".stl` and
+have nothing to do with fitting (Windows does not take a quote in a name; two command-line tests also expect `/` where the program
+prints `\`: these four were not run on `sw-dev` itself). The other three:
+
+* `regular::tests::a_fine_sphere_with_thousands_of_unrelated_planes_is_quick` (a corner 146 tolerances from its surface). The 19,776
+  flat quads of the sphere are just under the cap of 20,000 units, so the finder ran, found no sphere (a full sphere goes all round
+  its axis and is refused) and took 38 cones and cylinders out of single rows of its facets, each corner moved by up to 1e-3 mm.
+  A strip one facet wide has nothing but corners on its edges and none inside to judge (`settle` judges the interior only from
+  ten corners), so the limit of the boundary (1e-3 mm: a hundred tolerances there) let it be a piece of anything smooth. **Fix:**
+  `plausible` asks for a median corner within `TYPICAL` = 9 tolerances of the surface (three times what an interior corner may be).
+  Measured on 238 fits of the real models: 5.4 tolerances at most (model D), model G 0.03, model F 2.1, the model C 4.4; on the rows of
+  the sphere 24 at least. It also removes fits that cost faces: model D went from 2,194 to 2,082.
+* `step::writer::tests::corners_beyond_the_limit_of_a_boundary_are_not_the_curve_of_a_countersink` (a circle outside the plane of its
+  face). `brep::classify` builds the ring where a surface meets a plane as a circle about the axis of the surface when the axis is
+  within `PLANE_ANGLE` (5e-3 rad) of the normal of the plane. The axis of a surface found by fitting is not the normal: a cone of
+  model F is off by 8.4e-4 rad and its circle by 6.0e-3 mm (R 7.1), a cone of the model C by 4.4e-3 rad and 3.1e-2 mm. The circle is no
+  edge of the plane, and the writer declares four times the largest such distance: model F 2.4e-2 mm (8.6e-3 without fitting);
+  Model D and the model C 6.6e-3 (1.9e-3 and 1.2e-3), mostly from the chords of the fitted faces.
+* `step::writer::tests::a_hole_with_flat_sides_across_a_pin_is_not_a_cylinder`. Only the number was out of date: the pin round the
+  octagonal hole is a cylinder (96 facets of 3.75 degrees, which `cylinder.rs` takes for round) that the march cannot reach
+  because the rim of the hole zigzags, and fitting finds it (180 faces to 126). The test says what it is about now: the only
+  cylinder of the file is the pin (radius 6), the hole stays flat, and the volume is the pin's to 2e-3.
+
+**The rule: fitting adds faces and no uncertainty.** `Solid::brep` runs the search without fitting and, where there is something left
+for it to look at (`fit::worth_trying`: at most 20,000 triangles in no region and small flat regions), the search with it, and builds both
+(`solid::build_faces`, `Looked`). The second is kept only if it has fewer faces and declares no more than the first: `max(deviation,
+edge_mismatch)`, a quarter of the uncertainty of the file, or a tolerance if that is less (noise). That is the model; the rest is per
+face, with the same numbers in the second search only (`Regions::budget`, `Regions::reach`, unbounded in the first, so that the search
+without fitting is byte for byte what it was). A face goes back to triangles when its circle or its curve is farther than the budget from
+the surfaces beside it (`circle_segment`, `crossing_segment`), when the corners of its circle are farther than the budget from it (the old
+`spread` of 8 tolerances is now at most the budget), when the ends of its circle or curve were placed farther than the budget from it,
+when a chord is beyond it (`chord_limit(..).min(budget)`), when a corner of it was moved farther than `reach` or a plane is off a corner by
+more than the budget, and when a corner of it is farther than `reach` from its surface. No corner at all is moved farther than `reach`, the
+largest distance of a vertex from the result of the search without fitting (`place_on` is given `reach / MAX_MOVE` as its tolerance when that
+is smaller): a node between two nearly parallel planes, whose directions `regular::align` had settled with the fitted surfaces among them, was
+placed 5.4e-4 away on model D (7.5e-5 without fitting), which made the `Deviation:` line 9.5 nanometres larger. `build_faces` keeps the
+second result only if its `max_distance` is not above `reach` either (a guard: it did not fire on any of the four real models that fitting changes).
+A circle that is refused is the chords of its chain
+(the faces beside a plane that a fitted axis is not square to). `Brep::fitted` says which search the faces are from, and the seven
+decimals that such a file keeps follow it (they followed `StepOptions.fit`, which would have lengthened every file).
+
+**Result** (release CLI against that of `b36d9ff`; `--no-fit` is byte for byte the file of `b36d9ff` on the four models that fitting changes, and the default is
+byte for byte that file on the model A, the model B and the model E, which fitting does not touch: more than 20,000 units are left):
+
+| model | faces: before -> now | STEP bytes | `Deviation:` (largest distance of a vertex) | declared uncertainty | OpenCASCADE: volume, area off the STL's |
+|---|---|---|---|---|---|
+| Model G | 91 -> **76** | 76,612 -> 68,352 | 5.05e-4 (same) | 2.544e-3 (same) | 9.2e-4, 5.3e-6 |
+| Model D | 2,131 -> **2,091** | 1,373,510 -> 1,352,140 | 5.35e-4 (same) | 1.903e-3 (same) | 2.1e-4, 1.0e-4 |
+| model F | 5,390 -> **2,055** | 3,351,178 -> 1,696,777 | 2.289e-3 -> 2.288e-3 | 8.614e-3 (same) | 1.7e-4, 3.2e-5 |
+| Model C (3 solids, 1 void) | 2,632 -> **2,612** | 1,733,583 -> 1,727,148 | 6.68e-4 -> 5.82e-4 | 1.171e-3 (same) | 1.4e-4, 5.1e-5 |
+| model E, model A, model B | 74,508, 192,646, 155,389 (same) | same files | same | same | not run again (same files, checked by hash) |
+
+The rule of the maintainer (on none of the seven models more faces, more bytes or a larger declared deviation than the old default) holds on
+all seven, with the `Deviation:` line and the uncertainty of the file both as the "declared deviation". The mean distance of the vertices is
+larger on three (model G 2.11e-5 -> 2.13e-5, model D 5.97e-6 -> 6.15e-6, model F 1.40e-4 -> 2.08e-4) and is not part of the rule: a triangle is
+exact, and a face on a surface is within the tolerance of it. (`scripts/real_world_report.py --step --compare`, the same Windows PC, the binary
+of `b36d9ff` against the one of this branch; the test `real_fitting_is_never_worse_than_the_search_without_it` in `tests/real_world.rs` checks
+faces, bytes, deviation and the declared uncertainty on the four models that fitting changes.)
+
+For comparison, the finder without the rule (the tree of the same day before the budget, with the median rule): model G 76, model D 2,082
+(declared 6.6e-3), model F 1,692 (declared 2.4e-2), the model C 2,584 (declared 6.6e-3). The rule costs model F 363 faces, model D 9 of
+its 49 and the model C 28 of its 48: the faces whose circles, curves and chords are 0.07% to 4% beyond the worst of what the search without
+fitting declares (2.153e-3 on model F, from a circle of the baseline itself) go back to triangles. The time of
+`convert`: model G 0.04 s (same), model D 0.09 to 0.42, model F 0.14 to 0.67, the model C 0.16 to 0.58: three to four times the time, a few tenths of a
+second, and nothing on a model above the cap (the rule of section 7, at most +10%, is not met, as there).
+
+**The independent reader** (`step/testkit.rs`, through the ignored `real_` tests: model G, the model C and the model B) reads model G (76 faces; 1.6e-3 off the
+mesh's volume, 91 faces and 1.58e-3 without fitting) and the model C (1.5e-4, with and without), and the model B. It **refuses model D and model F
+with and without fitting**: model D "more than two circles round its axis (3 arcs)" in a face of the file of the old default as well, model F "its seam
+goes 6.28 round the profile, the face 1.40" without fitting and, with it, "a circle must lie in the plane of its face" (the axis of a circle
+about a fitted cone is not the normal of the plane that cuts it to within 1e-9, and the reader wants exactly that; the circle is kept only
+where it is within the budget of both faces, OpenCASCADE calls the shape valid, and the reader stops at the first face it refuses, so how many
+more there are was not counted). So the reader is no judge of model F and model D before or after: OpenCASCADE is
+(`--aligned` fails the same way with and without fitting on the three real parts it was tried on, 2.9e-5 to 1.0e-4 off parallel or
+perpendicular, and is for the made-up parts).
+
+**Not done, and the risks.**
+
+* The `Deviation:` line was the one number that was larger in the first version of this section (model D by 9.5 nanometres, model F
+  by 14): the cap on the move of a corner above removed it. It also took model F from 2,077 to 2,055 faces (probably because a corner that
+  would have been moved farther than `reach` stays nearer to where it was instead of taking its curved faces back to triangles; not traced
+  face by face).
+* A fitted axis that is within `PLANE_ANGLE` of the normal of a plane could be turned onto it where the corners allow (the way
+  `regular::align` does for the others), which would give those faces exact circles instead of chords and win back part of the 363, and let the independent reader read model F.
+* The faces of model F are not the ones the maintainer opened (1,692): the new file has 111 cylinders, 20 cones and 20 tori, is valid
+  in OpenCASCADE, and has not been opened in Fusion.
+* `fit` is skipped on the model E (65,714 units left), the model A and the model B: nothing of this changes there.
+* `convert --nurbs` (Rosso's B-spline faces, experimental) took its faces from the search without fitting (`analyse_with_fit(.., false)`) until
+  2026-11-19 and follows the default search now, so `--nurbs --no-fit` is the old one: with the fitting the files have fewer faces on every model
+  (model F 1,726 faces against 2,042, the model D 1,869 against 1,909, the model C 2,201 against 2,221) and they pass OpenCASCADE
+  (`doc/nurbs-design.md`, "The writer, run on the seven models").

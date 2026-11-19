@@ -13,13 +13,13 @@ Setup (once):   python3 -m venv venv && venv/bin/pip install cadquery-ocp
 Usage:          venv/bin/python scripts/verify_step.py model.stl model.step [--unit um|mm|cm|m|in|ft]
                                                          [--solids N] [--voids N] [--faces N] [--cylinders N]
                                                          [--cones N] [--tori N] [--spheres N] [--extrusions N]
-                                                         [--splines N] [--aligned] [--timing]
+                                                         [--bsplines N] [--splines N] [--aligned] [--timing]
 
 Checks: the STEP is read without errors; it holds the expected number of solids
 (and of cavities, the shells of a solid beyond its outer one, when --voids is given;
-and of faces, when --faces is given) and only planes, cylinders, cones, tori and
-spheres (their numbers are checked when --cylinders, --cones, --tori or --spheres
-is given, and their sizes are listed); the shape is valid for OpenCASCADE; its bounding box, volume and area match
+and of faces, when --faces is given) and only planes, cylinders, cones, tori,
+spheres, free-form walls and faces on B-spline surfaces (their numbers are checked when --cylinders,
+--cones, --tori, --spheres, --extrusions or --bsplines is given, and their sizes are listed); the shape is valid for OpenCASCADE; its bounding box, volume and area match
 the STL (the box to the noise of f32 numbers where the largest coordinate of the model lies, 2 units
 in the last place there (1.2e-4 mm for a part 600 mm from the origin), and never less than 1.5e-7 of
 that coordinate; volume and area to 1e-5 relative; the volume of a solid with cavities is its outer
@@ -81,6 +81,7 @@ try:
     from OCP.GeomAbs import (
         GeomAbs_BezierCurve,
         GeomAbs_BSplineCurve,
+        GeomAbs_BSplineSurface,
         GeomAbs_Circle,
         GeomAbs_Cone,
         GeomAbs_Cylinder,
@@ -419,7 +420,8 @@ def main():
     parser.add_argument("--tori", type=int, help="expected number of toroidal faces")
     parser.add_argument("--spheres", type=int, help="expected number of spherical faces")
     parser.add_argument("--extrusions", type=int, help="expected number of free-form walls (surfaces of extrusion)")
-    parser.add_argument("--splines", type=int, help="expected number of B-spline edges")
+    parser.add_argument("--bsplines", type=int, help="expected number of faces on B-spline surfaces")
+    parser.add_argument("--splines", type=int, help="expected number of B-spline edges (the polylines are not counted)")
     parser.add_argument(
         "--aligned",
         action="store_true",
@@ -476,13 +478,19 @@ def main():
         check("faces", faces == args.faces, f"{faces} (expected {args.faces})")
     clock.lap("count the sub-shapes")
     edge_kinds = {}
+    polylines = 0
     for i in range(1, edges + 1):
-        kind = BRepAdaptor_Curve(TopoDS.Edge(edge_map.FindKey(i))).GetType()
-        edge_kinds[kind] = edge_kinds.get(kind, 0) + 1
+        curve = BRepAdaptor_Curve(TopoDS.Edge(edge_map.FindKey(i)))
+        kind = curve.GetType()
+        if kind == GeomAbs_BSplineCurve and curve.Degree() == 1:
+            polylines += 1  # a POLYLINE of the file (the straight edge of the compact entities), read as a B-spline
+        else:
+            edge_kinds[kind] = edge_kinds.get(kind, 0) + 1
     splines = edge_kinds.get(GeomAbs_BSplineCurve, 0) + edge_kinds.get(GeomAbs_BezierCurve, 0)
     print(
-        f"  edges: {edge_kinds.get(GeomAbs_Line, 0)} lines, {edge_kinds.get(GeomAbs_Circle, 0)} circles, "
-        f"{splines} B-splines, {edges - sum(edge_kinds.get(k, 0) for k in (GeomAbs_Line, GeomAbs_Circle)) - splines} other"
+        f"  edges: {edge_kinds.get(GeomAbs_Line, 0)} lines, {polylines} polylines, "
+        f"{edge_kinds.get(GeomAbs_Circle, 0)} circles, {splines} B-splines, "
+        f"{edges - polylines - sum(edge_kinds.get(k, 0) for k in (GeomAbs_Line, GeomAbs_Circle)) - splines} other"
     )
     if args.splines is not None:
         check("B-spline edges", splines == args.splines, f"{splines} (expected {args.splines})")
@@ -492,7 +500,7 @@ def main():
     # plane or the axis of the surface (distinct ones to 13 decimals; the last face that rounds to a
     # direction gives it).
     planes = other = holed = big = 0
-    by_kind = {name: [] for name in ("cylinders", "cones", "tori", "spheres", "extrusions")}
+    by_kind = {name: [] for name in ("cylinders", "cones", "tori", "spheres", "extrusions", "bsplines")}
     direction_of = {}
     extrusion_of = {}
     edges_of_face = ShapeMap()
@@ -522,6 +530,9 @@ def main():
             d = surface.Torus().Axis().Direction()
         elif kind == GeomAbs_Sphere:
             by_kind["spheres"].append(face)
+            continue
+        elif kind == GeomAbs_BSplineSurface:
+            by_kind["bsplines"].append(face)
             continue
         elif kind == GeomAbs_SurfaceOfExtrusion:
             by_kind["extrusions"].append(face)
@@ -557,7 +568,7 @@ def main():
             return surface.Cone().RefRadius() + 1.0
         if kind == GeomAbs_Torus:
             return surface.Torus().MajorRadius() + surface.Torus().MinorRadius()
-        if kind == GeomAbs_SurfaceOfExtrusion:
+        if kind in (GeomAbs_SurfaceOfExtrusion, GeomAbs_BSplineSurface):
             box = Bnd_Box()
             BRepBndLib.Add_s(face, box)
             low, high = box.CornerMin(), box.CornerMax()
@@ -598,7 +609,12 @@ def main():
     listed("cones", by_kind["cones"], cone_line)
     listed("tori", by_kind["tori"], torus_line)
     listed("spheres", by_kind["spheres"], sphere_line)
+    def bspline_line(face):
+        s = BRepAdaptor_Surface(face, False)
+        return f"    B-spline surface of {s.NbUPoles()} by {s.NbVPoles()} control points, degrees {s.UDegree()} and {s.VDegree()}"
+
     listed("free-form walls", by_kind["extrusions"], wall_line)
+    listed("B-spline faces", by_kind["bsplines"], bspline_line)
 
     # How exactly the faces that are meant to be parallel or perpendicular are so: for
     # every pair of normals of planes and axes of curved faces, the smaller of the sine of

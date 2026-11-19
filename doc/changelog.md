@@ -3,6 +3,120 @@
 Entries are grouped by milestone or by piece of work, newest first. See the
 [roadmap](roadmap.md#roadmap) for what is planned.
 
+## 2026-11-19 - The maintainer's Fusion answers of 2026-11-17 and 2026-11-18, recorded (`doc-dv`)
+
+Documents only, no code. What Fusion said (the maintainer opened the files of the kits in `fusion-test/` of the branch `rev`):
+
+- **Yes:** B-spline faces with and without `PCURVE`, non-rational and rational (one solid, the right volume, chamfer, fillet and Press/Pull work); polyline edges (a bracket,
+  the model F and the model D: one solid, a chamfer and a fillet on an edge work); a hollow block (`BREP_WITH_VOIDS`) as one body with the cavity, in both orientations
+  of the cavity shell; the model F found by fitting (1,692 faces: one solid); and the six files of milestone M1 that openSTL wrote (a plate, the model F and the model D,
+  each plain and with `--nurbs`): one solid each, editable, chamfers and extrusions work, the top of the plate is one smooth face.
+- **No:** a zipped STEP (`.stpZ`) does not open, so the zipped output is closed and will not be built. The model C (3 solids and 1 void) opens with two solids and its largest body as a
+  surface body (1,917 faces in the file, 1,916 in Fusion; Stitch at 0.01 and 0.1 mm changes nothing; the shell is closed and valid in OpenCASCADE): it is kept as a test model and not chased.
+- **Decisions that follow:** the B-spline output goes on (done: the curves for the edges, below), the `fit` search and the polyline edges are the default, the first release is a converter of STL files
+  that recognises every kind of face, and the strict rule for `fit` (the model F at 2,055 faces declaring 8.6e-3 mm, not the 1,692 faces that declared 2.4e-2 mm).
+- **Still to open in Fusion:** the files of `sw-dev` with the `fit` default (model G, model D, model F), and the model F with B-spline curves for the edges.
+- The documents that said "not opened in Fusion" or "waiting for the maintainer's answer" for these are brought up to date: [architecture](architecture.md#the-size-of-the-step-file),
+  [step-size-design](step-size-design.md), [step-lite-design](step-lite-design.md), [voids-design](voids-design.md), [nurbs-design](nurbs-design.md), [how-it-works](how-it-works.md),
+  the [roadmap](roadmap.md), the table of [the real models](../samples/real-world/README.md) and `doc/status.json`.
+
+## 2026-11-19 - B-spline patches: the curves where a flat face cuts a patch are in the STEP file, and `--nurbs` follows the default search
+
+(`bspline-fit-dev`, on `sw-dev` `e04f047`; the numbers, the data a writer takes, how it is wired and the proposal for slice C are in [nurbs-design.md](nurbs-design.md), "Slice A2"). The survey numbers of the first three items are those of the search without fitting
+(`OPENSTL_NO_FIT=1`); with the default search the model F has 2,311 loose triangles left instead of 6,590, and the model E, the model B and the model A are the same.
+
+- **Edges that follow the surface** (`nurbs/boundary.rs`): along a run of the outline of a patch against one recognised plane the edge is the curve where the plane cuts the fitted surface
+  (Newton's method on the signed distance, a cubic B-spline through the points, the ends stay the mesh vertices), as plain data for a writer (`Edge`, `Curve`). On the synthetic plate 99 of 126
+  outline edges are curves, 1.0e-2 -> 1.6e-4 from the surface; on the real models the curves are within 2e-4 (model F, model D) to 9.5e-4 (model E, model A) of both faces (three curves of the model C are 1.9e-3 to 4.3e-3).
+- **Canal fillets are fitted** (`study.rs`): a surface that leaves the facets by more than the limit is fitted again with a heavier fairness term (1e-4, then 1e-3) before it is skipped; the
+  limit is not lifted. model F 188 -> 4,560 of 6,590 candidate triangles, the model E 69,989 -> 74,862 of 83,319, the model A 185,178 -> 195,946; a patch that fails is fitted up to three times (survey of
+  model F 0.6 -> 1.6 s, the model E 3.0 -> 4.1 s, the model A 7.4 -> 10.2 s, up to three times that on a busy PC). Still skipped: model F 9 patches (2,025 triangles), the model E 7 (1,217) and 1,512 crumbs.
+- **The surface follows the chords that stay** (`study.rs`, `fit_with_edges`): where a plane touches a surface tangentially there is no cut and the chords stay, and a surface fitted to the vertices only was up to 0.12 mm off
+  them between two vertices 5 mm apart. The surface is now fitted again to the vertices and to points of those chords (refined until the vertices are within the tolerance and the points within five), and taken only if it
+  stays within the limit of the facets (135 of 145 refits of the seven models were taken). model F: the largest distance of an edge from the surface goes from 0.12 mm (0.26 on four single edges) to
+  4.3e-3 on the two canal fillets and the first patch, so the three patches that hold 4,176 of its 4,560 fitted triangles are within the ten tolerances at which the writer of B-spline faces keeps a patch as triangles (none was);
+  the four patches of 96 triangles keep 1.4e-2 (and 0.025 against a cylinder or a cone, where no cut is made). On the model E, the model B and the model A the edges add almost nothing: what keeps a patch out is a
+  cut between two patches (0.4 to 1.1 mm), which is slice C.
+- **The curves are written** (`nurbs_faces.rs`, `brep.rs`; `openstl convert --nurbs`): for every run of the outline of a patch where a flat face cuts the surface, one B-spline edge (the writer's
+  `Curve::Spline`: no new STEP entity) takes the place of the chain of chords in the loops of both faces, and the file declares the distance of the curve, not of the chords (the bump plate has three of its
+  four walls cut as curves and declares 6.8e-4 where it declared 4e-2). A patch whose surface leaves the facets between the vertices (the check in both directions at 12 points to a side, where the survey
+  takes 3) stays triangles, whatever the survey said. `convert` prints how many edges are curves and why patches stay triangles (`Kept as triangles:`, with their triangles). `Brep::node_of` (the node every
+  mesh vertex became) is the one new piece of the B-rep.
+- **`--nurbs` follows the default search** (fitting on; `--nurbs --no-fit` is the old one). Fewer faces on every model where the fitting changes anything: model F 1,726 faces against 2,042, model D
+  1,869 against 1,909, the model C 2,201 against 2,221, model G 76 against 91; and what the fitting finds is exact where a B-spline face is an approximation. `--nurbs --no-fit` is the way to the three large B-spline
+  faces of the model F (the two canal fillets and the tab rim: 3,351 faces of the mesh become 3, with 8 curves), which the fitting leaves almost nothing of.
+- **The seven models, plain -> `--nurbs`** (faces, MB; release, one thread; in brackets what `--nurbs` gave before this branch): model G 76 -> 76 (91); model D 2,091 -> 1,869 (1,909), 1.3 -> 1.2 MB; model F
+  2,055 -> 1,726 (5,390), 1.6 -> 1.4; the model C 2,612 -> 2,201 (2,410), 1.6 -> 1.5; the model E 74,508 -> 43,050 (43,602), 44.4 -> 28.3; the model B 155,389 -> 151,767 (151,947), 92.0 -> 90.2; the model A
+  192,646 -> 141,096 (142,658), 117.8 -> 90.0. The gain over what `--nurbs` gave is on the small models; on the three large ones it is 779, 183 and 1,779 triangles more in B-spline faces, for 2.7 to 3.3 times the
+  seconds. The files declare at most 0.04 mm, where a face has an edge as far as the rule of ten tolerances allows.
+- **Checked in OpenCASCADE** (`scripts/verify_step.py`): the plate, the model D, the model C and the model F (`--nurbs`: volume 3.4e-4 and area 1.6e-4 off the STL's) pass; the model C file has one degenerated edge in a face on a B-spline surface (valid, but OpenCASCADE counts the edge as "other"). The model F
+  `--nurbs --no-fit` is a valid solid whose volume is 4.4e-3 below the STL's, which the script fails at 1e-3: the surfaces pass through the vertices, the mesh alone says they hold 5.84 mm3 less than its
+  facets and the file differs from the plain one by 5.86 (rounder than the STL, not wrong).
+- **Slice C measured, not built** (the proposal is in the note): what keeps the large models out is the cuts between two patches (the model B's 142,483 triangles, the model E's 16,037 and the model A's 23,389 are
+  in patches whose outline is farther than ten tolerances) and the faces that a cut goes through (the model A's 110,005 and the model E's 23,279 triangles are in patches that hold only part of a face). Fitting every
+  surface to the chords of its outline (one word, not in the code) takes the model B from 151,767 to 40,279 faces (51 MB), the model E to 33,029 and the model A to 121,455; a layout by face is estimated at +88,768
+  triangles for the model A and +10,765 for the model E.
+- **Tests and tools**: the ignored real-model tests of `nurbs/real.rs` print the survey of the seven models as JSON lines (candidates, patches, the patches smoothed harder, the patches a writer would take, the
+  skips by reason, the outlines), look at chosen patches and outlines, audit every curve, count what lies across the outline edges, check the two canal fillets of the model F, check every fitted patch again
+  with 12 points to a side instead of 3 (model F: nothing over the limit; the model E 5 patches, the model B 2 and the model A 43 are over it: the writer takes 12 and keeps them as triangles, the survey keeps 3),
+  read the files of the writer back with the independent reader and estimate the volume that the surfaces hold more than the facets; the unit tests cut an exactly known graph and the synthetic plate, make a
+  surface that left a chord follow it, refuse chords that the vertices contradict, and write the plate with its curves (the independent reader finds three B-spline edges on both faces).
+- **Not verified**: Fusion on a file with these curves (only the maintainer has Fusion, and no file of this kind written by openSTL was opened there), OpenCASCADE on the model E, the model B and the model A (the shared PC
+  had 1 GB of RAM free), and the experiment of slice C in OpenCASCADE. On this Windows PC four tests fail for Windows reasons that are not in this code (two of the CLI expect `rep/` where the program prints
+  `rep\`, two of the core write a file named `we,ird "name".stl`).
+
+## 2026-11-18 - the finder of surfaces from loose triangles is the default, and `--no-fit` turns it off
+
+([rounds-design.md](rounds-design.md) section 8; numbers in [the samples](../samples/real-world/README.md); `recog-dev`)
+
+- **`fit` is on by default** in the library, the command line, the batch and the window, and **`openstl convert --no-fit`** turns it off (a
+  conversion, a conversion with `--report`, a batch, and `info --report`; `--fit`, which was experimental and off, is gone; `analyse_with_fit`
+  and `batch::Options::fit` are the same switch for a program). Model G 91 to 76 faces, model F 5,390 to 2,055 (3.4 to 1.7 MB with the polyline edges), model D 2,131 to
+  2,091 (1.37 to 1.35 MB), the model C 2,632 to 2,612 (1.733 to 1.727 MB); the model E, the model A and the model B are byte for byte as before (more than 20,000 triangles are left
+  for the finder, which skips them). All four valid in OpenCASCADE (volume 1.4e-4 to 9.2e-4 off the STL's); not opened in Fusion. The independent reader of the tests reads model G and the model C
+  (as it does without fitting) and refuses model D and model F, with and without fitting (see section 8).
+- **It adds faces and no uncertainty.** The search with fitting is built beside the one without it and kept only where it leaves fewer
+  faces and declares no more (`max(deviation, edge mismatch)`, or a tolerance), and its faces go back to triangles where a circle, a curve,
+  a chord or a corner is farther from the surfaces beside it than the search without fitting declares, and no corner is moved farther than the
+  search without fitting moved one. On none of the seven models is the file larger, has more faces, declares more uncertainty or has a larger
+  `Deviation:` (the mean distance of the vertices is larger on model G, model D and model F: faces that were triangles are surfaces now).
+- **Two failures at their root.** A strip of one facet is no cone: the median corner of a fitted surface must be within 9 tolerances of it
+  (the rows of the facets of a sphere were 38 cones and cylinders, 24 tolerances off at the median corner and 146 at the worst). A circle about the axis of a fitted cone or torus was
+  off the plane that cuts it (3e-2 mm on the model C, and the file declared 2.4e-2 on model F): it is chords now, unless it is within
+  the budget. A third test (the octagonal hole) had an out-of-date number: the pin round it is a cylinder that only fitting finds.
+- **`--nurbs` was built on the search without fitting** until 2026-11-19, as Rosso measured it (it was refused together with `--fit`; fitting is the default now, so
+  `--nurbs` turned it off by itself and `--no-fit` changed nothing with it): the files of `convert --nurbs` were those of `b36d9ff`. It follows the default search now (entry above).
+- **Costs** three to four times the conversion time on a part of 7,000 to 14,000 triangles (0.09 to 0.16 s become 0.4 to 0.7 s), nothing on a larger model.
+- **Not verified:** Fusion on any of these files (the model F is not the one the maintainer opened, 2,055 faces against 1,692); the window.
+  Five tests of the Rust workspace fail on Windows for reasons of the platform and not of the finder (two of the command line expect `/` in a path, two of the batch
+  write a file named with a quote, one of the window reads a macOS `Info.plist`; none was run on `sw-dev` itself).
+
+## 2026-11-18 - polyline edges by default, B-spline faces in the STEP output (opt-in)
+
+(`bspline-write-dev`; [nurbs-design.md](nurbs-design.md#slice-b-the-writing-side-what-exists-2026-11-18), [step-size-design.md](step-size-design.md))
+
+- **Polyline edges and planes without a reference direction are the default** (`StepOptions::compact`, `ExportOptions::compact`; `openstl convert
+  --no-compact` writes the usual entities; the window takes the default). The maintainer opened such files in Fusion on 2026-11-17 (one solid, the right
+  volume, chamfer and fillet work). The seven real models are 12% (model G) to 21.5% (model E) smaller, 20.3% in all (342.5 MB to 273.1 MB); with `--no-compact` the
+  files are byte for byte the old ones but for the time of the header. OpenCASCADE judges model G, model D, model F and the model C valid;
+  `scripts/verify_step.py` counts the edges it reads as B-splines of degree 1 as polylines.
+- **`Surface::Nurbs` and `B_SPLINE_SURFACE_WITH_KNOTS`**: a face on a bicubic, non-rational B-spline surface is written as the surface of an `ADVANCED_FACE`
+  (no `PCURVE`), and the file declares four times the largest distance of a corner or an edge of such a face from its surface.
+- **The independent reader evaluates B-spline surfaces** (`step/testkit.rs`): de Boor from the textbook, the nearest point, the distance of every edge point from the
+  surface within the declared uncertainty, the volume and the area by Green's theorem over the parameters that the loops enclose; seven negative tests (corrupted files that it
+  must refuse).
+- **`openstl convert --nurbs[=TOL]`** (experimental, off by default, one model): the patches that `nurbs::survey` fits to within TOL become faces on B-spline
+  surfaces with the straight mesh edges as their boundary; a patch whose chords are farther than ten tolerances from its surface stays triangles. A synthetic bump plate goes
+  from 869 faces and 465 KB to 6 faces and 29 KB (valid in OpenCASCADE, volume 2.9e-5 of the STL's). **The model F: the library fits one patch of 188 triangles (47 faces) and
+  its chords are 0.019 mm off the surface (0.088 with the tight fit), so the file declares 0.078 mm; at the default tolerance no patch is replaced.** `scripts/verify_step.py`
+  has `--bsplines N`.
+- **The real models with `--nurbs=0.002`** (the model F needs `0.005`): model D 2,131 to 1,909 faces (two patches), the model C 2,632 to 2,332 (six), both valid in
+  OpenCASCADE with the volume within 1.4e-4 and the area within 1.0e-4 of the STL's; the independent reader reads the faces on B-spline surfaces of these three files
+  (an ignored test). Files to open in Fusion: `out/m1/` of the work (the model F, the model D and the bump plate, each with its normal file beside it).
+- **Not verified:** Fusion on a file that openSTL wrote with a B-spline face; OpenCASCADE on the model E, the model A and the model B with the compact entities (not enough
+  memory on the shared PC at the time); the independent reader on the whole real model D and model F (it cannot read a cylinder with arcs on three circles, nor a torus
+  that ends in chords, with or without any of this).
+
 ## 2026-11-17 - the licence is GPL-3.0-or-later, source headers, the About card, a CLA draft
 
 The maintainer decided the licence of the project (nothing had been published): the **GNU General Public License, version 3 or later**,
@@ -13,7 +127,7 @@ of the work. See [Licensing](licensing.md).
 
 - **Arcs that end against flat faces** (open chains against one or several oblique planes, a perpendicular plane in a chain, one closed loop of flat faces; a face is accepted only if every edge of its loop is justified by what lies across it and at least three edges across a slanted flat face, so that the strips of a sphere or a torus stay refused), **a pin with one flat** (a D-shaft: 183 faces to 4 on a synthetic pin) and **the patches of an already found cylinder**: the model C 2,978 to 2,632 faces, model D 2,315 to 2,131.
 - **Cylinders that end in chords against loose triangles and the quads of a fillet** (twelve holes of the model E; its declared uncertainty 5.6e-3 to 7.0e-3 mm): the model E 75,456 to 74,508.
-- **`openstl convert --fit`** (experimental, off by default): the finder of surfaces from loose triangles is valid in OpenCASCADE on the real models (positions keep 7 decimals with it; two grazing pieces of one fillet are written in chords; neighbouring flat facets turn by at most 30 degrees) and takes the model F from 5,390 to 1,692 faces; it stays off because two repository tests fail with it on. A latent crash (a curved face across the straight edge of a cone read as a plane) was fixed.
+- **`openstl convert --fit`** (experimental, off by default): the finder of surfaces from loose triangles is valid in OpenCASCADE on the real models (positions keep 7 decimals with it; two grazing pieces of one fillet are written in chords; neighbouring flat facets turn by at most 30 degrees) and takes the model F from 5,390 to 1,692 faces; it stayed off because two repository tests failed with it on (it is the default since 2026-11-18, above). A latent crash (a curved face across the straight edge of a cone read as a plane) was fixed.
 - **A read-only study of SolidCraft** ([solidcraft-study.md](solidcraft-study.md)): no recognition of surfaces from meshes, the same STEP entity graph as ours, nothing to reuse now.
 - **Dead ends, recorded:** a per-patch cap or a bigger budget for the finder on the model E (four times slower, no gain), the arch of the model F and its 45-degree cones (they need the arcs, the cones, the end fillets and the resolution at once), the R5 bore of the model E (a chord of radius 5 sags 6.8e-3, 3.4 times the cap: it needs the fillets beside it to carry the exact circle, that is B-spline patches).
 - **Not verified:** Fusion on any of these files; the window (the About card in particular) on any screen.

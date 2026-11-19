@@ -112,6 +112,14 @@ pub(crate) struct Regions {
     /// Look for the surfaces that no circle leads to by fitting (`fit.rs`); it needs `chords`, which
     /// its faces end along.
     pub fit: bool,
+    /// The most that anything of these regions may be off the surfaces beside it (a corner, a circle,
+    /// a chord) before its face goes back to triangles: what the result of the search without fitting
+    /// declares, so that fitting adds faces and not uncertainty (see `Solid::brep`). Unbounded for that
+    /// search itself.
+    pub budget: f64,
+    /// The same for the distance of a vertex of the mesh from the result (the `Deviation:` of the
+    /// command line).
+    pub reach: f64,
     /// How far from its surface a corner of a region may lie when it is inside the surface: the
     /// tolerance of the interior, which every corner of a surface that is judged without being
     /// told where it is has to meet.
@@ -137,7 +145,9 @@ impl Regions {
             curved: Vec::new(),
             original: Vec::new(),
             chords: true,
-            fit: crate::fit::BY_DEFAULT,
+            fit: false,
+            budget: f64::INFINITY,
+            reach: f64::INFINITY,
             tolerance: 0.0,
             boundary_tolerance: 0.0,
             noise: 0.0,
@@ -270,6 +280,8 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
         original: Vec::new(),
         chords: true,
         fit: crate::fit::BY_DEFAULT,
+        budget: f64::INFINITY,
+        reach: f64::INFINITY,
         tolerance,
         boundary_tolerance: if tolerance > 0.0 {
             precision::boundary_limit(tolerance, size_of(mesh), mesh.resolution)

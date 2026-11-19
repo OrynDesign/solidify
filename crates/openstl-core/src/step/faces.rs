@@ -15,10 +15,11 @@
 use std::io::{self, Write};
 
 use super::edges::{line_direction, write_bspline};
-use super::sink::{Digits, Id, Sink};
+use super::sink::{Digits, Id, Sink, invalid};
 use super::writer::Style;
 use crate::brep::{Brep, Face, Surface};
 use crate::curved::Curved;
+use crate::nurbs::{BSplineSurface, DEGREE};
 use crate::validate::{cross, dot, norm, sub};
 
 /// What writing the faces of one B-rep needs to remember.
@@ -91,6 +92,7 @@ impl<'a> Faces<'a> {
                     id
                 }
             },
+            Surface::Nurbs(i) => write_nurbs(sink, &brep.nurbs[i as usize], self.style.positions)?,
         };
         sink.entity("ADVANCED_FACE", |a| {
             a.label();
@@ -171,6 +173,56 @@ fn write_curved<W: Write>(
         for size in &sizes {
             a.derived(*size);
         }
+    })
+}
+
+/// Writes a bicubic B-spline surface as a `B_SPLINE_SURFACE_WITH_KNOTS`, after its control points, and
+/// returns its number. The knots are written over `[0, 1]` in both directions, the way CAD systems write
+/// them: the surface is the same, only the parameters are scaled.
+fn write_nurbs<W: Write>(
+    sink: &mut Sink<W>,
+    surface: &BSplineSurface,
+    positions: Digits,
+) -> io::Result<Id> {
+    let mut controls = Vec::with_capacity(surface.points.len());
+    for p in &surface.points {
+        controls.push(sink.point(*p, positions)?);
+    }
+    // the distinct knots with their multiplicities, the knots scaled to [0, 1]
+    let unit = |(multiplicities, knots): (Vec<usize>, Vec<f64>)| {
+        let (low, high) = (knots[0], knots[knots.len() - 1]);
+        if high.partial_cmp(&low) != Some(std::cmp::Ordering::Greater) {
+            return Err(invalid("a B-spline surface has no extent".into()));
+        }
+        let scaled: Vec<f64> = knots.iter().map(|k| (k - low) / (high - low)).collect();
+        Ok((multiplicities, scaled))
+    };
+    let (rows_u, knots_u) = unit(surface.knot_list_u())?;
+    let (rows_v, knots_v) = unit(surface.knot_list_v())?;
+    sink.entity("B_SPLINE_SURFACE_WITH_KNOTS", |a| {
+        a.label();
+        a.int(DEGREE as i64);
+        a.int(DEGREE as i64);
+        a.wrap();
+        // the control points as a list of rows, along `u`, each of them along `v`
+        a.list(|rows| {
+            for row in controls.chunks(surface.nv) {
+                rows.wrap();
+                rows.references(row.iter().copied());
+            }
+        });
+        a.wrap();
+        a.raw(".UNSPECIFIED.");
+        a.flag(false);
+        a.flag(false);
+        a.flag(false);
+        a.wrap();
+        a.ints(rows_u.iter().map(|&m| m as i64));
+        a.ints(rows_v.iter().map(|&m| m as i64));
+        a.wrap();
+        a.reals(knots_u.iter().copied());
+        a.reals(knots_v.iter().copied());
+        a.raw(".UNSPECIFIED.");
     })
 }
 

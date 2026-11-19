@@ -91,10 +91,15 @@ The model A converts in 2.81 s of user time against 2.43 s (+16%) and 141 MB of 
 105 MB (+35%): the tables of what was written take memory, sized from the B-rep before writing so
 that they do not grow and copy themselves.
 
-## 3. Variants that stay off until the maintainer has tried them in Fusion
+## 3. The compact variants (on by default since 2026-11-18)
 
-`StepOptions::compact` (`Compact`; no command-line flag; default off). They change which entities a
-CAD system reads, not what they say, and **nobody here has Fusion**.
+`StepOptions::compact` (`Compact`; **on by default** since the maintainer opened files written with both variants in Fusion on
+2026-11-17: one solid, the right volume, chamfer and fillet work; `Compact::OFF`, `ExportOptions::compact` and the command-line
+flag `--no-compact` write the usual entities). They change which entities a CAD system reads, not what they say. Measured on
+2026-11-18 on the seven models of `samples/real-world` with the same faces: model G 87,260 to 76,620 bytes (-12.2%), model D
+1,680,458 to 1,373,516 (-18.3%), model F 4,231,443 to 3,351,181 (-20.8%), model E 59,287,314 to 46,565,806 (-21.5%), model C
+2,084,977 to 1,733,589 (-16.9%), model A 154,204,500 to 123,546,593 (-19.9%), model B 120,914,475 to 96,465,850 (-20.2%): -20.3% in
+all. The text of this section is what it said before the default changed.
 
 * `polyline_edges`: a straight edge is `POLYLINE('',(#from,#to))` instead of a `LINE` with a
   `VECTOR` and a `DIRECTION` of its own. OpenCASCADE judges the file valid with the same faces,
@@ -179,24 +184,23 @@ tried in Fusion.
 
 What is still open in this area (nothing here is built unless it says so):
 
-* **The `compact` variants** (section 3) are written, tested and off by default. They wait for the
-  maintainer's Fusion answer on the six files of the test kit. If Fusion treats the polylines as
-  straight edges, the next steps are a switch for the command line and the window (not added: the
-  brief said no flag yet) and, if the curved features misbehave but the flat ones do not, a variant
-  that writes polylines only between flat faces (not built). If it does not, they stay as they are.
+* **The `compact` variants** (section 3) are the default since 2026-11-18 (the maintainer's Fusion answer of
+  2026-11-17 was yes). The switch for the command line exists (`--no-compact`); the window has none.
 * **The default file changed in this work** (section 2): other numbers and order, shared directions,
   fewer decimals in computed positions, and a larger declared uncertainty on the models whose circles
   have end vertices off them: model G from 1.4e-4 to 2.0e-4 mm and the model C from 2.7e-4 to 1.2e-3 mm. It is
-  standard Part 21 and the same solid by the comparer, but Fusion has not seen it. The maintainer should
-  open model G and the model C (the declared uncertainty is the tolerance a CAD sews and checks the solid with),
-  and say if anything differs from the files of before: a message about healing, a face that is drawn
-  differently, an edge that no longer selects whole.
-* **The zipped output (`.stpZ`)**: the plan is in section 10.4 of `doc/step-lite-design.md` (a
+  standard Part 21 and the same solid by the comparer. Fusion opened files of this writer on 2026-11-17 and
+  2026-11-18 (the model F, the model D and a plate: one solid each, chamfers and extrusions work); model G
+  was not compared with the file of before, and the model C is the known exception (two solids and a surface body;
+  see [architecture.md](architecture.md#the-size-of-the-step-file)). The files of 2026-11-19 with `fit` as
+  the default (`fusion-test/5-fit-default` on `rev`) wait for the maintainer.
+* **The zipped output (`.stpZ`)**: **closed.** The plan is in section 10.4 of `doc/step-lite-design.md` (a
   `step/zipped.rs`, a sibling `export_step_zipped`, streaming deflate with `miniz_oxide`, the command
-  line `--zip`). It is built only if the maintainer's probe shows that Fusion opens a `.stpZ` directly.
-* **B-spline surfaces** (Lilac's slice B, held until the maintainer's answer): the writer is ready for
-  one function in `faces.rs` and one arm in `write_curved` (section 6); the independent reader of the
-  tests would need an evaluator of the surface to judge volume and area.
+  line `--zip`) and was to be built only if Fusion opened a `.stpZ` directly. The maintainer's probe of
+  2026-11-17 says it does not, and he chose the B-spline faces instead. Not built.
+* **B-spline surfaces**: written since 2026-11-18 (`faces.rs::write_nurbs`, `B_SPLINE_SURFACE_WITH_KNOTS` as the
+  surface of an `ADVANCED_FACE`, the knots over [0, 1]); the independent reader has the evaluator and judges the volume and
+  the area ([nurbs-design.md](nurbs-design.md#slice-b-the-writing-side-what-exists-2026-11-18)).
 * **`scripts/verify_step.py`** (the verifier that scales to the model A, handed over by Mint) is in this
   area now: `scripts/test_verify_step.py` has its tests; its limits are in `doc/step-lite-design.md`
   section 10.
