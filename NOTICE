@@ -4,8 +4,6 @@ Original architecture and design by Edoardo Guerra.
 Source code and project page: https://github.com/OrynDesign/Solidify
 
 Solidify converts STL, 3MF, OBJ and PLY meshes into STEP solids.
-Solidify was called openSTL until 2026-11-19; notices and contributions made under that name before
-that date refer to this project.
 This file is a draft and has not been reviewed by a lawyer.
 
 
