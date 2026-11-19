@@ -21,7 +21,7 @@ HEADER = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('x'),'2;1');\nENDSEC;\nDATA;
 TRAILER = "ENDSEC;\nEND-ISO-10303-21;\n"
 
 # Three chains point, direction, vector, line: the second chain repeats the first one with its own
-# numbers, the third is written parent first (a forward reference, as the writer of openSTL does).
+# numbers, the third is written parent first (a forward reference, as the writer of Solidify does).
 CHAINS = (
     "#1=CARTESIAN_POINT('',(0.,0.,0.));\n"
     "#2=DIRECTION('',(0.,0.,1.));\n"

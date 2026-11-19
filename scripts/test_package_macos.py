@@ -104,7 +104,7 @@ class PackageScript(unittest.TestCase):
         for target in TARGETS:
             release = self.target_dir / target / "release"
             release.mkdir(parents=True)
-            for program in ("openstl", "openstl-gui"):
+            for program in ("solidify", "solidify-gui"):
                 (release / program).write_text(f"#!/bin/sh\necho {program} {target}\n", encoding="utf-8")
                 (release / program).chmod(0o755)
 
@@ -130,17 +130,17 @@ class PackageScript(unittest.TestCase):
 
     def assert_package_made(self, arch, done, out):
         self.assertEqual(done.returncode, 0, done.stdout)
-        name = f"openstl-{self.version()}-macos-{arch}"
+        name = f"solidify-{self.version()}-macos-{arch}"
         archive = out / f"{name}.zip"
         self.assertTrue(archive.is_file(), done.stdout)
         self.assertTrue((out / f"{name}.zip.sha256").is_file(), done.stdout)
         with zipfile.ZipFile(archive) as z:
             names = set(z.namelist())
         for part in (
-            "openSTL.app/Contents/Info.plist",
-            "openSTL.app/Contents/MacOS/openSTL",
-            "openSTL.app/Contents/Resources/openstl.icns",
-            "bin/openstl",
+            "Solidify.app/Contents/Info.plist",
+            "Solidify.app/Contents/MacOS/Solidify",
+            "Solidify.app/Contents/Resources/solidify.icns",
+            "bin/solidify",
             "LICENSE",
             "NOTICE",
             "README.txt",
@@ -153,8 +153,8 @@ class PackageScript(unittest.TestCase):
         repository = re.search(
             r'^repository = "([^"]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.MULTILINE
         ).group(1)
-        with zipfile.ZipFile(out / f"openstl-{self.version()}-macos-arm64.zip") as z:
-            readme = z.read(f"openstl-{self.version()}-macos-arm64/README.txt").decode("utf-8")
+        with zipfile.ZipFile(out / f"solidify-{self.version()}-macos-arm64.zip") as z:
+            readme = z.read(f"solidify-{self.version()}-macos-arm64/README.txt").decode("utf-8")
         self.assertIn("GNU General Public License", readme)
         self.assertIn("WITHOUT ANY WARRANTY", readme)
         self.assertIn(repository, readme)
@@ -169,7 +169,7 @@ class PackageScript(unittest.TestCase):
         )
         self.assertEqual(done.returncode, 0, done.stdout)
         lines = done.stdout.splitlines()
-        self.assertEqual(lines[0], "Builds openSTL for macOS and packs it:")
+        self.assertEqual(lines[0], "Builds Solidify for macOS and packs it:")
         self.assertIn("Usage:", lines)
         self.assertTrue(lines[-1].startswith("for --notarize"), lines[-1])
         self.assertFalse([line for line in lines if line.startswith("#")], "a comment mark was left")
@@ -177,7 +177,7 @@ class PackageScript(unittest.TestCase):
     def test_a_package_for_one_architecture_is_made(self):
         done, out = self.package("arm64")
         self.assert_package_made("arm64", done, out)
-        self.assertIn("openstl-gui: arm64", done.stdout)
+        self.assertIn("solidify-gui: arm64", done.stdout)
 
     def test_the_universal_package_is_made_from_the_two_programs(self):
         # The default of the script, and what a user is meant to download. `otool -L`
@@ -185,7 +185,7 @@ class PackageScript(unittest.TestCase):
         # library, and the check of the libraries must not take it for one.
         done, out = self.package("universal")
         self.assert_package_made("universal", done, out)
-        self.assertIn("openstl-gui: x86_64 arm64", done.stdout)
+        self.assertIn("solidify-gui: x86_64 arm64", done.stdout)
         self.assertNotIn("only the system's libraries", done.stdout)
 
     def test_a_library_that_is_not_the_systems_is_still_refused(self):
@@ -207,7 +207,7 @@ class PackageScript(unittest.TestCase):
         # make the next try refuse to start.
         done, out = self.package("arm64", extra_library="/opt/homebrew/lib/libglfw.3.dylib")
         self.assertNotEqual(done.returncode, 0, done.stdout)
-        self.assertEqual([p.name for p in out.glob("openstl-*")], [], "the folder of a failed run was left")
+        self.assertEqual([p.name for p in out.glob("solidify-*")], [], "the folder of a failed run was left")
         done, out = self.package("arm64")
         self.assert_package_made("arm64", done, out)
 

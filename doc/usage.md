@@ -1,6 +1,6 @@
 # Usage
 
-Part of the [openSTL documentation](../README.md#documentation).
+Part of the [Solidify documentation](../README.md#documentation).
 
 ## Graphical interface
 
@@ -8,7 +8,7 @@ This is the window as it was tried, on Windows 11. On Linux and macOS the window
 linted but has never been run on a desktop: see
 [The window on Linux and macOS](#the-window-on-linux-and-macos).
 
-1. Start `openstl-gui.exe` (or drag a model onto the executable's icon). The
+1. Start `solidify-gui.exe` (or drag a model onto the executable's icon). The
    first time the window is dark and in English; after that it comes back as you
    left it. **Settings** in the menu bar changes the look, the language, how
    flat faces are made and the colour of the model, see [Menus and settings](#menus-and-settings) below and
@@ -28,7 +28,7 @@ linted but has never been run on a desktop: see
 4. **Output**, at the foot of the inspector: the format (for now only STEP) and the
    **units** the numbers of the model are in (micrometres, millimetres, centimetres,
    metres, inches or feet; millimetres by default). An STL, an OBJ or a PLY has no unit, so
-   openSTL cannot know. A 3MF declares one: the window chooses it for the result, even over
+   Solidify cannot know. A 3MF declares one: the window chooses it for the result, even over
    what you had chosen, and says so ("unit declared by the file: ..."); choosing a unit by
    hand makes it yours again, and a later file that declares none does not take it back.
    The numbers are never scaled, the unit only tells the CAD tool how to read them. The
@@ -52,9 +52,9 @@ extension of a dropped file decides what it is), the output only STEP.
 **If the window does not open** (Windows). A remote desktop or a virtual machine whose OpenGL is 1.1 has no pixel
 format with the depth buffer and the 4x multisampling that the window asks for. The release build has no console,
 and it used to end without a word. It now starts itself once more, as a new process, without multisampling
-(`OPENSTL_GL=1`), and if that fails too, or the cause is not OpenGL, an English message box says what happened in the
+(`SOLIDIFY_GL=1`), and if that fails too, or the cause is not OpenGL, an English message box says what happened in the
 words of the library and what to try (OpenGL 3.3, the PC itself instead of a remote desktop, the driver of the
-graphics card; `openstl.exe` needs none of it). **Never run on Windows**: the second process, the message box and
+graphics card; `solidify.exe` needs none of it). **Never run on Windows**: the second process, the message box and
 the failure of a real driver were tested only as rules, with the answers chosen by the tests.
 
 ### Menus and settings
@@ -91,7 +91,7 @@ Settings   Theme >         Dark mode         the current choice has a check mark
 Help       Report a problem...               a card that prepares a report (see below)
            Send a request or feedback...     the same card, for a request or a comment
            ----------
-           About openSTL...                  a card: version, copyright, the licence (see below)
+           About Solidify...                 a card: version, copyright, the licence (see below)
 ```
 
 A few details:
@@ -151,7 +151,7 @@ A few details:
 - **Help** has three entries: **Report a problem...** and **Send a request or feedback...**, always enabled, open a card
   that writes a report for the project's GitHub page and, if you ask, a zip with the model and the result. What it does,
   and what it never puts in a report: [Reporting a problem or sending feedback](#reporting-a-problem-or-sending-feedback).
-- **About openSTL...**, the last entry of Help, opens a card (never seen on a screen yet) with the name and the version
+- **About Solidify...**, the last entry of Help, opens a card (never seen on a screen yet) with the name and the version
   (`0.1.0 (<commit>)`, the line of the report of the Help menu), the copyright line, the line "Original architecture and design by
   Edoardo Guerra.", the SPDX name of the licence, the short notice of the GNU General Public License for programs with an
   interface (free software, version 3 or any later version, **without any warranty**), two addresses that open in the browser (the
@@ -170,9 +170,9 @@ installed, and the program stays portable):
 
 | System | The settings file |
 |---|---|
-| Windows | `%APPDATA%\openSTL\settings.txt` (that is `C:\Users\<you>\AppData\Roaming\openSTL\settings.txt`) |
-| macOS | `~/Library/Application Support/openSTL/settings.txt` |
-| Linux | `$XDG_CONFIG_HOME/openstl/settings.txt`, or `~/.config/openstl/settings.txt` |
+| Windows | `%APPDATA%\Solidify\settings.txt` (that is `C:\Users\<you>\AppData\Roaming\Solidify\settings.txt`) |
+| macOS | `~/Library/Application Support/Solidify/settings.txt` |
+| Linux | `$XDG_CONFIG_HOME/solidify/settings.txt`, or `~/.config/solidify/settings.txt` |
 
 It is plain text, one setting per line. **It holds the full paths of the models you
 opened last** (at most eight lines `recent = ...`), so look at it before you share or
@@ -194,7 +194,7 @@ are read as `aligned`.) `model_colour` is there **only when you chose a colour**
 looks): without the line the model has the colour of the look, and the file of a person who never chose one is the same as
 before; a value that is no colour is ignored, and a program from before the colour skips the line and drops it the next time it saves. **To reset everything use Settings > Reset settings..., or
 delete the file.** A line that makes no sense is ignored; if the file cannot be read
-or written, openSTL says nothing and uses the defaults.
+or written, Solidify says nothing and uses the defaults.
 
 **Your settings survive an update.** The file is in your own configuration folder and not next to the program, so a newer version
 finds it as it was: a newer version only adds lines, and an older one that you start again skips the lines it does not know (and, since
@@ -210,7 +210,7 @@ to STEP with enough reliability, precision and lightness; until then the page th
 ### The look
 
 The logo is a charcoal tile with a cube whose faces are white and silver and whose
-mesh is blue (the "Charcoal blue" colourway, `doc/logo/openstl-logo.svg`), and the
+mesh is blue (the "Charcoal blue" colourway, `doc/logo/solidify-logo.svg`), and the
 window takes its colours from it: charcoal in the dark look, white and silver in the
 light one, and the blue of the mesh (`#3D6CF0`) as the one accent colour for the
 Convert button, the highlighted menu entry, the active toggle and the
@@ -234,19 +234,19 @@ The preview needs OpenGL 3.1 or newer.
 ## Command line
 
 ```text
-openstl info model.stl                   check the model and say if it can be exported (and what repair would do)
-openstl convert model.stl -o part.step   convert (output defaults to model.step)
-openstl model.stl                        shorthand for `convert`
+solidify info model.stl                   check the model and say if it can be exported (and what repair would do)
+solidify convert model.stl -o part.step   convert (output defaults to model.step)
+solidify model.stl                        shorthand for `convert`
 
-openstl convert model.3mf                STL, 3MF, OBJ and PLY are read (by the extension of the file)
-openstl convert model.stl --unit in      unit of the numbers: um, mm, cm, m, in or ft (default: the one the file
+solidify convert model.3mf                STL, 3MF, OBJ and PLY are read (by the extension of the file)
+solidify convert model.stl --unit in      unit of the numbers: um, mm, cm, m, in or ft (default: the one the file
                                          declares, 3MF does, else mm)
-openstl convert model.stl --overwrite    replace an existing output file
-openstl convert model.stl --no-repair    refuse a model that is not a closed solid instead of repairing it
-openstl convert model.stl --shapes       recognise the shapes but do not align them (parallel, perpendicular...)
-openstl convert model.stl --planar       merge flat areas but keep cylinders as rings of small flat faces
-openstl convert model.stl --triangles    one face per triangle, without merging flat areas
-openstl convert model.stl --nurbs[=TOL]  EXPERIMENTAL: replace the free-form patches of triangles that a bicubic B-spline surface follows
+solidify convert model.stl --overwrite    replace an existing output file
+solidify convert model.stl --no-repair    refuse a model that is not a closed solid instead of repairing it
+solidify convert model.stl --shapes       recognise the shapes but do not align them (parallel, perpendicular...)
+solidify convert model.stl --planar       merge flat areas but keep cylinders as rings of small flat faces
+solidify convert model.stl --triangles    one face per triangle, without merging flat areas
+solidify convert model.stl --nurbs[=TOL]  EXPERIMENTAL: replace the free-form patches of triangles that a bicubic B-spline surface follows
                                          to within TOL (default 0.001, in the unit of the model; every vertex is that close to its
                                          surface) by faces on such surfaces: a smooth top of 1,000 triangles becomes one face (an
                                          approximation: the program says how far every vertex and every edge is from its surface, and
@@ -255,21 +255,21 @@ openstl convert model.stl --nurbs[=TOL]  EXPERIMENTAL: replace the free-form pat
                                          from its surface stays triangles, and so does one whose surface leaves the facets between the vertices (the
                                          program says why, patch by patch); one model at a time, with no `--report`, built on the same search as the
                                          plain conversion (`--no-fit` goes with it); off by default; nothing of this kind was opened in a CAD tool yet
-openstl convert model.stl --no-compact   write a LINE for every straight edge and a reference direction for every plane, as before
+solidify convert model.stl --no-compact   write a LINE for every straight edge and a reference direction for every plane, as before
                                          2026-11-18 (the default writes a POLYLINE through the two end points and leaves the direction
                                          out: about a fifth smaller, opened in Fusion on 2026-11-17); `info` refuses it
-openstl convert model.stl --no-fit       do not look for cylinders, cones, spheres and tori in the triangles that no other search took
+solidify convert model.stl --no-fit       do not look for cylinders, cones, spheres and tori in the triangles that no other search took
                                          (done by default, where it leaves fewer faces and no more uncertainty: model F 5,390 to 2,055
                                          faces); a batch, `--report` and `info --report` take it too
-openstl convert model.stl --report faces.json   also write what every face became (JSON, or CSV)
-openstl convert a.stl b.3mf models/ -r   several files and folders: a batch (see below)
+solidify convert model.stl --report faces.json   also write what every face became (JSON, or CSV)
+solidify convert a.stl b.3mf models/ -r   several files and folders: a batch (see below)
 ```
 
 A conversion looks like this (an L-shaped bracket of 20 triangles becomes 8
 faces):
 
 ```text
-$ openstl convert l_bracket.stl
+$ solidify convert l_bracket.stl
 Read l_bracket.stl: 20 triangles, closed solid
 Wrote l_bracket.step: 1 solid(s), 8 faces (8 planar), 18 edges, 12 vertices, 7.6 KB
 Deviation: 0 mm at most, 0 mm on average (distance from the vertices of the STL to the result).
@@ -280,7 +280,7 @@ and a plate with rounded corners, a boss, four holes and a bore (3,568 triangles
 becomes 7 flat faces and 10 cylinders:
 
 ```text
-$ openstl convert bracket.stl
+$ solidify convert bracket.stl
 Read bracket.stl: 3568 triangles, closed solid
 Wrote bracket.step: 1 solid(s), 17 faces (7 planar, 10 cylindrical), 42 edges, 28 vertices, 18.4 KB
 Deviation: 3.7e-6 mm at most, 8.1e-7 mm on average (distance from the vertices of the STL to the result).
@@ -291,7 +291,7 @@ and a plate with a countersunk bore and a boss with a chamfered rim (2,426 trian
 becomes 12 faces, three of them cones:
 
 ```text
-$ openstl convert chamfered.stl
+$ solidify convert chamfered.stl
 Read chamfered.stl: 2426 triangles, closed solid
 Wrote chamfered.step: 1 solid(s), 12 faces (7 planar, 2 cylindrical, 3 conical), 24 edges, 15 vertices, 11.1 KB
 Deviation: 1.9e-6 mm at most, 3.8e-7 mm on average (distance from the vertices of the STL to the result).
@@ -303,7 +303,7 @@ STL that became a corner of the result, how far it was moved to that corner, and
 the faces it is a corner of; the largest and the mean (the window shows it on the result card, in the unit you
 chose). It is the rounding of the numbers when the model is made of CAD faces and axis-aligned (the 3.7e-6 above is
 what an `f32` coordinate of 20 can be off by), and larger when the STL is rough: a mesh from a scan has no exact
-planes or cylinders, and this is how far the ones openSTL fitted are from it. Only the vertices are measured. The flat
+planes or cylinders, and this is how far the ones Solidify fitted are from it. Only the vertices are measured. The flat
 triangles of a tessellated cylinder cut inside its true surface between their corners, and that gap belongs to the
 mesh: the file has the cylinder itself.
 
@@ -320,7 +320,7 @@ tolerance (OpenCASCADE does) follows that one.
 Example report:
 
 ```text
-$ openstl info model.stl
+$ solidify info model.stl
 File          : model.stl (binary STL)
 Triangles     : 1998000
 Vertices      : 999002
@@ -340,7 +340,7 @@ A model that is not closed is repaired when that can be done, and `info` says wh
 `convert` would do (an open box of 10 triangles, a 20 x 10 x 5 box without one side):
 
 ```text
-$ openstl info box_open.stl
+$ solidify info box_open.stl
 File          : box_open.stl (binary STL)
 Triangles     : 10
 Vertices      : 8
@@ -360,15 +360,15 @@ Repair (done by `convert`, `--no-repair` turns it off):
   - repair: 1 holes closed with 2 triangles
   Afterwards the STEP export is possible.
 
-$ openstl convert box_open.stl
-Read box_open.stl: 10 triangles, 1 issue(s), see `openstl info`
+$ solidify convert box_open.stl
+Read box_open.stl: 10 triangles, 1 issue(s), see `solidify info`
 warning: repair: 1 holes closed with 2 triangles
 Wrote box_open.step: 1 solid(s), 6 faces (6 planar), 12 edges, 8 vertices, 5.7 KB
 Deviation: 0 mm at most, 0 mm on average (distance from the vertices of the STL to the result).
 Units: millimetres (the file declares no unit; use --unit to change it).
 
-$ openstl convert box_open.stl --no-repair -o refused.step
-Read box_open.stl: 10 triangles, 1 issue(s), see `openstl info`
+$ solidify convert box_open.stl --no-repair -o refused.step
+Read box_open.stl: 10 triangles, 1 issue(s), see `solidify info`
 error: this model cannot be exported as a solid yet:
   - 4 boundary edges: the surface has holes and does not enclose a volume
 ```
@@ -377,25 +377,25 @@ A 3MF says its unit, and `--unit` against it prints a warning (a 3MF made with t
 project's script `scripts/make_3mf.py`, in inches):
 
 ```text
-$ openstl convert box.3mf
+$ solidify convert box.3mf
 Read box.3mf: 12 triangles, closed solid
 Wrote box.step: 1 solid(s), 6 faces (6 planar), 12 edges, 8 vertices, 5.8 KB
 Deviation: 0 in at most, 0 in on average (distance from the vertices of the 3MF to the result).
 Units: inches (declared by the file; use --unit to change it).
 
-$ openstl convert box.3mf --unit mm -o box_mm.step
+$ solidify convert box.3mf --unit mm -o box_mm.step
 warning: --unit mm overrides the unit the file declares (inches)
 ...
 Units: millimetres (chosen with --unit).
 ```
 
-Exit codes: `0` success, `1` the command failed, `2` wrong usage. A closed pipe (`openstl info model.stl | head -1`)
+Exit codes: `0` success, `1` the command failed, `2` wrong usage. A closed pipe (`solidify info model.stl | head -1`)
 ends quietly instead of panicking, and a write error of the standard output (`> /dev/full`) is reported with exit
 code 1; `--help` and `-h` work after `convert` and `info` too; an error of reading names the file; the options and
 the paths that cannot work are refused **before** the conversion (`--out-dir` or `--report-dir` that names a
 file, a `--report` in a folder that does not exist, a file name that no file system takes). **Not accepted**
 (known, minor): `--unit=mm` (write `--unit mm`), `--` (a file whose name starts with a dash), and the shorthand
-`openstl --unit mm model.stl` with an option before the file (the shorthand takes the file first).
+`solidify --unit mm model.stl` with an option before the file (the shorthand takes the file first).
 
 ## Input formats
 
@@ -433,7 +433,7 @@ same for all of them. The numbers are never scaled.
   written for hostile files: every size and offset is checked, an entry may not inflate beyond
   what the directory says (nor beyond 4 GiB), checksums are verified and a DOCTYPE is refused; the events of the XML
   (a tag, a text, a comment) are counted over all the parts and a package stops at **250 million** of them ("more than
-  250000000 tags, texts and comments: too many for openSTL": a 1 MB package that inflates to 1 GiB of `<a/>` is refused
+  250000000 tags, texts and comments: too many for Solidify": a 1 MB package that inflates to 1 GiB of `<a/>` is refused
   after about 25 s in a release build, where it used to be read to the end), and the namespaces of the model are read
   in linear time (40,000 `xmlns:` declarations took 19 s in a debug build). **Not done:** the attributes of the XML are
   not unescaped, so `id="&#49;"` is refused ("`&#49;` is not an index").
@@ -469,7 +469,7 @@ same for all of them. The numbers are never scaled.
   ASCII file by `facet` or `endsolid` in the first line and the 4,096 bytes after it, so a solid with a very long name
   is still ASCII (it used to be refused as a truncated binary file whose count was made of the letters of the name).
   The lines of an ASCII file may end in LF, CR LF or a bare CR. **A text file saved as UTF-16 is refused by name**
-  ("the file is text saved as UTF-16, which openSTL does not read: save it again as ASCII or UTF-8"). **A binary file
+  ("the file is text saved as UTF-16, which Solidify does not read: save it again as ASCII or UTF-8"). **A binary file
   whose header says 0 triangles, or fewer than the file holds** (a writer that streams the triangles does not know
   their number when it writes the header) is read by its size when the bytes after the declared triangles are whole
   triangles and not only zeros, and a notice says so: "the header declares 0 triangles but the file holds 12: all 12
@@ -493,7 +493,7 @@ has been tried yet**, and none of the three has been opened in Fusion through 3M
 
 ## Converting several models
 
-The command line and the window use one engine (`openstl-core::batch`, designed in
+The command line and the window use one engine (`solidify-core::batch`, designed in
 [the batch design note](batch-design.md)): the models are found, named, converted on a few
 threads within a memory budget, and a table says what happened to each. Every model is converted
 **on its own**, with its own repair, its own unit and its own result; one that fails does not stop
@@ -503,11 +503,11 @@ the others.
 option is the single conversion it always was, with its own `-o` and messages.
 
 ```text
-openstl convert a.stl b.3mf c.obj          several files
-openstl convert models/                    a folder (its models, not its subfolders)
-openstl convert models/ -r                 ... and the subfolders
-openstl convert "scans/*.ply" "parts/**/*.stl"   patterns
-openstl models/                            the shorthand takes folders and several files too
+solidify convert a.stl b.3mf c.obj          several files
+solidify convert models/                    a folder (its models, not its subfolders)
+solidify convert models/ -r                 ... and the subfolders
+solidify convert "scans/*.ply" "parts/**/*.stl"   patterns
+solidify models/                            the shorthand takes folders and several files too
 ```
 
 | Option | Meaning |
@@ -547,7 +547,7 @@ openstl models/                            the shorthand takes folders and sever
   47% under-estimated, an ASCII STL 3.6 times over-estimated); known, not fixed.
 - **Writing.** A result, a report and a summary are written under a temporary name next to the final one and
   renamed when complete, so a file that is there is never half written. The temporary name is
-  `.<the first 24 characters of the name>.<process>-<number>.openstl-tmp` (hidden on Linux and macOS, visible on
+  `.<the first 24 characters of the name>.<process>-<number>.solidify-tmp` (hidden on Linux and macOS, visible on
   Windows), so two runs that write one name never touch each other's file. A run that is killed leaves its file; the
   first write of a process into a folder removes the files of exactly that form, regular files (not a folder, not a
   link), that are **more than 24 hours old** (the ones of a run in progress are not). A name that a file system does not
@@ -563,11 +563,11 @@ significant digits (see [below](#text-files-with-few-digits)); the file `notes.t
 and is not taken from the folder (these outputs were made with the current build):
 
 ```text
-$ openstl convert models/ --out-dir out --summary summary.json
+$ solidify convert models/ --out-dir out --summary summary.json
 Converting 4 at a time.
 [1/5] models/box.stl: converted, 6 faces (0 loose) -> out/box.step
 [2/5] models/box_in.3mf: converted, 6 faces (0 loose) -> out/box_in.step
-[3/5] models/two.3mf: refused: this 3MF file holds 2 objects; openSTL converts a single object per file and does not support several yet
+[3/5] models/two.3mf: refused: this 3MF file holds 2 objects; Solidify converts a single object per file and does not support several yet
 [4/5] models/box_open.stl: converted, 6 faces (0 loose) -> out/box_open.step
 [5/5] models/tilted-6g.stl: converted, 17 faces (0 loose) -> out/tilted-6g.step
 
@@ -576,7 +576,7 @@ models/box.stl        converted      6      0  0 mm       0.0s
 models/box_in.3mf     converted      6      0  0 in       0.0s
 models/box_open.stl   converted      6      0  0 mm       0.0s
 models/tilted-6g.stl  converted     17      0  7.7e-4 mm  0.2s
-models/two.3mf        refused        -      -  -          0.0s  this 3MF file holds 2 objects; openSTL converts a single object per file and does not support several yet
+models/two.3mf        refused        -      -  -          0.0s  this 3MF file holds 2 objects; Solidify converts a single object per file and does not support several yet
 
 Notices:
   models/box_open.stl: repair: 1 holes closed with 2 triangles
@@ -615,7 +615,7 @@ size in its unit, the same as converting it alone, with and without reports.
 ## Inspecting the result
 
 The result can be checked inside the tool, before it is opened in a CAD. What is shown is what is
-written: the converter recognises the faces once (`openstl_core::analyse`) and writes the STEP file and
+written: the converter recognises the faces once (`solidify_core::analyse`) and writes the STEP file and
 the report from that same analysis, so the numbers are the ones of the file. The design is in
 [the inspection design note](inspect-design.md).
 
@@ -655,7 +655,7 @@ with `--overwrite`, and that is checked before any work. Lengths are in the unit
 batch, `--report-dir` writes one report per converted model.
 
 ```text
-$ openstl convert box.stl --report faces.json
+$ solidify convert box.stl --report faces.json
 Read box.stl: 12 triangles, closed solid
 Wrote box.step: 1 solid(s), 6 faces (6 planar), 12 edges, 8 vertices, 5.6 KB
 Deviation: 0 mm at most, 0 mm on average (distance from the vertices of the STL to the result).
@@ -663,7 +663,7 @@ Units: millimetres (the file declares no unit; use --unit to change it).
 Face report: faces.json (JSON, version 1): 6 recognised faces, every triangle belongs to a recognised face.
 ```
 
-The JSON has `"format": "openstl-face-report"` and a `"version"` (1) that changes only when a key is removed,
+The JSON has `"format": "solidify-face-report"` and a `"version"` (1) that changes only when a key is removed,
 renamed or changes meaning; keys and their order are fixed. It holds the `model` (file, unit, triangles,
 vertices, mode), the `totals` (faces, triangles, area, and the faces, triangles and area of each kind: `plane`,
 `cylinder`, `cone`, `torus`, `sphere`, `free-form`, `leftover`; the edges by kind), the `deviation` of the
@@ -769,7 +769,7 @@ Good to know:
 
 - The translations were written without a native review, so wording that sounds
   odd to a native speaker is a bug to report. The texts are in
-  `crates/openstl-gui/src/i18n/langs/`, one small file per language.
+  `crates/solidify-gui/src/i18n/langs/`, one small file per language.
 - Details that come from the file or from the system are shown as they are, after
   the translated sentence that introduces them: why an STL file is not valid, the
   message of the OpenGL driver, the error text of Windows. The standard Windows
@@ -804,7 +804,7 @@ is open.
   have is drawn as an empty box here, and the card says so; the report keeps the text as you typed it.
 - **For a problem**: the *input file type* (STL, 3MF, OBJ, PLY, or *Other / not sure*; it follows the model that is open, and says
   *Other / not sure* when none is), the *output file type* (STEP, *None (before converting)* or *Other / not sure*), the
-  *operating system* (the program looks it up once and fills it in; you may edit or empty it) and the *openSTL version* with
+  *operating system* (the program looks it up once and fills it in; you may edit or empty it) and the *Solidify version* with
   the commit it was built from (`0.1.0 (ab12cd3)`, `-dirty` when the build had uncommitted changes, just `0.1.0` when the commit
   is not known, for example a build from a tarball).
 - **Attach, if you want**: *the model* and *the result* (the STEP file of the last conversion of that model). **Both ticks
@@ -822,7 +822,7 @@ is open.
   page** is the main button. All of them need some text first.
 
 **What is in the report, and what never is.** The report is in English whatever the language of the window. It starts with a small
-block (`openstl-report`, collapsed on GitHub) that the collection script reads: the kind, the file types, the system, the version
+block (`solidify-report`, collapsed on GitHub) that the collection script reads: the kind, the file types, the system, the version
 and what is attached; then what you wrote, the details, the technical details and what you chose to attach. **No file path, no
 user name, no home folder, no machine name and no file name is written**: the report is built from counts and kinds, the
 words that a reader quotes from a file in an error (`invalid number ...`) are left out, and a last gate replaces whatever still looks
@@ -842,7 +842,7 @@ again afterwards** (the text stays in the box). What a signed-in visitor gets wa
 **The repository is private for now**, so the issue page answers *404* for everybody but the maintainer until it is made public.
 You need a GitHub account to submit.
 
-**The bundle.** *Save bundle...* asks where to save `openstl-report-YYYYMMDD-HHMMSS.zip` (the time is UTC; the card shows the
+**The bundle.** *Save bundle...* asks where to save `solidify-report-YYYYMMDD-HHMMSS.zip` (the time is UTC; the card shows the
 sizes first and the real size of the zip after). It holds `report.md` (exactly the preview) and, only if ticked, `model.<ext>` and
 `result.step` (`.stp` if that is what the result was saved as; the model keeps its own extension, `bin` when it has none that is short and plain):
 the original file name is never written. The zip is never written over the model or the result; a file over
@@ -860,7 +860,7 @@ that repository's commit in its version line; the translations of the card (61 t
 
 ## What can be exported
 
-The model must be a **closed surface**. openSTL checks it right after reading and:
+The model must be a **closed surface**. Solidify checks it right after reading and:
 
 - **fixes**, with a note: a model whose normals all point inwards (it is turned
   around) and triangles that collapsed to a line (they are left out);
@@ -899,7 +899,7 @@ is decided and the eight ways to face a wall, a cavity and a ball](how-it-works.
 of 10 with a cube of 4 inside it that faces inwards:
 
 ```text
-$ openstl convert hollow.stl
+$ solidify convert hollow.stl
 Read hollow.stl: 24 triangles, closed solid
 Wrote hollow.step: 1 solid(s) and 1 void(s), 12 faces (12 planar), 24 edges, 16 vertices, 8.2 KB
 Deviation: 0 mm at most, 0 mm on average (distance from the vertices of the STL to the result).
@@ -944,11 +944,11 @@ run time, so none is needed to build it):
   `xdg-desktop-portal` with a back end for the desktop or `zenity` for the dialogs, and
   `xdg-utils`; the tarball is made on an old glibc (2.28) so that it runs on newer ones.
 - **File drop works on X11 only** (`winit` 0.30 has none on its Wayland back end), so in a
-  session that has both the window opens on X11 under Wayland; `OPENSTL_BACKEND=wayland` or `x11`
+  session that has both the window opens on X11 under Wayland; `SOLIDIFY_BACKEND=wayland` or `x11`
   forces the other choice. What XWayland costs on a scaled desktop has not been seen.
 - If the window cannot be opened (no multisampled visual, no OpenGL 3.3 context, no driver) the
   program starts itself again with gentler settings, up to five starts: no multisampling
-  (`OPENSTL_GL=1`), native Wayland when the window had been sent to XWayland, and Mesa's software renderer (`OPENSTL_GL=2`, which
+  (`SOLIDIFY_GL=1`), native Wayland when the window had been sent to XWayland, and Mesa's software renderer (`SOLIDIFY_GL=2`, which
   sets `LIBGL_ALWAYS_SOFTWARE=1`); the same variables can be set by hand. After that the console
   says what is missing. `eframe` 0.35 does not return an error when no OpenGL configuration is listed on EGL
   (native Wayland) or on WGL (Windows): it panics. The window now catches that panic and treats it as an OpenGL
@@ -959,31 +959,31 @@ run time, so none is needed to build it):
   note, and Convert writes the STEP file next to the model (never over an existing file).
   File names in capitals (`PART.STL`) are offered by the dialogs too (the GTK filter is believed to be case-sensitive; not seen).
 - **PC mode** follows the desktop (see Menus and settings); **Show in folder** selects the file;
-  the settings are in `$XDG_CONFIG_HOME/openstl` or `~/.config/openstl`.
-- The icon, the id `openstl` and the menu entry come from `openstl.desktop` (the tarball's
+  the settings are in `$XDG_CONFIG_HOME/solidify` or `~/.config/solidify`.
+- The icon, the id `solidify` and the menu entry come from `solidify.desktop` (the tarball's
   `install.sh` puts them under `~/.local/share` for the current user, and `--remove` takes them
   away again); GNOME's Wayland gets a title bar the program draws itself.
 
 **macOS** (macOS 11 or later, Apple silicon and Intel in one program):
 
-- The window is an application bundle, `openSTL.app`, in a zip. **It is signed ad hoc and not
+- The window is an application bundle, `Solidify.app`, in a zip. **It is signed ad hoc and not
   notarised** (the project has no Apple Developer account), so a copy that was downloaded is
   stopped once by Gatekeeper: open System Settings > Privacy & Security and press **Open
-  Anyway**, or run `xattr -dr com.apple.quarantine openSTL.app` in a terminal (the `README.txt`
+  Anyway**, or run `xattr -dr com.apple.quarantine Solidify.app` in a terminal (the `README.txt`
   in the zip says so). A copy built on your own Mac is not stopped.
 - Double-clicking a model in Finder, "Open With", dropping a file on the Dock icon and
-  `open -a openSTL model.stl` hand the file over as an Apple event, which `winit` ignores; a small
+  `open -a Solidify model.stl` hand the file over as an Apple event, which `winit` ignores; a small
   handler in `macos.rs` takes it. This is the least certain part of the port and has never run
-  (`OPENSTL_NO_OPEN_EVENTS=1` keeps the handler from being installed). The bundle offers openSTL
+  (`SOLIDIFY_NO_OPEN_EVENTS=1` keeps the handler from being installed). The bundle offers Solidify
   in "Open With" for STL, 3MF, OBJ and PLY files without taking the files over.
 - **Cmd+O** (Import), **Cmd+W** (close the window) and **Cmd+M** (minimise) are added to the
   menus the window draws; **Show in folder** is called **Reveal in Finder**, in all 17 languages.
 - If a Mac cannot give the window the 4x multisampling it asks for (a virtual machine without 3D
-  acceleration, perhaps) the program starts again without it (`OPENSTL_GL=1`).
-- The command line is not in the bundle: it is `bin/openstl` next to it in the zip.
+  acceleration, perhaps) the program starts again without it (`SOLIDIFY_GL=1`).
+- The command line is not in the bundle: it is `bin/solidify` next to it in the zip.
 
 | Variable | Effect |
 |---|---|
-| `OPENSTL_BACKEND` | `wayland` or `x11`: the window system of a Linux session that has both |
-| `OPENSTL_GL` | `1`: no multisampling; `2`: Mesa's software renderer (Linux). Set by the program when it starts itself again |
-| `OPENSTL_NO_OPEN_EVENTS` | `1`: do not install the handler of the documents that Finder and the Dock hand over (macOS) |
+| `SOLIDIFY_BACKEND` | `wayland` or `x11`: the window system of a Linux session that has both |
+| `SOLIDIFY_GL` | `1`: no multisampling; `2`: Mesa's software renderer (Linux). Set by the program when it starts itself again |
+| `SOLIDIFY_NO_OPEN_EVENTS` | `1`: do not install the handler of the documents that Finder and the Dock hand over (macOS) |

@@ -31,7 +31,7 @@ Versions studied (the ones in `Cargo.lock`, read from the Cargo registry): `efra
 - **No new crate.** Three crates that `eframe`, `winit` and `rfd` already pull in become
   direct dependencies for macOS only; the dependency graphs did not change (Windows 126
   crates, Linux 172, macOS 151). The Windows and Linux behaviour is unchanged.
-- **The package is not signed with a Developer ID and not notarised**: openSTL is free and
+- **The package is not signed with a Developer ID and not notarised**: Solidify is free and
   has no Apple Developer account (the maintainer's decision). It carries only the ad hoc
   signature that Apple silicon requires. A copy that was downloaded is stopped once by
   Gatekeeper and the user allows it by hand (**Open Anyway** in System Settings > Privacy
@@ -53,20 +53,20 @@ Versions studied (the ones in `Cargo.lock`, read from the Cargo registry): `efra
 | Static C runtime | `.cargo/config.toml` | MSVC only; nothing to do: macOS programs link `libSystem` dynamically, as they must |
 | `xdg` code: X11/Wayland choice, retry through Mesa, the desktop's look, the logger of `rfd` failures, `.desktop` entry | `backend.rs`, `session.rs`, `desktop_theme.rs`, `dialogs.rs` | Not used: a Mac has one window system, the system tells its look to `winit`, and its dialogs cannot be missing. `session.rs` and `retry.rs` are shared for the one retry that makes sense |
 | Dialogs run on a worker thread | `dialogs.rs`, `cfg!(xdg)` | **Inline**, like Windows: `NSOpenPanel` and `NSSavePanel` run their own loop and the system does not call the window unresponsive. `rfd` also hops to the main thread by itself (3.3) |
-| Settings file | `settings.rs`: `~/Library/Application Support/openSTL/settings.txt` | **Already portable**, tested as data for the three systems (it follows the convention of the Mac) |
+| Settings file | `settings.rs`: `~/Library/Application Support/Solidify/settings.txt` | **Already portable**, tested as data for the three systems (it follows the convention of the Mac) |
 | "Show in folder" | `reveal.rs`: `open -R <file>`; the entry reads **"Reveal in Finder"** on a Mac | Written and tested as data, never run (3.8) |
 | Fonts | `fonts.rs` | Embedded: the same everywhere |
 | Window icon | `app.rs` | `winit` ignores window icons on macOS; `eframe` sets the Dock icon at run time, which this round stops inside a bundle (3.10) |
 | Scripts | `scripts/setup-windows.*`, `package-linux.sh` | **New**: `package-macos.sh`, `make_macos_bundle.py`, `make_icns.py` |
 | Line endings | `.gitattributes` | `*.sh` is LF already; `Info.plist.in` is plain text under `* text=auto` |
-| The command line | `openstl-cli` | Nothing platform-specific; built for both Mac targets by the script |
+| The command line | `solidify-cli` | Nothing platform-specific; built for both Mac targets by the script |
 
 ### 1.2 The window's features on Windows, and on a Mac
 
 | Window feature | On a Mac |
 |---|---|
 | Drop a model on the window, hover highlight | `winit` receives dropped files on macOS (`performDragOperation:`, `NSFilenamesPboardType`) and the hover (`draggingEntered:`). Same code as Windows |
-| Drop a model (STL, 3MF, OBJ, PLY) on the program's icon, "Open With", double-click one | On Windows the path is argument 1. On a Mac it is an **Apple event** (`odoc`), not an argument: handled by `macos.rs` this round (3.4). `openstl-gui model.stl` from a terminal still works through the argument |
+| Drop a model (STL, 3MF, OBJ, PLY) on the program's icon, "Open With", double-click one | On Windows the path is argument 1. On a Mac it is an **Apple event** (`odoc`), not an argument: handled by `macos.rs` this round (3.4). `solidify-gui model.stl` from a terminal still works through the argument |
 | Click the drop card, File > Import, Open Recent | Yes (`NSOpenPanel` through `rfd`). **Cmd+O** also imports |
 | Convert: save dialog, suggested name, folder, extension, overwrite question | `NSSavePanel` through `rfd`; it adds the extension of the chosen type and asks about replacing a file itself. The window's own check for a name without extension stays as a second line |
 | Result card, units, surfaces, 17 languages, CJK fonts | Yes: nothing of it depends on the system |
@@ -99,7 +99,7 @@ verified** = needs a Mac. Nothing of the window has been seen on a Mac.
 | Cmd+O, Cmd+W, Cmd+M | read only | `mac_shortcuts` and egui's `Modifiers::COMMAND`; Cmd+Q, Cmd+H, About come from `winit`'s application menu (read) |
 | Closing during a conversion or a queue (Cmd+W, the red button, Cmd+Q) | read only | `App::on_exit` stops a queue, waits at most 3 s and removes the temporary files of the writes that did not end; Cmd+W and the button reach it through the close request, Cmd+Q through `applicationWillTerminate:` and `LoopExiting` (`eframe`'s `exiting` says so for Cmd+Q); Import, Open Recent and Cmd+O are greyed or ignored while writing (tests on Linux) |
 | Show in folder, called "Reveal in Finder" (`open -R`) | read only | the command is tested as data; the 17 words are tested to say Finder (or 访达) |
-| Settings in `~/Library/Application Support/openSTL` | lint+tests | the path is tested as data; never written on a Mac |
+| Settings in `~/Library/Application Support/Solidify` | lint+tests | the path is tested as data; never written on a Mac |
 | PC mode, dark and light | read only | `winit` observes `effectiveAppearance` and sends `ThemeChanged`; `egui-winit` maps it; `SetTheme(SystemDefault)` becomes `set_theme(None)` |
 | Retina scale, trackpad (pinch, two-finger scroll) | read only | `winit` gives the scale factor; the camera maths has 15 tests; the gestures are not tried |
 | Retry without multisampling, and a window that cannot be opened | lint+tests | the rule is tested as data (`retry::plan_mac`); `exec` after AppKit started is not tried; the console advice shows only from a terminal or in Console.app; macOS is not wired to the panic catch that Linux and Windows have (`glutin`'s CGL returns an error, read) and has no message box |
@@ -114,7 +114,7 @@ verified** = needs a Mac. Nothing of the window has been seen on a Mac.
 Commits, oldest first (`git log`):
 
 1. `build: add the macOS bundle assets and the scripts that make and pack it`
-   (`assets/macos/Info.plist.in`, `assets/icons/openstl.icns`, `scripts/make_icns.py`,
+   (`assets/macos/Info.plist.in`, `assets/icons/solidify.icns`, `scripts/make_icns.py`,
    `scripts/make_macos_bundle.py`, `scripts/package-macos.sh`).
 2. `gui: take the documents macOS hands over, keep the bundle's Dock icon, add Cmd
    shortcuts` (`src/macos.rs`, a few lines of `app.rs` and `main.rs`).
@@ -128,14 +128,14 @@ Environment variables the program reads on a Mac (optional):
 
 | Variable | What it does |
 |---|---|
-| `OPENSTL_GL=1` | No multisampling (the program sets it by itself after an OpenGL failure) |
-| `OPENSTL_NO_OPEN_EVENTS=1` | Does not install the handler for documents from the system |
+| `SOLIDIFY_GL=1` | No multisampling (the program sets it by itself after an OpenGL failure) |
+| `SOLIDIFY_NO_OPEN_EVENTS=1` | Does not install the handler for documents from the system |
 
 Results, all on the Linux server:
 
 | Check | Result |
 |---|---|
-| `clippy -p openstl-gui --all-targets -D warnings` for `aarch64-apple-darwin` and `x86_64-apple-darwin` (the second target was added to the scratch toolchain) | clean (no link, nothing run) |
+| `clippy -p solidify-gui --all-targets -D warnings` for `aarch64-apple-darwin` and `x86_64-apple-darwin` (the second target was added to the scratch toolchain) | clean (no link, nothing run) |
 | The same for Linux, `x86_64-pc-windows-msvc` and `-gnu` | clean |
 | `cargo test --workspace` on Linux, on the branch rebased onto `sw-dev` 92dc5f5 (mesh repair, M5 step 1, 3MF and OBJ) | 472 passed, 1 ignored (core 326, view 32, cli 15 and 11, window 88: the new ones are in `macos.rs`, `retry.rs`, `reveal.rs` and `app.rs`); at `57a97f4`, by the lead's gate: 744 passed, 4 ignored (core 460 and one integration test, cli 26 and 74, window 168, view 15) |
 | A deliberate type error in `macos.rs` | the compiler reports it for `aarch64-apple-darwin`: the Apple code is really compiled |
@@ -157,7 +157,7 @@ Linux build). Facts from its sources:
   the program may make it first (the handler for documents does);
 - it overrides `sendEvent:` so that key-up events under Cmd are delivered, makes the
   application menu (About, Services, Hide Cmd+H, Hide Others, Show All, **Quit Cmd+Q**,
-  all named after the process: the program is `openSTL` inside the bundle on purpose),
+  all named after the process: the program is `Solidify` inside the bundle on purpose),
   and activates the application when it launches. It makes **no Window menu**, so Cmd+W and
   Cmd+M are the window's own shortcuts (3.5);
 - it sets the delegate of the application itself, and implements nothing about documents
@@ -178,7 +178,7 @@ Linux build). Facts from its sources:
   "best resolution" surface, so a Retina screen gets all its pixels.
 - A Mac with **no format that has samples** (a virtual machine without 3D acceleration is
   the case to think of) gets no window: every profile is tried with the same samples.
-  Hence the retry of commit 3: `exec` again with `OPENSTL_GL=1`, which asks for none. `glutin`'s CGL back end
+  Hence the retry of commit 3: `exec` again with `SOLIDIFY_GL=1`, which asks for none. `glutin`'s CGL back end
   reports "no pixel format" as an error (`ok_or(ErrorKind::BadConfig)`), so `eframe` returns `NoGlutinConfigs` and
   `session::fail_mac` sees it; the EGL and WGL back ends return an empty list instead and `eframe` 0.35 panics
   (read in `glutin` 0.32.3 and `eframe` 0.35.0: see "Portability on Windows" in the architecture document). Linux and
@@ -262,15 +262,15 @@ do in the code; it is worth knowing when a first run asks something.
   before the launch events are sent: Apple's recommended place for such a handler, from memory; +45/-16 lines
   and the `NSNotification` feature of `objc2-foundation`, compiled for both targets by the review, never run; it
   is **saved, not merged, on the local branch `macos-cold-start-dev`, commit `fbce4aa`** (based on `15d775d`: take
-  the commit with `git cherry-pick fbce4aa` only if a Finder double-click on a closed openSTL fails), the method
+  the commit with `git cherry-pick fbce4aa` only if a Finder double-click on a closed Solidify fails), the method
   `application:openURLs:` added to `winit`'s
   delegate class with the Objective-C runtime (hackier), or `winit` 0.31 (needs a newer Rust and `eframe`).
-  `OPENSTL_NO_OPEN_EVENTS=1` turns the handler off if it ever misbehaves.
+  `SOLIDIFY_NO_OPEN_EVENTS=1` turns the handler off if it ever misbehaves.
 - The bundle declares **one document type for each input format**: STL (the extension and
   Apple's own type `public.standard-tesselated-geometry-format`), 3MF, OBJ and PLY (the
   extension alone: no system type is relied on, and a wrong type identifier would make
   Launch Services ignore the extension), role Viewer, rank Alternate, so Finder offers
-  openSTL in "Open With" and does not take the files over from other programs. A test
+  Solidify in "Open With" and does not take the files over from other programs. A test
   goes through `InputFormat::ALL` with a `match` that has no wildcard: a new format (PLY)
   does not compile until it is named, and then its type has to be in `Info.plist.in`
   with exactly its extensions (PLY was added that way, and the test passes). What the system hands over goes through the same
@@ -282,7 +282,7 @@ do in the code; it is worth knowing when a first run asks something.
   `LSItemContentTypes`: one that nothing declares is no error and matches no file, and a type of the program's own
   would have to be declared in `UTImportedTypeDeclarations`. An entry that has `LSItemContentTypes` is matched by it and
   its extensions are ignored, which is why the three newer formats are declared by extension only. If Finder
-  does not offer openSTL in "Open With" for a `.obj` or a `.ply` (hand test 10), the next try is those two system
+  does not offer Solidify in "Open With" for a `.obj` or a `.ply` (hand test 10), the next try is those two system
   identifiers in `LSItemContentTypes`; the same goes for an `.stl` that another program declared with a type of its
   own.
 
@@ -316,7 +316,7 @@ with a two-finger click or Shift+drag, which exist.
 
 ### 3.8 Settings, recent files, Show in folder
 
-`Os::Mac` gives `~/Library/Application Support/openSTL/settings.txt`. "Show in folder" is
+`Os::Mac` gives `~/Library/Application Support/Solidify/settings.txt`. "Show in folder" is
 `open -R <file>` (Finder opens the folder with the file selected); both were written from
 the manuals and are tested as data. Recent files are plain paths, stored as the
 system gives them.
@@ -337,29 +337,29 @@ unchanged) and `scripts/check_fonts.py` passes for all 17 languages.
 ### 3.10 The icon, `Info.plist` and the bundle
 
 ```text
-openSTL.app/
+Solidify.app/
   Contents/
-    Info.plist             crates/openstl-gui/assets/macos/Info.plist.in, version filled in
+    Info.plist             crates/solidify-gui/assets/macos/Info.plist.in, version filled in
     PkgInfo                APPL????
-    MacOS/openSTL          the openstl-gui program (named for the menu bar)
-    Resources/openstl.icns crates/openstl-gui/assets/icons/openstl.icns
+    MacOS/Solidify         the solidify-gui program (named for the menu bar)
+    Resources/solidify.icns crates/solidify-gui/assets/icons/solidify.icns
 ```
 
-- **Icon.** `openstl.icns` has PNG elements for 16 to 1024 pixels at 1x and 2x, made by
+- **Icon.** `solidify.icns` has PNG elements for 16 to 1024 pixels at 1x and 2x, made by
   `scripts/make_icns.py` from the three drawings of the logo (the small one at 16 and
   32, the medium at 64, the large from 128), the logo in 80% of the square from 64 pixels
   up (the grid of Apple's icons: a full-size tile looks too big in the Dock). Inside a
   bundle `eframe` must not set the Dock icon itself (it would draw the 64-pixel
   `window-64.rgba`): the window is given an empty icon there, which `eframe` treats as
   none.
-- **Info.plist.** Identifier `org.openstl.openstl`: a reverse-DNS name made from the
+- **Info.plist.** Identifier `org.solidify.solidify`: a reverse-DNS name made from the
   project's name only, with no person, account or organisation in it (it is a name that
-  preferences and permissions are filed under, not a claim on a domain). `CFBundleExecutable` `openSTL`,
-  `CFBundleIconFile` `openstl`, short and full version from `Cargo.toml`,
+  preferences and permissions are filed under, not a claim on a domain). `CFBundleExecutable` `Solidify`,
+  `CFBundleIconFile` `solidify`, short and full version from `Cargo.toml`,
   `LSMinimumSystemVersion` 11.0, `NSHighResolutionCapable`, `NSPrincipalClass`
   `NSApplication`, `NSSupportsAutomaticGraphicsSwitching` (the integrated GPU is enough),
   category graphics, the copyright line, and a document type for each input format (STL, 3MF, OBJ, PLY).
-- The command line is **not** in the bundle: `openSTL` and `openstl` differ only in case,
+- The command line is **not** in the bundle: `Solidify` and `solidify` differ only in case,
   and a case-insensitive APFS volume would make them one file. It goes next to the
   bundle, in `bin/`, in the archive.
 - Alternatives: `cargo-bundle` or `cargo-packager` make bundles from `Cargo.toml` metadata
@@ -375,7 +375,7 @@ openSTL.app/
 - **Apple silicon first, Intel for free:** both targets compile and lint here. The script
   builds both and joins them with `lipo -create` into one **universal** binary, a single
   download for every Mac. A Mac on Apple silicon builds the Intel half by
-  cross-compiling (the SDK has both), and `arch -x86_64 openSTL` runs it under Rosetta 2
+  cross-compiling (the SDK has both), and `arch -x86_64 Solidify` runs it under Rosetta 2
   for a smoke test. One drawback: the signature of a program does not survive `lipo`, so
   the script signs after joining.
 - Size: not measured (no release build was made, the rule being to avoid them here); the
@@ -383,7 +383,7 @@ openSTL.app/
 
 ### 3.12 Signing, Gatekeeper, and what a downloaded copy needs
 
-**The decision:** openSTL is free, so there is no Apple Developer account, no Developer ID
+**The decision:** Solidify is free, so there is no Apple Developer account, no Developer ID
 certificate and no notarisation. The package is signed **ad hoc** (`codesign --sign -`),
 which is the signature that Apple silicon requires of every program and costs nothing. The
 consequence is the second row of the table, and it is what the `README.txt` inside the zip
@@ -395,7 +395,7 @@ confirmed on a Mac; Apple changes the details between releases):
 | How the program got to the Mac | What the user sees |
 |---|---|
 | **Built on the user's own Mac** (`cargo build`, or the script) | Nothing. No quarantine mark; on Apple silicon the linker has already signed it ad hoc |
-| **Downloaded** by a browser, AirDrop, Mail, a chat (the file has `com.apple.quarantine`): **ad hoc, not notarised: this is the openSTL package** | A dialog: Apple cannot check it for malicious software. The user opens System Settings > Privacy & Security, finds the message about openSTL and presses **Open Anyway** (and enters a password); or, before macOS 15, Control-clicks the app and chooses Open (in macOS 15 that no longer works); or runs `xattr -dr com.apple.quarantine openSTL.app` (and the same for `bin/openstl`) in Terminal. It is asked once per download |
+| **Downloaded** by a browser, AirDrop, Mail, a chat (the file has `com.apple.quarantine`): **ad hoc, not notarised: this is the Solidify package** | A dialog: Apple cannot check it for malicious software. The user opens System Settings > Privacy & Security, finds the message about Solidify and presses **Open Anyway** (and enters a password); or, before macOS 15, Control-clicks the app and chooses Open (in macOS 15 that no longer works); or runs `xattr -dr com.apple.quarantine Solidify.app` (and the same for `bin/solidify`) in Terminal. It is asked once per download |
 | Signed with a Developer ID and notarised (not planned) | Nothing, or the one-time "downloaded from the Internet, are you sure?" |
 | Copied by `scp`, `curl`, `git` or a USB stick | No quarantine mark: as a local build |
 
@@ -414,8 +414,8 @@ road (sandbox, review, an account) and is not planned either.
 
 ### 3.13 Packaging
 
-**The deliverable is a zip**, `openstl-<version>-macos-<arch>.zip` (universal by default)
-and its `.sha256`: `openSTL.app`, `bin/openstl`, `LICENSE` and a `README.txt` with the
+**The deliverable is a zip**, `solidify-<version>-macos-<arch>.zip` (universal by default)
+and its `.sha256`: `Solidify.app`, `bin/solidify`, `LICENSE` and a `README.txt` with the
 first-start steps of 3.12. It is made with `ditto -c -k --sequesterRsrc --keepParent`,
 because the plain `zip` of other systems breaks bundles. Safari and Finder unzip it by
 double-click; the app is then dragged to Applications.
@@ -453,7 +453,7 @@ jobs:
       - run: cargo test --workspace --locked          # the window's tests draw in memory: no display needed
       - run: scripts/package-macos.sh                  # universal, ad hoc signature
       - uses: actions/upload-artifact@v4
-        with: { name: openstl-macos, path: "dist/macos/*.zip*" }
+        with: { name: solidify-macos, path: "dist/macos/*.zip*" }
 ```
 
 Such a runner has no GPU: the Mac in its virtual machine may only offer OpenGL 2.1 and no
@@ -471,7 +471,7 @@ a reason not to count on a screenshot test there.
   as a screen reader does on every system.
 - **Crash reports:** Console.app > Crash Reports, and `~/Library/Logs/DiagnosticReports`.
   The program prints its errors on the console; from a bundle they are in Console.app
-  (`log stream --predicate 'process == "openSTL"'`).
+  (`log stream --predicate 'process == "Solidify"'`).
 - **Full screen:** the green button works (a `winit` window is resizable and zoomable).
 - **Notification of a finished conversion, a progress bar in the Dock:** nothing on
   Windows either.
@@ -482,12 +482,12 @@ a reason not to count on a screenshot test there.
 | Risk | Likelihood | Effect | What reduces it |
 |---|---|---|---|
 | Finder does not hand the first document to a program started by it | Medium: depends on the order inside AppKit | Double-click opens the window empty; Dock drops onto a running program work | Section 6 item 10; the saved patch (`macos-cold-start-dev`, `fbce4aa`), the delegate method added through the runtime, or `winit` 0.31 |
-| The Apple event code crashes at launch | Low (it compiles, uses the types the runtime wants) | The program does not start | `OPENSTL_NO_OPEN_EVENTS=1`; delete `macos.rs`'s `cocoa` module |
+| The Apple event code crashes at launch | Low (it compiles, uses the types the runtime wants) | The program does not start | `SOLIDIFY_NO_OPEN_EVENTS=1`; delete `macos.rs`'s `cocoa` module |
 | Apple's GLSL 1.40 rejects a shader | Low to medium | The preview says "OpenGL error" with the message | Read the message; the shaders are in `viewer.rs` |
 | No window in a virtual machine without 3D | Medium there | The retry opens it without multisampling; a Mac with only OpenGL 2.1 shows no preview | Real Macs have 4.1 |
 | Gatekeeper stops a downloaded copy (ad hoc, not notarised: accepted by decision) | Certain for a download | The user allows it once by hand | The `README.txt` in the zip and 3.12 say how (Open Anyway, or `xattr`) |
 | Apple removes OpenGL | Low for years | The preview would not draw | `wgpu`'s Metal back end and a rewrite of `viewer.rs` |
-| Bundle identifier or version scheme changed later | Possible | Settings of the system filed under the old identifier are lost | Decide before the first release; the identifier is `org.openstl.openstl` |
+| Bundle identifier or version scheme changed later | Possible | Settings of the system filed under the old identifier are lost | Decide before the first release; the identifier is `org.solidify.solidify` |
 
 ## 5. Plan: where each step stands
 
@@ -514,17 +514,17 @@ Console.app, and a screenshot.
 
 **In what order** (the review's advice: what a failure makes useless goes first)
 
-1. A, items 1 and 2: the tests and `cargo run -p openstl-gui`: does the window open and draw a model? Everything
+1. A, items 1 and 2: the tests and `cargo run -p solidify-gui`: does the window open and draw a model? Everything
    else depends on it (OpenGL under Apple's GLSL, the pixel format).
 2. B, item 9: `scripts/package-macos.sh`. It has only been run with stand-ins; the first run on a Mac is where
    what is left in it shows, and every later test uses its zip.
-3. B, item 10, in three steps: double-click `openSTL.app` (does it start at all, with the handler installed, and with
-   `OPENSTL_NO_OPEN_EVENTS=1`); drop a model on the Dock icon of the running app; then the one that decides the
+3. B, item 10, in three steps: double-click `Solidify.app` (does it start at all, with the handler installed, and with
+   `SOLIDIFY_NO_OPEN_EVENTS=1`); drop a model on the Dock icon of the running app; then the one that decides the
    cold start: quit it and double-click a `.stl` (do the same for a `.ply`). If only the cold start fails, the cause
    is the order inside AppKit (3.4) and the first remedy to try is the saved patch (branch `macos-cold-start-dev`,
    commit `fbce4aa`), then the delegate method of `winit`. The handler prints nothing, so
    what tells is whether the model loads; the messages of the program itself (a restart, an OpenGL error) are in files
-   if it is started with `open -n -a /path/openSTL.app --stderr /tmp/openstl.err model.stl` (the `--stderr` option of
+   if it is started with `open -n -a /path/Solidify.app --stderr /tmp/solidify.err model.stl` (the `--stderr` option of
    `open` is from memory), and an alert of AppKit would show on the screen.
 4. A, items 4 and 6: the Open and Save panels (does `.step` get added, is `PART.STL` listed) and PC mode.
 5. The rest of A (trackpad, shortcuts, settings), then B 11 to 13 (Intel, Gatekeeper, signature), then C.
@@ -533,9 +533,9 @@ Console.app, and a screenshot.
 
 1. `cargo test --workspace` passes (895 tests at `6330180`; the window's tests draw in memory
    and need no display).
-2. `cargo run -p openstl-gui` (or `target/release/openstl-gui`): the window opens and the
+2. `cargo run -p solidify-gui` (or `target/release/solidify-gui`): the window opens and the
    preview draws a model with flat shading and smooth edges; a Retina screen is sharp.
-   The menu bar says "openSTL" with About, Services, Hide and Quit; **Cmd+Q** quits.
+   The menu bar says "Solidify" with About, Services, Hide and Quit; **Cmd+Q** quits.
 3. Drop `PART.STL` from Finder onto the window: the card lights up while it hovers, then the
    model loads. Do the same with a `.3mf`, an `.obj` and a `.ply` (the unit of a 3MF is taken from
    the file). Drop a folder, then a `.step`: a note each.
@@ -546,7 +546,7 @@ Console.app, and a screenshot.
 5. Settings: language (a few, then Chinese and Japanese), the surfaces, Reset settings
    (a card of the window, not an alert: Cancel and Escape change nothing, the keyboard starts on Cancel; after the
    confirm button the window is dark and English); quit and start again: they are
-   remembered in `~/Library/Application Support/openSTL/settings.txt`; recent models.
+   remembered in `~/Library/Application Support/Solidify/settings.txt`; recent models.
 6. Appearance: System Settings > Appearance, Light then Dark: with "PC mode" the window
    and its title bar follow at once; Dark mode and Light mode stay as chosen. Try
    Auto at dusk if there is time.
@@ -554,44 +554,44 @@ Console.app, and a screenshot.
    pan, double-click fits. Move the window to an external non-Retina display and back: it
    stays sharp. **Cmd+W** closes, **Cmd+M** minimises, **Cmd+H** hides. Start a conversion of a big model (or a
    queue) and press Cmd+W, then again with Cmd+Q: the window goes within about three seconds and no hidden
-   `.<name>.openstl-tmp` file stays next to the model (`ls -a`).
-8. In a terminal: `OPENSTL_GL=1 ... openstl-gui` (no antialiasing) works.
+   `.<name>.solidify-tmp` file stays next to the model (`ls -a`).
+8. In a terminal: `SOLIDIFY_GL=1 ... solidify-gui` (no antialiasing) works.
 
 **B. The package** (`scripts/package-macos.sh`, no signing account needed)
 
 9. `scripts/package-macos.sh` on the Mac: it builds both targets, prints `x86_64 arm64` for
    the two programs and `minos 11.0`, accepts them (nothing linked but system libraries),
-   makes `openSTL.app` and `dist/macos/openstl-<version>-macos-universal.zip` with its
-   `.sha256`. `scripts/package-macos.sh --check-bundle dist/macos/<folder>/openSTL.app`
-   says the bundle is well formed and that it opens STL, 3MF, OBJ and PLY models. The About panel (menu "About openSTL") shows the
+   makes `Solidify.app` and `dist/macos/solidify-<version>-macos-universal.zip` with its
+   `.sha256`. `scripts/package-macos.sh --check-bundle dist/macos/<folder>/Solidify.app`
+   says the bundle is well formed and that it opens STL, 3MF, OBJ and PLY models. The About panel (menu "About Solidify") shows the
    logo and the version.
 10. Open the bundle: the Dock icon is the sharp logo (not a 64-pixel blur) and Finder shows
     it. **Documents** (the uncertain part): with the app running, drag an STL, a 3MF, an
-    OBJ and a PLY onto its Dock icon; `open -a /path/openSTL.app model.stl` (and `.3mf`, `.obj`, `.ply`);
+    OBJ and a PLY onto its Dock icon; `open -a /path/Solidify.app model.stl` (and `.3mf`, `.obj`, `.ply`);
     with the app **not running**, double-click a model after "Open With > Other >
-    openSTL" (choose "Always Open With" if offered), and drag one onto the icon in
-    Finder. Finder should offer openSTL for all four kinds. In each case the model
-    should load (a file of another kind gets the note). Report which work. `OPENSTL_NO_OPEN_EVENTS=1` in front of `openSTL.app/Contents/MacOS/openSTL`
+    Solidify" (choose "Always Open With" if offered), and drag one onto the icon in
+    Finder. Finder should offer Solidify for all four kinds. In each case the model
+    should load (a file of another kind gets the note). Report which work. `SOLIDIFY_NO_OPEN_EVENTS=1` in front of `Solidify.app/Contents/MacOS/Solidify`
     starts it without the handler: if the window opens only then, the handler crashes.
-11. `arch -x86_64 openSTL.app/Contents/MacOS/openSTL` (Rosetta) works; on an Intel Mac the
+11. `arch -x86_64 Solidify.app/Contents/MacOS/Solidify` (Rosetta) works; on an Intel Mac the
     whole of A.
 12. Send the zip to another Mac by AirDrop or a browser, unzip, open: expect the Gatekeeper
     dialog for the ad hoc build and **Open Anyway** in Privacy & Security to work (macOS
     15: no Control-click bypass); then `xattr -dr com.apple.quarantine` as the other way.
-13. `codesign --verify --deep --strict --verbose=2 openSTL.app` accepts the ad hoc signature
-    (the script runs it too), and `codesign -dv openSTL.app` shows `Signature=adhoc`. (The
+13. `codesign --verify --deep --strict --verbose=2 Solidify.app` accepts the ad hoc signature
+    (the script runs it too), and `codesign -dv Solidify.app` shows `Signature=adhoc`. (The
     `--sign`/`--notarize` path needs a certificate that the project does not have and was
     not tried.)
 
 **C. Virtual machine (optional)**
 
 14. In a Mac virtual machine: start the window from a terminal.
-    Expect either a window (perhaps after "starting again with OPENSTL_GL=1" on the
+    Expect either a window (perhaps after "starting again with SOLIDIFY_GL=1" on the
     console) or a sentence about OpenGL 3.2.
 
 ## 7. Dependencies and decisions
 
-No new crate. `crates/openstl-gui/Cargo.toml`, for macOS only (`cfg(target_os = "macos")`):
+No new crate. `crates/solidify-gui/Cargo.toml`, for macOS only (`cfg(target_os = "macos")`):
 
 | Dependency | Version | Licence | Why | New crates |
 |---|---|---|---|---|
@@ -606,7 +606,7 @@ linker finds them), builds for the Mac targets with Rust 1.92 (checked for both 
 calls do it), `cargo-bundle` and `cargo-packager` (new tools; the bundle is a script),
 `create-dmg`.
 
-Decided by the maintainer: the bundle identifier `org.openstl.openstl`; the deliverable is
+Decided by the maintainer: the bundle identifier `org.solidify.solidify`; the deliverable is
 a **zip** only (no `.dmg`); **no CI workflow** for now; **no Apple Developer account**, so
 an ad hoc signature and no notarisation (the `--sign` and `--notarize` switches stay for
 anyone who has a certificate); and the Mac wording "Reveal in Finder" for "Show in folder".
@@ -646,10 +646,10 @@ cargo test --workspace --locked           # optional: the window's tests need no
 scripts/package-macos.sh                  # universal, ad hoc signature -> dist/macos/*.zip
 scripts/package-macos.sh --arch arm64     # one architecture, a smaller file
 scripts/package-macos.sh --sign "Developer ID Application: ..." --notarize PROFILE   # only with a certificate of your own: not planned
-scripts/package-macos.sh --check-bundle PATH/openSTL.app    # anywhere: the structure only
+scripts/package-macos.sh --check-bundle PATH/Solidify.app    # anywhere: the structure only
 python3 scripts/make_icns.py              # rebuilds the icon from the logo (needs rsvg-convert and Pillow)
 ```
 
 When the logo changes: `scripts/make_icns.py` (and `scripts/make_icons.py` for the Windows
-icon), commit `openstl.icns`; the test in `macos.rs` reads it back. When a format is added
+icon), commit `solidify.icns`; the test in `macos.rs` reads it back. When a format is added
 to the program: add its extension and type to `Info.plist.in`; the same test names it.

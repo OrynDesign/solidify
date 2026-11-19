@@ -6,7 +6,7 @@ refusal is about voids (Coral's work), not about the reader; this note is about 
 of the reader found and about the second thing the task asked for, the position of the files
 whose numbers are text.
 
-Everything here was measured with the release command line (`openstl info`, `convert`) and with
+Everything here was measured with the release command line (`solidify info`, `convert`) and with
 `cargo test`; what was NOT checked against a real file is said in each place.
 
 ## 1. How the audit was done
@@ -16,7 +16,7 @@ from the public sources and documentation of the programs (PrusaSlicer's and Orc
 Cura's writer, the production extension) and written as small packages by
 `scripts/make_3mf_slicers.py`: 14 cases, each with the files its program puts around the model
 (settings, pictures, relationships, UUIDs) and each with a promise of what a reader must do.
-`python scripts/make_3mf_slicers.py OUT --check path/to/openstl` runs `openstl info` over them and
+`python scripts/make_3mf_slicers.py OUT --check path/to/solidify` runs `solidify info` over them and
 compares the bounding box, the triangles, the verdict and the words of the refusal with the
 promise. The same layouts are built in code by `threemf/slicer_tests.rs`.
 

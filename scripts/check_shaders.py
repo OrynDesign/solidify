@@ -458,7 +458,7 @@ def check_api(egl, display, api, src, report):
 
 def main():
     parser = argparse.ArgumentParser(description="Compile, link and draw the shaders of the window on Mesa, with no display.")
-    parser.add_argument("--src", default=os.path.join(ROOT, "crates", "openstl-gui", "src"),
+    parser.add_argument("--src", default=os.path.join(ROOT, "crates", "solidify-gui", "src"),
                         help="the folder of the window's Rust sources (default: this repository's)")
     parser.add_argument("--require", action="store_true", help="exit with 2 instead of 0 when nothing could be checked")
     arguments = parser.parse_args()

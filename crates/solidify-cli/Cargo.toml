@@ -1,0 +1,22 @@
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
+
+[package]
+name = "solidify-cli"
+description = "Command-line converter of Solidify"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "solidify"
+path = "src/main.rs"
+
+# Argument parsing is hand-written on purpose: two commands do not justify a
+# dependency, and the executable stays small.
+[dependencies]
+solidify-core = { path = "../solidify-core" }

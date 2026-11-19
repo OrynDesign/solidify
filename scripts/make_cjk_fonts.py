@@ -6,13 +6,13 @@
 """Builds the two small CJK fonts that the window embeds.
 
 egui brings fonts for Latin, Greek and Cyrillic but none for Chinese or
-Japanese, and a complete CJK font weighs 10-20 MB. openSTL therefore embeds
+Japanese, and a complete CJK font weighs 10-20 MB. Solidify therefore embeds
 Noto Sans SC and Noto Sans JP cut down to the characters its Chinese and
 Japanese texts use (about 220 each, tens of kilobytes).
 
 The sources are the variable fonts of Noto Sans SC and Noto Sans JP, under the
 SIL Open Font License 1.1 (the same fonts that Google Fonts serves; the
-license text is crates/openstl-gui/assets/fonts/OFL.txt). Each is cut down to
+license text is crates/solidify-gui/assets/fonts/OFL.txt). Each is cut down to
 the characters first, then fixed at the Regular weight (wght=400).
 
 Usage:
@@ -33,7 +33,7 @@ from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 
 ROOT = Path(__file__).resolve().parent.parent
-GUI = ROOT / "crates" / "openstl-gui"
+GUI = ROOT / "crates" / "solidify-gui"
 TABLES = GUI / "src" / "i18n" / "langs"
 LANGUAGES = GUI / "src" / "i18n" / "mod.rs"
 OUT = GUI / "assets" / "fonts"

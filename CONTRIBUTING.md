@@ -1,6 +1,6 @@
-# Contributing to openSTL
+# Contributing to Solidify
 
-Thank you for wanting to help. openSTL converts STL, 3MF, OBJ and PLY meshes into STEP solids;
+Thank you for wanting to help. Solidify converts STL, 3MF, OBJ and PLY meshes into STEP solids;
 the code is free software under the GNU General Public License, version 3 or later (see
 [LICENSE](LICENSE) and [NOTICE](NOTICE)).
 
@@ -42,8 +42,8 @@ too.
    python3 scripts/license_headers.py --check
    ```
 
-   The window crate (`openstl-gui`) is also linted for Windows and macOS with `cargo clippy -p
-   openstl-gui --all-targets --target <T> -- -D warnings` (the four targets are in
+   The window crate (`solidify-gui`) is also linted for Windows and macOS with `cargo clippy -p
+   solidify-gui --all-targets --target <T> -- -D warnings` (the four targets are in
    [doc/git-workflow.md](doc/git-workflow.md)).
 4. A new source file starts with the three lines of the licence header (copyright, SPDX
    identifier, and the line that points to `NOTICE`; `python3 scripts/license_headers.py --apply`

@@ -6,20 +6,20 @@ labels: bug
 assignees: ''
 ---
 
-<!-- The easiest way: in openSTL, Help > Report a problem... writes all of this for you. -->
+<!-- The easiest way: in Solidify, Help > Report a problem... writes all of this for you. -->
 
-<details><summary>openSTL report data</summary>
+<details><summary>Solidify report data</summary>
 
 <!-- Fill in what follows each colon. input: stl, 3mf, obj, ply or other. output: step, none or other. os: windows, macos or linux. -->
 
-```openstl-report
+```solidify-report
 report-format: 1
 kind: problem
 input:
 output: step
 system:
 os:
-openstl:
+solidify:
 model_attached: no
 result_attached: no
 ```
@@ -35,7 +35,7 @@ result_attached: no
 - Input file type:
 - Output file type: STEP
 - Operating system:
-- openSTL:
+- Solidify:
 
 ### Attachments
 

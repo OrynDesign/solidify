@@ -4,7 +4,7 @@ The maintainer's order for the optimisation of the output was: "make the `.step`
 possible without losing information". This note says where the bytes of a file go (measured, not
 assumed), what the writer now does about them, what is left off by default until the maintainer has
 tried it in Fusion, and what was measured and not done. Written on branch `step-size-dev` (Amber,
-2026-11-16); the numbers are from `openstl` built from the commits of that branch and from
+2026-11-16); the numbers are from `solidify` built from the commits of that branch and from
 `98472b7`, the writer before it, on the seven models of `samples/real-world/` (five of them
 convert).
 
@@ -153,9 +153,9 @@ behave as round faces. Until they are answered the default does not change.
   every entity of both files to be reached. A test writes 36 parts (three of them hollow) in three
   modes with both writers and compares them (the positions to a thousandth of the uncertainty,
   which may be larger in the new file, everything else exactly); two ignored tests compare the
-  real models: the same-named files of two folders (`OPENSTL_STEP_OLD`, `OPENSTL_STEP_NEW`,
-  `OPENSTL_POSITION_TOL=auto`) and, in one process and from one B-rep, the models named by
-  `OPENSTL_MODELS`.
+  real models: the same-named files of two folders (`SOLIDIFY_STEP_OLD`, `SOLIDIFY_STEP_NEW`,
+  `SOLIDIFY_POSITION_TOL=auto`) and, in one process and from one B-rep, the models named by
+  `SOLIDIFY_MODELS`.
 * `step/testkit.rs` still reads everything the writer writes (including `POLYLINE` and a placement
   without a reference direction) and judges the file by its own declared uncertainty: its check that
   an end vertex is on the line of its edge is a thousandth of the uncertainty (and no longer 1e-9

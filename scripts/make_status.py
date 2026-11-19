@@ -7,7 +7,7 @@
 doc/status.json.
 
 The project status (how well each file format is supported, on which systems
-openSTL runs, what has been checked and how) lives in ONE file, `doc/status.json`.
+Solidify runs, what has been checked and how) lives in ONE file, `doc/status.json`.
 This script turns it into
 
   - the block of `README.md` between `<!-- status:begin -->` and
@@ -21,7 +21,7 @@ This script turns it into
     (the progress bars), `doc/status/dot-<tone>-<mode>.svg` (the dot of a check) and
     the banner at the top of the README, `doc/readme/banner-<mode>.svg`. They are
     drawn by `readme_images.py` with the palette of the window
-    (`crates/openstl-gui/src/theme.rs`), the logo and the outlines of
+    (`crates/solidify-gui/src/theme.rs`), the logo and the outlines of
     `scripts/wordmark.json` (made by `scripts/make_wordmark.py`, only needed when
     the words or digits change). The README picks the dark or the light version
     with `<picture>`.

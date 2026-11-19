@@ -6,7 +6,7 @@
 """Builds the two small Latin, Greek and Cyrillic fonts that the window embeds.
 
 The window is drawn with Open Sans (SIL Open Font License 1.1, no reserved font
-name; the licence text is crates/openstl-gui/assets/fonts/OFL-OpenSans.txt): a
+name; the licence text is crates/solidify-gui/assets/fonts/OFL-OpenSans.txt): a
 humanist sans-serif close in spirit to Segoe UI that exists, as the same files,
 on every platform. The source is the variable font that Google Fonts serves,
 ofl/opensans/OpenSans[wdth,wght].ttf in https://github.com/google/fonts. It is
@@ -38,7 +38,7 @@ from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 
 ROOT = Path(__file__).resolve().parent.parent
-GUI = ROOT / "crates" / "openstl-gui"
+GUI = ROOT / "crates" / "solidify-gui"
 TABLES = GUI / "src" / "i18n" / "langs"
 LANGUAGES = GUI / "src" / "i18n" / "mod.rs"
 OUT = GUI / "assets" / "fonts"
@@ -55,7 +55,7 @@ WEIGHTS = {"Regular": 400, "SemiBold": 600}
 
 def characters():
     """The characters this font has to draw (without spaces other than ' ')."""
-    chars = set(EXTRA) | set("openSTL")
+    chars = set(EXTRA) | set("Solidify")
     for path in TABLES.glob("*.rs"):
         if path.stem != "mod":
             chars |= set("".join(TEXT.findall(path.read_text(encoding="utf-8"))))

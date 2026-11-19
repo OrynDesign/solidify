@@ -363,7 +363,7 @@ class Reporting(unittest.TestCase):
 
 def box_step(x, y, z, at=(0.0, 0.0, 0.0)):
     """The text of a STEP file with one solid: a box with a corner at `at`, six planes, twelve
-    straight edges shared by two faces, written like openSTL writes a part (AP214, advanced faces)."""
+    straight edges shared by two faces, written like Solidify writes a part (AP214, advanced faces)."""
     corners = [(at[0] + i * x, at[1] + j * y, at[2] + k * z) for k in (0, 1) for j in (0, 1) for i in (0, 1)]  # i + 2 j + 4 k
     lines = []
     nid = [20]

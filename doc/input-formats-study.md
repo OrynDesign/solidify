@@ -1,6 +1,6 @@
 # Input formats study
 
-Which file formats could openSTL accept as **input** and convert to STEP? A study for
+Which file formats could Solidify accept as **input** and convert to STEP? A study for
 the roadmap: no code was written. STEP stays the only output format.
 
 Written on 2026-11-13 on the branch `port-dev`. Not yet reviewed by the maintainer.
@@ -12,7 +12,7 @@ Written on 2026-11-13 on the branch `port-dev`. Not yet reviewed by the maintain
   without a tag is a judgement of mine. "Via search" after `[V]` means I saw the fact in a
   search-result summary and did not open the page myself.
 - **Effort** = days of focused work for one developer, writing the reader from scratch
-  with `std` only (as `openstl-core` requires), including unit tests, **excluding** the
+  with `std` only (as `solidify-core` requires), including unit tests, **excluding** the
   window's texts in 17 languages. The "shared blocks" of section 3 (ZIP/inflate, XML, JSON,
   polygon triangulation) are counted once, not per format. All effort figures are
   estimates; the ones for the CAD formats are rough guesses.
@@ -61,7 +61,7 @@ if wanted), **Later** (only if a user asks), **No** (not for this tool).
 2. **3MF**: the one that fits the pipeline best: the specification *requires* manifold,
    consistently oriented, outward-facing meshes with explicit units, and it is today's
    3D-printing standard. It costs the most (ZIP + XML) but that work is reusable.
-3. **PLY**: the exchange format of 3D scanners; Fusion cannot open it at all, so here openSTL
+3. **PLY**: the exchange format of 3D scanners; Fusion cannot open it at all, so here Solidify
    gives access, not only conversion. About the same cost as OBJ.
 4. **OFF** (0.5 day) if a third trivial text format is wanted.
 5. **AMF** and **glTF/GLB** only on demand. Everything in families B and C: no.
@@ -70,7 +70,7 @@ Together OBJ + 3MF + PLY come to roughly **14 days** with all the shared blocks 
 triangulation 1, transforms 0.75, ZIP/inflate 2.5, XML 2, OBJ 1.5, PLY 1.5, 3MF 3). OBJ + PLY alone are
 about 6 days with the plumbing and the triangulation.
 
-**What the new formats will and will not give.** openSTL's recognition of planes and cylinders
+**What the new formats will and will not give.** Solidify's recognition of planes and cylinders
 relies on the vertices of the mesh lying **on** the true surface, with only the rounding of an `f32`
 as noise (`doc/architecture.md`, "Conversion strategy"). That is true for meshes exported from
 CAD (3MF and OBJ from Fusion, SolidWorks, a slicer's project) and false for scans, photogrammetry,
@@ -90,13 +90,13 @@ Where a format plugs in (all in the worktree at the time of writing):
 
 | Place | Today | What a second format needs |
 |---|---|---|
-| `crates/openstl-core/src/format.rs` | `InputFormat` has one variant (`Stl`); `ALL`, `name()`, `extensions()`, `from_path()` | one variant per format; detection by extension is not enough for `.amf` (plain XML or ZIP: `PK` magic), `.off`, `.obj` (the extension is also used by compiled object files): sniff the first bytes |
-| `crates/openstl-core/src/convert.rs` | `load_as()` matches the format, calls `stl::read_file`, then `analyze` | one reader per format returning a `Mesh` plus warnings; `LoadedModel.stl_kind: Option<StlKind>` is STL-only (also used in the CLI at `main.rs:262` and the window's `inspector.rs:146`): generalise into a `source` description |
-| `crates/openstl-core/src/error.rs` | `Error::InvalidStl(String)` ("invalid STL file: ...") | a format-neutral variant (format name + message); the window words errors in 17 languages (`i18n/mod.rs:161`) |
-| `crates/openstl-core/src/mesh.rs` | `Mesh` = `Vec<[f32; 3]>` + `Vec<[u32; 3]>`; `MeshBuilder` welds **bit-identical** positions | readers that deliver indexed meshes (OBJ, PLY, 3MF, glTF) can feed `push_triangle` with positions: duplicated vertices (one per normal or UV seam) then weld by position. Coordinates are `f32`: formats that store `f64` or long decimals (3MF, OBJ, PLY `double`, AMF, DAE) lose digits exactly as a decimal STL does; the existing snapping of round decimals applies |
-| `crates/openstl-core/src/unit.rs` | `LengthUnit` mm, cm, m, in; the user picks, nothing is scaled | formats that declare a unit (3MF, AMF, glTF, DAE, DXF) could preselect it; 3MF also has micron and foot, AMF micrometre and feet, which `LengthUnit` lacks |
-| `crates/openstl-core/src/solid.rs` | several shells become several solids in one STEP | covers files with several objects without new export code |
-| `crates/openstl-gui` (`drop.rs`, `i18n/`) | a dropped path is an input if `InputFormat::from_path` knows it; 5 texts per language say "STL" (`msg.rs` lines 79, 105, 115, 117, 143) | wording that does not name the format, plus one text per new error kind, times 17 languages (machine-made, unreviewed) |
+| `crates/solidify-core/src/format.rs` | `InputFormat` has one variant (`Stl`); `ALL`, `name()`, `extensions()`, `from_path()` | one variant per format; detection by extension is not enough for `.amf` (plain XML or ZIP: `PK` magic), `.off`, `.obj` (the extension is also used by compiled object files): sniff the first bytes |
+| `crates/solidify-core/src/convert.rs` | `load_as()` matches the format, calls `stl::read_file`, then `analyze` | one reader per format returning a `Mesh` plus warnings; `LoadedModel.stl_kind: Option<StlKind>` is STL-only (also used in the CLI at `main.rs:262` and the window's `inspector.rs:146`): generalise into a `source` description |
+| `crates/solidify-core/src/error.rs` | `Error::InvalidStl(String)` ("invalid STL file: ...") | a format-neutral variant (format name + message); the window words errors in 17 languages (`i18n/mod.rs:161`) |
+| `crates/solidify-core/src/mesh.rs` | `Mesh` = `Vec<[f32; 3]>` + `Vec<[u32; 3]>`; `MeshBuilder` welds **bit-identical** positions | readers that deliver indexed meshes (OBJ, PLY, 3MF, glTF) can feed `push_triangle` with positions: duplicated vertices (one per normal or UV seam) then weld by position. Coordinates are `f32`: formats that store `f64` or long decimals (3MF, OBJ, PLY `double`, AMF, DAE) lose digits exactly as a decimal STL does; the existing snapping of round decimals applies |
+| `crates/solidify-core/src/unit.rs` | `LengthUnit` mm, cm, m, in; the user picks, nothing is scaled | formats that declare a unit (3MF, AMF, glTF, DAE, DXF) could preselect it; 3MF also has micron and foot, AMF micrometre and feet, which `LengthUnit` lacks |
+| `crates/solidify-core/src/solid.rs` | several shells become several solids in one STEP | covers files with several objects without new export code |
+| `crates/solidify-gui` (`drop.rs`, `i18n/`) | a dropped path is an input if `InputFormat::from_path` knows it; 5 texts per language say "STL" (`msg.rs` lines 79, 105, 115, 117, 143) | wording that does not name the format, plus one text per new error kind, times 17 languages (machine-made, unreviewed) |
 | `README.md` | "Later: ... more input formats (OBJ, 3MF, PLY)" | the maintainer already named the same three |
 
 **Shared building blocks** (written once, reused):
@@ -112,7 +112,7 @@ Where a format plugs in (all in the worktree at the time of writing):
 
 **Policies to settle once for every reader** (questions in section 9):
 
-- *Never move the model.* openSTL does not rotate or scale: a glTF is Y-up, a COLLADA file
+- *Never move the model.* Solidify does not rotate or scale: a glTF is Y-up, a COLLADA file
   declares its axis, an STL says nothing; report the declared axis, keep the numbers.
 - *Several objects.* One solid per object, in one STEP file (the exporter already writes several solids).
 - *Colours, materials, textures, names*: read past them and say they were ignored.
@@ -184,11 +184,11 @@ Where a format plugs in (all in the worktree at the time of writing):
 - **What the spec guarantees.** For `model` and `solidsupport` objects the mesh *must* have
   manifold edges, consistently oriented neighbours and outward normals, "a continuous surface
   without holes, gaps, open edges, or non-orientable surfaces", and at least 4 triangles; it
-  may self-intersect, and consumers must accept that [V]. That is exactly what openSTL's
+  may self-intersect, and consumers must accept that [V]. That is exactly what Solidify's
   `export` needs.
 - **Read effort.** Format logic 3 days (parts, relationships, objects, components, nested
   transforms, units, build items, production extension paths, skipping non-`model` objects, refusing
-  a package that *requires* an extension openSTL cannot honour such as beam lattice [K: the
+  a package that *requires* an extension Solidify cannot honour such as beam lattice [K: the
   `requiredextensions` attribute]) + ZIP/inflate 2.5 + XML 2 + transforms 0.75. **About 8 days
   the first time**, then the ZIP and XML blocks are free for AMF and others.
 - **Pitfalls.**
@@ -240,7 +240,7 @@ Where a format plugs in (all in the worktree at the time of writing):
   expect faceted results and a "not closed" verdict until the repair work exists.
 - **Fusion.** No ([V]).
 - **Priority and recommendation.** **Recommended, third.** Same cost as OBJ and the format that
-  opens the scan workflow (scan, clean in MeshLab, PLY, openSTL). The README already lists it.
+  opens the scan workflow (scan, clean in MeshLab, PLY, Solidify). The README already lists it.
 
 ## 5. Family A, optional and later
 
@@ -308,7 +308,7 @@ Where a format plugs in (all in the worktree at the time of writing):
 ## 6. Family B: CAD, B-rep and neutral formats (not recommended)
 
 **The argument, once for all.** These formats already carry *exact* geometry: planes, cylinders,
-NURBS and their topology. openSTL's reason to exist is to **rebuild** that geometry from
+NURBS and their topology. Solidify's reason to exist is to **rebuild** that geometry from
 triangles. For a B-rep source there is nothing to rebuild; "converting to STEP" would be a
 **translation** between two B-rep data models: read the exact surfaces, curves and topology,
 heal and sew them, write them as `ADVANCED_FACE` entities. That is a different product,
@@ -323,7 +323,7 @@ for four reasons.
 3. **The user already has the tool.** Fusion imports IGES, JT, Parasolid, SAT, SMT, 3DM and the
    native files of SolidWorks, Inventor, CATIA, NX, Creo and Solid Edge, **and exports STEP**
    ([V]). Free alternatives that do exactly this exist (FreeCAD, Open CASCADE based tools [K]).
-4. **No added value.** The recognition, alignment and deviation report of openSTL have no job
+4. **No added value.** The recognition, alignment and deviation report of Solidify have no job
    when the surfaces are given.
 
 The one exception is a B-rep file that only holds a *tessellation* (a JT "visualisation" file,
@@ -396,7 +396,7 @@ X3D XML; no user asked.
 
 ### Family C: point clouds and volumetric data
 
-Not relevant for openSTL.
+Not relevant for Solidify.
 
 - **Point clouds**: LAS 1.4 (ASPRS, public; revision R15 published 2019) and its
   compressed form LAZ (OGC community standard; LASzip relicensed to Apache 2.0 in 2021) ([LAZ 1.4](https://www.ogc.org/announcement/ogc-announces-publication-of-the-laz-1-4-community-standard/) [V], [LAS 1.4 approval](https://lidarmag.com/2011/11/21/las-1-4-specification-approved-by-asprs-board/) [V]);
@@ -404,9 +404,9 @@ Not relevant for openSTL.
   open source under the Boost licence ([libE57Format](https://asmaloney.github.io/libE57Format-docs) [V])); plain `XYZ`, `PTS`, `PCD` text or PLY without faces [K].
   They hold points, no surface. Turning them into a closed solid is *surface reconstruction*
   (Poisson, ball pivoting, alpha shapes [K]): a research area of its own, noisy, and at odds with
-  openSTL's premise that the vertices lie exactly on the original surface. The workable
+  Solidify's premise that the vertices lie exactly on the original surface. The workable
   route already exists outside: reconstruct a mesh in CloudCompare or MeshLab, save PLY or OBJ,
-  convert with openSTL. This is one more reason to take **PLY**.
+  convert with Solidify. This is one more reason to take **PLY**.
 - **Voxels and CT**: DICOM stacks (medical), industrial CT volumes, NRRD, NIfTI, `.vox` [K].
   A mesh is only obtained after choosing a threshold or segmenting and running marching
   cubes (the patent US 4,710,876 expired in 2005, [Wikipedia](https://en.wikipedia.org/wiki/Marching_cubes) [V]) or an equivalent; segmentation tools such as
@@ -419,7 +419,7 @@ Not relevant for openSTL.
   (`FACETED_BREP`, or AP242 tessellated entities such as `TRIANGULATED_FACE` [K]). Reading
   them as a mesh and running the whole pipeline would turn a faceted STEP into a recognised
   one. Needs a Part 21 reader for a handful of entities (4-6 days; `step/testkit.rs` is a test-only reader
-  of openSTL's own output, not a general one). Niche; a Fusion user already has the same file
+  of Solidify's own output, not a general one). Niche; a Fusion user already has the same file
   as a STEP and cannot edit it either, which is a real use case. **Later (idea)**, ask the maintainer.
 
 ## 9. Open questions for the maintainer
@@ -433,14 +433,14 @@ My suggested answer is in parentheses.
 3. **Units.** Should a reader that finds a declared unit (3MF, AMF, glTF, DAE) preselect it in
    the window and on the command line, with the user still free to change it? That needs
    `LoadedModel` to carry an optional unit and `LengthUnit` to gain micrometre and foot (or the
-   numbers to be scaled, which openSTL never does). (Preselect; add the two units.)
+   numbers to be scaled, which Solidify never does). (Preselect; add the two units.)
 4. **Up axis.** Only report the declared axis and never rotate? (Yes, as the window already says
    "STL does not say".)
 5. **Several objects.** One solid per object in one STEP file? Merge them? Ask the user which to
    convert? Do OBJ `o`/`g` groups split solids? (One solid per 3MF/AMF object; OBJ groups do not split;
    a file with several shells already gives several solids.)
 6. **Where do the parsers live, and the "no dependencies" rule.** Hand-written inflate, ZIP, XML
-   and JSON are about 1,500 lines of untrusted-input code. In `openstl-core`, in modules under one
+   and JSON are about 1,500 lines of untrusted-input code. In `solidify-core`, in modules under one
    `formats` folder, or in a new dependency-free crate? Is a vetted external crate ever acceptable
    for inflate? (In `core`, no dependencies, with size and depth limits.)
 7. **Repair first?** OBJ, PLY and glTF are mostly open meshes; the repair on `mesh-dev` decides

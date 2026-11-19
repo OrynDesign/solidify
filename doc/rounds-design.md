@@ -107,7 +107,7 @@ The declared uncertainty against the boundary limit, and the `Deviation:` line:
 The independent reader now also reads a circle cut into arcs by the faces beside it (the bore of the model C is one circle
 of four arcs and a whole one, which the old assertion called "5 rings") and a reference direction that is square only to
 1e-6 radian (the writer lends a plane the direction of one of its edges: 2.5e-9 on the model B), as a receiver does
-(`step/testkit.rs`, `cargo test -p openstl-core --release -- --ignored real_`).
+(`step/testkit.rs`, `cargo test -p solidify-core --release -- --ignored real_`).
 
 ## 4. The rule to keep
 
@@ -139,7 +139,7 @@ ran on the baseline once): touch the sources of the tree before every release bu
 
 *What follows is the state of 2026-11-16, when the switch was off; the failures it lists are the ones that section 8 fixed.*
 
-What exists (`crates/openstl-core/src/fit.rs`, switch `StepOptions.fit` -> `Regions.fit`, default `fit::BY_DEFAULT` =
+What exists (`crates/solidify-core/src/fit.rs`, switch `StepOptions.fit` -> `Regions.fit`, default `fit::BY_DEFAULT` =
 false; with the switch off `shapes::find` takes the old path and the output of the seven real models and of the 88
 conversions of the regression is byte for byte what it was): a finder of cylinders, cones, spheres and tori in the units
 that nothing took, **without a circle to start from**: the fillet round a tilted hole, a chamfer cut by another surface,
@@ -236,7 +236,7 @@ of a round surface turn by 30 degrees at most, as in `cylinder.rs` (`MAX_FACET_C
 index out of bounds when a cone had a free-form wall across a straight edge (`cone_plane_border`; only seen on the model E
 with the cap on its units lifted).
 
-Result with `fit` on (`openstl convert --fit` of `sw-dev` f57eedc plus this branch; faces; OpenCASCADE: valid solid, volume and area from the STL's; the times are those of a measure on 729602b, before Jade's last pieces):
+Result with `fit` on (`solidify convert --fit` of `sw-dev` f57eedc plus this branch; faces; OpenCASCADE: valid solid, volume and area from the STL's; the times are those of a measure on 729602b, before Jade's last pieces):
 
 | model | `sw-dev` | `fit` on | volume | area | `convert`, off -> on |
 |---|---|---|---|---|---|
@@ -252,7 +252,7 @@ counter), but it is not 10%; (2) with `fit::BY_DEFAULT` = true two unit tests of
 of unrelated planes (`regular::tests::a_fine_sphere_with_thousands_of_unrelated_planes_is_quick`: a corner farther than 1.6
 tolerances from a surface) and `step::writer::tests::corners_beyond_the_limit_of_a_boundary_are_not_the_curve_of_a_countersink`
 (the independent reader: a circle edge that does not lie in the plane of its face); two more that failed (the walls of a ten-sided
-prism, in `bands.rs` and `cylinder.rs`) are fixed by the facet rule above. (3) `regress.sh` with it on was not run. It is available as an opt-in: `openstl convert --fit` (CLI only,
+prism, in `bands.rs` and `cylinder.rs`) are fixed by the facet rule above. (3) `regress.sh` with it on was not run. It is available as an opt-in: `solidify convert --fit` (CLI only,
 experimental, one model at a time, no `info`, no `--report`, no batch; `export_with_fit` in the core; the window is not
 touched), so that the maintainer can open model F with 1,692 faces in Fusion.
 
@@ -312,7 +312,7 @@ skirt of quads and loose triangles; its test fails with the arm of `march_pass` 
 `sw-dev` `b36d9ff` (the polyline edges are the default there) plus this branch, rebased onto it; the first measurements of the day were on 5305661 and
 the faces, the `Deviation:` and the uncertainties are the same to the digit on `b36d9ff`, only the bytes changed (about a fifth fewer); the release CLI of the branch, one thread, on a PC that three workers share (the times are
 rough); every file that changed was judged by OpenCASCADE (`verify_step.py`, the model C with `--solids 3 --voids 1`) and the
-independent reader (`cargo test -p openstl-core --release -- --ignored real_`, see the end of the section). Nothing was opened in
+independent reader (`cargo test -p solidify-core --release -- --ignored real_`, see the end of the section). Nothing was opened in
 Fusion, and the model F that the maintainer opened with `--fit` (1,692 faces) is not the file of today (2,055, see below).
 
 **With the switch on three tests failed, not two, and the real files declared more than they should.** The first run with

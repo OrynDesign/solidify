@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""Builds the icon of the macOS app bundle, openstl.icns, from the logo.
+"""Builds the icon of the macOS app bundle, solidify.icns, from the logo.
 
     python scripts/make_icns.py [--out FILE] [--rsvg PATH | --browser PATH]
     python scripts/make_icns.py --check FILE
@@ -11,11 +11,11 @@
 Inputs: the same three drawings of the logo as `make_icons.py` (the mesh on the left
 face cannot be read at small sizes):
 
-    doc/logo/openstl-logo.svg                            128 pixels and more
-    crates/openstl-gui/assets/icons/openstl-medium.svg   64
-    crates/openstl-gui/assets/icons/openstl-small.svg    16 and 32
+    doc/logo/solidify-logo.svg                            128 pixels and more
+    crates/solidify-gui/assets/icons/solidify-medium.svg   64
+    crates/solidify-gui/assets/icons/solidify-small.svg    16 and 32
 
-Output: crates/openstl-gui/assets/icons/openstl.icns (or --out): an ICNS file whose
+Output: crates/solidify-gui/assets/icons/solidify.icns (or --out): an ICNS file whose
 elements are PNG images, which every macOS since 10.7 reads: the 16 to 512 point sizes
 that Finder, the Dock and the app switcher use, at 1x and 2x (so up to 1024 pixels).
 
@@ -48,10 +48,10 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ICONS = ROOT / "crates" / "openstl-gui" / "assets" / "icons"
-LARGE = ROOT / "doc" / "logo" / "openstl-logo.svg"
-MEDIUM = ICONS / "openstl-medium.svg"
-SMALL = ICONS / "openstl-small.svg"
+ICONS = ROOT / "crates" / "solidify-gui" / "assets" / "icons"
+LARGE = ROOT / "doc" / "logo" / "solidify-logo.svg"
+MEDIUM = ICONS / "solidify-medium.svg"
+SMALL = ICONS / "solidify-small.svg"
 
 # (element type, pixels), in the order they are written.
 ELEMENTS = [
@@ -173,7 +173,7 @@ def check_icns(data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--out", type=Path, default=ICONS / "openstl.icns")
+    parser.add_argument("--out", type=Path, default=ICONS / "solidify.icns")
     parser.add_argument("--rsvg", help="path of rsvg-convert")
     parser.add_argument("--browser", help="path of msedge, chrome or chromium")
     parser.add_argument("--check", type=Path, help="only check this ICNS file")

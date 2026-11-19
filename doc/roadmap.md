@@ -1,6 +1,6 @@
 # What is supported, and the roadmap
 
-Part of the [openSTL documentation](../README.md#documentation).
+Part of the [Solidify documentation](../README.md#documentation).
 
 ## What is supported
 
@@ -179,7 +179,7 @@ on the PC are the 179 of M2, and there were 895 at `6330180` and 1,075 passed an
 
 1. **`cargo test --workspace`** (about two minutes): every test must pass (1,075 and 15 ignored at `ac7335a`). It is the first thing
    to run: it says whether the Windows-only code and the shared code agree.
-2. Start the new `openstl-gui.exe` by a double click; then over a remote desktop session if there is one (the new
+2. Start the new `solidify-gui.exe` by a double click; then over a remote desktop session if there is one (the new
    start-up failure: a second start without multisampling, then an English message box that says why; before this it
    ended without a word).
 3. Convert a model that needs a repair and read the result card (the notes scroll when the panel is short).
@@ -187,11 +187,11 @@ on the PC are the 179 of M2, and there were 895 at `6330180` and 1,075 passed an
    model*.
 5. A queue: three files, a folder and a STEP file; choose the folder, *Convert all*, *Cancel*, *Show in folder*; while it
    runs Import and Open Recent are greyed, and **closing the window** during a conversion ends it within about three
-   seconds and leaves no `.<name>.openstl-tmp` file next to the model.
-6. Several files chosen at once in **File > Import**; `openstl-gui.exe C:/Models/part.stl`, then *Show in folder* (Explorer
+   seconds and leaves no `.<name>.solidify-tmp` file next to the model.
+6. Several files chosen at once in **File > Import**; `solidify-gui.exe C:/Models/part.stl`, then *Show in folder* (Explorer
    must select the file: the path is given with backslashes now).
 7. 125% and 150% scaling at the smallest window (860 x 560); PC mode against the Windows theme.
-8. The command line: `openstl.exe` on a folder (`-r`, `--only`, `--out-dir`, `--summary`, `--report-dir`) and `--report`,
+8. The command line: `solidify.exe` on a folder (`-r`, `--only`, `--out-dir`, `--summary`, `--report-dir`) and `--report`,
    which were never run there.
 9. In Fusion: the files of the newer functions (saddle curves, free-form walls from outlines, the oval as 4 faces, a repaired
    model, a text file with few digits, a 3MF, an OBJ and a PLY), and the file with a spindle torus that the reviewer of the
@@ -203,7 +203,7 @@ on the PC are the 179 of M2, and there were 895 at `6330180` and 1,075 passed an
    (they wait for the maintainer, in `fusion-test/` of the branch `rev`): the model G, model D and model F files with the `fit` default
    (`5-fit-default`), the model F with B-spline faces and curves (`6-m2-model-f-bspline`), and the model C as a sentinel at each milestone.
 10. **Settings > Model colour**: the steps are at the end of [model-colour-design.md](model-colour-design.md) (the card, a live change while
-    dragging, the hex field, Escape, the way back to the grey-blue, the line `model_colour = #...` in `%APPDATA%\openSTL\settings.txt`).
+    dragging, the hex field, Escape, the way back to the grey-blue, the line `model_colour = #...` in `%APPDATA%\Solidify\settings.txt`).
 11. **Help > Report a problem...** and **Send a request or feedback...**: the steps are in section 9 of
     [feedback-design.md](feedback-design.md) (the preview and what is in it, Copy report, Save bundle... and the zip, the issue page signed in, then
     signed out with addresses of about 2,000, 4,500 and 5,900 bytes, a zip dragged into the text box, a Japanese IME, a path with spaces and accents
@@ -227,7 +227,7 @@ Before any release the packages must carry the notices of the third-party code (
 
 The macOS zip and the Linux tarball carry `LICENSE`, `NOTICE` and a short `README.txt`, and **no third-party notices** (the Windows
 `.exe` has no packaging script yet). The binaries contain code and fonts under other licences, and those licences ask for their text to travel with the binary: the SIL
-Open Font License of the embedded fonts (`crates/openstl-gui/assets/fonts/OFL-OpenSans.txt` and `OFL.txt`), the notices of
+Open Font License of the embedded fonts (`crates/solidify-gui/assets/fonts/OFL-OpenSans.txt` and `OFL.txt`), the notices of
 the fonts of `egui` (Ubuntu Light under the Ubuntu Font Licence, Hack under MIT and the Bitstream Vera licence, Noto Emoji
 under the OFL, emoji-icon-font under MIT) and the notices of the crates linked into the program (MIT, Apache-2.0, BSD,
 Zlib, ISC, Unicode, BSL-1.0: about 125 crates in the window for Windows, 150 for macOS and 170 for Linux; one,
@@ -263,7 +263,7 @@ faults and not ideas are in [Not recognised yet](#not-recognised-yet-and-what-ca
    `winit` (half a day to 1 day, with a Mac; high): apply it only if a Finder double click fails on the first Mac test.
 2. A continuous-integration run on a `macos-14` runner of `package-macos.sh`, `--check-bundle`, `codesign --verify` and the tests (3 hours; high; the
    maintainer declined GitHub Actions for now).
-3. GitHub Releases with one file per system (`openstl-<version>-<os>-<arch>.zip` or `.tar.gz`), a `.sha256`, a `SHA256SUMS` and the
+3. GitHub Releases with one file per system (`solidify-<version>-<os>-<arch>.zip` or `.tar.gz`), a `.sha256`, a `SHA256SUMS` and the
    `THIRD-PARTY-NOTICES.txt` that must travel with the binary, pre-releases while it is unstable, the notes taken from the changelog, built by a
    workflow with a matrix (half a day to 1 day; high).
 4. Command hints in the menus of a Mac, "Quit" instead of "Exit", and guard Cmd+W during a conversion (3 hours; low to medium).
@@ -319,11 +319,11 @@ faults and not ideas are in [Not recognised yet](#not-recognised-yet-and-what-ca
 2. Detect the link to the zip in the body of the issue, so that "model attached: yes" means that it is (hours), and warn when the cap of 1,000 issues is hit.
 3. A system font as a last resort for what the embedded fonts lack (Chinese, Japanese, Arabic, Thai, Hindi; the card only warns today; days). *Done*: the exact
    hint (`has_glyph`), the *Clear text* link and the title in *Copy report*.
-4. `openstl report` on the command line (1 to 2 days); a screenshot of the window in the bundle, as an opt-in (1 day).
+4. `solidify report` on the command line (1 to 2 days); a screenshot of the window in the bundle, as an opt-in (1 day).
 5. Show what the model file carries (the header of an STL, the name in an ASCII STL, the title and designer of a 3MF) before it is attached, and offer to
    blank it (a day); a local deny-list of the user name, the home folder and the host name, to warn or redact and never to send (hours).
 6. "Open the page with only the title and the block", the text copied for the person to paste, so that GitHub receives nothing until Submit (hours).
-7. An "About openSTL" window and a "Project page" entry (small); `PRIVATE_EMAIL` for models that must not be public, if the maintainer gives an address.
+7. An "About Solidify" window and a "Project page" entry (small); `PRIVATE_EMAIL` for models that must not be public, if the maintainer gives an address.
 
 **Several objects in one file.** Work on it has its own reference branch, `multi-obj-dev`, with two study notes and no code (see
 [Git workflow](git-workflow.md#the-reference-branch-for-several-objects)); it is not part of `sw-dev`.
@@ -354,7 +354,7 @@ Why exact dimensions are realistic: a mesh exported from a CAD system has its
 vertices **on** the true surface, and only the triangles are chords between
 them. Fitting a cylinder or a plane through those vertices therefore recovers
 the true radius or position, to the precision of the STL (about 7 significant
-digits), not merely to the tolerance of the tessellation. openSTL already
+digits), not merely to the tolerance of the tessellation. Solidify already
 exports coordinates as the shortest decimal that identifies each stored number,
 so a value designed as `25.4` is written as `25.4`.
 

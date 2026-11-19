@@ -1733,41 +1733,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
-name = "openstl-cli"
-version = "0.1.0"
-dependencies = [
- "openstl-core",
-]
-
-[[package]]
-name = "openstl-core"
-version = "0.1.0"
-dependencies = [
- "miniz_oxide 0.9.1",
- "quick-xml",
-]
-
-[[package]]
-name = "openstl-gui"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "openstl-core",
- "openstl-view",
- "rfd",
- "winit",
- "winresource",
-]
-
-[[package]]
-name = "openstl-view"
-version = "0.1.0"
-
-[[package]]
 name = "orbclient"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2333,6 +2298,41 @@ checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
 ]
+
+[[package]]
+name = "solidify-cli"
+version = "0.1.0"
+dependencies = [
+ "solidify-core",
+]
+
+[[package]]
+name = "solidify-core"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "quick-xml",
+]
+
+[[package]]
+name = "solidify-gui"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "rfd",
+ "solidify-core",
+ "solidify-view",
+ "winit",
+ "winresource",
+]
+
+[[package]]
+name = "solidify-view"
+version = "0.1.0"
 
 [[package]]
 name = "stable_deref_trait"

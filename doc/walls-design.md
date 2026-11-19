@@ -341,13 +341,13 @@ the lead), `shapes.rs` (three lines in `search`), `brep.rs` (4.4 and 4.5), `plan
 
 ## 8. How to repeat the checks
 
-* `python scripts/real_world_report.py --bin <openstl> --step --json now.json --compare base.json` (the table of
+* `python scripts/real_world_report.py --bin <solidify> --step --json now.json --compare base.json` (the table of
   section 2).
 * `scripts/verify_step.py <stl> <step> [--solids N]` on model G, model D, model F and model C (3 solids).
 * The 88 conversions of the regression (14 parts of `scripts/make_parts.py`, plain and turned, `--shapes` and aligned,
   and the others of the gate), compared with a binary of `sw-dev` before the change.
 * The position battery: the 44 parts of `make_parts.py`, plain and turned, each moved by an exact amount computed in
-  `f64` and rounded once to `f32`, converted with `openstl info --report`, the faces compared with the part's own at the
+  `f64` and rounded once to `f32`, converted with `solidify info --report`, the faces compared with the part's own at the
   origin (or with a second binary). The scripts are in the session scratch folder, not in the repository; the method is
   that of `doc/tolerance-design.md` section 2.
 * The instruments of the study: a dump of the mesh with the owner of every triangle (JSON), plots, and a traced copy of
