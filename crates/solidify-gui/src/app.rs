@@ -1152,13 +1152,57 @@ pub(crate) mod tests {
         found
     }
 
+    /// Every piece of text that was painted, with the colour it is painted in: its rectangle, the
+    /// rectangle it is clipped to, that colour and the text. A galley keeps the colour it was laid
+    /// out in (the painter's own colour only fills in where there is none), unless the painter
+    /// overrides it; this is the colour that ends up on the screen.
+    pub(crate) fn painted_texts(
+        out: &egui::FullOutput,
+    ) -> Vec<(Rect, Rect, egui::Color32, String)> {
+        type Found = Vec<(Rect, Rect, egui::Color32, String)>;
+        fn walk(shape: &egui::Shape, clip: Rect, found: &mut Found) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    let laid_out = text
+                        .galley
+                        .job
+                        .sections
+                        .first()
+                        .map_or(egui::Color32::PLACEHOLDER, |s| s.format.color);
+                    let colour = text.override_text_color.unwrap_or(
+                        if laid_out == egui::Color32::PLACEHOLDER {
+                            text.fallback_color
+                        } else {
+                            laid_out
+                        },
+                    );
+                    found.push((
+                        text.galley.rect.translate(text.pos.to_vec2()),
+                        clip,
+                        colour,
+                        text.galley.job.text.clone(),
+                    ));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, clip, found)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for clipped in &out.shapes {
+            walk(&clipped.shape, clipped.clip_rect, &mut found);
+        }
+        found
+    }
+
     /// The rings of the keyboard focus that a frame painted: the strokes of two points in the
-    /// soft accent that `widgets::focus_ring` draws around a control.
+    /// accent, outside the control, that `widgets::focus_ring` draws around it.
     pub(crate) fn rings(out: &egui::FullOutput, p: &Palette) -> Vec<Rect> {
         fn walk(shape: &egui::Shape, p: &Palette, found: &mut Vec<Rect>) {
             match shape {
                 egui::Shape::Rect(rect)
-                    if rect.stroke.width == 2.0 && rect.stroke.color == p.accent_soft =>
+                    if rect.stroke.width == 2.0
+                        && rect.stroke.color == p.accent
+                        && rect.stroke_kind == egui::StrokeKind::Outside =>
                 {
                     found.push(rect.rect);
                 }
@@ -1719,6 +1763,269 @@ pub(crate) mod tests {
             small,
             &none,
         );
+
+        // The cards that float over the window: About, the colour of the model and the question
+        // of Reset settings, in both looks (the window under them is a loaded model).
+        for (tag, theme) in [("dark", Theme::Dark), ("light", Theme::Light)] {
+            let mut app = with_model(Lang::English);
+            app.open_about();
+            shoot(&format!("about-{tag}"), theme, &mut app, big, &none);
+            let mut app = with_model(Lang::English);
+            app.colour_card.toggle();
+            shoot(&format!("colour-card-{tag}"), theme, &mut app, big, &none);
+            let mut app = with_model(Lang::English);
+            app.reset_settings();
+            shoot(&format!("reset-card-{tag}"), theme, &mut app, big, &none);
+        }
+    }
+
+    /// Every text that `app` paints in a window of `size` in the look `theme`, against what is
+    /// under it: the colour the text is painted in (read from the shapes, so it is the colour that
+    /// ends up on the screen and not the one a widget meant to use) and the colour that fills its
+    /// rectangle (the most frequent colour of the pixels of the software picture of the frame,
+    /// which has the real glass, fills and gradients). Returns `(ratio, what)` for each text;
+    /// `only_in` keeps the texts inside a probe (the card of a modal, whose window behind it
+    /// is dimmed), `script` is the input of each of the 14 frames.
+    pub(crate) fn contrast_of_texts(
+        name: &str,
+        theme: Theme,
+        app: &mut App,
+        size: Vec2,
+        script: &dyn Fn(usize, &mut RawInput),
+        only_in: Option<&str>,
+    ) -> Vec<(f64, f64, String)> {
+        use crate::preview::{Textures, render};
+        use std::collections::HashMap;
+
+        let ctx = context(theme, Cjk::first_for(app.lang));
+        let mut textures = Textures::default();
+        let mut last = None;
+        for i in 0..14 {
+            let out = frame_with(&ctx, app, size, i as f64 * 0.1, |input| script(i, input));
+            textures.update(&out.textures_delta);
+            last = Some(out);
+        }
+        let out = last.unwrap();
+        // The texts in the order they were painted, each with the solid rectangles painted after
+        // it: a text that one of them covers (the inspector under a card, a label under a button)
+        // is not on the screen.
+        let painted = painted_texts(&out);
+        let solid_after = {
+            fn walk(shape: &egui::Shape, texts: &mut usize, covers: &mut Vec<(usize, Rect)>) {
+                match shape {
+                    egui::Shape::Text(_) => *texts += 1,
+                    egui::Shape::Rect(rect) if rect.fill.a() == 255 => {
+                        covers.push((*texts, rect.rect))
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, texts, covers)),
+                    _ => {}
+                }
+            }
+            let (mut texts, mut covers) = (0, Vec::new());
+            for clipped in &out.shapes {
+                walk(&clipped.shape, &mut texts, &mut covers);
+            }
+            covers
+        };
+        let card = only_in.map(|probe| {
+            app.probes
+                .iter()
+                .find(|(n, _)| *n == probe)
+                .unwrap_or_else(|| panic!("{probe} was not drawn"))
+                .1
+        });
+        let canvas = render(
+            &ctx.tessellate(out.shapes, 1.0),
+            &textures,
+            size,
+            1.0,
+            Palette::of(theme == Theme::Dark).canvas,
+            None,
+        );
+        let mut found = Vec::new();
+        for (index, (rect, clip, colour, text)) in painted.into_iter().enumerate() {
+            let shown = rect.intersect(clip).shrink(1.0);
+            if text.trim().is_empty() || shown.width() < 3.0 || shown.height() < 5.0 {
+                continue;
+            }
+            // Painted over by a solid rectangle: not on the screen.
+            if solid_after
+                .iter()
+                .any(|(after, cover)| *after > index && cover.contains_rect(shown))
+            {
+                continue;
+            }
+            if card.is_some_and(|card| !card.expand(1.0).contains_rect(rect)) {
+                continue;
+            }
+            let mut count: HashMap<[u8; 3], usize> = HashMap::new();
+            for y in shown.top() as usize..shown.bottom() as usize {
+                for x in shown.left() as usize..shown.right() as usize {
+                    if x < canvas.width && y < canvas.height {
+                        *count.entry(canvas.pixel(x, y)).or_default() += 1;
+                    }
+                }
+            }
+            let Some((under, _)) = count.into_iter().max_by_key(|(c, n)| (*n, *c)) else {
+                continue;
+            };
+            let under = egui::Color32::from_rgb(under[0], under[1], under[2]);
+            // What the text really is on the screen: the painted colour over what is under it.
+            let ink = under.blend(colour);
+            // Faint text is held to 3 : 1, everything else to 4.5 : 1.
+            let limit = if colour == Palette::of(theme == Theme::Dark).text_faint {
+                3.0
+            } else {
+                4.5
+            };
+            found.push((
+                crate::theme::contrast(ink, under),
+                limit,
+                format!("{name} {theme:?}: {text:?} at {rect:?} is {ink:?} on {under:?}"),
+            ));
+        }
+        found
+    }
+
+    #[test]
+    fn every_text_the_window_paints_reads_on_what_is_under_it_in_both_looks() {
+        let small = Vec2::new(860.0, 560.0);
+        let none = |_: usize, _: &mut RawInput| {};
+        let dragging = |_: usize, input: &mut RawInput| {
+            input.hovered_files.push(egui::HoveredFile {
+                path: Some(PathBuf::from("part.stl")),
+                ..Default::default()
+            });
+        };
+        let mut all: Vec<(f64, f64, String)> = Vec::new();
+        for theme in [Theme::Dark, Theme::Light] {
+            // The window with nothing, with a file over it, with a model, and with what it can say.
+            let mut app = App::default();
+            all.extend(contrast_of_texts(
+                "welcome", theme, &mut app, small, &none, None,
+            ));
+            let mut app = App::default();
+            all.extend(contrast_of_texts(
+                "welcome, file over it",
+                theme,
+                &mut app,
+                small,
+                &dragging,
+                None,
+            ));
+            let mut app = with_model(Lang::English);
+            all.extend(contrast_of_texts(
+                "loaded", theme, &mut app, small, &none, None,
+            ));
+            let mut app = with_model(Lang::English);
+            app.blockers = vec![
+                Blocker::BoundaryEdges(1234),
+                Blocker::InwardShells {
+                    inward: 3,
+                    total: 8,
+                },
+            ];
+            all.extend(contrast_of_texts(
+                "blocked", theme, &mut app, small, &none, None,
+            ));
+            let mut app = with_model(Lang::English);
+            app.notice = Some(Notice::Unsupported("part.step".into()));
+            app.notice_since = 0.0;
+            all.extend(contrast_of_texts(
+                "notice", theme, &mut app, small, &none, None,
+            ));
+            let mut app = with_model(Lang::English);
+            app.convert = ConvertState::Failed(Failure::Error(Error::OutputExists(
+                "C:/models/part.step".into(),
+            )));
+            all.extend(contrast_of_texts(
+                "convert failed",
+                theme,
+                &mut app,
+                small,
+                &none,
+                None,
+            ));
+            let mut app = with_model(Lang::English);
+            app.colour_card.toggle();
+            all.extend(contrast_of_texts(
+                "colour card",
+                theme,
+                &mut app,
+                small,
+                &none,
+                None,
+            ));
+            let mut app = with_model(Lang::English);
+            app.open_about();
+            all.extend(contrast_of_texts(
+                "about card",
+                theme,
+                &mut app,
+                small,
+                &none,
+                Some("about_card"),
+            ));
+            let mut app = with_model(Lang::English);
+            app.reset_settings();
+            all.extend(contrast_of_texts(
+                "reset card",
+                theme,
+                &mut app,
+                small,
+                &none,
+                Some("reset_card"),
+            ));
+            // A menu open with its first entry under the pointer: the highlighted row.
+            let mut app = App::default();
+            let settings = where_is(theme, &mut app, small, "menu_settings");
+            let ctx = context(theme, Cjk::first_for(app.lang));
+            let out = click_in(&ctx, &mut app, small, settings, 0.0);
+            let theme_entry = texts(&out)
+                .into_iter()
+                .find(|t| t.2.trim() == Lang::English.t(Msg::MenuTheme))
+                .expect("the Theme entry is shown")
+                .0
+                .center();
+            let script = move |i: usize, input: &mut RawInput| {
+                let (pos, press) = if i < 7 {
+                    (settings, 3)
+                } else {
+                    (theme_entry, 9)
+                };
+                click_at_frame(pos, press)(i, input);
+            };
+            all.extend(contrast_of_texts(
+                "menu", theme, &mut app, small, &script, None,
+            ));
+        }
+        // What the audit saw: it must have looked at the words of every kind of screen.
+        assert!(all.len() > 300, "only {} texts were looked at", all.len());
+        for word in [
+            "Convert",
+            "Model",
+            "Z up",
+            "Close",
+            "Theme",
+            "Reset settings",
+        ] {
+            assert!(
+                all.iter().any(|t| t.2.contains(&format!("{word:?}"))),
+                "{word} was not looked at"
+            );
+        }
+        // The weakest, for whoever reads the output of the test.
+        let mut weakest: Vec<_> = all.iter().collect();
+        weakest.sort_by(|a, b| (a.0 / a.1).total_cmp(&(b.0 / b.1)));
+        for (ratio, limit, what) in weakest.iter().take(8) {
+            eprintln!("{ratio:5.2} : 1 (limit {limit})  {what}");
+        }
+        let failures: Vec<String> = all
+            .iter()
+            .filter(|(ratio, limit, _)| ratio < limit)
+            .map(|(ratio, limit, what)| format!("{ratio:.2} : 1, wanted {limit}  {what}"))
+            .collect();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     /// Texts that are on screen in `after` and were not in `before`: what a popover

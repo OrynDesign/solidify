@@ -753,8 +753,8 @@ mod tests {
 
     use super::*;
     use crate::app::tests::{
-        click_on, context, frame, frame_with, rings, scratch_dir, text_problems, wait_for,
-        write_cube,
+        click_on, context, contrast_of_texts, frame, frame_with, rings, scratch_dir, text_problems,
+        wait_for, write_cube,
     };
     use crate::app::{LoadState, Notice};
     use crate::dialogs::{Kind, Outcome};
@@ -853,6 +853,40 @@ mod tests {
             queue: Some(queue),
             ..App::default()
         }
+    }
+
+    #[test]
+    fn every_text_of_the_queue_reads_on_what_is_under_it_in_both_looks() {
+        // The check boxes, the progress bar and the tones of the rows (ok, warning, error) in each
+        // phase of a batch: what the audit of `app.rs` measures on the other screens.
+        let dir = scratch_dir("queue_contrast");
+        let items = sample_items(&dir);
+        let mut all = Vec::new();
+        for theme in [Theme::Dark, Theme::Light] {
+            for (phase, name) in [
+                (Force::Ready, "queue ready"),
+                (Force::Running { cancelling: false }, "queue running"),
+                (Force::Finished, "queue finished"),
+            ] {
+                let mut app = app_with(Lang::English, items.clone(), phase);
+                all.extend(contrast_of_texts(
+                    name,
+                    theme,
+                    &mut app,
+                    LARGE,
+                    &|_: usize, _: &mut RawInput| {},
+                    None,
+                ));
+            }
+        }
+        assert!(all.len() > 150, "only {} texts were looked at", all.len());
+        let failures: Vec<String> = all
+            .iter()
+            .filter(|(ratio, limit, _)| ratio < limit)
+            .map(|(ratio, limit, what)| format!("{ratio:.2} : 1, wanted {limit}  {what}"))
+            .collect();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

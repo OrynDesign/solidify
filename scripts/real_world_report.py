@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""Measure how well solidify recognises the faces of the real-world sample models.
+"""Measure how well Solidify recognises the faces of the real-world sample models.
 
 The models in `samples/real-world/` come from real projects. For each one this script runs
 `solidify info --report` (the same recognition as the export, without writing the STEP file) and,

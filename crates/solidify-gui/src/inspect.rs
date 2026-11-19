@@ -43,10 +43,11 @@ pub const LIST_ROWS: usize = 200;
 /// (the diagonal of its bounding box): a part that is as exact as the numbers allow is blue
 /// all over, and the legend says how small the scale is.
 const NOISE_FLOOR: f64 = 1e-5;
-/// Stops of the ramp of the deviation, from none (blue) to the end of the scale (red).
+/// Stops of the ramp of the deviation, from none (Ocean Blue, then Ocean Cyan: the two ends of
+/// the gradient of the logo) to the end of the scale (red).
 pub const RAMP: [[f32; 3]; 5] = [
-    [0.18, 0.31, 0.86],
-    [0.10, 0.74, 0.88],
+    [0.23, 0.39, 1.00],
+    [0.10, 0.75, 1.00],
     [0.31, 0.78, 0.31],
     [0.96, 0.84, 0.20],
     [0.88, 0.17, 0.16],

@@ -8,8 +8,8 @@
     python scripts/make_icns.py [--out FILE] [--rsvg PATH | --browser PATH]
     python scripts/make_icns.py --check FILE
 
-Inputs: the same three drawings of the logo as `make_icons.py` (the mesh on the left
-face cannot be read at small sizes):
+Inputs: the same three drawings of the logo as `make_icons.py`, which derives them from
+the brand mark (the mesh behind the S cannot be read at small sizes):
 
     doc/logo/solidify-logo.svg                            128 pixels and more
     crates/solidify-gui/assets/icons/solidify-medium.svg   64
@@ -28,9 +28,10 @@ that Finder, the Dock and the app switcher use, at 1x and 2x (so up to 1024 pixe
     ic09    512
     ic10   1024
 
-From 64 pixels up the logo is drawn in 80% of the square (the grid that Apple's icons
-keep to, so that the icon is not bigger than its neighbours in the Dock); the small ones
-use the whole square. The renderer is `rsvg-convert` (librsvg: `apt install
+From 64 pixels up the tile of the logo is 80% of the square (the grid that Apple's icons
+keep to, 824 of 1024, so that the icon is not bigger than its neighbours in the Dock; the
+drawing has a margin of its own, so the whole drawing is drawn in 84%); the small ones use
+the whole square. The renderer is `rsvg-convert` (librsvg: `apt install
 librsvg2-bin`, `brew install librsvg`), else a headless Chromium (Edge or Chrome), the way
 `make_icons.py` does it. Both need Pillow (`pip install pillow`) to centre the logo.
 
@@ -68,8 +69,9 @@ ELEMENTS = [
     ("ic14", 512),
 ]
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-# The part of the square the logo fills from 64 pixels up.
-FILL = 0.8
+# The part of the square the drawing fills from 64 pixels up: the tile is 999.9 of the 1048
+# units of the drawing, and it must be 824 of the 1024 of the square (Apple's grid).
+FILL = 0.84
 
 
 def drawing(pixels):

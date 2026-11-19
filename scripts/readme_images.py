@@ -2,49 +2,46 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""The look of the README: its colours and the SVG pictures drawn with them.
+"""The look of the pictures of the README's Status section: their colours and the SVG files
+drawn with them.
 
 GitHub removes CSS and scripts from a README, so the look of the project page can
-only come from pictures. They are SVG files committed in `doc/readme/` and
-`doc/status/`, drawn here, with the standard library only, from
+only come from pictures. They are SVG files committed in `doc/status/`, drawn here, with
+the standard library only, from
 
   - the palette of the window, read from `crates/solidify-gui/src/theme.rs` (the dark
-    and the light `Palette`, the brand blue and the corner radii), so that the page
+    and the light `Palette` and the corner radius of the controls), so that the page
     and the tool keep one set of colours;
-  - the logo, `doc/logo/solidify-logo.svg`, copied into the banner;
-  - the outlines of the words of the banner, `scripts/wordmark.json` (an SVG shown
-    through `<img>` cannot load a font; see `scripts/make_wordmark.py`).
+  - the outlines of the digits and of the percent sign, `scripts/wordmark.json` (an SVG
+    shown through `<img>` cannot load a font; see `scripts/make_wordmark.py`).
 
-The pictures are the banner, the progress bars of the Status section (the percentage
-is drawn with the digits of `scripts/wordmark.json`) and the dots that mark a check
-as done, partly done or not yet. Every one comes in a dark and a light version, which
-the README chooses with `<picture>` and `prefers-color-scheme`. Each carries its own
-opaque background where it has text, so it stays readable if the page and the
-picture disagree about the theme. `scripts/make_status.py` writes the pictures and
-checks them (`--check`).
+The pictures are the progress bars of the Status section (the percentage is drawn with
+the digits of `scripts/wordmark.json`) and the dots that mark a check as done, partly
+done or not yet. Every one comes in a dark and a light version, which the README chooses
+with `<picture>` and `prefers-color-scheme`. Each carries its own opaque background where
+it has text, so it stays readable if the page and the picture disagree about the theme.
+`scripts/make_status.py` writes the pictures and checks them (`--check`).
+
+The header of the README is not drawn here: it is the official lockup of the brand,
+`brand/solidify-lockup-light.svg` and `brand/solidify-lockup-dark.svg`, as published.
 """
 
 import json
-import math
 import re
 import xml.dom.minidom
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 THEME = ROOT / "crates" / "solidify-gui" / "src" / "theme.rs"
-LOGO = ROOT / "doc" / "logo" / "solidify-logo.svg"
 WORDMARK = ROOT / "scripts" / "wordmark.json"
 
 MODES = ("dark", "light")
 
 # What the pictures take from the palette of the window.
-COLORS = (
-    "stage_top", "stage_bottom", "glass_stroke", "popup", "field", "canvas", "hairline",
-    "text", "text_soft", "text_faint", "accent", "accent_soft", "on_accent", "ok", "warn",
-)
+COLORS = ("popup", "hairline", "text", "text_faint", "accent", "ok", "warn")
 # The tone of a check state and the colour of the window it takes.
 TONES = {"ok": "ok", "warn": "warn", "muted": "text_faint"}
-RADII = ("CONTROL_RADIUS", "HERO_RADIUS", "INSPECTOR_RADIUS")
+RADII = ("CONTROL_RADIUS",)
 
 
 class StatusError(Exception):
@@ -145,113 +142,11 @@ def check_safe(name, svg):
     return svg
 
 
-# --- the banner -----------------------------------------------------------------
-
-BANNER_W, BANNER_H = 880, 176
-
-
-def _logo_body(path=LOGO):
-    """What is inside the logo's `<svg>`, without its title and description."""
-    try:
-        text = Path(path).read_text(encoding="utf-8")
-    except OSError as error:
-        raise StatusError(f"cannot read {path}: {error}")
-    start = text.find("</desc>")
-    end = text.rfind("</svg>")
-    if start < 0 or end < 0:
-        raise StatusError(f"{path}: expected a <desc> and an </svg>")
-    return text[start + len("</desc>") : end].strip()
-
-
 def _load_wordmark(path=WORDMARK):
     try:
         return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        raise StatusError(f"cannot read the words of the banner, {path}: {error}")
-
-
-def _word(word, size, x, baseline, colour):
-    """A word as a path of `size` px (the font's em) at `x`, on `baseline`."""
-    scale = size / word["units"]
-    return (
-        f'<path transform="translate({number(x)} {number(baseline)}) scale({number(scale, 5)})" '
-        f'd="{word["d"]}"{paint(colour)}/>'
-    )
-
-
-def mesh(accent, soft):
-    """A patch of triangle mesh (the idea of the logo: a mesh that becomes a solid),
-    laid on a regular grid with a fixed wobble, so the picture never changes by itself."""
-    cols, rows, x0, dx, dy = 11, 6, 400.0, 48.0, 40.0
-    points = {}
-    for i in range(cols):
-        for j in range(rows):
-            wx = 9.0 * math.sin(i * 12.9898 + j * 78.233)
-            wy = 8.0 * math.cos(i * 39.346 + j * 11.135)
-            points[i, j] = (x0 + i * dx + wx + (dx / 2 if j % 2 else 0), -12 + j * dy + wy)
-    points = {key: (round(x), round(y)) for key, (x, y) in points.items()}
-    triangles = []
-    for i in range(cols - 1):
-        for j in range(rows - 1):
-            a, b, c, d = points[i, j], points[i + 1, j], points[i, j + 1], points[i + 1, j + 1]
-            triangles += [(a, b, c), (b, d, c)] if (i + j) % 2 else [(a, b, d), (a, d, c)]
-    faces, edges = [], {}
-    for n, (p, q, r) in enumerate(triangles):
-        if n % 7 in (1, 4):
-            faces.append(f'<polygon points="{p[0]},{p[1]} {q[0]},{q[1]} {r[0]},{r[1]}"/>')
-        for a, b in ((p, q), (q, r), (r, p)):
-            edges[frozenset((a, b))] = (a, b)  # an edge is shared by two triangles: draw it once
-    lines = "".join(f"M{a[0]} {a[1]}L{b[0]} {b[1]}" for a, b in edges.values())
-    nodes = "".join(f'<circle cx="{x}" cy="{y}" r="2.3"/>' for x, y in points.values())
-    return (
-        f"<g{paint(soft)}>" + "".join(faces) + "</g>"
-        f'<path fill="none" stroke-width="1.2" stroke-linejoin="round"{paint(accent, "stroke")} d="{lines}"/>'
-        f"<g{paint(accent)}>{nodes}</g>"
-    )
-
-
-def banner_svg(theme, mode, logo=LOGO, wordmark=WORDMARK):
-    """The picture at the top of the README, in the `mode` palette of the window: the
-    stage of the 3D view as background, a patch of mesh fading in from the right, the
-    logo, "Solidify" in the semibold type of the top bar and the window's tagline."""
-    p, radius = theme[mode], theme["radius"]["HERO_RADIUS"]
-    words = _load_wordmark(wordmark)
-    w, h = BANNER_W, BANNER_H
-    name = _word(words["name"], 64, 200, 92, p["text"])
-    subtitle = _word(words["subtitle"], 22, 202, 126, p["text_faint"])
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" '
-        'role="img" aria-label="openSTL, mesh to CAD converter">\n'
-        "<title>openSTL, mesh to CAD converter</title>\n"
-        "<defs>\n"
-        f'<clipPath id="stage-clip"><rect width="{w}" height="{h}" rx="{radius}"/></clipPath>\n'
-        '<linearGradient id="stage" x1="0" y1="0" x2="0" y2="1">'
-        f'<stop offset="0"{paint(p["stage_top"], "stop-color")}/>'
-        f'<stop offset="1"{paint(p["stage_bottom"], "stop-color")}/></linearGradient>\n'
-        '<linearGradient id="stage-fade" gradientUnits="userSpaceOnUse" x1="400" y1="0" x2="700" y2="0">'
-        '<stop offset="0" stop-color="#fff" stop-opacity="0"/>'
-        '<stop offset="1" stop-color="#fff"/></linearGradient>\n'
-        f'<mask id="stage-mask"><rect width="{w}" height="{h}" fill="url(#stage-fade)"/></mask>\n'
-        "</defs>\n"
-        '<g clip-path="url(#stage-clip)">\n'
-        f'<rect width="{w}" height="{h}" fill="url(#stage)"/>\n'
-        f'<g mask="url(#stage-mask)">{mesh(p["accent"], p["accent_soft"])}</g>\n'
-        "</g>\n"
-        f'<rect x=".5" y=".5" width="{w - 1}" height="{h - 1}" rx="{radius - 0.5}" fill="none"'
-        f'{paint(p["glass_stroke"], "stroke")}/>\n'
-        '<g transform="translate(36 24) scale(.5)">\n'
-        + _logo_body(logo)
-        + "\n</g>\n"
-        + name
-        + "\n"
-        + subtitle
-        + "\n</svg>\n"
-    )
-
-
-def banners(theme, logo=LOGO, wordmark=WORDMARK):
-    """{file name: SVG} of the banner in both modes."""
-    return {f"banner-{mode}.svg": banner_svg(theme, mode, logo, wordmark) for mode in MODES}
+        raise StatusError(f"cannot read the digits of the bars, {path}: {error}")
 
 
 # --- the progress bars and the dots -----------------------------------------------

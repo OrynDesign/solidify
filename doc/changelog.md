@@ -3,6 +3,28 @@
 Entries are grouped by milestone or by piece of work, newest first. See the
 [roadmap](roadmap.md#roadmap) for what is planned.
 
+## 2026-11-19 - The visual identity of Solidify: the mark and the Ocean palette (`identity-dev`)
+
+The window and the pages take the look of the brand files (`brand/`). Nothing the program does has changed.
+
+- **Logo:** the Solidify mark (a black tile and an S in a cyan-to-blue gradient in front of its own triangle mesh) is painted in the window from the numbers of the SVG (`logo.rs`) and shown beside the title of the About card. The icons (`solidify.ico`, `solidify.icns`, `window-64.rgba`, the small and medium drawings, `doc/logo/solidify-logo.svg`) are made from it by `scripts/make_icons.py`. The header of the README is the lockup of the brand (the mark and the name, nothing else), in a light and a dark version made by `scripts/make_lockups.py`; the old banner and its generator are gone.
+- **Palette:** the Ocean palette in the dark and in the light theme (`theme.rs`): the stage is the brand gradient, the text tones are the brand's, the accent is Ocean Cyan in the dark look and Ocean Ink in the light one, and the main button is a cyan pill with Ink text in both. There is a new `selection` colour and the focus ring is the accent. The default model colours, the orange of the back faces and the colours of the categories did not change. The light status colours are deeper so that they read as text.
+- **Contrast:** measured with the WCAG formulas and tested, for the palette and for the texts the window really paints, in both looks; every measured pair is at least as good as before and the weakest is 4.59:1 (4.08:1 for faint text). A defect found in review is fixed: the label of a selected segment of a selector was painted in the wrong colour (2.11:1 in the dark look, 4.31:1 in the light one).
+- **Pictures of the status:** `doc/status/*.svg` are regenerated from the new palette. The note [Visual identity](visual-identity.md) has the tokens, the contrast table, how to regenerate every asset and a study of the Inter font, which is not adopted.
+- **Not seen:** the window on a screen. The layout was looked at in pictures drawn by the repository's own `render_previews` (a CPU picture: no OpenGL, so not the model colour, the deviation ramp or the back faces); not seen either are the icons in the file managers of the systems and the lockups on GitHub.
+
+## 2026-11-19 - The program is renamed: openSTL becomes Solidify (`rename-dev`)
+
+The program is called Solidify from today; it was called openSTL. The conversion and the window do the same as before; what changes for a user is listed here. The entries below were renamed with it: where they say Solidify, the program was still called openSTL.
+
+- **Commands:** `openstl` is `solidify`, `openstl-gui` is `solidify-gui` (`solidify.exe` and `solidify-gui.exe` on Windows). The Cargo packages are `solidify-core`, `solidify-view`, `solidify-cli` and `solidify-gui` (`cargo build --release -p solidify-cli`), their folders `crates/solidify-*`, the Rust paths `solidify_core::`. `solidify --version` prints `solidify 0.1.0`.
+- **Environment variables:** every `OPENSTL_*` is `SOLIDIFY_*` (`SOLIDIFY_GL`, `SOLIDIFY_BACKEND`, `SOLIDIFY_NO_OPEN_EVENTS` and the ones of the tests and the scripts), and `$OPENSTL` of `real_world_report.py` and `make_3mf_slicers.py` is `$SOLIDIFY`. The old names are not read any more.
+- **Settings folder:** `%APPDATA%\openSTL` is `%APPDATA%\Solidify`, `~/Library/Application Support/openSTL` is `~/Library/Application Support/Solidify`, `$XDG_CONFIG_HOME/openstl` (or `~/.config/openstl`) is `$XDG_CONFIG_HOME/solidify` (or `~/.config/solidify`). The old file is not read and not moved: copy `settings.txt` to the new folder to keep the settings.
+- **Repository:** `https://github.com/OrynDesign/Solidify`, written once in `Cargo.toml` (`repository`); the window takes the address of the About card and of the issue page of the Help menu from it. The repository does not exist under this name yet: the links do not open until it is renamed or moved.
+- **What the program writes:** the `FILE_NAME` of a STEP file names `Solidify` (the author) and `Solidify <version>` (the preprocessor and the originating system); the face report has `"format": "solidify-face-report"`; the temporary file next to a result ends in `.solidify-tmp`; the report of the Help menu is the block `solidify-report` with the key `solidify:`, and the zip is `solidify-report-<time>.zip`. `scripts/collect_feedback.py` reads these and, for the issues filed before today, the old ones (`openstl-report`, `openstl:`, `- openSTL:`); its digest column is `solidify`.
+- **Packages and desktop:** `solidify-<version>-linux-<arch>.tar.gz` and `solidify-<version>-macos-<arch>.zip`; `Solidify.app` with the executable `Solidify` and the identifier `org.solidify.solidify`; the desktop entry `solidify.desktop` (`StartupWMClass=solidify`, `Icon=solidify`); the window id is `solidify`. The files of the icons and the logo are named `solidify*`: `assets/icons/solidify*.{svg,ico,icns}`, `doc/logo/solidify-logo.svg`.
+- **Scripts:** `make_batch.py --openstl` is `--solidify`; `real_world_report.py` runs `target/release/solidify` when `--bin` and `$SOLIDIFY` are not given.
+
 ## 2026-11-19 - The maintainer's Fusion answers of 2026-11-17 and 2026-11-18, recorded (`doc-dv`)
 
 Documents only, no code. What Fusion said (the maintainer opened the files of the kits in `fusion-test/` of the branch `rev`):

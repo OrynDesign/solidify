@@ -18,13 +18,12 @@ This script turns it into
     percentage, with the criteria of every level;
   - the pictures, drawn here with the standard library only, so they show in a
     private repository and need no service: `doc/status/bar-<percent>-<mode>.svg`
-    (the progress bars), `doc/status/dot-<tone>-<mode>.svg` (the dot of a check) and
-    the banner at the top of the README, `doc/readme/banner-<mode>.svg`. They are
-    drawn by `readme_images.py` with the palette of the window
-    (`crates/solidify-gui/src/theme.rs`), the logo and the outlines of
-    `scripts/wordmark.json` (made by `scripts/make_wordmark.py`, only needed when
-    the words or digits change). The README picks the dark or the light version
-    with `<picture>`.
+    (the progress bars) and `doc/status/dot-<tone>-<mode>.svg` (the dot of a check).
+    They are drawn by `readme_images.py` with the palette of the window
+    (`crates/solidify-gui/src/theme.rs`) and the outlines of the digits in
+    `scripts/wordmark.json` (made by `scripts/make_wordmark.py`, only needed when the
+    digits change). The README picks the dark or the light version with `<picture>`.
+    The header of the README is not drawn here: it is the official lockup in `brand/`.
 
 The percentage of an item is the `percent` of its level in `scales` of the data file:
 no number is written by hand anywhere else. To change the status: edit
@@ -51,17 +50,16 @@ import sys
 from pathlib import Path
 
 from readme_images import (
-    BAR_H, BAR_W, LOGO, MODES, THEME, TONES, WORDMARK, StatusError, banners, bar_file, bar_svg,
-    check_safe, dot_file, dot_svg, read_theme,
+    BAR_H, BAR_W, MODES, THEME, TONES, WORDMARK, StatusError, bar_file, bar_svg, check_safe,
+    dot_file, dot_svg, read_theme,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "doc" / "status.json"
 README = ROOT / "README.md"
-# The folder that holds the pictures (`readme/`: the banner, `status/`: bars and dots)
-# and the page `status.md`.
+# The folder that holds the pictures (`status/`: bars and dots) and the page `status.md`.
 IMAGES = ROOT / "doc"
-FOLDERS = ("readme", "status")
+FOLDERS = ("status",)
 PAGE = "status.md"
 
 BEGIN = "<!-- status:begin -->"
@@ -265,17 +263,16 @@ def percents(data):
     return sorted(found)
 
 
-def expected_images(data, theme, logo=LOGO, wordmark=WORDMARK):
-    """{"folder/file.svg": SVG text} for every picture the README and the status page
-    use; each is checked to be well-formed, small and free of scripts and outside
-    references."""
+def expected_images(data, theme, wordmark=WORDMARK):
+    """{"folder/file.svg": SVG text} for every picture the status section of the README
+    and the status page use; each is checked to be well-formed, small and free of
+    scripts and outside references."""
     images = {}
     for mode in MODES:
         for percent in percents(data):
             images[f"status/{bar_file(percent, mode)}"] = bar_svg(percent, theme, mode, wordmark)
         for tone in TONES:
             images[f"status/{dot_file(tone, mode)}"] = dot_svg(tone, theme, mode)
-    images.update({f"readme/{file}": svg for file, svg in banners(theme, logo, wordmark).items()})
     for name, svg in images.items():
         check_safe(name, svg)
     return images
@@ -491,13 +488,13 @@ def prefix_of(readme_path, images_dir):
 
 
 def run(data_path=DATA, readme_path=README, images_dir=IMAGES, check=False, out=print,
-        theme_path=THEME, logo_path=LOGO, wordmark_path=WORDMARK):
+        theme_path=THEME, wordmark_path=WORDMARK):
     """Rewrites the README block, the status page and the pictures, or (with `check`)
     only compares them. Returns how many files were out of date (without `check` they
     have just been rewritten or removed)."""
     data = load(data_path)
     readme_path, images_dir = Path(readme_path), Path(images_dir)
-    images = expected_images(data, read_theme(theme_path), logo_path, wordmark_path)
+    images = expected_images(data, read_theme(theme_path), wordmark_path)
 
     stale = []  # (path, reason, new text or None to delete, newline)
     text, newline = _read(readme_path)
@@ -558,8 +555,8 @@ def _shown(path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Render the Status section of README.md, doc/status.md and the pictures "
-        "of the README from doc/status.json and the palette of the window."
+        description="Render the Status section of README.md, doc/status.md and its pictures "
+        "from doc/status.json and the palette of the window."
     )
     parser.add_argument(
         "--check", action="store_true", help="change nothing; exit 1 if something is out of date"
@@ -567,7 +564,7 @@ def main(argv=None):
     parser.add_argument("--data", default=str(DATA), help="the data file (default: doc/status.json)")
     parser.add_argument("--readme", default=str(README), help="the README to update (default: README.md)")
     parser.add_argument(
-        "--images", default=str(IMAGES), help="the folder with readme/, status/ and status.md (default: doc)"
+        "--images", default=str(IMAGES), help="the folder with status/ and status.md (default: doc)"
     )
     parser.add_argument("--theme", default=str(THEME), help="the palette of the window (theme.rs)")
     args = parser.parse_args(argv)

@@ -209,12 +209,13 @@ to STEP with enough reliability, precision and lightness; until then the page th
 
 ### The look
 
-The logo is a charcoal tile with a cube whose faces are white and silver and whose
-mesh is blue (the "Charcoal blue" colourway, `doc/logo/solidify-logo.svg`), and the
-window takes its colours from it: charcoal in the dark look, white and silver in the
-light one, and the blue of the mesh (`#3D6CF0`) as the one accent colour for the
-Convert button, the highlighted menu entry, the active toggle and the
-drag-and-drop highlight.
+The logo is the Solidify mark: a black tile with an S in a cyan-to-blue gradient and, behind it, the
+same S with a triangle mesh in it (`brand/solidify-mark.svg`). The window takes its colours from the
+brand's Ocean palette: near-black in the dark look and white with a wash of cyan in the light one, and
+cyan as the one accent colour (a deeper cyan, Ocean Ink, where the surface is light, because cyan
+alone is too pale for lines and small text on white) for the Convert button, the highlighted menu
+entry, the active toggle and the drag-and-drop highlight. Both looks keep every text readable: the
+contrast of each pair is measured by tests and listed in [visual-identity.md](visual-identity.md).
 
 **Navigating the 3D preview**
 

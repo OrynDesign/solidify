@@ -606,7 +606,8 @@ linker finds them), builds for the Mac targets with Rust 1.92 (checked for both 
 calls do it), `cargo-bundle` and `cargo-packager` (new tools; the bundle is a script),
 `create-dmg`.
 
-Decided by the maintainer: the bundle identifier `org.solidify.solidify`; the deliverable is
+Decided by the maintainer: a bundle identifier made from the name of the program only (`org.solidify.solidify`; it was
+`org.openstl.openstl` until the rename of 2026-11-19); the deliverable is
 a **zip** only (no `.dmg`); **no CI workflow** for now; **no Apple Developer account**, so
 an ad hoc signature and no notarisation (the `--sign` and `--notarize` switches stay for
 anyone who has a certificate); and the Mac wording "Reveal in Finder" for "Show in folder".

@@ -21,7 +21,10 @@ scripts/                setup-windows.ps1 (+ .cmd wrapper)
                         make_batch.py (a mixed folder of models, converted in one batch and judged
                         by OpenCASCADE)
                         make_latin_fonts.py, make_cjk_fonts.py, check_fonts.py (the fonts of the window)
-                        make_icons.py (the Windows icon from the logo), make_icns.py (the macOS icon)
+                        make_icons.py (the icons and the drawings they come from, derived from the mark),
+                        make_icns.py (the macOS icon), make_lockups.py (the lockups of brand/ without the
+                        line under the wordmark), contrast_table.py (the contrast of the palette),
+                        test_make_icons.py, test_brand.py, test_contrast_table.py
                         package-linux.sh, install-linux-user.sh (the Linux tarball and its installer)
                         package-macos.sh, make_macos_bundle.py (the macOS zip and Solidify.app)
                         make_status.py, readme_images.py, make_wordmark.py + wordmark.json,
@@ -33,6 +36,7 @@ scripts/                setup-windows.ps1 (+ .cmd wrapper)
                         collect_feedback.py, test_collect_feedback.py, fixtures/feedback/ (the reports of
                         the Help menu, read from GitHub issues: see Reporting a problem)
 .github/ISSUE_TEMPLATE/ the issue templates and config.yml that go with the Help menu
+brand/                  the logo as the brand publishes it (the mark, two lockups) and where it comes from
 samples/real-world/     seven models from real projects (not ours: see its README for the licences) and the
                         table of what the program makes of them, the place for those numbers
 crates/
@@ -139,7 +143,8 @@ crates/
       langs/                one file per language
     theme.rs              colours (light, dark), sizes, type scale, the egui style
     fonts.rs              Open Sans, the two CJK subsets and egui's fonts as fallback
-    icons.rs              the logo and the small icons, drawn with the painter
+    icons.rs              the small icons, drawn with the painter, and the entry point of the logo
+    logo.rs               the mark of the brand, painted from the numbers of the SVG (tests compare them)
     widgets.rs            main button, segmented control, rows, glass panels
     app.rs                state, worker threads (read, repair, convert), the frame, the tests
     topbar.rs             logo, the menus as data (File, Settings, Help), tagline
@@ -174,11 +179,11 @@ crates/
     viewer.rs             3D preview: OpenGL drawing + mouse navigation
     preview.rs            (tests only) software picture of the window, see Testing
     assets/fonts/         Open Sans, Noto Sans SC and JP subsets and their licences
-    assets/icons/         the two small drawings of the logo, solidify.ico, solidify.icns, window-64.rgba
+    assets/icons/         the two small drawings of the mark, solidify.ico, solidify.icns, window-64.rgba
     assets/linux/         solidify.desktop
     assets/macos/         Info.plist.in
-doc/                    documentation (this folder), logo in doc/logo, README pictures in doc/readme
-                        and doc/status, the generated doc/status.md from doc/status.json
+doc/                    documentation (this folder), the mark in doc/logo, the pictures of the Status
+                        section in doc/status, the generated doc/status.md from doc/status.json
 ```
 
 `default-members` are the core, the view crate and the CLI, so a plain
@@ -1183,26 +1188,30 @@ and the report ([Inspecting the result](#inspecting-the-result)); the window on 
   the blockers, the report of the export) is never a ready-made sentence: the
   sentence is built each time the window is drawn, in the language of the moment.
   See [Languages](#languages).
-- **Logo and icon.** `doc/logo/solidify-logo.svg` is a charcoal rounded tile with a
-  cube: white and silver solid faces (top and right) and a blue mesh on the left
-  face, a mesh turning into a solid (the "Charcoal blue" colourway). The logo
-  gives the window its colours: the neutrals are the charcoal of the tile (dark
-  theme) and the white and silver of the cube (light theme), and the blue of the
-  mesh, `#3D6CF0` (`BRAND_BLUE` in `theme.rs`), is the one brand colour, the accent
-  of both themes (white text on it reads at 4.6 : 1). Text that is not on an accent
-  fill is drawn in the text colour: the accent is for fills, outlines and washes
-  (the drop label and the title of the drop card used to be accent-coloured, about
-  3 : 1 against the wash, and are not any more). Orange is not a brand colour:
-  it marks warnings and the back faces of the 3D view. Because the mesh turns into
-  noise when small there are
-  three drawings (the full one, `solidify-medium.svg`, `solidify-small.svg`), and
-  `scripts/make_icons.py` renders them with a headless Edge or Chrome into
-  `solidify.ico` (9 sizes: the small drawing up to 48 px, the medium one at 64, the
-  full one from 128) and `window-64.rgba`. `build.rs` embeds the icon and the
-  version information in the .exe with `rc.exe` through the `winresource` build
-  dependency (nothing of it ends up in the program; without `rc.exe` the build goes
-  on and only the icon is missing); the window icon is set at run time. The logo
-  inside the window is the same drawing, painted by `icons::logo`.
+- **Logo, icons and palette.** The logo is the mark of the brand, `brand/solidify-mark.svg`
+  (a verbatim copy of the file the maintainer publishes; `brand/README.md` says where it
+  comes from): a black rounded tile, an S of bars and bends in a cyan-to-blue gradient and, behind
+  it, the same S as a wash with a mesh of triangles in it: what it was, behind what it is now.
+  The window paints it with the painter (`logo.rs`: the numbers and colours of the SVG, no image
+  and no SVG library; `icons::logo` is the entry point and `detailed`, from about 64 points,
+  adds the mesh); tests read the file and compare numbers, colours and the pixels that come out.
+  The colours of the window are the Ocean palette of the brand (`theme.rs`; the reason of every
+  value and the contrast of every pair are in [visual-identity.md](visual-identity.md)): the stage
+  is the brand's page gradient, the accent is Ocean Cyan on the dark surfaces and the deeper Ocean
+  Ink on the light ones (the brand forbids cyan lines and small text on white), the main button is
+  the brand's pill (cyan with Ink text, with a thin Deep Cyan edge on light surfaces) and what is
+  selected or highlighted is the accent with the text of the accent. Text that is not on an
+  accent fill is drawn in the text colour (links are the exception). Every text and mark is
+  measured against what it sits on, by the tests of `theme.rs`, of `widgets.rs` and by an audit of
+  ten screens and the queue in both looks (WCAG contrast). Orange is not a brand colour: it marks warnings and
+  the back faces of the 3D view. Because the mesh turns into noise when small, `scripts/make_icons.py`
+  derives three drawings from the mark (the mark itself, `solidify-medium.svg` and
+  `solidify-small.svg`) and renders them, with a headless Edge or Chrome or with `rsvg-convert`, into
+  `solidify.ico` (9 sizes: the small drawing up to 48 px, the medium one at 64, the full one from 128)
+  and `window-64.rgba`; `make_icns.py` makes the macOS icon. `build.rs` embeds the icon and the
+  version information in the .exe with `rc.exe` through the `winresource` build dependency (nothing
+  of it ends up in the program; without `rc.exe` the build goes on and only the icon is missing); the
+  window icon is set at run time.
 
 ## Reporting a problem and sending feedback (the Help menu)
 
@@ -2508,7 +2517,7 @@ has 16 checks and `scripts/check_shaders.py` 80 (Mesa, no display):
   model would be. It is how the layout was judged without opening the window; it is
   not part of a normal test run.
 - Outside `cargo test`: `scripts/make_parts.py` and `scripts/verify_step.py`
-  (OpenCASCADE builds a part (the six hollow ones among them, judged with `--solids` and `--voids`), tessellates it, solidify converts it, OpenCASCADE reads
+  (OpenCASCADE builds a part (the six hollow ones among them, judged with `--solids` and `--voids`), tessellates it, Solidify converts it, OpenCASCADE reads
   the result and compares volume, area, bounding box and the number of faces and of
   each curved kind; fourteen parts, among them a tilted bracket, a shaft, a chamfered
   boss, a rounded one, a dome, plates with a rounded or a chamfered top edge, a

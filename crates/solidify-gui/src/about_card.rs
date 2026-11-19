@@ -45,13 +45,14 @@
 use eframe::egui::style::ScrollStyle;
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Frame, Id, Key, Margin, Modifiers, Rect, Response,
-    ScrollArea, Sense, Stroke, WidgetInfo, WidgetType, vec2,
+    ScrollArea, Sense, Stroke, WidgetInfo, WidgetType, pos2, vec2,
 };
 
 use crate::about::{self, About, Link};
 use crate::app::App;
 use crate::feedback;
 use crate::i18n::{Lang, Msg};
+use crate::icons;
 use crate::theme::{
     BUTTON_HEIGHT, INSPECTOR_RADIUS, Palette, STAGE_MARGIN, TEXT_BODY, TEXT_SMALL, TEXT_TITLE,
     semibold,
@@ -66,6 +67,9 @@ const CARD_MIN_WIDTH: f32 = 300.0;
 const CARD_PADDING: i8 = 24;
 /// Space between the parts of the card.
 const GAP: f32 = 10.0;
+/// The mark at the left of the title, and the space between it and the title.
+const LOGO: f32 = 34.0;
+const LOGO_GAP: f32 = 12.0;
 
 /// What the card remembers between frames.
 #[derive(Default)]
@@ -162,7 +166,7 @@ fn show(ctx: &egui::Context, lang: Lang, words: &About, held: &mut Option<Id>) -
     let inside = width - 2.0 * (f32::from(CARD_PADDING) + 1.0);
     // The room for the body: what the window leaves, less the padding, the title, the button
     // and the gaps around them.
-    let title_height = TEXT_TITLE * 1.5;
+    let title_height = (TEXT_TITLE * 1.5).max(LOGO);
     let body_room = (screen.height()
         - 2.0 * STAGE_MARGIN
         - 2.0 * (f32::from(CARD_PADDING) + 1.0)
@@ -191,15 +195,26 @@ fn show(ctx: &egui::Context, lang: Lang, words: &About, held: &mut Option<Id>) -
             ui.style_mut().spacing.scroll = ScrollStyle::solid();
             let width = ui.available_width();
             let painter = ui.painter().clone();
+            // The mark, and the title beside it.
             let galley = widgets::wrapped(
                 &painter,
                 lang.t(Msg::AboutTitle),
                 semibold(TEXT_TITLE),
                 p.text,
-                width,
+                width - LOGO - LOGO_GAP,
             );
-            let (rect, _) = ui.allocate_exact_size(vec2(width, galley.size().y), Sense::hover());
-            painter.galley(rect.min, galley, p.text);
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(width, galley.size().y.max(LOGO)), Sense::hover());
+            icons::logo(
+                &painter,
+                Rect::from_min_size(rect.min, vec2(LOGO, LOGO)),
+                false,
+            );
+            let text_at = pos2(
+                rect.left() + LOGO + LOGO_GAP,
+                rect.center().y - galley.size().y / 2.0,
+            );
+            painter.galley(text_at, galley, p.text);
             ui.add_space(GAP);
 
             let (licence, source) = ScrollArea::vertical()

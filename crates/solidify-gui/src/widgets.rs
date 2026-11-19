@@ -18,8 +18,8 @@ use eframe::egui::{
 
 use crate::icons::{self, Icon};
 use crate::theme::{
-    BUTTON_HEIGHT, BUTTON_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS, Palette, TEXT_BODY, TEXT_SMALL,
-    semibold,
+    BUTTON_BUSY, BUTTON_HEIGHT, BUTTON_PRESSED, BUTTON_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS,
+    Palette, TEXT_BODY, TEXT_SMALL, semibold,
 };
 
 /// The palette of the theme `ui` is drawn in.
@@ -63,18 +63,20 @@ pub fn glass(painter: &Painter, p: &Palette, rect: Rect, radius: u8, lift: f32) 
     );
 }
 
-/// The ring that shows which control has the keyboard focus.
+/// The ring that shows which control has the keyboard focus, in the accent (at least 3 : 1
+/// against every surface in both themes: see the tests of `theme.rs`).
 pub(crate) fn focus_ring(painter: &Painter, p: &Palette, rect: Rect, radius: u8) {
     painter.rect_stroke(
         rect.expand(3.0),
         CornerRadius::same(radius.saturating_add(3)),
-        Stroke::new(2.0, p.accent_soft),
+        Stroke::new(2.0, p.accent),
         StrokeKind::Outside,
     );
 }
 
-/// The main button: as wide as the space it is given, in the accent colour. While
-/// `busy` it shows a spinner before the label and cannot be pressed.
+/// The main button: as wide as the space it is given, the pill of the brand (cyan with Ink
+/// text, and a 1 px outline that shows its edge on light surfaces). While `busy` it shows a
+/// spinner before the label and cannot be pressed.
 pub fn primary_button(ui: &mut Ui, label: &str, enabled: bool, busy: bool) -> Response {
     let p = palette(ui);
     let size = Vec2::new(ui.available_width(), BUTTON_HEIGHT);
@@ -94,18 +96,18 @@ pub fn primary_button(ui: &mut Ui, label: &str, enabled: bool, busy: bool) -> Re
     let pressed = enabled && response.is_pointer_button_down_on();
     let fill = match (enabled, busy) {
         (true, _) => {
-            let color = p.accent.lerp_to_gamma(p.accent_hover, hover);
+            let color = p.button.lerp_to_gamma(p.button_hover, hover);
             if pressed {
-                color.lerp_to_gamma(Color32::BLACK, 0.14)
+                color.lerp_to_gamma(Color32::BLACK, BUTTON_PRESSED)
             } else {
                 color
             }
         }
-        (false, true) => p.accent.gamma_multiply(0.6),
+        (false, true) => p.button.gamma_multiply(BUTTON_BUSY),
         (false, false) => p.field,
     };
     let text_color = if enabled || busy {
-        p.on_accent
+        p.on_button
     } else {
         p.text_faint
     };
@@ -117,11 +119,19 @@ pub fn primary_button(ui: &mut Ui, label: &str, enabled: bool, busy: bool) -> Re
             offset: [0, 5],
             blur: 16,
             spread: 0,
-            color: p.accent.gamma_multiply(0.30 + 0.15 * hover),
+            color: p.button.gamma_multiply(0.30 + 0.15 * hover),
         };
         painter.add(glow.as_shape(rect, radius));
     }
     painter.rect_filled(rect, radius, fill);
+    if enabled || busy {
+        let edge = if busy {
+            p.button_edge.gamma_multiply(BUTTON_BUSY)
+        } else {
+            p.button_edge
+        };
+        painter.rect_stroke(rect, radius, Stroke::new(1.0, edge), StrokeKind::Inside);
+    }
     if response.has_focus() {
         focus_ring(painter, p, rect, BUTTON_RADIUS);
     }
@@ -268,10 +278,18 @@ pub fn segmented(ui: &mut Ui, id_salt: &str, labels: &[&str], selected: usize) -
         if response.clicked() {
             clicked = Some(i);
         }
+        // The label under the knob is in the text of the accent (what reads on it), the others
+        // in the text colour. The colour has to be an override: a galley keeps the colour it was
+        // laid out in and only takes the one given to `galley` where it has none, so the label
+        // used to stay in the text colour whatever was under it (white on the cyan knob of the
+        // dark look, 2.1 : 1).
         let on = (1.0 - (position - i as f32).abs()).clamp(0.0, 1.0);
-        let color = p.text_soft.lerp_to_gamma(p.on_accent, on);
-        ui.painter()
-            .galley(cell.center() - galley.size() / 2.0, galley, color);
+        let color = p.text.lerp_to_gamma(p.on_accent, on);
+        ui.painter().galley_with_override_text_color(
+            cell.center() - galley.size() / 2.0,
+            galley,
+            color,
+        );
         if response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -496,4 +514,120 @@ pub fn help_button(ui: &mut Ui, name: &str) -> Response {
     response
         .on_hover_text(name)
         .on_hover_cursor(CursorIcon::PointingHand)
+}
+
+#[cfg(test)]
+mod tests {
+    //! What the widgets draw, read from the shapes they hand to the painter: the colour a label is
+    //! painted in and the colour of what is under it, not the fields of the palette that they
+    //! were meant to come from (a label of the segmented control was laid out in the text colour
+    //! and "painted" in the colour of the accent's text, which the painter ignored).
+
+    use super::*;
+    use crate::app::tests::{context, painted_texts};
+    use crate::fonts::Cjk;
+    use crate::i18n::Lang;
+    use crate::theme::contrast;
+    use eframe::egui::{FullOutput, RawInput, Theme};
+
+    /// Runs `add` in three frames of a window in the look `theme` (the animations are at rest in
+    /// the last) and returns the last.
+    fn drawn(theme: Theme, add: impl Fn(&mut Ui)) -> FullOutput {
+        let ctx = context(theme, Cjk::first_for(Lang::English));
+        let mut out = None;
+        for i in 0..3 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420.0, 200.0))),
+                time: Some(f64::from(i) * 0.1),
+                ..Default::default()
+            };
+            out = Some(ctx.run_ui(input, |ui| add(ui)));
+        }
+        out.unwrap()
+    }
+
+    /// The filled rectangles of a frame, in the order they were painted.
+    fn fills(out: &FullOutput) -> Vec<(Rect, Color32)> {
+        fn walk(shape: &Shape, found: &mut Vec<(Rect, Color32)>) {
+            match shape {
+                Shape::Rect(rect) if rect.fill != Color32::TRANSPARENT => {
+                    found.push((rect.rect, rect.fill));
+                }
+                Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, found)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for clipped in &out.shapes {
+            walk(&clipped.shape, &mut found);
+        }
+        found
+    }
+
+    #[test]
+    fn every_label_of_the_segmented_control_reads_on_what_is_under_it() {
+        let labels = ["Model", "Deviation", "Shapes"];
+        for theme in [Theme::Dark, Theme::Light] {
+            let p = Palette::of(theme == Theme::Dark);
+            for selected in 0..labels.len() {
+                let out = drawn(theme, |ui| {
+                    segmented(ui, "choice", &labels, selected);
+                });
+                let (fills, texts) = (fills(&out), painted_texts(&out));
+                for (i, label) in labels.iter().enumerate() {
+                    let (rect, _, colour, _) = texts
+                        .iter()
+                        .find(|t| t.3 == *label)
+                        .unwrap_or_else(|| panic!("{label} is not painted"));
+                    // What is under the middle of the label: the last fill painted there.
+                    let (_, under) = fills
+                        .iter()
+                        .rev()
+                        .find(|(r, _)| r.contains(rect.center()))
+                        .unwrap_or_else(|| panic!("nothing is under {label}"));
+                    // The knob is under the selected label, the track under the others.
+                    assert_eq!(
+                        *under,
+                        if i == selected { p.accent } else { p.field },
+                        "{label}"
+                    );
+                    let ratio = contrast(*colour, *under);
+                    assert!(
+                        ratio >= 4.5,
+                        "{theme:?}: {label} (the choice is {selected}) is painted in {colour:?} on {under:?}: {ratio:.2} : 1"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_label_of_the_main_button_reads_on_its_fill_and_while_it_is_not_pressable() {
+        for theme in [Theme::Dark, Theme::Light] {
+            let p = Palette::of(theme == Theme::Dark);
+            for (enabled, busy) in [(true, false), (true, true), (false, false)] {
+                let out = drawn(theme, |ui| {
+                    primary_button(ui, "Convert", enabled, busy);
+                });
+                let (fills, texts) = (fills(&out), painted_texts(&out));
+                let (rect, _, colour, _) =
+                    texts.iter().find(|t| t.3 == "Convert").expect("the label");
+                let (_, under) = fills
+                    .iter()
+                    .rev()
+                    .find(|(r, _)| r.contains(rect.center()))
+                    .unwrap();
+                // The busy fill is translucent in the real window; over the card it is lighter,
+                // and the label must still read: the weaker case is on the darker surface.
+                let ratio = contrast(*colour, *under);
+                assert!(
+                    ratio >= if enabled { 4.5 } else { 3.0 },
+                    "{theme:?}, enabled {enabled}, busy {busy}: {colour:?} on {under:?} is {ratio:.2} : 1"
+                );
+                if enabled && !busy {
+                    assert_eq!(*under, p.button);
+                }
+            }
+        }
+    }
 }

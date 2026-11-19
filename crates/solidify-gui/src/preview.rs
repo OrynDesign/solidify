@@ -97,6 +97,13 @@ impl Canvas {
         }
     }
 
+    /// The colour of the pixel at (`x`, `y`) as bytes (the background is opaque).
+    pub fn pixel(&self, x: usize, y: usize) -> [u8; 3] {
+        let [r, g, b, _] =
+            self.pixels[y * self.width + x].map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        [r, g, b]
+    }
+
     /// Writes the image as a binary PPM (colours only; the background is opaque).
     pub fn save_ppm(&self, path: &Path) -> std::io::Result<()> {
         let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);

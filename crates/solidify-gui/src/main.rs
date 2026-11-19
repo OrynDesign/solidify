@@ -30,6 +30,7 @@ mod inspect_gl;
 mod inspect_list;
 mod inspect_panel;
 mod inspector;
+mod logo;
 mod macos;
 mod menu;
 mod model_colour;

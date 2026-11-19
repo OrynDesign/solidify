@@ -9,6 +9,7 @@
     python scripts/test_make_status.py
 """
 
+import colorsys
 import contextlib
 import io
 import json
@@ -403,45 +404,47 @@ class ReplaceBlockTests(unittest.TestCase):
 
 
 THEME_SOURCE = """
-const BRAND_BLUE: Color32 = rgb(0x3D6CF0);
+const OCEAN_CYAN: Color32 = rgb(0x1ABFFF);
+const OCEAN_INK: Color32 = rgb(0x117EA8);
+const INK: Color32 = rgb(0x0A0A09);
 pub const HERO_RADIUS: u8 = 28;
 pub const CONTROL_RADIUS: u8 = 10;
 pub const INSPECTOR_RADIUS: u8 = 20;
 
 static LIGHT: Palette = Palette {
-    stage_top: rgb(0xFAFAFB),
-    stage_bottom: rgb(0xDEE0E4),
-    glass_stroke: rgba(0x14161A, 26),
+    stage_top: rgb(0xFFFFFF),
+    stage_bottom: rgb(0xE1F7FF),
+    glass_stroke: rgba(0x19BBFA, 56),
     shadow: Color32::from_black_alpha(30),
     popup: rgb(0xFFFFFF),
-    field: rgb(0xE6E8EB),
-    canvas: rgb(0xF1F2F4),
-    hairline: rgba(0x14161A, 28),
-    text: rgb(0x17181B),
-    text_soft: rgb(0x50545B),
-    text_faint: rgb(0x666A72),
-    accent: BRAND_BLUE,
-    accent_soft: rgba(0x3D6CF0, 34),
+    field: rgb(0xE4EEF2),
+    canvas: rgb(0xF5FCFF),
+    hairline: rgba(0x19BBFA, 56),
+    text: INK,
+    text_soft: rgb(0x34373D),
+    text_faint: rgb(0x565B63),
+    accent: OCEAN_INK,
+    accent_soft: rgba(0x1ABFFF, 46),
     on_accent: rgb(0xFFFFFF),
-    model: [0.50, 0.54, 0.62],
-    ok: rgb(0x1F9D55),
-    warn: rgb(0xD9731A),
+    model: [0.43, 0.53, 0.58],
+    ok: rgb(0x15803D),
+    warn: rgb(0xB55B00),
 };
 
 static DARK: Palette = Palette {
-    stage_top: rgb(0x2B2D32),
-    stage_bottom: rgb(0x101113),
-    glass_stroke: rgba(0xFFFFFF, 28),
-    popup: rgb(0x2A2C31),
-    field: rgb(0x2D2F34),
-    canvas: rgb(0x17181B),
-    hairline: rgba(0xFFFFFF, 30),
-    text: rgb(0xECEDEF),
-    text_soft: rgb(0xA9ACB3),
-    text_faint: rgb(0x8F9299),
-    accent: BRAND_BLUE,
-    accent_soft: rgba(0x3D6CF0, 44),
-    on_accent: rgb(0xFFFFFF),
+    stage_top: rgb(0x0E1315),
+    stage_bottom: rgb(0x030506),
+    glass_stroke: rgba(0xFFFFFF, 26),
+    popup: rgb(0x182126),
+    field: rgb(0x1C262B),
+    canvas: rgb(0x0A0E10),
+    hairline: rgba(0xFFFFFF, 26),
+    text: rgb(0xFFFFFF),
+    text_soft: rgb(0xB0B8BC),
+    text_faint: rgb(0x869196),
+    accent: OCEAN_CYAN,
+    accent_soft: rgba(0x1ABFFF, 40),
+    on_accent: INK,
     ok: rgb(0x4CC27F),
     warn: rgb(0xFFA45C),
 };
@@ -460,20 +463,24 @@ class ThemeTests(unittest.TestCase):
         folder, path = theme_file()
         self.addCleanup(folder.cleanup)
         theme = ri.read_theme(path)
-        self.assertEqual(theme["dark"]["accent"], ("#3d6cf0", 1.0))
-        self.assertEqual(theme["light"]["accent"], ("#3d6cf0", 1.0))
-        self.assertEqual(theme["dark"]["stage_top"], ("#2b2d32", 1.0))
-        self.assertEqual(theme["light"]["text"], ("#17181b", 1.0))
-        colour, opacity = theme["dark"]["glass_stroke"]
+        # A colour written as a name of a `const` is followed to its value.
+        self.assertEqual(theme["dark"]["accent"], ("#1abfff", 1.0))
+        self.assertEqual(theme["light"]["accent"], ("#117ea8", 1.0))
+        self.assertEqual(theme["light"]["text"], ("#0a0a09", 1.0))
+        self.assertEqual(theme["dark"]["popup"], ("#182126", 1.0))
+        colour, opacity = theme["dark"]["hairline"]
         self.assertEqual(colour, "#ffffff")
-        self.assertAlmostEqual(opacity, 28 / 255)
-        self.assertEqual(theme["radius"], {"HERO_RADIUS": 28, "CONTROL_RADIUS": 10, "INSPECTOR_RADIUS": 20})
+        self.assertAlmostEqual(opacity, 26 / 255)
+        colour, opacity = theme["light"]["hairline"]
+        self.assertEqual(colour, "#19bbfa")
+        self.assertAlmostEqual(opacity, 56 / 255)
+        self.assertEqual(theme["radius"], {"CONTROL_RADIUS": 10})
 
     def test_a_palette_that_is_missing_or_incomplete_is_refused(self):
         for source, text in (
             ("nothing", "no `static DARK"),
-            (THEME_SOURCE.replace("    text: rgb(0xECEDEF),\n", ""), "no usable text"),
-            (THEME_SOURCE.replace("pub const HERO_RADIUS: u8 = 28;", ""), "HERO_RADIUS"),
+            (THEME_SOURCE.replace("    text: INK,\n", ""), "no usable text"),
+            (THEME_SOURCE.replace("pub const CONTROL_RADIUS: u8 = 10;", ""), "CONTROL_RADIUS"),
         ):
             folder, path = theme_file(source)
             self.addCleanup(folder.cleanup)
@@ -486,39 +493,17 @@ class ThemeTests(unittest.TestCase):
         for mode in ri.MODES:
             for name in ri.COLORS:
                 self.assertRegex(theme[mode][name][0], "^#[0-9a-f]{6}$")
-        self.assertEqual(theme["dark"]["accent"][0], theme["light"]["accent"][0])  # the one brand colour
-        self.assertGreater(theme["radius"]["HERO_RADIUS"], theme["radius"]["CONTROL_RADIUS"])
+        # The accent is the cyan of the brand in both looks, a deeper one on the light surfaces.
+        lightness = {}
+        for mode in ri.MODES:
+            red, green, blue = (int(theme[mode]["accent"][0][i : i + 2], 16) / 255 for i in (1, 3, 5))
+            hue, lightness[mode], _ = colorsys.rgb_to_hls(red, green, blue)
+            self.assertTrue(0.5 <= hue <= 0.585, f"{mode}: hue {hue * 360:.0f} degrees")
+        self.assertGreater(lightness["dark"], lightness["light"])
+        self.assertGreaterEqual(theme["radius"]["CONTROL_RADIUS"], 8)
 
 
 class PictureTests(unittest.TestCase):
-    def test_the_banner_comes_in_two_modes_with_the_colours_of_the_window(self):
-        theme = ri.read_theme()
-        banners = ri.banners(theme)
-        self.assertEqual(sorted(banners), ["banner-dark.svg", "banner-light.svg"])
-        for mode in ri.MODES:
-            svg = banners[f"banner-{mode}.svg"]
-            ri.check_safe(mode, svg)
-            for name in ("stage_top", "stage_bottom", "text", "accent"):
-                self.assertIn(theme[mode][name][0], svg, f"{mode} {name}")
-            self.assertIn('<path transform="translate(', svg)  # the words are outlines, not text
-            self.assertNotIn("<text", svg)
-            self.assertNotIn("font-family", svg)
-            self.assertIn("vbg", svg)  # the logo is in it
-        self.assertNotEqual(banners["banner-dark.svg"], banners["banner-light.svg"])
-
-    def test_the_banner_follows_the_palette_it_is_given(self):
-        folder, path = theme_file(THEME_SOURCE.replace("0x3D6CF0)", "0x112233)", 1))
-        self.addCleanup(folder.cleanup)
-        svg = ri.banners(ri.read_theme(path))["banner-dark.svg"]
-        self.assertIn("#112233", svg)
-
-    def test_the_banner_is_small_and_always_the_same(self):
-        theme = ri.read_theme()
-        first = ri.banners(theme)
-        self.assertEqual(first, ri.banners(theme))
-        for name, svg in first.items():
-            self.assertLess(len(svg.encode("utf-8")), 24 * 1024, name)
-
     def fill_of(self, svg, colour):
         """The width of the rectangle painted `colour` (the filled part of a bar)."""
         root = ET.fromstring(svg)
@@ -568,8 +553,7 @@ class PictureTests(unittest.TestCase):
             {
                 "status/bar-%d-%s.svg" % (p, m) for p in (0, 30, 60, 90) for m in ri.MODES
             }
-            | {"status/dot-%s-%s.svg" % (t, m) for t in ri.TONES for m in ri.MODES}
-            | {"readme/banner-dark.svg", "readme/banner-light.svg"},
+            | {"status/dot-%s-%s.svg" % (t, m) for t in ri.TONES for m in ri.MODES},
         )
 
     def test_unsafe_pictures_are_refused(self):
@@ -614,10 +598,7 @@ class RunTests(unittest.TestCase):
         self.assertIn("## Goal", text)
         self.assertIn("# Status in detail", self.ws.page.read_text(encoding="utf-8"))
         self.assertEqual(len(list(self.ws.badges.glob("*.svg"))), 8 + 6)
-        self.assertEqual(
-            sorted(p.name for p in (self.ws.images / "readme").glob("*.svg")),
-            ["banner-dark.svg", "banner-light.svg"],
-        )
+        self.assertFalse((self.ws.images / "readme").exists())  # the README header is not drawn here
 
     def test_a_second_run_changes_nothing(self):
         self.ws.run()
@@ -635,7 +616,6 @@ class RunTests(unittest.TestCase):
         self.assertIn("make_status.py", lines[-1])
         self.assertFalse(self.ws.badges.exists())
         self.assertFalse(self.ws.page.exists())
-        self.assertFalse((self.ws.images / "readme").exists())
         self.assertIn("old block", self.ws.readme_path.read_text(encoding="utf-8"))
         self.ws.run()
         count, lines = self.ws.run(check=True)
@@ -678,7 +658,7 @@ class RunTests(unittest.TestCase):
         self.ws.run()
         (self.ws.badges / "dot-ok-dark.svg").unlink()
         (self.ws.badges / "bar-60-light.svg").write_text("<svg/>", encoding="utf-8")
-        (self.ws.images / "readme" / "banner-dark.svg").write_text("<svg/>", encoding="utf-8")
+        (self.ws.badges / "bar-90-dark.svg").write_text("<svg/>", encoding="utf-8")
         count, lines = self.ws.run(check=True)
         self.assertEqual(count, 3, lines)
         self.ws.run()

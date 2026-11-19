@@ -1,11 +1,13 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="doc/readme/banner-dark.svg">
-    <img src="doc/readme/banner-light.svg" alt="openSTL, mesh to CAD converter" width="880">
+    <source media="(prefers-color-scheme: dark)" srcset="brand/solidify-lockup-dark.svg">
+    <img src="brand/solidify-lockup-light.svg" alt="Solidify, mesh to CAD converter" width="460">
   </picture>
 </p>
 
 <p align="center"><b>Turn STL meshes into CAD files you can open and edit.</b></p>
+
+<p align="center">Solidify was called openSTL until 2026-11-19.</p>
 
 ## Goal
 
@@ -153,6 +155,7 @@ system, and a script that sets up a Windows machine: [Building from source](doc/
 - [Status in detail](doc/status.md): the verification checks and how the percentages are given
 - [Building from source](doc/building.md): Windows, Linux and macOS, and the packages
 - [Architecture and technology choices](doc/architecture.md)
+- [Visual identity](doc/visual-identity.md): the mark, the Ocean palette, the contrast table and how to regenerate the icons and the pictures
 - [Git workflow and commit conventions](doc/git-workflow.md)
 - [Licensing](doc/licensing.md): what is under the GPL and what is not, the source headers
 - [Contributing](CONTRIBUTING.md) and the [contributor licence agreement](CLA.md)
@@ -188,9 +191,11 @@ the same on every platform:
   Cyrillic. Copyright 2020 The Open Sans Project Authors, SIL Open Font License
   1.1: the licence is
   [`crates/solidify-gui/assets/fonts/OFL-OpenSans.txt`](crates/solidify-gui/assets/fonts/OFL-OpenSans.txt).
-  `scripts/make_latin_fonts.py` rebuilds them from the original variable font. The banner
-  at the top of this page draws "Solidify" and the tagline as outlines of Open Sans
-  SemiBold and Regular (`scripts/make_wordmark.py`).
+  `scripts/make_latin_fonts.py` rebuilds them from the original variable font. The
+  progress bars of the Status section draw their digits as outlines of Open Sans
+  SemiBold (`scripts/make_wordmark.py`). The wordmark in the header is the brand's own,
+  set in Inter (SIL Open Font License) and drawn as outlines in the files of `brand/`;
+  Inter is not embedded in the program.
 - **Noto Sans SC** and **Noto Sans JP**, cut down to the few hundred characters of
   the Chinese and Japanese texts (about 106 and 84 KB), for those two languages.
   Copyright 2014-2021 Adobe, SIL Open Font License 1.1: the licence is

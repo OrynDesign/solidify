@@ -508,6 +508,9 @@ open is the one that needs it. Without a context the line says "OpenGL context n
   bytes even on a standard output that cannot hold a letter (Windows, redirected), and **is written only to a file
   that does not exist, or to one that exists when `--force` is given, never over an input file (`--issues`), never into the
   folder of `--reports` and never twice to one file**.
+  **Reports filed before the rename** (the program was called openSTL until 2026-11-19) carry the fence
+  `openstl-report`, the key `openstl:` and the detail line `- openSTL:`: they are read as well, and the version
+  they give goes in the `solidify` column (`scripts/fixtures/feedback/*-openstl.md` and three tests).
   Output: a **CSV** (UTF-8 with BOM, for a spreadsheet: `number, created, state, kind, input, output, os,
   system, solidify, language, surfaces, model_attached, result_attached, labels, comments, title, url`) and a
   **Markdown digest**: counts by kind; problems by input format and output format; by operating system; the
