@@ -5,7 +5,7 @@
 //! Batch conversion: many models in one go, for the command line and the window.
 //!
 //! Everything about a batch that is not drawing or printing is here, so that the two
-//! cannot disagree (see `doc/batch-design.md`):
+//! cannot disagree (see `doc/design/batch-design.md`):
 //!
 //! 1. [`collect`] turns what the user gave (files, folders, glob patterns) into the
 //!    list of models, and says what could not be used;
@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
+use crate::inspect::quoted;
 use crate::step::Compact;
 use crate::{
     Error, ExportOptions, ExportReport, FaceMode, InputFormat, LengthUnit, OutputFormat, Warning,
@@ -1196,7 +1197,7 @@ pub fn to_json(results: &[FileResult]) -> String {
             }
             let _ = write!(out, "\"{name}\": ");
             match cell {
-                Cell::Text(text) => json_string(&mut out, &text),
+                Cell::Text(text) => out.push_str(&quoted(&text)),
                 Cell::Number(n) if n.is_finite() => {
                     let _ = write!(out, "{n}");
                 }
@@ -1221,24 +1222,6 @@ pub fn to_json(results: &[FileResult]) -> String {
         t.cancelled
     );
     out
-}
-
-fn json_string(out: &mut String, text: &str) {
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
 }
 
 /// The summary as CSV (a header row, then a row per file; fields with a comma, a

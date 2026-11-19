@@ -74,8 +74,8 @@ and these are added:
   typed in the README.
 - **A design note first** for a feature that touches several modules or both interfaces (the inspection and the
   batch conversion did): a `doc:` commit with `doc/<feature>-design.md` before the code, brought up to date with what
-  was built and with a hand test and a list of what was not verified (`doc/inspect-design.md`,
-  `doc/batch-design.md`). The README links to the notes; they are the worker's, and the lead's pages link to them
+  was built and with a hand test and a list of what was not verified (`doc/design/inspect-design.md`,
+  `doc/design/batch-design.md`). The README links to the notes; they are the worker's, and the lead's pages link to them
   instead of rewriting them.
 - **Say what was not run.** A commit message or a report says what was verified, how and by whom, and
   what was never run (a window on a desktop, a Mac, a file from a real program, Fusion).

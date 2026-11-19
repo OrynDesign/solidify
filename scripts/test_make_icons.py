@@ -55,9 +55,6 @@ class Drawings(unittest.TestCase):
         for path, text in make_icons.drawings().items():
             self.assertEqual(path.read_text(encoding="utf-8"), text, str(path.relative_to(ROOT)))
 
-    def test_the_large_drawing_is_the_mark_itself(self):
-        self.assertEqual(make_icons.LARGE.read_bytes(), MARK.read_bytes())
-
     def test_the_small_ones_are_well_formed_pictures_with_the_marks_own_paths_and_colours(self):
         mark = MARK.read_text(encoding="utf-8")
         for path, text in make_icons.drawings().items():

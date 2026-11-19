@@ -123,7 +123,7 @@ ran on the baseline once): touch the sources of the tree before every release bu
 
 * **Fillet networks (canal surfaces) stay triangles.** A chain of tori of one minor radius with a wandering axis is
   not one analytic surface; the right model is a NURBS patch or a surface swept by a profile along a spine
-  (`doc/nurbs-design.md`). Decided with the lead: the canal fillets go to that study, and there is no
+  (`doc/design/nurbs-design.md`). Decided with the lead: the canal fillets go to that study, and there is no
   `Curved::Revolution` (a canal is no surface of revolution). The model E keeps 66,624 leftover triangles (72% of its
   faces), model F 4,296.
 * **The faces that end in chords are approximations within the declared uncertainty, not exact edges.** A chord that
@@ -289,7 +289,7 @@ degrees at most): R1.0 1.4e-3 (passes), R1.5 2.1e-3 (the edge of the cap), R1.7 
 vertical fillets of radius 1 and 1.5 are cylinders now, and the bores of radius 1.7 and more stay triangles under the cap. To take
 R5 the declared uncertainty would be at least 4 x 6.8e-3 = 2.7e-2 mm, five times what the model E declares today, and the first
 version of (b) shows what a large uncertainty did to the model E's validity: not proposed. The way out of it is to give the
-neighbours of such a bore an exact edge (the fillets as faces: `doc/nurbs-design.md`), after which the circle is the edge of both.
+neighbours of such a bore an exact edge (the fillets as faces: `doc/design/nurbs-design.md`), after which the circle is the edge of both.
 
 **The 45-degree chamfer cones of model F (14 patches, 359 triangles): not feasible in the time, and why.** Each of the four
 rows (z 11.6, 15.1, 18.8 and 22.4) is a 153-degree arc of a cone about the bore axis, 1 mm high, made of pair quads and loose
@@ -406,4 +406,4 @@ perpendicular, and is for the made-up parts).
 * `convert --nurbs` (Rosso's B-spline faces, experimental) took its faces from the search without fitting (`analyse_with_fit(.., false)`) until
   2026-11-19 and follows the default search now, so `--nurbs --no-fit` is the old one: with the fitting the files have fewer faces on every model
   (model F 1,726 faces against 2,042, the model D 1,869 against 1,909, the model C 2,201 against 2,221) and they pass OpenCASCADE
-  (`doc/nurbs-design.md`, "The writer, run on the seven models").
+  (`doc/design/nurbs-design.md`, "The writer, run on the seven models").

@@ -524,7 +524,7 @@ mod tests {
     //! and "painted" in the colour of the accent's text, which the painter ignored).
 
     use super::*;
-    use crate::app::tests::{context, painted_texts};
+    use crate::app::tests::{context, painted_texts, visit_shapes};
     use crate::fonts::Cjk;
     use crate::i18n::Lang;
     use crate::theme::contrast;
@@ -548,19 +548,13 @@ mod tests {
 
     /// The filled rectangles of a frame, in the order they were painted.
     fn fills(out: &FullOutput) -> Vec<(Rect, Color32)> {
-        fn walk(shape: &Shape, found: &mut Vec<(Rect, Color32)>) {
-            match shape {
-                Shape::Rect(rect) if rect.fill != Color32::TRANSPARENT => {
-                    found.push((rect.rect, rect.fill));
-                }
-                Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, found)),
-                _ => {}
-            }
-        }
         let mut found = Vec::new();
-        for clipped in &out.shapes {
-            walk(&clipped.shape, &mut found);
-        }
+        visit_shapes(out, |shape, _| match shape {
+            Shape::Rect(rect) if rect.fill != Color32::TRANSPARENT => {
+                found.push((rect.rect, rect.fill));
+            }
+            _ => {}
+        });
         found
     }
 

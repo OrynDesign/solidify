@@ -13,7 +13,7 @@
 //! triangles between the vertices, and how many bytes the file would lose. **It writes nothing
 //! and changes no output**: the answer is a report ([`study_patch`], [`survey`]).
 //!
-//! The method, the measurements behind it and the plan are in `doc/nurbs-design.md`. In short: a
+//! The method, the measurements behind it and the plan are in `doc/design/nurbs-design.md`. In short: a
 //! least-squares conformal map ([`param`]) flattens the patch, a least-squares fit
 //! ([`fit`]) with knots inserted where the error is largest follows it, and [`check`] measures
 //! the result in both directions. Everything is `+ - * /`, comparisons and square roots with fixed

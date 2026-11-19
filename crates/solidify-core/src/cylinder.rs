@@ -1438,7 +1438,7 @@ pub(crate) fn analyse_arc_cuts(
                 // good few edges of the chain: the facets of a sphere beside one of its strips are
                 // flat regions one beside another with an edge or two each, and a strip of them is
                 // no cylinder (a first version that took them for ends found 241 bogus arcs on a
-                // dome, see `doc/walls-design.md` 4.4).
+                // dome, see `doc/design/walls-design.md` 4.4).
                 let mut regions: Vec<u32> =
                     flats.iter().map(|&t| flat(t)).collect::<Option<_>>()?;
                 regions.sort_unstable();

@@ -3,7 +3,7 @@
 // Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! The colour that the person chooses for the model (`Settings > Model colour`), and what
-//! the 3D view makes of it. The design is in `doc/model-colour-design.md`.
+//! the 3D view makes of it. The design is in `doc/design/model-colour-design.md`.
 //!
 //! This file is the **pure part**: no egui, no OpenGL, nothing to draw. It holds the colour
 //! (sRGB bytes, as the settings file keeps it), how a text becomes a colour and back, the

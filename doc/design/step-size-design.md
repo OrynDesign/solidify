@@ -94,7 +94,7 @@ that they do not grow and copy themselves.
 ## 3. The compact variants (on by default since 2026-11-18)
 
 `StepOptions::compact` (`Compact`; **on by default** since the maintainer opened files written with both variants in Fusion on
-2026-11-17: one solid, the right volume, chamfer and fillet work; `Compact::OFF`, `ExportOptions::compact` and the command-line
+2026-11-17 (`fusion-test/opzionale/3-spigoli`): one solid, the right volume, chamfer and fillet work; `Compact::OFF`, `ExportOptions::compact` and the command-line
 flag `--no-compact` write the usual entities). They change which entities a CAD system reads, not what they say. Measured on
 2026-11-18 on the seven models of `samples/real-world` with the same faces: model G 87,260 to 76,620 bytes (-12.2%), model D
 1,680,458 to 1,373,516 (-18.3%), model F 4,231,443 to 3,351,181 (-20.8%), model E 59,287,314 to 46,565,806 (-21.5%), model C
@@ -192,9 +192,9 @@ What is still open in this area (nothing here is built unless it says so):
   standard Part 21 and the same solid by the comparer. Fusion opened files of this writer on 2026-11-17 and
   2026-11-18 (the model F, the model D and a plate: one solid each, chamfers and extrusions work); model G
   was not compared with the file of before, and the model C is the known exception (two solids and a surface body;
-  see [architecture.md](architecture.md#the-size-of-the-step-file)). The files of 2026-11-19 with `fit` as
+  see [the changelog](../changelog.md#2026-11-19---the-maintainers-fusion-answers-of-2026-11-17-and-2026-11-18-recorded-doc-dv)). The files of 2026-11-19 with `fit` as
   the default (`fusion-test/5-fit-default` on `rev`) wait for the maintainer.
-* **The zipped output (`.stpZ`)**: **closed.** The plan is in section 10.4 of `doc/step-lite-design.md` (a
+* **The zipped output (`.stpZ`)**: **closed.** The plan is in section 10.4 of `doc/design/step-lite-design.md` (a
   `step/zipped.rs`, a sibling `export_step_zipped`, streaming deflate with `miniz_oxide`, the command
   line `--zip`) and was to be built only if Fusion opened a `.stpZ` directly. The maintainer's probe of
   2026-11-17 says it does not, and he chose the B-spline faces instead. Not built.
@@ -202,5 +202,5 @@ What is still open in this area (nothing here is built unless it says so):
   surface of an `ADVANCED_FACE`, the knots over [0, 1]); the independent reader has the evaluator and judges the volume and
   the area ([nurbs-design.md](nurbs-design.md#slice-b-the-writing-side-what-exists-2026-11-18)).
 * **`scripts/verify_step.py`** (the verifier that scales to the model A, handed over by Mint) is in this
-  area now: `scripts/test_verify_step.py` has its tests; its limits are in `doc/step-lite-design.md`
+  area now: `scripts/test_verify_step.py` has its tests; its limits are in `doc/design/step-lite-design.md`
   section 10.

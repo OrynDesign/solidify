@@ -584,12 +584,11 @@ mod tests {
         assert!(rows.contains(&("Concave", "yes".to_string())), "{rows:?}");
     }
 
+    use crate::app::tests::{context, frame, settle, text_problems, texts};
     use crate::fonts::Cjk;
     use crate::inspect::Inspection;
-    use crate::inspect::samples::{chamfered_pin, model_of, tetrahedron};
-    use crate::inspect_panel::harness::{
-        app_with, click, context, frame, text_problems, texts, where_is,
-    };
+    use crate::inspect::samples::{chamfered_pin, model_of, pin_triangles, tetrahedron};
+    use crate::inspect_panel::harness::{app_with, click, where_is};
     use eframe::egui::{Theme, vec2};
     use solidify_core::FaceMode;
     use std::sync::Arc;
@@ -676,10 +675,7 @@ mod tests {
         let mut app = app_with(Lang::English, &pin, inspection);
         let ctx = context(Theme::Light, Cjk::first_for(Lang::English));
         let size = vec2(1100.0, 720.0);
-        // The first frames install the fonts.
-        for t in [0.0, 0.1, 0.2] {
-            frame(&ctx, &mut app, size, t);
-        }
+        settle(&ctx, &mut app, size);
         assert!(app.probes.iter().any(|(n, _)| *n == "faces_header"));
         assert!(
             app.probes.iter().all(|(n, _)| *n != "faces_row"),
@@ -728,24 +724,7 @@ mod tests {
     fn a_long_list_shows_its_first_rows_and_says_how_many_there_are() {
         // A pin with as many flat sides as to need more rows than the list keeps.
         let sides = crate::inspect::LIST_ROWS + 40;
-        let ring = |z: f32| -> Vec<[f32; 3]> {
-            (0..sides)
-                .map(|k| {
-                    let a = std::f64::consts::TAU * k as f64 / sides as f64;
-                    [(5.0 * a.cos()) as f32, (5.0 * a.sin()) as f32, z]
-                })
-                .collect()
-        };
-        let (bottom, top) = (ring(0.0), ring(12.0));
-        let mut triangles = Vec::new();
-        for k in 0..sides {
-            let j = (k + 1) % sides;
-            triangles.push([[0., 0., 12.], top[k], top[j]]);
-            triangles.push([[0., 0., 0.], bottom[j], bottom[k]]);
-            triangles.push([bottom[k], bottom[j], top[j]]);
-            triangles.push([bottom[k], top[j], top[k]]);
-        }
-        let model = model_of("list_long", &triangles);
+        let model = model_of("list_long", &pin_triangles(sides));
         let inspection = Inspection::computed(&model, FaceMode::Planar, ViewMode::Shapes);
         let mut app = app_with(Lang::English, &model, inspection);
         // The faces are made the way the window is set to make them.

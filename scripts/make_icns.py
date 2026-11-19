@@ -8,10 +8,10 @@
     python scripts/make_icns.py [--out FILE] [--rsvg PATH | --browser PATH]
     python scripts/make_icns.py --check FILE
 
-Inputs: the same three drawings of the logo as `make_icons.py`, which derives them from
-the brand mark (the mesh behind the S cannot be read at small sizes):
+Inputs: the same three drawings of the logo as `make_icons.py`: the brand mark and the two
+simplified ones that it derives from it (the mesh behind the S cannot be read at small sizes):
 
-    doc/logo/solidify-logo.svg                            128 pixels and more
+    brand/solidify-mark.svg                               128 pixels and more
     crates/solidify-gui/assets/icons/solidify-medium.svg   64
     crates/solidify-gui/assets/icons/solidify-small.svg    16 and 32
 
@@ -50,7 +50,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ICONS = ROOT / "crates" / "solidify-gui" / "assets" / "icons"
-LARGE = ROOT / "doc" / "logo" / "solidify-logo.svg"
+LARGE = ROOT / "brand" / "solidify-mark.svg"
 MEDIUM = ICONS / "solidify-medium.svg"
 SMALL = ICONS / "solidify-small.svg"
 

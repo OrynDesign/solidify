@@ -10,11 +10,10 @@
     python scripts/make_icons.py --check
 
 Input: `brand/solidify-mark.svg`, the mark exactly as the brand publishes it (never edited
-here). The mesh behind the S cannot be read at small sizes, so the script derives three
-drawings of the same mark and writes them, from the most to the least detailed:
+here), which is itself the drawing for 128 and 256 pixels (and the scalable icon of Linux). The
+mesh behind the S cannot be read at small sizes, so the script derives two simplified drawings
+of the same mark and writes them, from the more to the less detailed:
 
-    doc/logo/solidify-logo.svg                              the mark itself: 128 and 256 pixels
-                                                            (also the scalable icon of Linux)
     crates/solidify-gui/assets/icons/solidify-medium.svg   64 pixels: the second S (the one the
                                                             mesh is in) as a wash, a light
                                                             outline and the long edges of the mesh
@@ -68,7 +67,7 @@ except ImportError:
 ROOT = Path(__file__).resolve().parent.parent
 MARK = ROOT / "brand" / "solidify-mark.svg"
 ICONS = ROOT / "crates" / "solidify-gui" / "assets" / "icons"
-LARGE = ROOT / "doc" / "logo" / "solidify-logo.svg"
+LARGE = MARK
 MEDIUM = ICONS / "solidify-medium.svg"
 SMALL = ICONS / "solidify-small.svg"
 
@@ -160,10 +159,9 @@ def simplified(svg, outline, wires=None):
 
 
 def drawings(mark=MARK):
-    """{path: text} of the three drawings, derived from the mark."""
+    """{path: text} of the two simplified drawings, derived from the mark."""
     svg = Path(mark).read_text(encoding="utf-8")
     return {
-        LARGE: svg,
         MEDIUM: simplified(svg, MEDIUM_OUTLINE, (MEDIUM_WIRE_LENGTH, MEDIUM_WIRE_WIDTH)),
         SMALL: simplified(svg, SMALL_OUTLINE),
     }

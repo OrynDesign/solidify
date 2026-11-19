@@ -39,7 +39,7 @@ The logo of Solidify, from the maintainer's GitHub organisation. The mark is cop
 
 ## Where they are used
 
-- `doc/logo/solidify-logo.svg` is a copy of `solidify-mark.svg` (the Linux scalable icon, the source of the large icon sizes). `scripts/test_brand.py` keeps the two equal.
+- `solidify-mark.svg` is also the Linux scalable icon (`scripts/package-linux.sh`) and the source of the large icon sizes (`scripts/make_icons.py`, `scripts/make_icns.py`).
 - `crates/solidify-gui/src/logo.rs` draws the same mark with the painter; a test compares its numbers and colours with `solidify-mark.svg`.
 - `scripts/make_icons.py` and `scripts/make_icns.py` render the icons.
 - The header of `README.md` is the lockup: a `<picture>` that shows `solidify-lockup-dark.svg` on a dark page and `solidify-lockup-light.svg` on a light one.

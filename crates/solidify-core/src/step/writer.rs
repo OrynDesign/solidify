@@ -25,7 +25,7 @@
 //! repeats once. The order of the file is: the header, the product part (`#1` to `#20`, with the
 //! representation `#10` left for the end, since it names the solids), the vertices, the edges, the
 //! faces, the shells and solids and `#10`. `edges.rs`, `faces.rs` and `shells.rs` write each of
-//! them; `contract.md` of the work on the writer says how to add an entity.
+//! them; how to add an entity is in section 6 of `doc/design/step-size-design.md`.
 
 use std::io::{self, Write};
 
@@ -78,7 +78,7 @@ pub struct StepOptions {
     pub chords: bool,
     /// Look for cylinders, cones, spheres and tori that no circle leads to (the fillet round a tilted
     /// hole, a chamfer cut by another surface) by fitting them to the loose triangles; their faces end
-    /// along chords, so it needs `chords`. Off by default: see `doc/rounds-design.md`.
+    /// along chords, so it needs `chords`. Off by default: see `doc/design/rounds-design.md`.
     pub fit: bool,
     /// Variants of the entities that make the file smaller (on by default: the maintainer opened
     /// such files in Fusion on 2026-11-17).

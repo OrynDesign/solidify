@@ -19,45 +19,32 @@ way the reports come in is GitHub Issues, read by a script.
 
 ## 1. What existed before the work (read in the sources, nothing was run)
 
-- The **Help** menu is a title with no entries (`topbar.rs`, `Menu { entries: Vec::new() }`; `menu.rs` draws an
-  `Entry::Action` as a plain line). The "?" popover of the inspector is something else.
-- **No text field exists anywhere in the window** (no `TextEdit` in the crate): the description box is the first.
-- **Opening a URL and the clipboard work without any change.** `eframe` 0.35 depends, on every target that is
-  not the web, on `egui-winit` with the features `clipboard` and `links` (its own `Cargo.toml`), and
-  `webbrowser` 1.2.7 and `arboard` are in `Cargo.lock` already. So `ctx.open_url(egui::OpenUrl::new_tab(url))`
-  and `ctx.copy_text(text)` both work. How: on Windows `webbrowser` asks the registry for the command line of
-  the default browser (`AssocQueryStringW`) and runs it with the address as an argument (no `ShellExecute`,
-  no `cmd /c`, so `&` and `%` are not special); on macOS it uses `NSWorkspace`; on Linux `$BROWSER`, `xdg-open`,
-  `gio open`, `kde-open`, ..., `x-www-browser`. A failure is only logged (`log::warn!`): the window cannot
-  know that the browser did not open. In a test, both calls only queue an `OutputCommand` in
-  `FullOutput::platform_output.commands`: nothing runs, so tests can check them.
-- `solidify-core` has `miniz_oxide` with `with-alloc`, so `miniz_oxide::deflate::compress_to_vec` (a raw deflate
-  stream, what ZIP method 8 wants) is there: a ZIP writer needs **no new dependency**. The reader
-  (`threemf/zip.rs`) has the CRC-32 (slice-by-eight) but keeps it private, and `Archive` is `pub(super)`; its
-  tests have a throw-away `build()` that writes ZIPs. `step/format.rs` has `timestamp` (public) and
-  `civil_from_days` (private), both UTC.
-- **Where paths can enter a report.** `Warning` is data with counts only (no paths). `Error::Io`,
-  `Error::OutputExists` and `Error::OutputIsInput` carry a `PathBuf` and print it; `Error::InvalidFile`
-  carries a free "detail" from a reader (a line number, the name of a part inside a 3MF). `ExportReport::output`
-  is a path. The STEP file itself has, in its header, **the output file name and the part name (the model's file
-  name without extension)** and the creation time (`step/writer.rs`, `FILE_NAME`, `PRODUCT`): they are
-  names, never paths, but they are in the file.
-- `App` keeps `load` (`Idle`, `Loading`, `Loaded`, `Failed`), `input: Option<PathBuf>` (still set after a failed
-  read), `convert` (`Done(ExportReport)`, `Failed`), `blockers`, `unit`, `surfaces`, `lang`, `queue`, `dialog`.
-  The result card's numbers are an `ExportReport` (faces by kind, deviation, bytes, notices).
-- `frame.gl()` gives `Option<&glow::Context>` every frame (`App::draw`). `unsafe` is only used in `viewer.rs`,
-  `inspect_gl.rs` and `macos.rs`; `glow`'s `get_parameter_string` is an `unsafe fn`.
-- `backend::choose` (which window system the program asks for on Linux) and `retry::gl_level` (`SOLIDIFY_GL`)
-  are pure functions of the environment: the report can say what the program did without asking the OS again.
-- `dialogs.rs` runs native dialogs on a thread of their own on Linux; `Kind`/`Job` have no zip case yet.
-  `reveal.rs` shows a file in the file manager. `Msg` has 178 texts; a new text is a variant in `msg.rs`, its
-  `ALL` entry and one line in each of the 17 files.
-- `.github/` does not exist and the repository is **private** (`https://github.com/OrynDesign/Solidify`): the issue
-  page answers "404" to everybody but the maintainer until it is public.
-- On this server (a real Linux, the only system available): `/etc/os-release` has `PRETTY_NAME="AlmaLinux 8.10
-  (Cerulean Leopard)"`, `/proc/sys/kernel/osrelease` is `4.18.0-553.170.1.el8_10.x86_64`; `XDG_SESSION_TYPE`,
-  `XDG_CURRENT_DESKTOP`, `DISPLAY` and `WAYLAND_DISPLAY` are empty (no desktop). The system Python is 3.6.8,
-  the venv has 3.12.
+- The **Help** menu was a title with no entries (`topbar.rs`, `Menu { entries: Vec::new() }`), and **no text field existed anywhere in the
+  window** (no `TextEdit` in the crate): the description box is the first.
+- **Opening a URL and the clipboard work without any change.** `eframe` 0.35 depends, on every target that is not the web, on `egui-winit`
+  with the features `clipboard` and `links`, and `webbrowser` 1.2.7 and `arboard` are in `Cargo.lock` already, so
+  `ctx.open_url(egui::OpenUrl::new_tab(url))` and `ctx.copy_text(text)` both work. How: on Windows `webbrowser` asks the registry for the
+  command line of the default browser (`AssocQueryStringW`) and runs it with the address as an argument (no `ShellExecute`, no `cmd /c`, so
+  `&` and `%` are not special); on macOS it uses `NSWorkspace`; on Linux `$BROWSER`, `xdg-open`, `gio open`, `kde-open`, ...,
+  `x-www-browser`. A failure is only logged (`log::warn!`): the window cannot know that the browser did not open. In a test both calls only
+  queue an `OutputCommand` in `FullOutput::platform_output.commands`, so tests can check them.
+- `solidify-core` has `miniz_oxide` with `with-alloc`, so `miniz_oxide::deflate::compress_to_vec` (a raw deflate stream, what ZIP method 8
+  wants) is there: a ZIP writer needs **no new dependency**. The reader (`threemf/zip.rs`) has the CRC-32 (slice-by-eight) but keeps it
+  private, and `Archive` is `pub(super)`; `step/format.rs` has `timestamp` (public) and `civil_from_days` (private), both UTC.
+- **Where paths can enter a report.** `Warning` is data with counts only. `Error::Io`, `Error::OutputExists` and `Error::OutputIsInput` carry a
+  `PathBuf` and print it; `Error::InvalidFile` carries a free "detail" from a reader (a line number, the name of a part inside a 3MF);
+  `ExportReport::output` is a path. The STEP file itself has, in its header, **the output file name and the part name (the model's file
+  name without extension)** and the creation time (`step/writer.rs`, `FILE_NAME`, `PRODUCT`): names, never paths, but in the file.
+- `backend::choose` (which window system the program asks for on Linux) and `retry::gl_level` (`SOLIDIFY_GL`) are pure functions of the
+  environment: the report can say what the program did without asking the OS again. `frame.gl()` gives `Option<&glow::Context>` every
+  frame; `unsafe` is only used in `viewer.rs`, `inspect_gl.rs` and `macos.rs` (`glow`'s `get_parameter_string` is an `unsafe fn`).
+- `dialogs.rs` runs native dialogs on a thread of their own on Linux (`Kind`/`Job` had no zip case); `Msg` had 178 texts, and a new text is a
+  variant in `msg.rs`, its `ALL` entry and one line in each of the 17 files.
+- `.github/` did not exist and the repository is **private** (`https://github.com/OrynDesign/Solidify`): the issue page answers "404" to
+  everybody but the maintainer until it is public.
+- On the server where this was read (a real Linux): `/etc/os-release` has `PRETTY_NAME="AlmaLinux 8.10 (Cerulean Leopard)"`,
+  `/proc/sys/kernel/osrelease` is `4.18.0-553.170.1.el8_10.x86_64`; `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP`, `DISPLAY` and
+  `WAYLAND_DISPLAY` are empty (no desktop); the system Python is 3.6.8, the venv 3.12.
 
 ## 2. The decisions taken before this note, and where it differs
 
@@ -574,13 +561,11 @@ no `.`, no empty part, no leading `/`, no `\`, no NUL, no drive letter; an entry
 smaller; a file is written under a temporary name and renamed, and never over another unless asked. Still no new
 dependency anywhere.
 
-**Hooks in existing files**, as small as the plan said: `main.rs` (`mod feedback;`), `app.rs` (a field, one call after
-the stage, the arms of `dialog_done`, the guard that ignores a drop, a file from Finder and the macOS shortcuts while
-the card is open, one line that reads the OpenGL strings), `topbar.rs` (two entries, two `MenuAction`s), `dialogs.rs`
-(two `Kind`s), `viewer.rs` (`gl_strings`), `queue_view.rs` (`tick_box`, `small_button`, `secondary_button` and
-`choice_width` are `pub(crate)`: the plan said "moved to `widgets.rs`", which would have conflicted with the
-review of that file), `build.rs`, `threemf/zip.rs`, `threemf/mod.rs`, `step/format.rs` and `lib.rs` of the core, and the
-texts appended at the end of `msg.rs` and of the 17 language files.
+**Hooks in existing files**, as small as the plan said: `mod feedback;` in `main.rs`; in `app.rs` a field, one call after the stage, the arms
+of `dialog_done`, the guard that ignores a drop, a file from Finder and the macOS shortcuts while the card is open, and one line that reads
+the OpenGL strings; two entries and two `MenuAction`s in `topbar.rs`, two `Kind`s in `dialogs.rs`, `gl_strings` in `viewer.rs`; `tick_box`,
+`small_button`, `secondary_button` and `choice_width` of `queue_view.rs` are `pub(crate)` (the plan said "moved to `widgets.rs`", which would
+have conflicted with the review of that file); texts appended at the end of `msg.rs` and of the 17 language files.
 
 **Where the build differs from the plan above**: the card is a solid pop-up surface, not the glass of the panels (the
 window under the dimmed area showed through its text in the first test); the line "Address: N of 4,500 bytes" is
@@ -712,7 +697,7 @@ out or with another account need it public); the hand test of section 9 on the t
 - **Crash reports** (a panic hook that writes a report file to offer next time), **telemetry**: not proposed.
 - **An "About Solidify" window** (version, licences of the fonts and crates): **done on 2026-11-17** as Help > About Solidify... (`about.rs`, `about_card.rs`:
   the version line of this report, the copyright, the notice of the GPL and two addresses; the licences of the fonts and crates are in
-  `NOTICE` and [licensing.md](licensing.md), not in the card). **A "Project page" entry** is still to do (the card has the address of the
+  `NOTICE` and [licensing.md](../licensing.md), not in the card). **A "Project page" entry** is still to do (the card has the address of the
   repository as a link): small.
 - **A workflow that labels an issue from its block**: needs GitHub Actions, which the maintainer declined.
 - **Discussions for requests**: better for votes and threads, but reading them needs the GraphQL API and a

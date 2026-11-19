@@ -90,10 +90,6 @@ class BrandFiles(unittest.TestCase):
         for name in FILES:
             self.assertNotIn("oryn", read(name).lower(), name)
 
-    def test_the_logo_in_the_docs_is_a_copy_of_the_mark(self):
-        # It is the scalable icon of Linux and the source of the large icon sizes.
-        self.assertEqual((ROOT / "doc" / "logo" / "solidify-logo.svg").read_bytes(), (BRAND / MARK).read_bytes())
-
     def test_the_mark_is_what_the_window_draws(self):
         # The numbers that `logo.rs` is built on (it has tests of its own that read the file).
         svg = read(MARK)

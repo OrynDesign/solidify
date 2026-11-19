@@ -106,7 +106,7 @@ impl Args<'_> {
     }
 
     /// A real number as the shortest text that reads back exactly.
-    #[allow(dead_code)] // for the entities that other work adds (see `contract.md`)
+    #[cfg(test)]
     pub(crate) fn real(&mut self, value: f64) {
         self.separate();
         write_real(self.buf, value).expect("writing to a Vec cannot fail");
@@ -135,7 +135,7 @@ impl Args<'_> {
     }
 
     /// Three numbers in brackets: `(x,y,z)`.
-    #[allow(dead_code)] // for the entities that other work adds (see `contract.md`)
+    #[cfg(test)]
     pub(crate) fn triple(&mut self, values: [f64; 3], how: Digits) {
         self.separate();
         self.buf.push(b'(');

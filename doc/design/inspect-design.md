@@ -123,7 +123,7 @@ its normal).
   such triangles that touch). With `--triangles` nothing is recognised: `faces` is empty, `totals.faces` is the number
   of triangles (3,568 for the bracket) and there is one patch per connected group (1 for the bracket, 2 for the pin of
   two solids).
-- `deviation` is the number of the *Deviation* line, see [the *Deviation* line](usage.md#command-line): measured to the
+- `deviation` is the number of the *Deviation* line, see [the *Deviation* line](../usage.md#command-line): measured to the
   surfaces as if unbounded, not to the B-spline edges, and the 99th percentile never exceeds the maximum (it could by
   1e-8 before).
 - The STEP header holds the file name and the time, so two conversions of one model differ in `FILE_NAME`: they are

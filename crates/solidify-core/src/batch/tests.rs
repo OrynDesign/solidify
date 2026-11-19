@@ -1387,8 +1387,7 @@ fn a_file_that_is_not_a_model_is_refused_in_the_summary_with_the_formats_that_wo
 
 #[test]
 fn line_breaks_and_control_characters_are_escaped_or_quoted() {
-    let mut json = String::new();
-    json_string(&mut json, "a\nb\tc\u{1}\"\\é");
+    let json = quoted("a\nb\tc\u{1}\"\\é");
     assert_eq!(json, "\"a\\nb\\tc\\u0001\\\"\\\\é\"");
     assert_eq!(csv_field("plain"), "plain");
     assert_eq!(csv_field("a,b"), "\"a,b\"");

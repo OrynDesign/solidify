@@ -47,7 +47,7 @@ Checks of the merged state, with the binary of the last commit:
 * **The position battery: 0 of 308 conversions differ from the same part at the origin** (44 parts of
   `scripts/make_parts.py`, plain and turned, at 0, +100, +200, +300 mm in x, +600 mm in x and in z, and at
   (-250, 120, 60)). Against the baseline binary of the battery: 291 the same, 17 better, 0 worse; against `sw-dev` before the last
-  commit: 301 the same, 7 better (the ovals), 0 worse. The items that Olive's note (`doc/tolerance-design.md`,
+  commit: 301 the same, 7 better (the ovals), 0 worse. The items that Olive's note (`doc/design/tolerance-design.md`,
   section 8) lists as left over after his sliver rule (`domed` turned, `rounded_box` turned, the two `oval`s) are
   clean. With Olive's own 12 positions (44 parts x 12 = 528 runs, +100, +300 and +600 mm along each axis, (300, 300, 300)
   and the origin) 13 runs differ from the part at its own place, all of them the `offset` part (its numbers are on a grid
@@ -73,7 +73,7 @@ and spheres (`bands::candidates`), saddle curves (`crossing::complete`), then `r
   being facets (`model G`'s arc of radius 14 was such a case, 4.1).
 * **Two tolerances.** `Regions::tolerance` is that of the interior of a surface (four units in the last place of the
   largest coordinate, so it grows with the position); `Regions::boundary_tolerance` is the wider one of a corner on
-  the edge where two surfaces meet (`doc/tolerance-design.md` 4.2: `max(tolerance, min(1e-3, 3e-5 * diagonal),
+  the edge where two surfaces meet (`doc/design/tolerance-design.md` 4.2: `max(tolerance, min(1e-3, 3e-5 * diagonal),
   2 * resolution)`, the same wherever the part sits). `STRICT` is 1.5 tolerances and `ROUGH` 3. The vertices of such
   an edge are 1.3e-4 to 6e-4 off both surfaces in model G: the exporter puts them on its own approximation of the curve.
 * **Where an arc of a cylinder ends.** In rings (chords at one height, perpendicular to the axis), in lines along the
@@ -222,7 +222,7 @@ stays a flat (94 facets, an open curve).
 ### 4.7 Evidence kept out of the code
 
 * **The pinch fan cut was not built (decided with the lead).** A flat region whose outline touches itself at a vertex
-  is no disc with holes, and `brep::build` gives the whole region up (`doc/tolerance-design.md` 8, item 1: the draft is
+  is no disc with holes, and `brep::build` gives the whole region up (`doc/design/tolerance-design.md` 8, item 1: the draft is
   Olive's). I counted the planar regions that `brep::build` gives up in the seven models: 2 to 10 triangles each, a
   handful per model (model A 2, 10, 10, 2; model F 3, 5, 6, 7; model E 4, 3; model B 3, 2, 4, 6; model D 4; model G and
   Model C none), under 30 triangles a model. Only the repro `bump_d02.stl` of Lilac, which is synthetic, loses hundreds.
@@ -234,7 +234,7 @@ stays a flat (94 facets, an open curve).
   (box +-27 mm) is 476 faces with the binary before and after this work, and 482 at (-120, 145, 0); at (-300, 300, 0)
   it is 91 and at z = 300 it is 89. The rounding noise of a file that was written at x = 175 (spacing 1.5e-5) stays when
   the file is moved, and the tolerance follows the new, smaller coordinates (4 units in the last place of 27 is
-  7.6e-6): the same effect as the model F at the origin in `doc/tolerance-design.md` section 2. A known limit; no
+  7.6e-6): the same effect as the model F at the origin in `doc/design/tolerance-design.md` section 2. A known limit; no
   action. A real part written at the origin by an exporter was never tested: there is none among the samples.
 * **The straight test stays in tolerances.** I did not make `runs_of` follow `Regions::noise`: the nodes that the
   neighbouring walls put on a straight edge are off it by the exporter's noise, not by rounding. Not tried.
@@ -349,7 +349,7 @@ the lead), `shapes.rs` (three lines in `search`), `brep.rs` (4.4 and 4.5), `plan
 * The position battery: the 44 parts of `make_parts.py`, plain and turned, each moved by an exact amount computed in
   `f64` and rounded once to `f32`, converted with `solidify info --report`, the faces compared with the part's own at the
   origin (or with a second binary). The scripts are in the session scratch folder, not in the repository; the method is
-  that of `doc/tolerance-design.md` section 2.
+  that of `doc/design/tolerance-design.md` section 2.
 * The instruments of the study: a dump of the mesh with the owner of every triangle (JSON), plots, and a traced copy of
   the core; they are scratch and are not committed.
 

@@ -236,13 +236,13 @@ of 134 edges: the file goes from 7.62 to 6.74 MB; the synthetic bump from 1.33 M
 
 ## Plan, effort and risk
 
-A split that follows the risk, each slice ending where the numbers decide the next:
+A split that follows the risk, each slice ending where the numbers decide the next (the estimate was 20-25 hours for A, 55-65 for B, 35-45 for C):
 
-| slice | what | hours | owner | the numbers that decide |
-|---|---|---|---|---|
-| A | `nurbs.rs`: the surface type, evaluation, closest point, LSCM, the fit with its checks in both directions, a report of what would be fitted (`info`), no STEP | 20-25 | Lilac | the fit within tolerance of the TRUE surface on a synthetic part; control points per vertex on the real models; no change to any output |
-| B | opt-in `--nurbs[=TOL]`: `Surface::Nurbs` in `brep.rs` for discs and strips (canal fillets, crumbs, small organic parts), polyline boundary with intersection curves where the neighbour is a plane at a crease, the uncertainty, the entity through the sink and the independent evaluator with volume and area in `testkit.rs` | 55-65 (Lilac 40-45, Amber 14) | both | Fusion's verdict on the kit; model F and model E in OpenCASCADE; the 88 conversions unchanged by default |
-| C | the layout of big components (curvature-aware cut, shared cut edges, corners, tangent contact, non-planar neighbours, demotion) | 35-45 | Lilac | the model A hull below 10 MB and valid in OpenCASCADE; the model B once voids exist |
+| slice | what | the numbers that decide |
+|---|---|---|
+| A | `nurbs.rs`: the surface type, evaluation, closest point, LSCM, the fit with its checks in both directions, a report of what would be fitted (`info`), no STEP | the fit within tolerance of the TRUE surface on a synthetic part; control points per vertex on the real models; no change to any output |
+| B | opt-in `--nurbs[=TOL]`: `Surface::Nurbs` in `brep.rs` for discs and strips (canal fillets, crumbs, small organic parts), polyline boundary with intersection curves where the neighbour is a plane at a crease, the uncertainty, the entity through the sink and the independent evaluator with volume and area in `testkit.rs` | Fusion's verdict on the kit; model F and model E in OpenCASCADE; the 88 conversions unchanged by default |
+| C | the layout of big components (curvature-aware cut, shared cut edges, corners, tangent contact, non-planar neighbours, demotion) | the model A hull below 10 MB and valid in OpenCASCADE; the model B once voids exist |
 
 Public notes on STEP import in other kernels point the same way (nothing about Fusion was found):
 kernels that rely on parameter-space curves keep the boundary of a face on its surface and a file
@@ -255,8 +255,7 @@ so a tolerance of a few thousandths of a millimetre is within what exporters wor
 write a `PCURVE` (a 2D B-spline in the parameter square, which the fit knows) for each edge of a
 B-spline face: a slice of its own, not needed before the kit says so.
 
-The hours are engineering hours with the tests; the Python prototype already holds the algorithm
-of slice A. Risks, by size: (1) Fusion's reading of the faces and of tolerant edges (gate: the kit,
+Risks, by size: (1) Fusion's reading of the faces and of tolerant edges (gate: the kit,
 before slice B); (2) the boundary: tangent contact, non-planar neighbours, and the surface wandering
 between sparse vertices at the outline (slice B and C); (3) the layout: folds, holes, corners (slice C);
 (4) the recognisers are changing under it (slice B starts from `sw-dev` as it will be); (5) time: the
