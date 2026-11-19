@@ -4,10 +4,10 @@
 
 <#
 .SYNOPSIS
-    Checks - and, unless told otherwise, installs - what is needed to build openSTL on Windows.
+    Checks - and, unless told otherwise, installs - what is needed to build Solidify on Windows.
 
 .DESCRIPTION
-    openSTL needs three tools that Cargo cannot install by itself:
+    Solidify needs three tools that Cargo cannot install by itself:
       1. Git
       2. rustup (the Rust installer), plus the Rust version named in rust-toolchain.toml
       3. the Visual Studio Build Tools with the "Desktop development with C++" workload
@@ -235,14 +235,14 @@ if ((Invoke-Tool 'cargo' @('test')) -ne 0) {
 }
 
 Write-Step 'Smoke test: building the GUI (debug, a few minutes the first time)'
-if ((Invoke-Tool 'cargo' @('build', '-p', 'openstl-gui')) -ne 0) {
+if ((Invoke-Tool 'cargo' @('build', '-p', 'solidify-gui')) -ne 0) {
     Write-Host 'Building the GUI failed.' -ForegroundColor Red
     exit 2
 }
 
 Write-Host ''
 Write-Host 'Ready. Next:' -ForegroundColor Green
-Write-Host '  cargo run -p openstl-gui                         GUI (debug build, console shows errors)'
-Write-Host '  cargo run -p openstl-cli -- info model.stl       check a model from the command line'
-Write-Host '  cargo build --release -p openstl-gui -p openstl-cli   optimised executables in target\release'
+Write-Host '  cargo run -p solidify-gui                         GUI (debug build, console shows errors)'
+Write-Host '  cargo run -p solidify-cli -- info model.stl       check a model from the command line'
+Write-Host '  cargo build --release -p solidify-gui -p solidify-cli   optimised executables in target\release'
 exit 0

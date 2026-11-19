@@ -1,11 +1,11 @@
-# openSTL Individual Contributor Licence Agreement
+# Solidify Individual Contributor Licence Agreement
 
 > **Draft.** This agreement was drafted for the maintainer, on the structure of well-known
 > contributor agreements (the Apache Individual Contributor License Agreement in particular). It
 > has not been reviewed by a lawyer or by anyone else qualified, and it may change before the
 > project accepts its first outside contribution.
 
-Thank you for wanting to contribute to openSTL. This agreement is between **You** and **Edoardo
+Thank you for wanting to contribute to Solidify. This agreement is between **You** and **Edoardo
 Guerra**. It says what You allow the Maintainer to do with what You contribute. It is a licence:
 **You keep your copyright. Nothing here assigns it.**
 
@@ -14,7 +14,7 @@ Guerra**. It says what You allow the Maintainer to do with what You contribute. 
 - **"You"** is the person who submits a Contribution.
 - **"Maintainer"** is Edoardo Guerra, and any person or legal entity to which he assigns or
   transfers the Project (the "Successor").
-- **"Project"** is openSTL: its source code, scripts, documents and the other files of its
+- **"Project"** is Solidify: its source code, scripts, documents and the other files of its
   repository.
 - **"Contribution"** is any work that You intentionally submit to the Project: code, text,
   tests, documents, images, and changes to them, sent as a pull request, a patch, or in any other

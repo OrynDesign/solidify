@@ -3,11 +3,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""Measure how well openstl recognises the faces of the real-world sample models.
+"""Measure how well Solidify recognises the faces of the real-world sample models.
 
 The models in `samples/real-world/` come from real projects. For each one this script runs
-`openstl info --report` (the same recognition as the export, without writing the STEP file) and,
-with `--step`, `openstl convert` as well to learn the size of the STEP file, then prints one
+`solidify info --report` (the same recognition as the export, without writing the STEP file) and,
+with `--step`, `solidify convert` as well to learn the size of the STEP file, then prints one
 table: faces by kind, the triangles that no surface took, the planar faces that have only two
 triangles (the facets of a curved surface, see below), the size of the STEP file, the time and
 the memory. It writes the same numbers as JSON (`--json`) and compares them with an earlier run
@@ -29,7 +29,7 @@ library only):
     python scripts/real_world_report.py --compare base.json   # show what changed since base.json
     python scripts/real_world_report.py a.stl b.3mf           # only these files
 
-The binary is `--bin FILE`, else the environment variable OPENSTL, else `target/release/openstl`
+The binary is `--bin FILE`, else the environment variable SOLIDIFY, else `target/release/solidify`
 (the cargo wrapper of the team uses another target folder: pass `--bin`). A model that cannot be
 converted is listed with its reason. The STEP file of `--step` is written to a temporary folder
 and removed by the script as soon as its size is known (one file at a time: a large model makes
@@ -112,7 +112,7 @@ def refusal_reason(text):
 
 def measure(binary, model, step):
     entry = {"model": os.path.basename(model), "bytes": os.path.getsize(model)}
-    work = tempfile.mkdtemp(prefix="openstl-rwr-")
+    work = tempfile.mkdtemp(prefix="solidify-rwr-")
     try:
         report = os.path.join(work, "report.json")
         code, secs, rss, text = run([binary, "info", model, "--report", report], work)
@@ -197,15 +197,15 @@ def table(rows, base):
 def main():
     parser = argparse.ArgumentParser(description="Measure the recognition of faces on the real-world sample models.")
     parser.add_argument("models", nargs="*", help="files to measure (default: samples/real-world)")
-    parser.add_argument("--bin", help="the openstl binary (default: $OPENSTL or target/release/openstl)")
+    parser.add_argument("--bin", help="the solidify binary (default: $SOLIDIFY or target/release/solidify)")
     parser.add_argument("--step", action="store_true", help="also convert, to measure the size of the STEP file")
     parser.add_argument("--json", metavar="FILE", help="write the numbers as JSON")
     parser.add_argument("--compare", metavar="FILE", help="show the change since an earlier --json file")
     args = parser.parse_args()
 
-    binary = args.bin or os.environ.get("OPENSTL") or os.path.join(repo_root(), "target", "release", "openstl")
+    binary = args.bin or os.environ.get("SOLIDIFY") or os.path.join(repo_root(), "target", "release", "solidify")
     if not os.path.isfile(binary):
-        sys.exit("no openstl binary at %s: build it (cargo build --release -p openstl-cli) or pass --bin" % binary)
+        sys.exit("no solidify binary at %s: build it (cargo build --release -p solidify-cli) or pass --bin" % binary)
     base = {}
     if args.compare:
         with open(args.compare, "r") as f:

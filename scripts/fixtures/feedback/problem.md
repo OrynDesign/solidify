@@ -1,13 +1,13 @@
-<details><summary>openSTL report data</summary>
+<details><summary>Solidify report data</summary>
 
-```openstl-report
+```solidify-report
 report-format: 1
 kind: problem
 input: stl
 output: step
 system: Windows 11 Pro 23H2 (build 22631.4460), x86_64
 os: windows
-openstl: 0.1.0 (ab12cd3)
+solidify: 0.1.0 (ab12cd3)
 language: it
 surfaces: aligned
 unit: mm
@@ -30,7 +30,7 @@ Second line.
 - Input file type: STL
 - Output file type: STEP
 - Operating system: Windows 11 Pro 23H2 (build 22631.4460), x86_64
-- openSTL: 0.1.0 (ab12cd3)
+- Solidify: 0.1.0 (ab12cd3)
 
 ### Technical details
 

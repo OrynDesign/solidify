@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""Tests for scripts/real_world_report.py, with a fake `openstl` (a small Python script) so that
+"""Tests for scripts/real_world_report.py, with a fake `solidify` (a small Python script) so that
 no build is needed. Run: python -m unittest scripts/test_real_world_report.py (3.6 or later)."""
 import json
 import os
@@ -49,7 +49,7 @@ else:
 class RealWorldReport(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="rwr-test-")
-        self.binary = os.path.join(self.dir, "openstl")
+        self.binary = os.path.join(self.dir, "solidify")
         with open(self.binary, "w") as f:
             f.write(FAKE)
         os.chmod(self.binary, os.stat(self.binary).st_mode | stat.S_IEXEC)
@@ -97,7 +97,7 @@ class RealWorldReport(unittest.TestCase):
                                  os.path.join(self.dir, "nope")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         _, err = proc.communicate()
         self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("no openstl binary", err.decode())
+        self.assertIn("no solidify binary", err.decode())
 
 
 if __name__ == "__main__":

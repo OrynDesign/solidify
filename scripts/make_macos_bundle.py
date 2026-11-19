@@ -3,20 +3,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""Makes openSTL.app, the macOS application bundle of the window.
+"""Makes Solidify.app, the macOS application bundle of the window.
 
     python scripts/make_macos_bundle.py --gui PATH --out DIR [--version X.Y.Z]
-    python scripts/make_macos_bundle.py --check openSTL.app
+    python scripts/make_macos_bundle.py --check Solidify.app
 
-    openSTL.app/
+    Solidify.app/
       Contents/
-        Info.plist          from crates/openstl-gui/assets/macos/Info.plist.in
+        Info.plist          from crates/solidify-gui/assets/macos/Info.plist.in
         PkgInfo             APPL????
-        MacOS/openSTL       the window (the openstl-gui program, copied)
-        Resources/openstl.icns   crates/openstl-gui/assets/icons/openstl.icns
+        MacOS/Solidify      the window (the solidify-gui program, copied)
+        Resources/solidify.icns   crates/solidify-gui/assets/icons/solidify.icns
 
-The program is called `openSTL` inside the bundle on purpose: the menu bar that winit
-makes ("About openSTL", "Hide openSTL", "Quit openSTL") takes its name from the process.
+The program is called `Solidify` inside the bundle on purpose: the menu bar that winit
+makes ("About Solidify", "Hide Solidify", "Quit Solidify") takes its name from the process.
 The version is the one of the workspace (Cargo.toml) unless --version says otherwise.
 
 Only the standard library is used, so that the bundle can be checked and made on any
@@ -35,10 +35,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GUI = ROOT / "crates" / "openstl-gui"
+GUI = ROOT / "crates" / "solidify-gui"
 TEMPLATE = GUI / "assets" / "macos" / "Info.plist.in"
-ICON = GUI / "assets" / "icons" / "openstl.icns"
-BUNDLE = "openSTL.app"
+ICON = GUI / "assets" / "icons" / "solidify.icns"
+BUNDLE = "Solidify.app"
 REQUIRED = [
     "CFBundleName",
     "CFBundleIdentifier",
@@ -119,9 +119,9 @@ def make(gui, out, version):
     resources = app / "Contents" / "Resources"
     macos.mkdir(parents=True)
     resources.mkdir(parents=True)
-    shutil.copyfile(gui, macos / "openSTL")
-    (macos / "openSTL").chmod(0o755)
-    shutil.copyfile(ICON, resources / "openstl.icns")
+    shutil.copyfile(gui, macos / "Solidify")
+    (macos / "Solidify").chmod(0o755)
+    shutil.copyfile(ICON, resources / "solidify.icns")
     (app / "Contents" / "Info.plist").write_text(info_plist(version), encoding="utf-8")
     (app / "Contents" / "PkgInfo").write_bytes(b"APPL????")
     return app
@@ -129,8 +129,8 @@ def make(gui, out, version):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--gui", help="the openstl-gui program to put in the bundle")
-    parser.add_argument("--out", help="the folder to make openSTL.app in")
+    parser.add_argument("--gui", help="the solidify-gui program to put in the bundle")
+    parser.add_argument("--out", help="the folder to make Solidify.app in")
     parser.add_argument("--version", help="default: the version of the workspace")
     parser.add_argument("--check", help="only check the bundle at this path")
     args = parser.parse_args()

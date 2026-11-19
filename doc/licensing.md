@@ -6,28 +6,31 @@ project does, not legal advice.
 
 ## The licence in one paragraph
 
-openSTL is free software. Its code is under the **GNU General Public License, version 3 or (at
+Solidify is free software. Its code is under the **GNU General Public License, version 3 or (at
 your option) any later version**, SPDX identifier `GPL-3.0-or-later`; the text is in
 [`LICENSE`](../LICENSE). The copyright holder is Edoardo Guerra (Copyright (c) 2026 Edoardo
 Guerra). [`NOTICE`](../NOTICE) adds the few terms that section 7 of the GPL allows (the copyright
 notices and author attributions stay in every copy, a modified version is marked as different, no
-trademark rights in the name "openSTL" and the logo), a request, not a condition, to credit the author
+trademark rights in the name "Solidify" and the logo), a request, not a condition, to credit the author
 in derived projects, and the list of third-party material. The program shows the copyright, the short notice of the
-GPL (free software, no warranty) and the two addresses in Help > About openSTL..., in English in
+GPL (free software, no warranty) and the two addresses in Help > About Solidify..., in English in
 every language.
+
+Solidify was called openSTL until 2026-11-19: a notice, a contribution or an agreement made before
+that day under the old name refers to this project.
 
 ## What covers what
 
 | What | Licence | Where |
 |---|---|---|
-| The code: the four crates (`openstl-core`, `openstl-view`, `openstl-cli`, `openstl-gui`), `build.rs`, the tests | GPL-3.0-or-later, with the header in every file | `crates/` |
+| The code: the four crates (`solidify-core`, `solidify-view`, `solidify-cli`, `solidify-gui`), `build.rs`, the tests | GPL-3.0-or-later, with the header in every file | `crates/` |
 | The scripts: build, packaging, checks, test-part makers | GPL-3.0-or-later, with the header in every file | `scripts/` |
 | The configuration of the build (`Cargo.toml`, `rust-toolchain.toml`, `.cargo/config.toml`) and of the issue forms | GPL-3.0-or-later, with the header | the root, `.github/` |
-| The documents (`README.md`, `doc/`) and the logo and icon artwork | no header and no licence of their own: they are the maintainer's own work, distributed with the program | `README.md`, `doc/`, `doc/logo/`, `crates/openstl-gui/assets/icons/` |
+| The documents (`README.md`, `doc/`) and the logo and icon artwork | no header and no licence of their own: they are the maintainer's own work, distributed with the program | `README.md`, `doc/`, `brand/`, `crates/solidify-gui/assets/icons/` |
 | The seven sample models | **third-party, not covered by the GPL**: each one stays under the licence of its authors, which were not checked individually except where [the samples' README](../samples/real-world/README.md#sources-and-licences) says so | `samples/real-world/` |
-| The embedded fonts: Open Sans, Noto Sans SC and Noto Sans JP (subsets) | SIL Open Font License 1.1; the texts are `OFL-OpenSans.txt` and `OFL.txt` next to the fonts | `crates/openstl-gui/assets/fonts/` |
+| The embedded fonts: Open Sans, Noto Sans SC and Noto Sans JP (subsets) | SIL Open Font License 1.1; the texts are `OFL-OpenSans.txt` and `OFL.txt` next to the fonts | `crates/solidify-gui/assets/fonts/` |
 | The fonts of the egui toolkit (crate `epaint_default_fonts`) | their own licences (the README lists them) | the Cargo registry |
-| The Rust crates that openSTL is built with | their own licences | the Cargo registry; see [Dependencies](#dependencies) |
+| The Rust crates that Solidify is built with | their own licences | the Cargo registry; see [Dependencies](#dependencies) |
 | The STEP files that the program writes | **no copyright and no owner**, see below | produced at run time |
 
 ## Source headers and the SPDX line
@@ -69,8 +72,8 @@ before and after converts a model into the same STEP file).
 The program does not put a copyright or an owner into the STEP files it writes, and the writer
 must not be changed to. What the header of a file says, as written today: `FILE_DESCRIPTION` is the
 sentence "Solid converted from a triangle mesh: ..."; `FILE_NAME` holds the name of the output file,
-the time of the conversion, the author `('openSTL')` (the name of the program, not a person), an
-empty organisation `('')`, `openSTL <version>` twice (the preprocessor and the originating
+the time of the conversion, the author `('Solidify')` (the name of the program, not a person), an
+empty organisation `('')`, `Solidify <version>` twice (the preprocessor and the originating
 system) and an empty authorisation. No field names an owner, a person or an organisation. The
 copyright in a converted file, if there is one, is the one of whoever made the model that was
 converted, not the program's.
@@ -88,7 +91,7 @@ without it cannot be merged.
 
 ## Where the repository address occurs
 
-The future home of the project is `https://github.com/OrynDesign/openSTL` (the name of the
+The future home of the project is `https://github.com/OrynDesign/Solidify` (the name of the
 repository is an assumption). It occurs in as few places as possible:
 
 * `Cargo.toml`, `repository` of the workspace (the four crates inherit it; the two packaging
@@ -156,7 +159,7 @@ program that would be GPL version 2 only.
 
 | Font | Where | Licence | Verdict | Why |
 |---|---|---|---|---|
-| Open Sans, Regular and SemiBold subsets | `crates/openstl-gui/assets/fonts/`, `OFL-OpenSans.txt` | SIL OFL 1.1, Copyright 2020 The Open Sans Project Authors, no reserved name | unclear | The OFL lets a font be embedded in software of any licence if the font stays under the OFL and its notice travels with it; the FSF list calls it "a free copyleft license for fonts" and says nothing of the GPL. The subsets are modified fonts: the name table still carries the copyright and the licence |
+| Open Sans, Regular and SemiBold subsets | `crates/solidify-gui/assets/fonts/`, `OFL-OpenSans.txt` | SIL OFL 1.1, Copyright 2020 The Open Sans Project Authors, no reserved name | unclear | The OFL lets a font be embedded in software of any licence if the font stays under the OFL and its notice travels with it; the FSF list calls it "a free copyleft license for fonts" and says nothing of the GPL. The subsets are modified fonts: the name table still carries the copyright and the licence |
 | Noto Sans SC and Noto Sans JP, subsets | the same folder, `OFL.txt` | SIL OFL 1.1, Copyright 2014-2021 Adobe, **Reserved Font Name "Source"** | unclear | As above. The reserved name "Source" must not be used by a modified version: the subsets keep the names "Noto Sans SC" and "Noto Sans JP", which are not it |
 | Ubuntu Light | crate `epaint_default_fonts` (the fallback of the window) | Ubuntu Font Licence 1.0 | unclear | Fonts may be bundled and embedded but must stay under this licence; the FSF list does not cover it |
 | Hack | the same crate | MIT (Source Foundry Authors, 2018), DejaVu changes in the public domain, Bitstream Vera Sans Mono under the Bitstream Vera Licence with reserved names "Bitstream" and "Vera" | unclear | The MIT part is compatible; the Bitstream Vera Licence is not on the FSF list |

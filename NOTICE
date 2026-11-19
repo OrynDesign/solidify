@@ -1,18 +1,20 @@
-openSTL
+Solidify
 Copyright (c) 2026 Edoardo Guerra
 Original architecture and design by Edoardo Guerra.
-Source code and project page: https://github.com/OrynDesign/openSTL
+Source code and project page: https://github.com/OrynDesign/Solidify
 
-openSTL converts STL, 3MF, OBJ and PLY meshes into STEP solids.
+Solidify converts STL, 3MF, OBJ and PLY meshes into STEP solids.
+Solidify was called openSTL until 2026-11-19; notices and contributions made under that name before
+that date refer to this project.
 This file is a draft and has not been reviewed by a lawyer.
 
 
 Licence
 
-openSTL is free software. You can redistribute it and modify it under the terms of the
+Solidify is free software. You can redistribute it and modify it under the terms of the
 GNU General Public License as published by the Free Software Foundation, either version 3
 of the License, or (at your option) any later version (SPDX: GPL-3.0-or-later). The full
-text is in the file LICENSE. openSTL is distributed WITHOUT ANY WARRANTY; see the licence
+text is in the file LICENSE. Solidify is distributed WITHOUT ANY WARRANTY; see the licence
 for the details.
 
 
@@ -24,20 +26,20 @@ written. Every source file announces them with a line at the top: "Additional te
 (GPLv3 section 7): see the file NOTICE."
 
   1. Section 7(b): the copyright notices and the author attributions in the source files,
-     in this file and in the "About openSTL" window of the program must be preserved in
+     in this file and in the "About Solidify" window of the program must be preserved in
      every copy and in every modified version.
 
   2. Section 7(c): a modified version must be marked in a reasonable way as different from
-     the original version, and must not be presented as the original openSTL.
+     the original version, and must not be presented as the original Solidify.
 
-  3. Section 7(e): no rights are granted under trademark law to the name "openSTL" or to
-     the logo of openSTL. The licence gives you the code; it does not give you the name or
+  3. Section 7(e): no rights are granted under trademark law to the name "Solidify" or to
+     the logo of Solidify. The licence gives you the code; it does not give you the name or
      the logo as marks.
 
 
 A request (not a condition)
 
-If you make a project that is derived from, or inspired by, openSTL, the author would
+If you make a project that is derived from, or inspired by, Solidify, the author would
 appreciate a credit to Edoardo Guerra and a link to the project page above. This is only a
 request. It is not a term of the licence, it limits none of the rights that the licence
 gives you, and nothing depends on it.
@@ -51,14 +53,14 @@ Third-party material
     `samples/real-world/README.md`.
   - The fonts embedded in the window (Open Sans, Noto Sans SC and Noto Sans JP, and the
     fonts of the egui toolkit) keep their own licences; the licence texts of the first
-    three are in `crates/openstl-gui/assets/fonts/`.
-  - The Rust crates that openSTL is built with keep their own licences (see
+    three are in `crates/solidify-gui/assets/fonts/`.
+  - The Rust crates that Solidify is built with keep their own licences (see
     `doc/licensing.md`).
-  - The STEP files that openSTL writes carry no copyright and no owner.
+  - The STEP files that Solidify writes carry no copyright and no owner.
 
 
 Not affiliated
 
-openSTL is an independent project. It is not affiliated with, sponsored by or endorsed by
+Solidify is an independent project. It is not affiliated with, sponsored by or endorsed by
 Autodesk. Autodesk and Fusion are trademarks of Autodesk, Inc. The names of other products
-appear only to say which files and programs openSTL works with.
+appear only to say which files and programs Solidify works with.

@@ -56,7 +56,7 @@ and these are added:
   checkout or in another worker's worktree. Only the lead touches `sw-dev`.
 - **Before a branch is merged** it is rebased onto the latest `sw-dev` (its commits are local) and
   verified there: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy -p
-  openstl-gui --all-targets --target <T> -- -D warnings` for the two Windows and the two macOS targets (`x86_64-pc-windows-msvc`,
+  solidify-gui --all-targets --target <T> -- -D warnings` for the two Windows and the two macOS targets (`x86_64-pc-windows-msvc`,
   `x86_64-pc-windows-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`), `cargo test --workspace`; for documentation, `python
   scripts/make_status.py --check` and a check of the links of the pages.
 - **The merge** is always `git merge --no-ff <branch>` on `sw-dev`, by the lead, after the maintainer
@@ -74,8 +74,8 @@ and these are added:
   typed in the README.
 - **A design note first** for a feature that touches several modules or both interfaces (the inspection and the
   batch conversion did): a `doc:` commit with `doc/<feature>-design.md` before the code, brought up to date with what
-  was built and with a hand test and a list of what was not verified (`doc/inspect-design.md`,
-  `doc/batch-design.md`). The README links to the notes; they are the worker's, and the lead's pages link to them
+  was built and with a hand test and a list of what was not verified (`doc/design/inspect-design.md`,
+  `doc/design/batch-design.md`). The README links to the notes; they are the worker's, and the lead's pages link to them
   instead of rewriting them.
 - **Say what was not run.** A commit message or a report says what was verified, how and by whom, and
   what was never run (a window on a desktop, a Mac, a file from a real program, Fusion).
@@ -127,10 +127,10 @@ Once the branches are on GitHub they are shared between machines:
 
 | Tag | Used for |
 |---|---|
-| `core:` | the `openstl-core` library |
-| `view:` | the `openstl-view` crate (camera and viewing logic) |
-| `cli:` | the `openstl` command-line tool |
-| `gui:` | the `openstl-gui` window |
+| `core:` | the `solidify-core` library |
+| `view:` | the `solidify-view` crate (camera and viewing logic) |
+| `cli:` | the `solidify` command-line tool |
+| `gui:` | the `solidify-gui` window |
 | `build:` | workspace, manifests, toolchain, setup scripts, release profile |
 | `test:` | changes that only touch tests |
 | `doc:` | README, `doc/`, logo |

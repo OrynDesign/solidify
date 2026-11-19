@@ -9,14 +9,14 @@ The parts are tessellated the way a CAD system exports them (nodes shared along
 edges, long thin triangles on flat faces with holes), so they are a fair stand-in
 for real exported meshes. For each part it prints how many planar faces the
 original B-rep has, raw and after merging coplanar neighbours: the second number
-is what a clean native STEP of the part holds, and what `openstl` should find.
+is what a clean native STEP of the part holds, and what `solidify` should find.
 This is a development tool, not part of the program.
 
 Setup (once):   python -m venv venv && venv/bin/pip install cadquery-ocp
 Usage:          venv/bin/python scripts/make_parts.py out-folder [part ...]
                 (a part named `part+turned` is the same part turned about a skew axis and
-                moved, to try how openstl aligns faces that lie in a generic position)
-Then:           openstl convert out-folder/bracket.stl -o out-folder/bracket.step
+                moved, to try how solidify aligns faces that lie in a generic position)
+Then:           solidify convert out-folder/bracket.stl -o out-folder/bracket.step
                 venv/bin/python scripts/verify_step.py out-folder/bracket.stl out-folder/bracket.step
 
 Parts: bracket (plate with rounded corners, holes, a boss and a bore), stepped
@@ -25,7 +25,7 @@ inner loops each), gear (a star polygon with a bore), offset (a rounded block fa
 from the origin, where f32 coordinates are coarse), tilted (the bracket turned about
 a skew axis: no face is parallel to a coordinate plane), shaft (three cylinders on
 one axis, a bore and a sideways hole that cuts the thin one: that cylinder meets
-another cylinder: a saddle curve, which openSTL writes as a B-spline edge since M5 step 1),
+another cylinder: a saddle curve, which Solidify writes as a B-spline edge since M5 step 1),
 chamfered (a plate with a countersunk bore and a boss with a chamfered rim: cones),
 filleted (a boss with a rounded base and rim, and a rounded bore: tori), domed (a
 pin with a hemispherical end, and a box with every edge rounded: a sphere and

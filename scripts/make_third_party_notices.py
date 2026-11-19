@@ -2,10 +2,10 @@
 # Copyright (c) 2026 Edoardo Guerra
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
-"""Writes THIRD-PARTY-NOTICES.txt, the licence texts of the code and fonts inside openSTL, and
+"""Writes THIRD-PARTY-NOTICES.txt, the licence texts of the code and fonts inside Solidify, and
 the table of licences of doc/licensing.md.
 
-The binaries of openSTL contain code of other people (the Rust crates the program is built with)
+The binaries of Solidify contain code of other people (the Rust crates the program is built with)
 and fonts. Most of their licences ask for their text, and for the copyright line of their authors,
 to travel with the binary. This script reads what Cargo knows (`cargo metadata`), takes the crates
 that end up in the program, finds the licence files in the source of each crate (the Cargo
@@ -76,11 +76,11 @@ EMBEDDED_NOTES = {
 OWN_FONTS = [
     (
         "Open Sans (Regular and SemiBold subsets)",
-        "crates/openstl-gui/assets/fonts/OFL-OpenSans.txt",
+        "crates/solidify-gui/assets/fonts/OFL-OpenSans.txt",
     ),
     (
         "Noto Sans SC and Noto Sans JP (subsets)",
-        "crates/openstl-gui/assets/fonts/OFL.txt",
+        "crates/solidify-gui/assets/fonts/OFL.txt",
     ),
 ]
 
@@ -320,10 +320,10 @@ def notices(metadata):
 
     rule = "=" * 78
     out = []
-    out.append("THIRD-PARTY NOTICES OF openSTL")
+    out.append("THIRD-PARTY NOTICES OF Solidify")
     out.append("")
     out.append(
-        "openSTL is free software under the GNU General Public License, version 3 or (at your\n"
+        "Solidify is free software under the GNU General Public License, version 3 or (at your\n"
         "option) any later version (see LICENSE and NOTICE). The program contains code and fonts\n"
         "of other people, under the licences below. Each text is given once, with the crates\n"
         "that carry it; where a crate offers a choice of licences, the texts of all the options\n"

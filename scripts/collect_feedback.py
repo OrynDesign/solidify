@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""Collects the reports that came in about openSTL and sums them up.
+"""Collects the reports that came in about Solidify and sums them up.
 
-The window of the Help menu writes a report (see doc/feedback-design.md): a block that this
+The window of the Help menu writes a report (see doc/design/feedback-design.md): a block that this
 script reads, the person's text and some details, and the person files it as a GitHub issue.
 This script reads the issues and writes
 
@@ -20,7 +20,7 @@ Where the reports come from (any number of them together):
     repository is private, save the issues with the GitHub command line (which has its own
     login) and read the file:
 
-        gh api --paginate repos/EdoGue/openSTL/issues -f state=all > issues.json
+        gh api --paginate repos/OrynDesign/Solidify/issues -f state=all > issues.json
         python scripts/collect_feedback.py --issues issues.json --md digest.md --csv digest.csv
 
   - `--issues FILE` (several times; `-` is the standard input): JSON saved with `gh api`: one
@@ -35,12 +35,16 @@ to a file that does not exist yet, or to one that exists when `--force` is given
 input file (`--issues`) or into the folder of `--reports`; a spreadsheet cannot run what a title says
 (a cell that starts with `=`, `+`, `-` or `@` gets an apostrophe).
 
-How a report is read, in this order: the first fenced block `openstl-report` (`key: value`
+How a report is read, in this order: the first fenced block `solidify-report` (`key: value`
 lines), else the lines `- Input file type: ...`, `- Output file type: ...`, `- Operating system:
-...` and `- openSTL: ...` of the details, else the prefix of the title (`[Problem]`,
+...` and `- Solidify: ...` of the details, else the prefix of the title (`[Problem]`,
 `[Request]`, `[Feedback]`), else the labels (`bug`, `enhancement`, `feedback`); an issue that
 none of them explains is listed as "not parsed". Pull requests are skipped. Standard library
 only, Python 3.6 or later.
+
+The program was called openSTL until 2026-11-19: the reports filed before the rename use the fence
+`openstl-report`, the key `openstl:` and the detail line `- openSTL: ...`. They are read as well, and
+the version they give is reported in the `solidify` column.
 """
 
 import argparse
@@ -57,7 +61,7 @@ import zipfile
 from collections import Counter, OrderedDict
 from pathlib import Path
 
-DEFAULT_REPO = "EdoGue/openSTL"
+DEFAULT_REPO = "OrynDesign/Solidify"
 API = "https://api.github.com/repos/{repo}/issues?state={state}&per_page=100&page={page}"
 
 KINDS = ("problem", "request", "feedback")
@@ -65,23 +69,27 @@ KIND_LABELS = {"bug": "problem", "enhancement": "request", "feedback": "feedback
 TITLE_PREFIXES = (("[problem]", "problem"), ("[bug]", "problem"), ("[request]", "request"),
                   ("[feature]", "request"), ("[feedback]", "feedback"))
 
-FENCE_OPEN = re.compile(r"^\s*(`{3,}|~{3,})\s*openstl-report\s*$", re.IGNORECASE)
+FENCE_OPEN = re.compile(r"^\s*(`{3,}|~{3,})\s*(?:solidify|openstl)-report\s*$", re.IGNORECASE)
 FENCE_CLOSE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
-BULLET = re.compile(r"^\s*[-*]\s*(input file type|output file type|operating system|openstl)\s*:\s*(\S.*)$",
-                    re.IGNORECASE)
+BULLET = re.compile(
+    r"^\s*[-*]\s*(input file type|output file type|operating system|solidify|openstl)\s*:\s*(\S.*)$",
+    re.IGNORECASE)
+# `openstl` is the name of the program before 2026-11-19: the reports already filed carry it.
 BULLET_KEYS = {"input file type": "input", "output file type": "output",
-               "operating system": "system", "openstl": "openstl"}
+               "operating system": "system", "solidify": "solidify", "openstl": "solidify"}
+# The same for the keys of the block.
+KEY_ALIASES = {"openstl": "solidify"}
 
 MAX_REPORT_BYTES = 1000000
 
-COLUMNS = ("number", "created", "state", "kind", "input", "output", "os", "system", "openstl", "language",
+COLUMNS = ("number", "created", "state", "kind", "input", "output", "os", "system", "solidify", "language",
            "surfaces", "model_attached", "result_attached", "labels", "comments", "title", "url")
 
 
 # --- reading one report -------------------------------------------------------------------------
 
 def parse_block(text):
-    """The `key: value` lines of the first `openstl-report` block of `text`, or None."""
+    """The `key: value` lines of the first `solidify-report` block of `text`, or None."""
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     for start, line in enumerate(lines):
         opening = FENCE_OPEN.match(line)
@@ -98,6 +106,7 @@ def parse_block(text):
                 continue
             key, value = inner.split(":", 1)
             key = key.strip().lower()
+            key = KEY_ALIASES.get(key, key)
             if key and key not in values:
                 values[key] = value.strip()
         return values
@@ -105,7 +114,7 @@ def parse_block(text):
 
 
 def parse_details(text):
-    """The bullets of the details section: input, output, system and openstl."""
+    """The bullets of the details section: input, output, system and solidify."""
     values = OrderedDict()
     for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         found = BULLET.match(line)
@@ -168,7 +177,7 @@ def kind_of(block, title, labels):
 
 
 def parse_report(title, body, labels=()):
-    """What a report says: a dict with kind, input, output, os, system, openstl, ... and
+    """What a report says: a dict with kind, input, output, os, system, solidify, ... and
     `source`, which of the ways of reading it worked ("block", "details", "title", "labels", "none")."""
     block = parse_block(body or "")
     source = "block"
@@ -186,7 +195,7 @@ def parse_report(title, body, labels=()):
         "output": normalise_output(block.get("output")) if kind in ("problem", "unknown") else "",
         "os": normalise_os(block.get("os"), system),
         "system": system,
-        "openstl": block.get("openstl", ""),
+        "solidify": block.get("solidify", ""),
         "language": block.get("language", ""),
         "surfaces": block.get("surfaces", ""),
         "model_attached": block.get("model_attached", ""),
@@ -264,7 +273,7 @@ def record_of_issue(issue):
     record["created"] = text_of(issue.get("created_at"))[:10]
     record["state"] = state
     record["kind"] = report["kind"]
-    for key in ("input", "output", "os", "system", "openstl", "language", "surfaces",
+    for key in ("input", "output", "os", "system", "solidify", "language", "surfaces",
                 "model_attached", "result_attached"):
         record[key] = report[key]
     record["labels"] = ", ".join(labels)
@@ -302,7 +311,7 @@ def records_of_reports(folder):
         record["created"] = stamp
         record["state"] = "received"
         record["kind"] = report["kind"]
-        for key in ("input", "output", "os", "system", "openstl", "language", "surfaces",
+        for key in ("input", "output", "os", "system", "solidify", "language", "surfaces",
                     "model_attached", "result_attached"):
             record[key] = report[key]
         record["labels"] = ""
@@ -323,7 +332,7 @@ def fetch_issues(repo, state="all", max_pages=10, opener=None, warnings=None):
     for page in range(1, max_pages + 1):
         request = urllib.request.Request(
             API.format(repo=repo, state=state, page=page),
-            headers={"Accept": "application/vnd.github+json", "User-Agent": "openstl-collect-feedback"})
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "solidify-collect-feedback"})
         try:
             with opener(request, timeout=30) as response:
                 data = response.read()
@@ -438,7 +447,7 @@ def to_triage(record):
 
 def digest(records, today=None):
     today = today or datetime.date.today().isoformat()
-    out = ["# openSTL feedback digest", ""]
+    out = ["# Solidify feedback digest", ""]
     issues = [record for record in records if record["state"] != "received"]
     received = len(records) - len(issues)
     out.append("Generated %s from %d reports (%d issues, %d files received)." % (
@@ -577,7 +586,7 @@ def check_outputs(args):
 
 
 def main(argv=None, opener=None, stdin=None, stdout=None):
-    parser = argparse.ArgumentParser(description="Sums up the reports that came in about openSTL.")
+    parser = argparse.ArgumentParser(description="Sums up the reports that came in about Solidify.")
     parser.add_argument("--repo", default=DEFAULT_REPO, help="owner/name (default %(default)s)")
     parser.add_argument("--issues", action="append", metavar="FILE",
                         help="issues saved with `gh api` (several times; - is the standard input)")

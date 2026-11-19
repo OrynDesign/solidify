@@ -9,13 +9,13 @@
 #
 #   scripts/test_linux_scripts.sh
 #
-# OPENSTL_TEST_KEEP=1 keeps the temporary folder (its name is printed).
+# SOLIDIFY_TEST_KEEP=1 keeps the temporary folder (its name is printed).
 
 set -u
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/openstl-linux-scripts.XXXXXX") || exit 2
-if [ -n "${OPENSTL_TEST_KEEP:-}" ]; then
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/solidify-linux-scripts.XXXXXX") || exit 2
+if [ -n "${SOLIDIFY_TEST_KEEP:-}" ]; then
     echo "temporary folder kept: $tmp"
 else
     trap 'rm -rf "$tmp"' EXIT
@@ -48,37 +48,37 @@ if [ -n "$prog" ] && ! readelf -d "$prog" 2>/dev/null | sed -n 's/.*(NEEDED).*\[
 fi
 
 # --- install-linux-user.sh in a folder whose name has a space, an ampersand, a bar and a percent sign.
-here="$tmp/openstl 0.1 & co | 100%"
+here="$tmp/solidify 0.1 & co | 100%"
 mkdir -p "$here/bin" "$here/share/applications" "$here/share/icons/hicolor/scalable/apps"
-printf '#!/bin/sh\n' > "$here/bin/openstl-gui"
-chmod +x "$here/bin/openstl-gui"
-cp "$root/crates/openstl-gui/assets/linux/openstl.desktop" "$here/share/applications/"
-cp "$root/doc/logo/openstl-logo.svg" "$here/share/icons/hicolor/scalable/apps/openstl.svg"
+printf '#!/bin/sh\n' > "$here/bin/solidify-gui"
+chmod +x "$here/bin/solidify-gui"
+cp "$root/crates/solidify-gui/assets/linux/solidify.desktop" "$here/share/applications/"
+cp "$root/brand/solidify-mark.svg" "$here/share/icons/hicolor/scalable/apps/solidify.svg"
 cp "$root/scripts/install-linux-user.sh" "$here/install.sh"
 data="$tmp/data"
 mkdir -p "$data"
 export XDG_DATA_HOME="$data"
 
 check "install.sh runs" "$here/install.sh"
-entry="$data/applications/openstl.desktop"
+entry="$data/applications/solidify.desktop"
 # The program is named by its whole path, a percent sign written twice (it starts a field code).
 escaped=$(printf '%s' "$here" | sed 's/%/%%/g')
-check "the entry names the program by its whole path" grep -qxF "Exec=\"$escaped/bin/openstl-gui\" %F" "$entry"
-check "the rest of the entry is as shipped" grep -qxF "StartupWMClass=openstl" "$entry"
+check "the entry names the program by its whole path" grep -qxF "Exec=\"$escaped/bin/solidify-gui\" %F" "$entry"
+check "the rest of the entry is as shipped" grep -qxF "StartupWMClass=solidify" "$entry"
 if command -v desktop-file-validate >/dev/null 2>&1; then
     check "the entry is a valid desktop file" desktop-file-validate "$entry"
 fi
-check "the icon is there" test -f "$data/icons/hicolor/scalable/apps/openstl.svg"
+check "the icon is there" test -f "$data/icons/hicolor/scalable/apps/solidify.svg"
 check "a second run changes nothing" "$here/install.sh"
 check "--remove runs" "$here/install.sh" --remove
 check "--remove takes the entry away" fails test -e "$entry"
-check "--remove takes the icon away" fails test -e "$data/icons/hicolor/scalable/apps/openstl.svg"
+check "--remove takes the icon away" fails test -e "$data/icons/hicolor/scalable/apps/solidify.svg"
 
 # A folder name that a desktop entry cannot hold safely is refused, not written wrong.
 bad="$tmp/with \"quote\""
 mkdir -p "$bad/bin" "$bad/share/applications"
-cp "$here/bin/openstl-gui" "$bad/bin/"
-cp "$here/share/applications/openstl.desktop" "$bad/share/applications/"
+cp "$here/bin/solidify-gui" "$bad/bin/"
+cp "$here/share/applications/solidify.desktop" "$bad/share/applications/"
 cp "$here/install.sh" "$bad/install.sh"
 check "a double quote in the folder name is refused" fails "$bad/install.sh"
 check "and nothing is written for it" fails test -e "$entry"

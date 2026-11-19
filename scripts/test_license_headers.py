@@ -147,8 +147,8 @@ class Idempotence(unittest.TestCase):
 class Classification(unittest.TestCase):
     def test_the_languages_that_take_the_header(self):
         for path, style in [
-            ("crates/openstl-core/src/lib.rs", "slash"),
-            ("crates/openstl-gui/build.rs", "slash"),
+            ("crates/solidify-core/src/lib.rs", "slash"),
+            ("crates/solidify-gui/build.rs", "slash"),
             ("scripts/make_parts.py", "hash"),
             ("scripts/package-linux.sh", "hash"),
             ("scripts/setup-windows.ps1", "hash"),
@@ -166,15 +166,14 @@ class Classification(unittest.TestCase):
             "Cargo.lock",
             "README.md",
             "doc/status.json",
-            "doc/logo/openstl-logo.svg",
             "samples/real-world/model-a.stl",
             "samples/real-world/model-e.STL",
             "samples/real-world/SHA256SUMS",
-            "crates/openstl-gui/assets/fonts/OFL.txt",
-            "crates/openstl-gui/assets/fonts/OpenSans-Regular-subset.ttf",
-            "crates/openstl-gui/assets/icons/openstl.ico",
-            "crates/openstl-gui/assets/macos/Info.plist.in",
-            "crates/openstl-gui/assets/linux/openstl.desktop",
+            "crates/solidify-gui/assets/fonts/OFL.txt",
+            "crates/solidify-gui/assets/fonts/OpenSans-Regular-subset.ttf",
+            "crates/solidify-gui/assets/icons/solidify.ico",
+            "crates/solidify-gui/assets/macos/Info.plist.in",
+            "crates/solidify-gui/assets/linux/solidify.desktop",
             ".gitignore",
             ".gitattributes",
         ]:

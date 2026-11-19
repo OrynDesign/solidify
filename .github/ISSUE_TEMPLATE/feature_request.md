@@ -1,30 +1,30 @@
 ---
 name: Request for a feature
-about: Something that openSTL could do and does not, or a general comment
+about: Something that Solidify could do and does not, or a general comment
 title: "[Request] "
 labels: enhancement
 assignees: ''
 ---
 
-<!-- The easiest way: in openSTL, Help > Send a request or feedback... writes all of this for you. -->
+<!-- The easiest way: in Solidify, Help > Send a request or feedback... writes all of this for you. -->
 
-<details><summary>openSTL report data</summary>
+<details><summary>Solidify report data</summary>
 
-```openstl-report
+```solidify-report
 report-format: 1
 kind: request
 system:
 os:
-openstl:
+solidify:
 ```
 
 </details>
 
 ### What I would like
 
-<!-- What should openSTL do, and what would you use it for? Any language is fine. For a general comment that is not a request, change `kind: request` above to `kind: feedback`. -->
+<!-- What should Solidify do, and what would you use it for? Any language is fine. For a general comment that is not a request, change `kind: request` above to `kind: feedback`. -->
 
 ### Details
 
 - Operating system:
-- openSTL:
+- Solidify:
