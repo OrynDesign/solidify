@@ -41,10 +41,6 @@ lines), else the lines `- Input file type: ...`, `- Output file type: ...`, `- O
 `[Request]`, `[Feedback]`), else the labels (`bug`, `enhancement`, `feedback`); an issue that
 none of them explains is listed as "not parsed". Pull requests are skipped. Standard library
 only, Python 3.6 or later.
-
-The program was called openSTL until 2026-11-19: the reports filed before the rename use the fence
-`openstl-report`, the key `openstl:` and the detail line `- openSTL: ...`. They are read as well, and
-the version they give is reported in the `solidify` column.
 """
 
 import argparse
@@ -69,16 +65,13 @@ KIND_LABELS = {"bug": "problem", "enhancement": "request", "feedback": "feedback
 TITLE_PREFIXES = (("[problem]", "problem"), ("[bug]", "problem"), ("[request]", "request"),
                   ("[feature]", "request"), ("[feedback]", "feedback"))
 
-FENCE_OPEN = re.compile(r"^\s*(`{3,}|~{3,})\s*(?:solidify|openstl)-report\s*$", re.IGNORECASE)
+FENCE_OPEN = re.compile(r"^\s*(`{3,}|~{3,})\s*solidify-report\s*$", re.IGNORECASE)
 FENCE_CLOSE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
 BULLET = re.compile(
-    r"^\s*[-*]\s*(input file type|output file type|operating system|solidify|openstl)\s*:\s*(\S.*)$",
+    r"^\s*[-*]\s*(input file type|output file type|operating system|solidify)\s*:\s*(\S.*)$",
     re.IGNORECASE)
-# `openstl` is the name of the program before 2026-11-19: the reports already filed carry it.
 BULLET_KEYS = {"input file type": "input", "output file type": "output",
-               "operating system": "system", "solidify": "solidify", "openstl": "solidify"}
-# The same for the keys of the block.
-KEY_ALIASES = {"openstl": "solidify"}
+               "operating system": "system", "solidify": "solidify"}
 
 MAX_REPORT_BYTES = 1000000
 
@@ -106,7 +99,6 @@ def parse_block(text):
                 continue
             key, value = inner.split(":", 1)
             key = key.strip().lower()
-            key = KEY_ALIASES.get(key, key)
             if key and key not in values:
                 values[key] = value.strip()
         return values

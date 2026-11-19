@@ -65,35 +65,6 @@ class ParseTests(unittest.TestCase):
         self.assertEqual((found["language"], found["surfaces"]), ("it", "aligned"))
         self.assertEqual((found["model_attached"], found["result_attached"]), ("yes", "no"))
 
-    def test_a_report_filed_before_the_rename_is_read(self):
-        # The program was called openSTL until 2026-11-19: the fence `openstl-report` and the key
-        # `openstl:` of the issues already filed still count, and give the version in the same column.
-        text = (FIXTURES / "problem-openstl.md").read_text(encoding="utf-8")
-        found = cf.parse_report("[Problem] The bore stays as triangles", text, ["bug"])
-        self.assertEqual(found["source"], "block")
-        self.assertEqual(
-            (found["kind"], found["input"], found["output"], found["os"]),
-            ("problem", "stl", "step", "windows"),
-        )
-        self.assertEqual(found["solidify"], "0.1.0 (ab12cd3)")
-        self.assertEqual((found["language"], found["surfaces"]), ("it", "aligned"))
-        record = cf.record_of_issue(issue(6, "[Request] Please add DXF input.",
-                                          (FIXTURES / "request-openstl.md").read_text(encoding="utf-8")))
-        self.assertEqual((record["kind"], record["os"], record["solidify"]), ("request", "macos", "0.1.0"))
-
-    def test_the_details_of_a_report_filed_before_the_rename_are_read(self):
-        text = (
-            "### Details\n\n- Input file type: STL (ASCII)\n- Output file type: STEP\n"
-            "- Operating system: Linux x86_64\n- openSTL: 0.1.0 (ab12cd3)\n"
-        )
-        found = cf.parse_report("[Problem] It fails", text)
-        self.assertEqual(found["source"], "details")
-        self.assertEqual((found["input"], found["os"], found["solidify"]), ("stl", "linux", "0.1.0 (ab12cd3)"))
-
-    def test_a_block_with_both_keys_keeps_the_first(self):
-        text = "```solidify-report\nkind: feedback\nsolidify: 0.2.0\nopenstl: 0.1.0\n```\n"
-        self.assertEqual(cf.parse_report("t", text)["solidify"], "0.2.0")
-
     def test_a_request_has_no_formats(self):
         text = (FIXTURES / "request.md").read_text(encoding="utf-8")
         record = cf.record_of_issue(issue(5, "[Request] Please add DXF input.", text))
