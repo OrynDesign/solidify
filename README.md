@@ -1,18 +1,11 @@
 <p align="center">
-  <img src="doc/logo/openstl-logo.svg" alt="openSTL logo" width="128">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="doc/readme/banner-dark.svg">
+    <img src="doc/readme/banner-light.svg" alt="openSTL, mesh to CAD converter" width="880">
+  </picture>
 </p>
 
-<h1 align="center">openSTL</h1>
-
 <p align="center"><b>Turn STL meshes into CAD files you can open and edit.</b></p>
-
-> **Status: early development (milestone M2).** openSTL reads and checks STL
-> files, shows them in a 3D preview and writes them as **STEP solids in which
-> flat areas are real faces, with their holes**. Curved areas are still made of
-> flat triangles; recognising cylinders and the other curved surfaces is what the
-> next milestones do: see
-> [How close to a native CAD file?](#how-close-to-a-native-cad-file) and the
-> [roadmap](#roadmap). The window speaks [17 languages](#languages).
 
 ## Goal
 
@@ -24,396 +17,166 @@ measurements.
 
 The aim is a STEP file that, in your CAD, **behaves as if it had come out of the
 original one, with the dimensions of the model preserved**. That needs more than
-converting triangles: see [How close to a native CAD file?](#how-close-to-a-native-cad-file)
+converting triangles: see [How close to a native CAD file?](doc/roadmap.md#how-close-to-a-native-cad-file)
 for what each stage delivers and where the limits are.
 
 Design goals:
 
 - **Portable:** a single executable, no installer and no runtime to install.
-- **Light and fast:** small binary, no dependencies in the core, converts big
-  models in seconds.
+- **Light and fast:** small binary, hardly any dependencies (two small crates in the core,
+  four with what they pull in, for 3MF only), converts big models in seconds.
 - **Converter-like:** drop a file in, get the CAD file out.
-- **Windows first:** Linux and macOS are planned afterwards.
+- **Windows first:** the window has been run on Windows; the Linux and macOS ports are built
+  but have never been run on a desktop.
 
-## Usage
+## Status
 
-### Graphical interface (Windows)
+> **Status: early development.** openSTL reads STL, 3MF, OBJ and PLY models (OBJ is on hold and
+> was never tried with a real file; one model, or a whole folder), repairs the usual damage (holes, turned or repeated triangles, cracks), shows them in
+> a 3D preview and writes **STEP solids** with real faces: flat areas with their holes,
+> cylinders, cones, tori and spheres aligned as the design had them, free-form walls and the
+> curves where a hole crosses a cylinder as B-splines. A hollow part, with a closed cavity inside it, is written as a solid
+> with a void (checked in OpenCASCADE, not yet opened in Fusion). It reports a deviation (how far the vertices
+> of the mesh had to move: see [Usage](doc/usage.md#command-line) for what it does and does not measure)
+> and lets you look at it: a map of that deviation, a map of what each face became, a list
+> of the faces and a report for a program. Organic surfaces stay flat triangles, and so do most faces of the maintainer's biggest
+> models (5.5% of the triangles of the model A and 11.0% of the model E's are in a real face, against 94% for model G, 71% for model D
+> and 55% for model F; a STEP file weighs about 800 bytes a face, 147 MB for the model A): the recognition on them and the weight of
+> the files are in progress (the fillet networks need B-spline patches, which exist as a library that nothing uses yet), and the
+> numbers of the seven real models are in [their table](samples/real-world/README.md). See the
+> [roadmap](doc/roadmap.md#roadmap). **Known gaps** found by the review: the mitre of two equal fillets (a block with
+> its top edges rounded is 178 flat faces instead of 10), parts far from the origin (text files are centred since 2026-11-16, a
+> binary STL at 1,000 mm still falls apart), noisy files (rarely an invalid solid) and overlapping holes are not recognised:
+> [the list](doc/roadmap.md#not-recognised-yet-and-what-can-go-wrong).
+> The window speaks [17 languages](doc/usage.md#languages)
+> and has been run on **Windows only**; the Linux and macOS ports, and the queue, the
+> inspection, the Help menu and the model colour of the window on any system, have never been run (the
+> Help menu opens a GitHub page that does not exist for outsiders while the repository is private). What was verified, and how, is below.
 
-1. Start `openstl-gui.exe` (or drag a model onto the executable's icon). The
-   first time the window is dark and in English; after that it comes back as you
-   left it. **Settings** in the menu bar changes the look, the language and how
-   flat faces are made, see [Menus and settings](#menus-and-settings) below and
-   [Languages](#languages).
-2. **Open a model:** drop an `.stl` file on the window, or click the drop card, or
-   use **File > Import...**, or pick one of the last eight in **File > Open
-   Recent**. Anything else (a folder, a STEP file) is refused with a note that goes
-   away by itself.
-3. The model appears large in the **3D preview**; the **inspector** floats at the
-   right. It says first whether the model can be exported (and, if not, why),
-   then lists its measurements and what the check found.
-4. **Output**, at the foot of the inspector: the format (for now only STEP) and the
-   **units** the numbers of the STL are in (millimetres by default). An STL has no
-   unit, so openSTL cannot know: the numbers are never scaled, the unit only tells
-   the CAD tool how to read them. The **?** next to *OUTPUT* opens a short
-   explanation of the format, the units and the Convert button.
-5. Press **Convert**: a save dialog asks for the folder and the name of the STEP
-   file. It starts next to the model with the model's name (and later in the folder
-   you used last), and Windows asks before an existing file is replaced. The result
-   (saved, or why not, and how many faces are flat ones made of several triangles)
-   appears above the button. **File > Show in folder** then opens the folder with the
-   STEP file selected.
+<!-- status:begin -->
+<!-- Generated by `scripts/make_status.py` from `doc/status.json`: edit the data file, not this block. -->
 
-The format selectors (STL for the input, STEP for the output) are on the drop card
-and in the inspector; for now each offers one format.
+*As of 2026-11-19, `sw-dev` 14de8c6: after the maintainer's Fusion tests of 2026-11-17 and 2026-11-18 (the Fusion row says which files opened) and his Windows checklist of the window (build 5305661, 2026-11-17), and the work since: B-spline faces and curves in the STEP file (opt-in `--nurbs`), the finder of surfaces by fitting and the polyline edges as defaults; the files of 2026-11-19 are not yet tried. Each bar is the score of the item as a percentage, taken from its level; the rule is on the [status page](doc/status.md).*
 
-#### Menus and settings
+### Input
 
-The menu bar, at the top left, has drop-down menus in the manner of macOS: an entry
-that has options of its own shows a right-pointing arrow and opens a submenu beside
-it, a plain action has no arrow, the current option has a check mark and an action
-that cannot be used now is greyed. The type gets smaller at each level.
-
-```text
-File       Import...                         opens the file dialog, like the drop card
-           Open Recent >   bracket.stl       the last 8 models, the newest first
-                           ...               (the whole path shows when the pointer rests on one)
-                           ----------
-                           Clear menu
-           ----------
-           Export as STEP...                 the Convert button (greyed when it is)
-           Show in folder                    the saved STEP file, else the loaded model
-           ----------
-           Close model                       back to the drop card
-           Exit
-Settings   Theme >         Dark mode         the current choice has a check mark
-                           Light mode
-                           PC mode           follow the computer's setting (also while running)
-           Language >      English, Italiano, ... 日本語
-           Surfaces >      Merge flat faces  the default, see "How triangles become faces"
-                           One face per triangle
-           ----------
-           Reset settings...                 after a question: back to the defaults
-Help                                         there but without entries yet
-```
-
-A few details:
-
-- **Open Recent** lists the models that were opened, newest first (a model that is
-  opened again moves to the top). A model whose file has since been moved or deleted
-  stays in the list, greyed, so the list does not change under the hand; **Clear
-  menu** empties it.
-- **Show in folder** opens the file manager with the file selected: Explorer on
-  Windows, Finder on macOS, and on Linux the folder through `xdg-open`. The
-  arguments of the three commands are checked by tests, but none of them has been
-  run on a real system yet.
-- **Close model** also stops reading a model that is still being read. While a STEP
-  file is being written **Export**, **Close model** and **Exit** are greyed, so that
-  no half-written file is left behind.
-- The window is **dark** until you choose otherwise. **PC mode** makes it follow the
-  light or dark setting of the computer, also when that changes while the program
-  runs.
-- **Reset settings...** asks first. If you agree, the settings file is deleted and
-  the window goes back at once to dark, English, flat faces merged and an empty
-  recent list.
-
-The look, the language, the way faces are made and the recent models are **remembered
-between runs** in a small text file in your own configuration folder (nothing is
-installed, and the program stays portable):
-
-| System | The settings file |
+| Format | Support |
 |---|---|
-| Windows | `%APPDATA%\openSTL\settings.txt` (that is `C:\Users\<you>\AppData\Roaming\openSTL\settings.txt`) |
-| macOS | `~/Library/Application Support/openSTL/settings.txt` |
-| Linux | `$XDG_CONFIG_HOME/openstl/settings.txt`, or `~/.config/openstl/settings.txt` |
+| **STL** (binary and ASCII) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STL input: 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: A model with holes, turned or repeated triangles or cracks, in any combination, is repaired after reading (checked in OpenCASCADE, not yet tried in Fusion). Triangles on a line that close a T-junction (caps) are cut out. Holes of more than 256 corners, edges shared by more than two triangles and a hole made of three corners on a line are not repaired and refuse the export, and so does a cavity that touches, crosses or overlaps another shell of its solid. A hollow part (a closed piece that faces inwards inside a piece that faces outwards, which is how a slicer writes a cavity) converts as a solid with a void: checked in OpenCASCADE and by an independent reader, not yet opened in Fusion (the real model-c.stl was refused for this on 2026-11-14 and is 3 solids and 1 void now). A text file written with few digits (six significant digits or four decimals) is recognised with a tolerance that follows the digits: checked in OpenCASCADE on files made by the project's scripts, not with a real program; a binary file whose numbers were rounded to a decimal step is detected in the same way (one test part is recognised; the real model A is not improved); a text file far from its origin is read about a centre and gives the same faces wherever the part sits, a binary STL does not (a turned dome falls apart at 1,000 mm); a mesh with noise (a scan) is out of scope. An STL has no unit, so you say which. |
+| **3MF** (one object per file) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="3MF input: 60%" width="190" height="24"></picture><br><b>checked in OpenCASCADE</b>: Reads one object (several are refused, with their number: copies, instances and an object of several normal parts are several); the unit it declares preselects the unit; colours and materials are ignored; the modifiers, support blockers and enforcers of a slicer and the items marked not printable are left out and counted, and a negative volume is refused by name; a damaged model is repaired like an STL, and the object is read about its own centre. Checked in OpenCASCADE with files made by the project's scripts, among them 14 packages in the layouts of the slicers. The one real 3MF tried (a Bambu Studio file, by the maintainer on 2026-11-14) was refused, and not because of the format: it holds a small closed void (a cavity). It converts now, as 4 solids and 1 void (checked in OpenCASCADE, not tried in Fusion). |
+| **OBJ** (polygons cut into triangles; on hold, never tried with a real file) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="OBJ input: 60%" width="190" height="24"></picture><br><b>checked in OpenCASCADE</b>: On hold since 2026-11-16 (the maintainer's decision): nobody works on it and nobody has tried a real OBJ file. Reads one object (several are refused, with their number) and cuts quads and polygons into triangles; free-form surfaces are refused; an OBJ declares no unit, so you say which; a damaged model is repaired like an STL, and a file with few digits is read with a tolerance that follows them (as for an STL). Checked in OpenCASCADE only with files made by the project's scripts: none from a slicer or CAD program yet. |
+| **PLY** (ASCII and binary) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="PLY input: 60%" width="190" height="24"></picture><br><b>checked in OpenCASCADE</b>: Reads ASCII and binary files (either byte order, any number type; a text file or `double`s far from the origin are read about a centre, the `float`s of a binary file are final); polygons are cut into triangles; extra properties and elements (normals, colours...) are skipped. A PLY has no objects and no unit: two pieces that are not connected are two shells, as in an STL, and you say the unit. A point cloud (no faces) and triangle strips are refused by name; a damaged model is repaired like an STL, and an ASCII file with few digits is read with a tolerance that follows them (as for an STL). Checked in OpenCASCADE only with files made by the project's scripts: none from a scanner or a mesh program yet. |
 
-It is plain text, one setting per line. **It holds the full paths of the models you
-opened last** (at most eight lines `recent = ...`), so look at it before you share or
-publish it:
+### Output
 
-```text
-theme = dark
-language = en
-surfaces = merge
-recent = C:\Users\you\models\bracket.stl
-recent = C:\Users\you\models\gear-housing.stl
-```
-
-`theme` is `dark`, `light` or `system` (PC mode), `language` is the code of the
-language (`it`, `fr`, `de`...) and `surfaces` is `merge` or `triangles`. **To reset
-everything use Settings > Reset settings..., or delete the file.** A line that makes
-no sense is ignored; if the file cannot be read or written, openSTL says nothing and
-uses the defaults.
-
-#### The look
-
-The logo is a charcoal tile with a cube whose faces are white and silver and whose
-mesh is blue (the "Charcoal blue" colourway, `doc/logo/openstl-logo.svg`), and the
-window takes its colours from it: charcoal in the dark look, white and silver in the
-light one, and the blue of the mesh (`#3D6CF0`) as the one accent colour for the
-Convert button, the highlighted menu entry, the active toggle and the
-drag-and-drop highlight.
-
-**Navigating the 3D preview**
-
-| Action | Effect |
+| Format | Support |
 |---|---|
-| Drag with the left button | Rotate |
-| Mouse wheel | Zoom in and out |
-| Shift + drag, or drag with the right or middle button | Pan |
-| Double-click, or **Fit** in the toolbar at the bottom of the view | Frame the whole model |
-| **Z up / Y up** in the toolbar | Which model axis points up (STL does not say; Fusion exports Y-up by default) |
+| **STEP** (AP214) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STEP output: 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: A solid with real faces: planes, cylinders, cones, tori, spheres and free-form (B-spline) walls, in micrometres, mm, cm, m, inches or feet. A closed cavity inside a solid is a void of it (`BREP_WITH_VOIDS`) and a solid in a cavity is one more solid: checked in OpenCASCADE and by an independent reader; in Fusion a hollow block opens as one body with the cavity, and the model C (3 solids and 1 void) opens with two solids and its largest body as a surface body (open, not blocking: a test model). Organic surfaces, and curves where surfaces meet other than the ones listed below, stay as flat triangles. A part far from the origin can still fall apart into flat faces: text files are centred and the parts of the project's battery no longer do, but a turned dome and a turned rounded box as binary STL do at 1,000 mm (2,001 and 2,039 faces). A noisy file can give an invalid solid in the default and `--shapes` modes, because nothing checks the finished solid before it is written: see the roadmap. The writer was reorganised on 2026-11-16 (other order and numbers, geometry that repeats written once, computed positions to a thousandth of the declared uncertainty, an uncertainty that covers the end vertices of circles and curves; 1% to 8% smaller files): the same solid by the comparer of the tests; the files of the writer (model F, model D, a plate) were opened in Fusion on 2026-11-18 (one solid each). The faces that end along chains of chords (a fillet that runs into a plane that cuts it or into loose triangles) declare how far the chords are from their surfaces, in an uncertainty that is wider for such files (the model E 5.6e-3 mm). |
+| &emsp;Planes | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STEP output, Planes: 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: Flat areas are single faces with their holes, aligned as designed. Opened in Fusion by the maintainer with the models he tried. |
+| &emsp;Cylinders | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STEP output, Cylinders: 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: Holes, bores, bosses and fillets, with round radii and axes. Opened in Fusion by the maintainer with the models he tried. |
+| &emsp;Cones, tori and spheres | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STEP output, Cones, tori and spheres: 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: Chamfers, countersinks, fillets, rounded corners and domes. Opened in Fusion by the maintainer with the models he tried. Not recognised: the mitre where two equal fillets meet (a block with its top edges rounded is 178 flat faces instead of 10); a torus whose minor radius is larger than its major one is written as a `TOROIDAL_SURFACE` where AP214 has a degenerate one (OpenCASCADE accepts it, Fusion unknown). |
+| &emsp;Free-form walls (B-spline) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STEP output, Free-form walls (B-spline): 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: Outlines that are a smooth curve but no circle, as a B-spline swept along a line, and the miter of two chamfers as a B-spline edge. Opened in Fusion by the maintainer with the models he tried. Walls whose facets lean up to a degree (some exporters mesh a B-spline wall with staggered nodes: a squircle, a tab, a D) are found by marching from the outline of a flat face and written with the profile as the edges (M5 step 2): checked in OpenCASCADE, not yet opened in Fusion. Since M5 step 3 an oval plate with an oval hole is 4 faces (2 planes and 2 walls that go all round), the faces of the original part; the oval that was opened in Fusion had 14, and no wall that goes all round has been opened there yet. |
+| &emsp;Curves where surfaces cross | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="STEP output, Curves where surfaces cross: 60%" width="190" height="24"></picture><br><b>checked in OpenCASCADE</b>: A hole drilled across a shaft, a branch on a pipe, a pin cut at an angle: the cylinder keeps its faces and the curve is a B-spline edge. Checked in OpenCASCADE, not yet opened in Fusion, and none of the maintainer's own files tried. Only a cylinder against another cylinder (not parallel) or a tilted plane, and closed curves, with two additions of 2026-11-16: an arc of a cylinder that ends against a plane that cuts it obliquely (an open B-spline edge) and a countersink that cuts into the wall of a counterbore (a cone and a cylinder meeting along a B-spline); a cone, a sphere or a torus across a cylinder, and other open or overlapping cases, stay as flat triangles unless they end along chords (two overlapping through holes lose both walls: 206 flat faces instead of 8). |
+| &emsp;Chords where no exact edge is known | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="STEP output, Chords where no exact edge is known: 60%" width="190" height="24"></picture><br><b>checked in OpenCASCADE</b>: A curved face whose boundary is no exact curve (a fillet that runs into a flat face that cuts it, into loose triangles or into a surface about another axis) keeps its surface and ends along a chain of straight chords, inside the uncertainty the file declares (a chord may be off by 1.5 times the sag of the facets, at most 2e-3 mm): model F 8,716 to 5,390 faces, the model E 76,694 to 75,456, the model A 192,669 to 192,646. Checked in OpenCASCADE on those three models, not opened in Fusion; positions keep seven decimals in such a file. |
+| &emsp;Organic surfaces (NURBS) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="STEP output, Organic surfaces (NURBS): 60%" width="190" height="24"></picture><br><b>checked in OpenCASCADE</b>: Organic surfaces stay as flat triangles unless you ask: `openstl convert --nurbs` (opt-in, one model) writes the smooth patches that a bicubic B-spline surface follows within the tolerance as faces on such surfaces, with a B-spline curve as the edge where a flat face cuts a patch (a bump plate of 869 faces becomes 6; the model F's 2,055 faces become 1,726, the model E's 74,508 become 43,050, the model A's 192,646 become 141,096, the model B's 155,389 become 151,767). The file declares up to 0.04 mm for such a face (four times the ten tolerances that its edges may be from its surface). Checked in OpenCASCADE and by an independent reader on a synthetic plate, the model D, the model F and the model C; not on the model E, the model B and the model A (memory). With `--no-fit` the model F's volume is 4.4e-3 below the STL's, because the surfaces are rounder than its coarse facets. Fusion opened B-spline faces with straight edges (hand-made ones on 2026-11-17, six files written by openSTL on 2026-11-18: one solid each, editable, chamfers and extrusions work); a file with B-spline curves for the edges was not opened yet. The model B stays 98% triangles: most of its patches end at a cut against another patch, which is slice C. |
 
-The mouse controls are also written over the view until you first move the
-camera. Surfaces seen from behind are tinted orange. On a closed, correctly oriented
-model they stay hidden, so seeing orange means holes or flipped triangles.
-The preview needs OpenGL 3.1 or newer.
+### OS
+
+| System | Command line | Window |
+|---|---|---|
+| **Windows** | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="Windows command line: 60%" width="190" height="24"></picture><br><sub><b>tests pass</b>: MSVC build on Windows 11: the maintainer has used `openstl.exe` by hand and it worked, and the tests passed there when last recorded (M2: they were 179, there were 895 at `6330180` and 1,075 at `ac7335a`, and `cargo test --workspace` on the PC, two minutes, is the first thing to run); the batch options (`-r`, `--only`, `--out-dir`, `-j`, `--summary`, `--report-dir`) and `--report` were never run there. Back to 80% once he has tried them.</sub> | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="Windows window: 60%" width="190" height="24"></picture><br><sub><b>tests pass</b>: MSVC build on Windows 11: every function it had when the maintainer tried it worked, and the tests passed there when last recorded (M2); the queue (several files, a folder), the maps Model/Deviation/Shapes with the legend, the faces list with its highlight, the file and folder dialogs for several files and the new start-up failure message were never run, nor was the reset card (Settings > Reset settings..., which replaces the Windows message box he found out of place) or the lines about the voids on the card of the result and on a row of the queue. Back to 80% once he has tried them (the hand tests are in the roadmap).</sub> |
+| **Linux** | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="Linux command line: 60%" width="190" height="24"></picture><br><sub><b>tests pass</b>: Built, run and tested on a server, batch and `--report` included.</sub> | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-20-dark.svg"><img src="doc/status/bar-20-light.svg" alt="Linux window: 20%" width="190" height="24"></picture><br><sub><b>compiles</b>: Builds, and passes the compiler, the linter and its portable tests (the queue and the inspection too; both OpenGL programs also compile, link and draw on Mesa with no display); never run with a display: the hand test is still to do.</sub> |
+| **macOS** | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-20-dark.svg"><img src="doc/status/bar-20-light.svg" alt="macOS command line: 20%" width="190" height="24"></picture><br><sub><b>compiles</b>: The CLI crate is built and linted for Apple Silicon and Intel with `--workspace` (no linker); never run on a Mac.</sub> | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-20-dark.svg"><img src="doc/status/bar-20-light.svg" alt="macOS window: 20%" width="190" height="24"></picture><br><sub><b>compiles</b>: Compiles and lints for Apple Silicon and Intel (the queue and the inspection too); never run on a Mac.</sub> |
+
+**Verification: 3 of 25 checks done**, 15 partly, 7 not yet. The checks, and how the percentages are given: [status in detail](doc/status.md).
+<!-- status:end -->
+
+## Quick start
+
+### Window
+
+Start `openstl-gui.exe` (Windows), drop an `.stl`, `.3mf`, `.obj` or `.ply` file on the window (or use
+**File > Import...**) and look at it in the 3D preview. The inspector says whether the model
+can be exported, what was repaired and, if it cannot be exported, why. Press **Convert**: a
+save dialog asks for the folder and the name of the STEP file. Drop several files or a folder to
+convert them in a queue; choose **Deviation** or **Shapes** at the top left of the view to look at the result.
+**Settings > Model colour** changes the colour of the model in the preview (any colour, live, remembered; never seen on a screen yet).
+**Help > Report a problem...** and **Send a request or feedback...** write a report (no path, no name; you see all of it first) and open the
+project's GitHub issue page with the text in the address, or copy it, or save a zip with the model and the result if you tick them (never seen
+on a screen yet, and nothing of GitHub tried).
+All the steps, the menus and the settings: [Usage](doc/usage.md#graphical-interface).
+
+On Linux and macOS the window is built from the source or packed by a script (a tarball, a zip),
+and it has **never been run on a desktop**: see [Building from source](doc/building.md).
 
 ### Command line
 
 ```text
-openstl info model.stl                   check the model and say if it can be exported
-openstl convert model.stl -o part.step   convert (output defaults to model.step)
-openstl model.stl                        shorthand for `convert`
-
-openstl convert model.stl --unit in      units of the STL: mm (default), cm, m or in
-openstl convert model.stl --overwrite    replace an existing output file
-openstl convert model.stl --triangles    one face per triangle, without merging flat areas
+openstl info model.stl                        check the model and say if it can be exported
+openstl convert model.stl -o part.step        convert (output defaults to model.step)
+openstl model.3mf                             shorthand for `convert`; STL, 3MF, OBJ and PLY are read
+openstl convert models/ -r --out-dir out      a folder and its subfolders: a result per model, a table
+openstl convert model.stl --report faces.json also write what every face became (JSON, or CSV)
 ```
 
-A conversion looks like this (an L-shaped bracket of 20 triangles becomes 8
-faces):
+The unit is `mm` unless the file declares one (3MF does); `--unit um|mm|cm|m|in|ft` chooses it.
+A model that is not closed is repaired first when that can be done (`--no-repair` refuses it
+instead), shapes are recognised and aligned by default (`--shapes`, `--planar` and
+`--triangles` ask for less) and an existing output file is never replaced without
+`--overwrite`. Every option, with examples: [Usage](doc/usage.md#command-line).
 
-```text
-$ openstl convert l_bracket.stl
-Read l_bracket.stl: 20 triangles, closed solid
-Wrote l_bracket.step: 1 solid(s), 8 faces (8 planar), 18 edges, 12 vertices, 7.6 KB
-Units: millimetres (an STL has no unit; use --unit to change it).
-```
+## Build from source
 
-Example report:
-
-```text
-$ openstl info model.stl
-File          : model.stl (binary STL)
-Triangles     : 1998000
-Vertices      : 999002
-Bounding box  : 2 x 2 x 2 (STL has no units)
-Surface area  : 12.566314
-Volume        : 4.188752
-Shells        : 1
-Watertight    : yes
-Orientation   : consistent
-
-Verdict: valid closed solid.
-```
-
-Exit codes: `0` success, `1` the command failed, `2` wrong usage.
-
-### Languages
-
-**Settings > Language** lists every language by its own
-name: English (the default), Italiano, Français, Deutsch, Español, Português
-(Portugal), Nederlands, Polski, Svenska, Čeština, Ελληνικά, Română, Magyar,
-Українська, Русский, 简体中文 and 日本語. Choosing one changes every text at once,
-including the messages already on screen. The choice is remembered between runs (see
-[Menus and settings](#menus-and-settings)); with no saved choice the window starts in
-English. The command line is English only.
-
-Good to know:
-
-- The translations were written without a native review, so wording that sounds
-  odd to a native speaker is a bug to report. The texts are in
-  `crates/openstl-gui/src/i18n/langs/`, one small file per language.
-- Details that come from the file or from the system are shown as they are, after
-  the translated sentence that introduces them: why an STL file is not valid, the
-  message of the OpenGL driver, the error text of Windows. The standard Windows
-  dialogs (open and save) use the language of Windows; only their title and the
-  name of the file type follow the window.
-- Numbers keep a decimal point in every language.
-- A file name with Chinese or Japanese letters is drawn with empty boxes: the
-  window embeds only the characters its own texts need (see below).
-
-### What can be exported
-
-The model must be a **closed surface**. openSTL checks it first and:
-
-- **fixes**, with a note: a model whose normals all point inwards (it is turned
-  around) and triangles that collapsed to a line (they are left out);
-- **refuses**, listing the reasons and writing nothing: holes, edges shared by
-  more than two triangles, flipped triangles, degenerate triangles with no area,
-  and cavities (inner shells). Repairing these is not available yet.
-
-An existing output file is never replaced unless you ask (`--overwrite`, or
-*Replace* in the window), the input file is never overwritten, and the result is
-written to a temporary file and renamed when complete, so a failure leaves no
-half-written file behind.
-
-### How triangles become faces
-
-Neighbouring triangles that lie in one plane are written as **one face**, with a
-loop for its outline and one for each hole: a plate with 64 holes is one face with
-64 holes, not thousands of triangles, and a part made of 2 million flat triangles
-becomes a handful of faces. The faces and edges that remain are straight, and each
-corner is the exact intersection of the planes that meet there.
-
-- **What counts as flat.** A corner may lie off its plane by what the rounding of
-  the stored numbers can explain (about four units in the last place of the
-  largest coordinate, roughly `5e-7` of it for a binary STL). Anything less flat,
-  such as the first facets of a fillet, stays as triangles, so the result never
-  differs from the STL by more than the noise of its numbers.
-- **What is not recognised stays as triangles**, in the same solid. Today that is
-  every curved surface; each flat strip of a tessellated cylinder is a small
-  planar face of its own until M3 recognises the cylinder.
-- **If a region cannot be a clean face** (its outline is not one loop with holes)
-  it goes back to triangles and the file is still a valid solid.
-- Use `--triangles` (or **Settings > Surfaces > One face per triangle** in the
-  window) to get one face per triangle, as before this stage. With merging on, the
-  result card of the window also says how many faces are made of several triangles
-  (*Flat faces*).
-
-## What is supported
-
-| Area | Status |
-|---|---|
-| Read STL, binary and ASCII (format detected automatically) | Working |
-| Mesh check: watertightness, holes, flipped triangles, non-manifold edges, degenerate triangles, shells, area, volume | Working |
-| Command line (`info`, `convert` with `--unit` and `--overwrite`) | Working |
-| **STEP export**: a closed mesh becomes a solid, units mm/cm/m/in (AP214) | **Working.** Checked with OpenCASCADE and a strict STEP parser; not yet opened in Fusion |
-| **Planar faces (M2)**: coplanar triangles merged into faces with holes, straight shared edges, exact corners; curved areas stay as triangles | **Working.** Checked with OpenCASCADE on CAD-like parts (valid, same volume and area, the flat faces of the original found again); not yet opened in Fusion |
-| Drag-and-drop window with the drop card, 3D preview (rotate, zoom, pan, fit, up axis), floating inspector, File and Settings menus (recent models, show in folder, surfaces), dark, light and PC look, saved settings | Working; tried on Windows 11 with earlier builds of this design. The menus, PC mode, the saved settings file, recent models, Show in folder, the choice of surfaces in the window and the Charcoal blue logo and colours have so far only been drawn without a display (tests and pictures) |
-| Convert button with its save dialog, unit selector and overwrite confirmation in the window | Working; tried on Windows 11 |
-| Window in 17 languages, switched at once from Settings > Language (English by default) | Working; tried on Windows 11. The translations are machine-made and have not been reviewed by native speakers |
-| Windows | Supported target: the MSVC build is made and tested on Windows 11 |
-| Linux | Command line builds, passes its tests and runs; GUI not yet |
-| macOS | Not tested yet |
-
-Speed (one thread): on the development server reading and checking a binary STL
-with 2 million triangles (95 MB) takes about 0.7 s. Converting, measured on a
-Windows 11 PC with the release build:
-
-| Model (about 2 million triangles) | Time | Memory | STEP file |
-|---|---|---|---|
-| A slab, one huge flat face on top and bottom | 2.3 s | 275 MB | **6 faces, 5.7 KB** (1.3 GB with `--triangles`, 12 s) |
-| A fine sphere, nothing bigger than two triangles is flat | 11.8 s | 534 MB | 1.0 GB (1.5 GB with `--triangles`, 14.7 s) |
-
-A mesh that cannot be merged stays as large as before (about 500 bytes per
-triangle); a part with large flat faces gets orders of magnitude smaller.
-
-Known limits of the input: STL files carry **no units**, so sizes are reported
-without one; curved surfaces are stored as flat triangles, so they are only
-approximated.
-
-## Roadmap
-
-| Milestone | Goal | State |
-|---|---|---|
-| **M0** | Project skeleton, STL reader, mesh validation, command line, minimal GUI | Done |
-| **M0.5** | 3D preview of the loaded model (rotate, zoom, pan) | Done |
-| **M1** | STEP export of the mesh as a solid of planar faces (each triangle becomes a face) | Done; to be tried in Fusion |
-| **M2** | Merge coplanar triangles into real planar faces with holes | Done; to be tried in Fusion |
-| **M3** | Recognise cylinders, cones, spheres and tori (holes, fillets) | Next |
-| **M4** | Regularise geometry (parallel, perpendicular, coaxial, equal radii) and report the deviation from the original mesh | Planned |
-| **M5** | Free-form regions as NURBS patches | Idea |
-
-Later: Linux and macOS builds, more input formats (OBJ, 3MF, PLY) and more
-output formats.
-
-## How close to a native CAD file?
-
-The goal is a STEP file that behaves in your CAD as if it had come out of the
-original one, with the dimensions preserved. What each stage delivers:
-
-| Stage | What the CAD sees | Dimensions |
-|---|---|---|
-| **M1** | A real solid, but every triangle is a separate flat face: thousands of faces on a curved part | Exact on flat faces. Curved surfaces stay as facets |
-| **M2** (today) | Flat areas become single faces, with their holes: a bracket's plates are plates. Curved areas are still facets | Exact on flat faces, to the precision of the numbers |
-| **M3** | Holes, bosses and fillets become true cylinders, cones, spheres and tori that can be selected, measured and edited | Exact radii (see below) |
-| **M4** | Parallel, perpendicular and equal-radius features snapped as in the original design, plus a report of the largest deviation from the STL | As designed |
-| **M5** | Free-form surfaces as NURBS patches | Approximate, within a stated tolerance |
-
-Why exact dimensions are realistic: a mesh exported from a CAD system has its
-vertices **on** the true surface, and only the triangles are chords between
-them. Fitting a cylinder or a plane through those vertices therefore recovers
-the true radius or position, to the precision of the STL (about 7 significant
-digits), not merely to the tolerance of the tessellation. openSTL already
-exports coordinates as the shortest decimal that identifies each stored number,
-so a value designed as `25.4` is written as `25.4`.
-
-Limits to know:
-
-- **STEP carries geometry, not feature history.** A STEP exported from the
-  original CAD has no sketches or timeline either: what you get is a solid with
-  exact faces, edited directly (push/pull, fillets, holes). That is the sense in
-  which the result can behave like the original.
-- STL stores numbers with about 7 significant digits and **no unit**.
-- Features smaller than the triangles that describe them cannot be recovered,
-  and meshes from scans or heavy decimation have no exact surface to recover.
-- Free-form surfaces can only be approximated.
-
-## Building from source
-
-Requires [Rust](https://rustup.rs): the version used (1.92.0) is pinned in
-`rust-toolchain.toml`, so rustup picks it up inside the repository. On Windows,
-Rust also needs the MSVC linker, i.e. the *Visual Studio Build Tools* with the
-"Desktop development with C++" workload. The setup script below takes care of
-all of this.
+Rust 1.92.0 (pinned in `rust-toolchain.toml`; on Windows also the Visual Studio Build Tools
+with the C++ workload):
 
 ```text
 cargo build --release -p openstl-cli     # command line  -> target/release/openstl
-cargo build --release -p openstl-gui     # GUI (Windows) -> target/release/openstl-gui.exe
-cargo test                               # core and command-line tests
+cargo build --release -p openstl-gui     # the window     -> target/release/openstl-gui(.exe)
+cargo test                               # core, view and command-line tests
 ```
 
-On Windows the C runtime is linked statically (see `.cargo/config.toml`) so the
-executables are meant to run on a clean PC without the Visual C++
-Redistributable. The icon and the version information of `openstl-gui.exe` are
-put in by the Windows SDK's resource compiler (`rc.exe`, part of the Build Tools
-workload above) through a build script; without it the build still works and
-only the icon is missing.
-
-The logo and the icon are drawn in `doc/logo/openstl-logo.svg` and the two
-simplified drawings in `crates/openstl-gui/assets/icons/`;
-`scripts/make_icons.py` (Pillow and Edge or Chrome) turns them into `openstl.ico`
-and the window icon. The fonts are rebuilt with `scripts/make_latin_fonts.py` and
-`scripts/make_cjk_fonts.py` (fonttools) and checked with `scripts/check_fonts.py`,
-see [Fonts in the window](#fonts-in-the-window).
-
-### Setting up a Windows machine
-
-After cloning, run the setup script from the repository:
-
-```text
-scripts\setup-windows.cmd -Check    only report what is missing
-scripts\setup-windows.cmd           install what is missing, then test and build the GUI
-```
-
-It looks for Git, rustup (with the Rust version from `rust-toolchain.toml`) and
-the Visual Studio Build Tools, installs whatever is missing through `winget`,
-checks again, and ends with a smoke test (`cargo test` and a debug build of the
-GUI). Rust libraries are downloaded by Cargo on the first build, so nothing else
-is needed. Good to know:
-
-- The Build Tools are several GB and the Visual Studio installer asks for
-  administrator rights. If the PC belongs to a company, check the licence terms
-  of the Build Tools first.
-- If `winget` is missing, the script prints where to download each tool.
-- It has been run on a Windows 11 PC and installed Rust and the Build Tools. A
-  terminal (or VS Code) that was open before the installation does not see
-  `cargo` yet: close it and open it again, or refresh `PATH` in that terminal.
-  `-Check` is a good first step.
-- For the first run of the GUI use `cargo run -p openstl-gui`: that debug build
-  keeps a console window where start-up errors are printed, which the release
-  build does not have.
+Scripts pack a tarball for Linux (`scripts/package-linux.sh`) and a zip for macOS
+(`scripts/package-macos.sh`); neither has been run to the end with the real tools of its system. How to build and pack for each
+system, and a script that sets up a Windows machine: [Building from source](doc/building.md).
 
 ## Documentation
 
+- [Usage](doc/usage.md): the window, its menus and settings, the languages, reporting a problem or
+  sending feedback, the command line (batch, face report), the input formats, what can be exported and
+  repaired, inspecting the result
+- [How it works](doc/how-it-works.md): how a mesh is repaired, how triangles become faces,
+  cylinders, cones, tori, spheres, aligned faces, free-form walls and the curves where
+  cylinders are cut
+- [What is supported, and the roadmap](doc/roadmap.md): the features, the speed, the milestones
+  and how close the result is to a native CAD file
+- [Status in detail](doc/status.md): the verification checks and how the percentages are given
+- [Building from source](doc/building.md): Windows, Linux and macOS, and the packages
 - [Architecture and technology choices](doc/architecture.md)
 - [Git workflow and commit conventions](doc/git-workflow.md)
+- [Licensing](doc/licensing.md): what is under the GPL and what is not, the source headers
+- [Contributing](CONTRIBUTING.md) and the [contributor licence agreement](CLA.md)
 - [Changelog](doc/changelog.md)
+- Design notes and studies by the team: [input formats](doc/input-formats-study.md),
+  [inspecting the result](doc/inspect-design.md), [batch conversion](doc/batch-design.md),
+  [Linux port](doc/linux-port-study.md), [macOS port](doc/macos-port-study.md),
+  [the Help menu (reporting a problem)](doc/feedback-design.md), [the model colour](doc/model-colour-design.md),
+  [solids with voids](doc/voids-design.md), [tolerance, noise and position](doc/tolerance-design.md),
+  [the size of the STEP file](doc/step-size-design.md), [other encodings and containers for the STEP file](doc/step-lite-design.md)
+  (studied, not built), [B-spline patches for free-form regions](doc/nurbs-design.md) (a library and the opt-in `convert --nurbs`),
+  [walls of real meshes and what is left](doc/walls-design.md), [curved faces that end along chords, and the search for surfaces in loose triangles (on by default since 2026-11-18)](doc/rounds-design.md) and [the 3MF reader against the files that slicers write, and the
+  position of text files](doc/3mf-audit.md)
+- [The real-world samples](samples/real-world/README.md): seven models from real projects, and the table of what the
+  program makes of them
 
 ## License
 
-Apache License 2.0, see [LICENSE](LICENSE).
+openSTL is free software: you can redistribute it and modify it under the terms of the
+GNU General Public License, version 3 or (at your option) any later version
+(`GPL-3.0-or-later`), see [LICENSE](LICENSE). Copyright (c) 2026 Edoardo Guerra. The few
+additional terms that the licence allows are in [NOTICE](NOTICE); what the licence covers and
+what it does not (the sample models and the fonts belong to other people) is in
+[Licensing](doc/licensing.md). There is no warranty.
 
 ### Fonts in the window
 
@@ -425,9 +188,11 @@ the same on every platform:
   Cyrillic. Copyright 2020 The Open Sans Project Authors, SIL Open Font License
   1.1: the licence is
   [`crates/openstl-gui/assets/fonts/OFL-OpenSans.txt`](crates/openstl-gui/assets/fonts/OFL-OpenSans.txt).
-  `scripts/make_latin_fonts.py` rebuilds them from the original variable font.
+  `scripts/make_latin_fonts.py` rebuilds them from the original variable font. The banner
+  at the top of this page draws "openSTL" and the tagline as outlines of Open Sans
+  SemiBold and Regular (`scripts/make_wordmark.py`).
 - **Noto Sans SC** and **Noto Sans JP**, cut down to the few hundred characters of
-  the Chinese and Japanese texts (about 60 KB each), for those two languages.
+  the Chinese and Japanese texts (about 106 and 84 KB), for those two languages.
   Copyright 2014-2021 Adobe, SIL Open Font License 1.1: the licence is
   [`crates/openstl-gui/assets/fonts/OFL.txt`](crates/openstl-gui/assets/fonts/OFL.txt).
   `scripts/make_cjk_fonts.py` rebuilds them from the original fonts.

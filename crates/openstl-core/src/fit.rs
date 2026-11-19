@@ -1,0 +1,1988 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
+
+//! Surfaces found by fitting: the cylinders, cones, spheres and tori that no circle leads to.
+//!
+//! [`crate::bands`] marches from a circle that is known (the edge of a flat face, the end of a
+//! cylinder) and finds a surface of revolution about the axis of that circle. A fillet that
+//! runs round a tilted hole, a chamfer whose circle is cut by another surface, the rim of a
+//! part that is not square to anything has no such circle, and stays a sheet of loose
+//! triangles. This module looks at what is left in another way: the corners of a mesh made
+//! by a CAD system lie on the true surface, so a few dozen facets of a fillet are enough to
+//! tell what it is.
+//!
+//! * **Seeds.** A neighbourhood of the loose triangles and of the small flat regions (the
+//!   two-triangle quads of a tessellated fillet) is fitted, by least squares on the *distances
+//!   of its corners*, with a cylinder, a sphere, a cone and a torus in turn; the first that
+//!   fits, in that order (the fewest numbers first), is a seed. A flat region of more than a few
+//!   triangles is a flat face and is never taken.
+//! * **Growth.** The surface takes the neighbouring units whose corners are on it and whose
+//!   facets face the way it does, and is fitted again when it has grown by half.
+//! * **What is judged where.** The vertices inside a face are put on its surface by the
+//!   tessellator; those on an edge are put on the exporter's own approximation of the curve the
+//!   two surfaces make, and are off both by more (the model E: 1e-3 on a fillet of 0.3 mm). So
+//!   the corners that are on the boundary of the group may be off by the limit of the boundary
+//!   ([`crate::chords::boundary_limit`]), the ones inside it by the tolerance of the model.
+//! * **Plausible only.** A thin strip of a wall is fitted by a torus of any radius, and a patch
+//!   that is flat within the limit by anything. A surface is kept only if it could be one a
+//!   designer drew: a radius of at least a twentieth of a millimetre, a fillet that turns by
+//!   a few degrees at least, a patch that a plane does not fit.
+//!
+//! Every surface found stands alone: it has no rings and no sides (a ring is a circle about its
+//! axis, which is what this finds the surface without), and `brep` ends it against whatever lies
+//! across, along the exact curve where it knows one and along chords where it does not (see
+//! [`crate::chords`]). A surface that goes all the way round its axis is left to the march, which
+//! has its circles to give it exact edges.
+
+use std::collections::VecDeque;
+
+/// Whether the surfaces are looked for by fitting unless the options say otherwise.
+pub(crate) const BY_DEFAULT: bool = true;
+
+use crate::bands::Units;
+use crate::curved::{Cone, Curved, Sphere, Torus};
+use crate::cylinder::{
+    Context, Cylinder, Found, axis_of, design, fit_circle, frame_of, start_direction,
+};
+use crate::planar::{FREE, Regions, smallest_eigenvector};
+use crate::validate::{cross, dot, norm, sub};
+
+/// The most triangles a planar region may have and still be taken for a facet of a curved
+/// surface (a quad, a few of them where a fan meets): bigger ones are flat faces.
+const MAX_FACET_TRIANGLES: usize = 6;
+/// Neighbourhoods tried round a seed, in triangles: a middle one first (a fillet strip is
+/// narrow and long: a few dozen facets are all on it), a smaller one when it is across the end
+/// of the surface, a larger one for a surface that curves so little that a few dozen facets
+/// cannot tell what it is.
+const SEED_SIZES: [usize; 2] = [24, 12];
+/// The first guess of a fit is dropped when its median distance from the corners is more than
+/// this share of the size of the patch.
+const PRESCREEN: f64 = 0.15;
+/// A surface must take at least this many triangles to be one.
+const MIN_TRIANGLES: usize = 8;
+/// A facet lies inside its surface by at most this fraction of the radius (the sag of a facet
+/// that spans about sixty degrees; `bands.rs` takes a fourth for its cylinders). The volume of a
+/// face is that of the true surface and not that of its facets: three tori of 24 facets each and
+/// four cylinders of the model D put its volume and area 4.2e-3 off the STL's at a fourth of
+/// the radius, and 2e-4 and 1e-4 at a twentieth (OpenCASCADE, `verify_step.py`: the limit is 1e-3).
+const MAX_SAG: f64 = 0.05;
+/// A unit is a seed only if it turns from a neighbour by at least this (one minus the cosine of
+/// the angle between the normals: a degree and a half).
+const MIN_SEED_TURN: f64 = 3.4e-4;
+/// A seed surface has at least this share of the corners of its neighbourhood within the limit.
+const MIN_SHARE: f64 = 0.6;
+/// Facets of a neighbourhood do not cross a crease sharper than this (cosine of the angle).
+const CREASE: f64 = 0.707;
+/// The normal of a facet is within this angle of the normal of the surface where it is (cosine):
+/// a facet that spans a good part of a small fillet leans by half of what it turns.
+const FACING: f64 = 0.94;
+/// The smallest radius of anything, in millimetres.
+const MIN_RADIUS: f64 = 0.05;
+/// Up to this many steps of the least squares fit.
+const STEPS: usize = 14;
+/// Steps of the fit at each scale of the cost, on the way down to the final one, and the factor
+/// the scale comes down by.
+const SCALE_STEPS: usize = 5;
+const SCALE_FACTOR: f64 = 3.0;
+/// The same for the fit of a neighbourhood that is no surface for the most part (nine in ten are not):
+/// a rougher fit that costs a third, and is made again as it is above when something is found.
+const QUICK_STEPS: usize = 8;
+const QUICK_SCALE_STEPS: usize = 3;
+const QUICK_SCALE_FACTOR: f64 = 6.0;
+/// A seed is looked for first as far from the edge of the smooth stuff it is in as this many units
+/// (a flat face, a crease, what is taken): a neighbourhood round it is all one surface.
+const DEPTH: u32 = 4;
+/// A surface is fitted again when it has grown by this factor since the last time.
+const REFIT_GROWTH: f64 = 1.6;
+/// The corners inside a face are within this many tolerances of it.
+const INTERIOR: f64 = 3.0;
+/// The median corner of a face is within this many tolerances of its surface. The corners that an
+/// exporter puts off it, on the edge it shares with another surface, are a few tolerances off (model G 1.5 to
+/// 4, model F 1.7 to 3) and are a minority of a face. A strip one facet wide has nothing but corners on
+/// its edges and none inside to judge, so the limit of the boundary alone lets it be a piece of anything
+/// smooth: a row of the facets of a sphere is a cone to within a thousandth of a millimetre, a hundred
+/// tolerances. The fits of the real models have a median of 5.4 tolerances at most, those of the rows
+/// of a sphere 24 at least.
+const TYPICAL: f64 = 3.0 * INTERIOR;
+/// A fillet turns by at least this angle about its axis, and a profile arc spans at least this
+/// much: a surface that bends by less is a plane that the noise has bent.
+const MIN_TURN: f64 = 0.15;
+/// Two neighbouring flat facets of a round surface turn by at most thirty degrees (a cosine).
+const MAX_FACET_COS: f64 = 0.866_025_403_784_438_6;
+
+/// A model with more units than this that nothing took is not searched at all: the model E has 70,000,
+/// the model A 170,000, the model B 155,000, which is a few seconds on a conversion of one, and what is
+/// found in them is fragments of canal fillets and of free-form hulls.
+const MAX_UNITS: usize = 20_000;
+/// Distance evaluations that the fits may cost for every unit that can be taken, at most...
+const WORK_PER_UNIT: u64 = 2_500;
+/// ...and at least this much altogether, so that a small model is searched to the end, and at most
+/// this much, a couple of seconds, however big the model is.
+const MIN_WORK: u64 = 6_000_000;
+const MAX_WORK: u64 = 30_000_000;
+
+/// The kinds of surface that are fitted, in the order they are tried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Family {
+    Cylinder,
+    Sphere,
+    Cone,
+    Torus,
+}
+
+const FAMILIES: [Family; 4] = [
+    Family::Cylinder,
+    Family::Sphere,
+    Family::Cone,
+    Family::Torus,
+];
+
+/// How many numbers describe a surface at most.
+const MAX_PARAMETERS: usize = 8;
+
+/// A surface as the numbers the fit moves.
+///
+/// * cylinder: the axis (3, any length), a point on it (3), the radius;
+/// * sphere: the centre (3), the radius;
+/// * cone: the axis (3), the apex (3), the half angle;
+/// * torus: the axis (3), the centre (3), the major and the minor radius.
+#[derive(Debug, Clone, Copy)]
+struct Surface {
+    family: Family,
+    p: [f64; MAX_PARAMETERS],
+}
+
+fn unit(v: [f64; 3]) -> [f64; 3] {
+    let length = norm(v);
+    if length > 0.0 {
+        v.map(|x| x / length)
+    } else {
+        [0.0, 0.0, 1.0]
+    }
+}
+
+impl Surface {
+    fn parameters(&self) -> usize {
+        match self.family {
+            Family::Cylinder | Family::Cone => 7,
+            Family::Sphere => 4,
+            Family::Torus => 8,
+        }
+    }
+
+    fn axis(&self) -> [f64; 3] {
+        unit([self.p[0], self.p[1], self.p[2]])
+    }
+
+    /// Signed distance of `x` from the surface, positive on the side the normal points to.
+    fn distance(&self, x: [f64; 3]) -> f64 {
+        let p = &self.p;
+        match self.family {
+            Family::Sphere => norm(sub(x, [p[0], p[1], p[2]])) - p[3],
+            Family::Cylinder => {
+                let (a, d) = (self.axis(), sub(x, [p[3], p[4], p[5]]));
+                let h = dot(d, a);
+                norm([d[0] - h * a[0], d[1] - h * a[1], d[2] - h * a[2]]) - p[6]
+            }
+            Family::Cone => {
+                let (a, d) = (self.axis(), sub(x, [p[3], p[4], p[5]]));
+                let h = dot(d, a);
+                let rho = norm([d[0] - h * a[0], d[1] - h * a[1], d[2] - h * a[2]]);
+                let (s, c) = p[6].sin_cos();
+                rho * c - h * s
+            }
+            Family::Torus => {
+                let (a, d) = (self.axis(), sub(x, [p[3], p[4], p[5]]));
+                let h = dot(d, a);
+                let rho = norm([d[0] - h * a[0], d[1] - h * a[1], d[2] - h * a[2]]);
+                (rho - p[6]).hypot(h) - p[7]
+            }
+        }
+    }
+
+    /// The unit normal of the surface near `x` (the way [`Surface::distance`] grows), by
+    /// differences.
+    fn normal(&self, x: [f64; 3]) -> [f64; 3] {
+        let eps = 1e-6 * (1.0 + norm(x));
+        let g: [f64; 3] = std::array::from_fn(|i| {
+            let (mut up, mut down) = (x, x);
+            up[i] += eps;
+            down[i] -= eps;
+            self.distance(up) - self.distance(down)
+        });
+        unit(g)
+    }
+}
+
+/// Solves `a x = b` for the first `n` unknowns by Gaussian elimination with pivoting.
+fn solve(
+    n: usize,
+    mut a: [[f64; MAX_PARAMETERS]; MAX_PARAMETERS],
+    mut b: [f64; MAX_PARAMETERS],
+) -> Option<[f64; MAX_PARAMETERS]> {
+    for col in 0..n {
+        let pivot = (col..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
+        if a[pivot][col].abs() < 1e-300 {
+            return None;
+        }
+        a.swap(col, pivot);
+        b.swap(col, pivot);
+        let row = a[col];
+        for r in col + 1..n {
+            let f = a[r][col] / row[col];
+            for k in col..n {
+                a[r][k] -= f * row[k];
+            }
+            b[r] -= f * b[col];
+        }
+    }
+    let mut x = [0.0; MAX_PARAMETERS];
+    for r in (0..n).rev() {
+        let sum: f64 = (r + 1..n).map(|k| a[r][k] * x[k]).sum();
+        x[r] = (b[r] - sum) / a[r][r];
+    }
+    Some(x)
+}
+
+/// What the distances of `points` from `surface` cost: `scale^2 ln(1 + (d / scale)^2)` for each, which
+/// is the square of the distance while it is small and grows slowly once it is beyond `scale`. A
+/// corner that belongs to the next surface (a neighbourhood is never all one) is far from this
+/// one, and counts for little instead of pulling the fit off it.
+fn cost(surface: &Surface, points: &[[f64; 3]], scale: f64) -> f64 {
+    points
+        .iter()
+        .map(|&x| {
+            let r = surface.distance(x) / scale;
+            scale * scale * (1.0 + r * r).ln()
+        })
+        .sum()
+}
+
+/// The fit of `points` from `start`, with the scale of the cost brought down from what the first
+/// guess is off by to `floor` in steps of three: a corner that is far from the surface at first
+/// is as likely to be on the next surface as to be a corner of this one, and a fit that counts
+/// only what is within `floor` from the start would settle on a compromise that none of the
+/// corners is within `floor` of.
+fn refine(points: &[[f64; 3]], start: Surface, floor: f64, work: &mut u64) -> Option<Surface> {
+    refine_with(points, start, floor, work, false)
+}
+
+/// [`refine`], with the rough schedule when `quick`.
+fn refine_with(
+    points: &[[f64; 3]],
+    start: Surface,
+    floor: f64,
+    work: &mut u64,
+    quick: bool,
+) -> Option<Surface> {
+    let (scale_steps, factor, steps) = if quick {
+        (QUICK_SCALE_STEPS, QUICK_SCALE_FACTOR, QUICK_STEPS)
+    } else {
+        (SCALE_STEPS, SCALE_FACTOR, STEPS)
+    };
+    let mut residuals: Vec<f64> = points.iter().map(|&x| start.distance(x).abs()).collect();
+    residuals.sort_by(f64::total_cmp);
+    let median = *residuals.get(residuals.len() / 2)?;
+    let mut scale = (3.0 * median).max(floor);
+    let mut fit = start;
+    loop {
+        fit = lm(points, fit, scale, scale_steps, work)?;
+        if scale <= floor {
+            break;
+        }
+        scale = (scale / factor).max(floor);
+    }
+    // Most neighbourhoods are no surface at all: not worth the last steps when fewer than half of
+    // the corners are within ten times the limit by now.
+    let near = points
+        .iter()
+        .filter(|&&x| fit.distance(x).abs() <= 10.0 * floor)
+        .count();
+    if 2 * near < points.len() {
+        return Some(fit);
+    }
+    lm(points, fit, floor, steps, work)
+}
+
+/// Least squares on the distances of `points` with that cost (Levenberg-Marquardt over weights
+/// that are recomputed at every step, the derivatives by differences), from `start`. The axis
+/// and the point on it are not unique (a cylinder slides along its axis); the damping keeps them
+/// where they are.
+fn lm(
+    points: &[[f64; 3]],
+    start: Surface,
+    scale: f64,
+    steps: usize,
+    work: &mut u64,
+) -> Option<Surface> {
+    let n = start.parameters();
+    let mut fit = start;
+    let mut now = cost(&fit, points, scale);
+    if !now.is_finite() {
+        return None;
+    }
+    let mut lambda = 1e-3;
+    'steps: for _ in 0..steps {
+        *work += (points.len() * (n + 2)) as u64;
+        let mut a = [[0.0; MAX_PARAMETERS]; MAX_PARAMETERS];
+        let mut g = [0.0; MAX_PARAMETERS];
+        for &x in points {
+            let r = fit.distance(x);
+            // The weight that makes a squared distance cost what the distance costs.
+            let w = 1.0 / (1.0 + (r / scale).powi(2));
+            let mut j = [0.0; MAX_PARAMETERS];
+            for (k, slot) in j.iter_mut().enumerate().take(n) {
+                let h = 1e-6 * (1.0 + fit.p[k].abs());
+                let mut up = fit;
+                up.p[k] += h;
+                *slot = (up.distance(x) - r) / h;
+            }
+            for r1 in 0..n {
+                g[r1] += w * j[r1] * r;
+                for c1 in 0..n {
+                    a[r1][c1] += w * j[r1] * j[c1];
+                }
+            }
+        }
+        loop {
+            let mut damped = a;
+            for k in 0..n {
+                damped[k][k] += lambda * a[k][k] + 1e-12;
+            }
+            let mut rhs = [0.0; MAX_PARAMETERS];
+            for k in 0..n {
+                rhs[k] = -g[k];
+            }
+            let Some(step) = solve(n, damped, rhs) else {
+                lambda *= 10.0;
+                if lambda > 1e10 {
+                    break 'steps;
+                }
+                continue;
+            };
+            let mut trial = fit;
+            for (value, change) in trial.p.iter_mut().zip(&step).take(n) {
+                *value += change;
+            }
+            let after = cost(&trial, points, scale);
+            if after.is_finite() && after < now {
+                let moved = step.iter().take(n).fold(0.0f64, |m, s| m.max(s.abs()));
+                let gain = now - after;
+                fit = trial;
+                now = after;
+                lambda = (lambda * 0.3).max(1e-9);
+                if moved < 1e-9 * (1.0 + fit.p[..n].iter().fold(0.0f64, |m, v| m.max(v.abs())))
+                    || gain < 1e-5 * now
+                {
+                    break 'steps;
+                }
+                break;
+            }
+            lambda *= 4.0;
+            if lambda > 1e10 {
+                break 'steps;
+            }
+        }
+    }
+    Some(fit)
+}
+
+/// What a neighbourhood is made of, for the first guesses.
+struct Patch {
+    /// Distinct corners.
+    points: Vec<[f64; 3]>,
+    /// For every unit: the middle of its corners, its normal, the triangles it counts for, and
+    /// its corners (numbers in `points`).
+    middles: Vec<[f64; 3]>,
+    normals: Vec<[f64; 3]>,
+    weights: Vec<f64>,
+    corners: Vec<Vec<usize>>,
+}
+
+impl Patch {
+    fn mean(&self) -> [f64; 3] {
+        let n = self.points.len() as f64;
+        std::array::from_fn(|i| self.points.iter().map(|p| p[i]).sum::<f64>() / n)
+    }
+
+    /// The axis a cylinder or a cone of the patch would have: the direction that the normals
+    /// turn about (their covariance about their mean has no spread along it), and the mean of
+    /// the normals along it (a cone's normals all make one angle with its axis).
+    fn axis_of_normals(&self, about_mean: bool) -> ([f64; 3], f64) {
+        let total: f64 = self.weights.iter().sum();
+        let mean: [f64; 3] = std::array::from_fn(|i| {
+            self.normals
+                .iter()
+                .zip(&self.weights)
+                .map(|(n, w)| n[i] * w)
+                .sum::<f64>()
+                / total
+        });
+        // The normals of a cylinder are all square to its axis: the direction along which they
+        // have the least to say. Those of a cone all make one angle with it: the direction along
+        // which they do not vary. A cylinder patch that turns by a few degrees has normals that
+        // hardly vary, and about their mean the axis cannot be told from the radial direction.
+        let centre = if about_mean { mean } else { [0.0; 3] };
+        let mut cov = [[0.0; 3]; 3];
+        for (n, w) in self.normals.iter().zip(&self.weights) {
+            let d = sub(*n, centre);
+            for i in 0..3 {
+                for j in 0..3 {
+                    cov[i][j] += w * d[i] * d[j] / total;
+                }
+            }
+        }
+        let axis = unit(smallest_eigenvector(cov));
+        (axis, dot(mean, axis))
+    }
+
+    /// How much of the spread of the normals is across the axis they turn about: the smallest
+    /// eigenvalue of their covariance over the trace. Near nothing for a cylinder or a cone (the
+    /// normals turn about one axis), a fair share for a sphere or a torus (they spread two ways).
+    fn thickness(&self) -> f64 {
+        let total: f64 = self.weights.iter().sum();
+        let mean: [f64; 3] = std::array::from_fn(|i| {
+            self.normals
+                .iter()
+                .zip(&self.weights)
+                .map(|(n, w)| n[i] * w)
+                .sum::<f64>()
+                / total
+        });
+        let mut cov = [[0.0; 3]; 3];
+        for (n, w) in self.normals.iter().zip(&self.weights) {
+            let d = sub(*n, mean);
+            for i in 0..3 {
+                for j in 0..3 {
+                    cov[i][j] += w * d[i] * d[j] / total;
+                }
+            }
+        }
+        let axis = unit(smallest_eigenvector(cov));
+        let along: f64 = (0..3)
+            .map(|i| (0..3).map(|j| axis[i] * cov[i][j] * axis[j]).sum::<f64>())
+            .sum();
+        let trace = cov[0][0] + cov[1][1] + cov[2][2];
+        if trace > 0.0 { along / trace } else { 0.0 }
+    }
+
+    /// The axis of a cylinder of the patch, and which facets are square to it. The normals of a
+    /// cylinder are all square to its axis, but a neighbourhood is not all cylinder (a few
+    /// facets of what lies beyond its end lean along the axis and pull the estimate off by a
+    /// few degrees, which over the length of a strip is a fraction of a millimetre): the axis is
+    /// found again from the facets that are square to it.
+    fn cylinder_axis(&self) -> ([f64; 3], Vec<bool>) {
+        let mut keep = vec![true; self.normals.len()];
+        let mut axis = [0.0, 0.0, 1.0];
+        for _ in 0..4 {
+            let mut cov = [[0.0; 3]; 3];
+            for ((n, w), k) in self.normals.iter().zip(&self.weights).zip(&keep) {
+                if *k {
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            cov[i][j] += w * n[i] * n[j];
+                        }
+                    }
+                }
+            }
+            axis = unit(smallest_eigenvector(cov));
+            let square: Vec<bool> = self
+                .normals
+                .iter()
+                .map(|n| dot(*n, axis).abs() < 0.06)
+                .collect();
+            if square.iter().filter(|&&k| k).count() < 3 {
+                break;
+            }
+            keep = square;
+        }
+        (axis, keep)
+    }
+
+    /// A first guess for `family`, to be refined, and which units it is made from (a cylinder is
+    /// made from the units that are square to its axis; the rest of a neighbourhood is beyond the
+    /// end of it).
+    fn start(&self, family: Family) -> Option<(Surface, Vec<bool>)> {
+        let mean = self.mean();
+        let mut p = [0.0; MAX_PARAMETERS];
+        let mut kept = vec![true; self.normals.len()];
+        match family {
+            Family::Sphere => {
+                // |x|^2 = 2 c.x + (r^2 - |c|^2), linear in the centre and one number.
+                let mut a = [[0.0; MAX_PARAMETERS]; MAX_PARAMETERS];
+                let mut b = [0.0; MAX_PARAMETERS];
+                for &x in &self.points {
+                    let d = sub(x, mean);
+                    let row = [2.0 * d[0], 2.0 * d[1], 2.0 * d[2], 1.0];
+                    let rhs = dot(d, d);
+                    for i in 0..4 {
+                        b[i] += row[i] * rhs;
+                        for j in 0..4 {
+                            a[i][j] += row[i] * row[j];
+                        }
+                    }
+                }
+                for (i, row) in a.iter_mut().enumerate().take(4) {
+                    row[i] += 1e-12;
+                }
+                let s = solve(4, a, b)?;
+                let radius_squared = s[3] + s[0] * s[0] + s[1] * s[1] + s[2] * s[2];
+                if radius_squared <= 0.0 || !radius_squared.is_finite() {
+                    return None;
+                }
+                p[..3].copy_from_slice(&[mean[0] + s[0], mean[1] + s[1], mean[2] + s[2]]);
+                p[3] = radius_squared.sqrt();
+            }
+            Family::Cylinder => {
+                let (axis, keep) = self.cylinder_axis();
+                kept = keep.clone();
+                let (u, v) = frame_of(axis);
+                // The circle through the middles of the facets that are square to the axis (the
+                // ones beyond the end of the surface are not on it).
+                let flat: Vec<[f64; 2]> = self
+                    .middles
+                    .iter()
+                    .zip(&keep)
+                    .filter(|&(_, &k)| k)
+                    .map(|(&x, _)| {
+                        let d = sub(x, mean);
+                        [dot(d, u), dot(d, v)]
+                    })
+                    .collect();
+                if flat.len() < 3 {
+                    return None;
+                }
+                let (cx, cy, radius) = fit_circle(&flat)?;
+                p[..3].copy_from_slice(&axis);
+                for i in 0..3 {
+                    p[3 + i] = mean[i] + u[i] * cx + v[i] * cy;
+                }
+                p[6] = radius;
+            }
+            Family::Cone => {
+                let (mut axis, k) = self.axis_of_normals(true);
+                // The tangent planes of a cone all pass through its apex: n . (apex - m) = 0.
+                let mut a = [[0.0; MAX_PARAMETERS]; MAX_PARAMETERS];
+                let mut b = [0.0; MAX_PARAMETERS];
+                for (n, m) in self.normals.iter().zip(&self.middles) {
+                    let d = sub(*m, mean);
+                    let rhs = dot(*n, d);
+                    for i in 0..3 {
+                        b[i] += n[i] * rhs;
+                        for j in 0..3 {
+                            a[i][j] += n[i] * n[j];
+                        }
+                    }
+                }
+                for (i, row) in a.iter_mut().enumerate().take(3) {
+                    row[i] += 1e-9;
+                }
+                let s = solve(3, a, b)?;
+                let apex = [mean[0] + s[0], mean[1] + s[1], mean[2] + s[2]];
+                // The axis points to the side where the cone widens: where the corners are.
+                let towards: f64 = self.points.iter().map(|&x| dot(sub(x, apex), axis)).sum();
+                if towards < 0.0 {
+                    axis = axis.map(|x| -x);
+                }
+                p[..3].copy_from_slice(&axis);
+                p[3..6].copy_from_slice(&apex);
+                p[6] = k.abs().clamp(0.02, 0.99).asin();
+            }
+            Family::Torus => {
+                let axis = self.rotation_axis()?;
+                // A point of the axis, and the corners in (distance from the axis, height about
+                // it): they lie on a circle, the tube.
+                let origin = self.axis_point(axis, mean);
+                let mut flat: Vec<[f64; 2]> = Vec::with_capacity(self.points.len());
+                for &x in &self.points {
+                    let d = sub(x, origin);
+                    let h = dot(d, axis);
+                    let rho = norm([d[0] - h * axis[0], d[1] - h * axis[1], d[2] - h * axis[2]]);
+                    flat.push([rho, h]);
+                }
+                let (cr, ch, radius) = fit_circle(&flat)?;
+                p[..3].copy_from_slice(&axis);
+                for i in 0..3 {
+                    p[3 + i] = origin[i] + axis[i] * ch;
+                }
+                p[6] = cr.abs();
+                p[7] = radius;
+            }
+        }
+        Some((Surface { family, p }, kept))
+    }
+
+    /// The corners of the units that are `kept`.
+    fn points_of(&self, kept: &[bool]) -> Vec<[f64; 3]> {
+        let mut used = vec![false; self.points.len()];
+        for (corners, &k) in self.corners.iter().zip(kept) {
+            if k {
+                for &c in corners {
+                    used[c] = true;
+                }
+            }
+        }
+        self.points
+            .iter()
+            .zip(&used)
+            .filter(|&(_, &u)| u)
+            .map(|(&p, _)| p)
+            .collect()
+    }
+
+    /// The axis a surface of revolution of the patch turns about, from the normals: they all
+    /// meet it. With `x` a point of the surface and `n` its normal the line through them meets
+    /// the axis `(o, a)`, which is `a . (x - o) x n = 0` and, written for the six numbers of the
+    /// line `(a, o x a)`, a symmetric 6x6 system whose smallest eigenvector gives the axis.
+    fn rotation_axis(&self) -> Option<[f64; 3]> {
+        let mean = self.mean();
+        let scale = self
+            .middles
+            .iter()
+            .map(|m| norm(sub(*m, mean)))
+            .fold(1e-9, f64::max);
+        let mut m = [[0.0; 6]; 6];
+        let total: f64 = self.weights.iter().sum();
+        for ((x, n), w) in self.middles.iter().zip(&self.normals).zip(&self.weights) {
+            let d = sub(*x, mean).map(|c| c / scale);
+            let moment = cross(d, *n);
+            let row = [moment[0], moment[1], moment[2], n[0], n[1], n[2]];
+            for i in 0..6 {
+                for j in 0..6 {
+                    m[i][j] += w * row[i] * row[j] / total;
+                }
+            }
+        }
+        let vector = smallest_eigenvector_6(m);
+        let axis = [vector[0], vector[1], vector[2]];
+        (norm(axis) > 1e-3).then(|| unit(axis))
+    }
+
+    /// The point of the axis through the patch that rotates the normals about it, nearest to `x`:
+    /// from the line `(a, o x a)` the normals leave about.
+    fn axis_point(&self, axis: [f64; 3], x: [f64; 3]) -> [f64; 3] {
+        // Least squares: every normal line meets the axis, so the point of the axis nearest to
+        // the normal lines, in the sense of the component of `(m - o)` across the axis that is
+        // along the normal.
+        let mut a = [[0.0; MAX_PARAMETERS]; MAX_PARAMETERS];
+        let mut b = [0.0; MAX_PARAMETERS];
+        for ((m, n), w) in self.middles.iter().zip(&self.normals).zip(&self.weights) {
+            // The part of the normal across the axis.
+            let h = dot(*n, axis);
+            let across = [n[0] - h * axis[0], n[1] - h * axis[1], n[2] - h * axis[2]];
+            let length = norm(across);
+            if length < 1e-6 {
+                continue;
+            }
+            let t = across.map(|c| c / length);
+            // The point o of the axis satisfies (m - o) x t . a = 0 with o in the plane across the
+            // axis: o . (a x t) = m . (a x t), writing o = x + s (a x t) for the one unknown s.
+            let side = cross(axis, t);
+            let rhs = dot(sub(*m, x), side);
+            for i in 0..3 {
+                b[i] += w * side[i] * rhs;
+                for j in 0..3 {
+                    a[i][j] += w * side[i] * side[j];
+                }
+            }
+        }
+        for (i, row) in a.iter_mut().enumerate().take(3) {
+            row[i] += 1e-9;
+        }
+        let Some(s) = solve(3, a, b) else {
+            return x;
+        };
+        // Along the axis nothing is known: drop that part.
+        let along = dot([s[0], s[1], s[2]], axis);
+        std::array::from_fn(|i| x[i] + s[i] - along * axis[i])
+    }
+}
+
+/// Eigenvector of the smallest eigenvalue of a symmetric 6x6 matrix (Jacobi rotations).
+fn smallest_eigenvector_6(mut a: [[f64; 6]; 6]) -> [f64; 6] {
+    let mut v = [[0.0; 6]; 6];
+    for (i, row) in v.iter_mut().enumerate() {
+        row[i] = 1.0;
+    }
+    for _ in 0..64 {
+        let (mut p, mut q, mut largest) = (0, 1, 0.0f64);
+        for (i, row) in a.iter().enumerate() {
+            for (j, value) in row.iter().enumerate().skip(i + 1) {
+                if value.abs() > largest {
+                    (p, q, largest) = (i, j, value.abs());
+                }
+            }
+        }
+        let scale: f64 = (0..6).map(|i| a[i][i].abs()).sum();
+        if largest <= 1e-14 * scale || largest == 0.0 {
+            break;
+        }
+        let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+        let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
+        let c = 1.0 / (t * t + 1.0).sqrt();
+        let s = t * c;
+        for row in &mut a {
+            let (kp, kq) = (row[p], row[q]);
+            row[p] = c * kp - s * kq;
+            row[q] = s * kp + c * kq;
+        }
+        let (rp, rq) = (a[p], a[q]);
+        for k in 0..6 {
+            a[p][k] = c * rp[k] - s * rq[k];
+            a[q][k] = s * rp[k] + c * rq[k];
+        }
+        for row in &mut v {
+            let (kp, kq) = (row[p], row[q]);
+            row[p] = c * kp - s * kq;
+            row[q] = s * kp + c * kq;
+        }
+    }
+    let smallest = (0..6)
+        .min_by(|&i, &j| a[i][i].total_cmp(&a[j][j]))
+        .expect("six eigenvalues");
+    std::array::from_fn(|k| v[k][smallest])
+}
+
+/// Is there something for fitting to look at, and not more than it may look at ([`MAX_UNITS`])? `regions`
+/// are those of the search without it: what it has left is the triangles that are in no region and the
+/// small flat regions.
+pub(crate) fn worth_trying(regions: &Regions) -> bool {
+    let planar = regions.planes.len();
+    let mut size = vec![0usize; planar];
+    let mut units = 0;
+    for &r in &regions.region_of {
+        if r == FREE {
+            units += 1;
+        } else if (r as usize) < planar {
+            size[r as usize] += 1;
+        }
+    }
+    units += size
+        .iter()
+        .filter(|&&n| 0 < n && n <= MAX_FACET_TRIANGLES)
+        .count();
+    0 < units && units <= MAX_UNITS
+}
+
+/// The units that can be part of a fitted surface: loose triangles, and the small flat regions
+/// that are facets of a curved surface.
+fn eligible(units: &Units, taken: &[bool]) -> Vec<bool> {
+    let cx = units.cx;
+    let planar = units.planar as usize;
+    let mut ok = vec![true; taken.len()];
+    for (u, flag) in ok.iter_mut().enumerate() {
+        *flag = !taken[u]
+            && if u >= planar {
+                // A loose triangle; the slot of a triangle that is in a region is no unit.
+                units.of((u - planar) as u32) == u as u32
+            } else {
+                cx.tris_of(u as u32).len() <= MAX_FACET_TRIANGLES
+            };
+    }
+    ok
+}
+
+/// The units that share an edge with `u`.
+fn neighbours(units: &Units, u: u32, out: &mut Vec<u32>) {
+    out.clear();
+    let cx = units.cx;
+    units.each_triangle(u, |t| {
+        for side in 0..3 {
+            let e = cx.topology.sides[t as usize][side].0 as usize;
+            let [a, b] = cx.topology.edge_triangles[e];
+            let other = units.of(if a == t { b } else { a });
+            if other != u {
+                out.push(other);
+            }
+        }
+    });
+    out.sort_unstable();
+    out.dedup();
+}
+
+/// The middle of the corners of a unit.
+fn middle_of(cx: &Context, corners: &[u32]) -> [f64; 3] {
+    let n = corners.len() as f64;
+    std::array::from_fn(|i| {
+        corners
+            .iter()
+            .map(|&v| cx.positions[v as usize][i])
+            .sum::<f64>()
+            / n
+    })
+}
+
+/// The number of triangles of a unit.
+fn weight(units: &Units, u: u32) -> usize {
+    let mut n = 0;
+    units.each_triangle(u, |_| n += 1);
+    n
+}
+
+/// The corners of a unit.
+fn corners_of(units: &Units, u: u32, out: &mut Vec<u32>) {
+    out.clear();
+    units.corners(u, |v| out.push(v));
+    out.sort_unstable();
+    out.dedup();
+}
+
+/// The surfaces that the units not `taken` are made of, found by fitting, with `limit` the
+/// most a corner on the boundary of a surface may be off it. Marks what they take in `taken`.
+pub(crate) fn candidates(cx: &Context, limit: f64, taken: &mut [bool]) -> Vec<Found> {
+    let planar = cx.regions.planes.len() as u32;
+    let units = Units { cx, planar };
+    let count = taken.len();
+    let ok = eligible(&units, taken);
+    if ok.iter().filter(|&&k| k).count() > MAX_UNITS {
+        return Vec::new();
+    }
+    let around = Around::new(cx);
+    let mut done = vec![false; count];
+    let mut tried = vec![false; count];
+    let mut found: Vec<Found> = Vec::new();
+    let mut near: Vec<u32> = Vec::new();
+    // Seeds: where the surface turns most first (a fillet turns by several degrees from one
+    // facet to the next; a flat wall that is two triangles is not looked at before the fillets
+    // beside it have taken what is theirs). A unit that turns by less than a degree from all its
+    // neighbours is flat as far as a seed can tell.
+    // How far every unit is from the edge of the smooth stuff it is in (a flat face, a unit that was
+    // taken, a crease), up to `DEPTH`: a seed in the middle of a strip has a neighbourhood that is
+    // all one surface, and one at its end has the next surface in it.
+    let mut depth = vec![DEPTH; count];
+    let mut queue = VecDeque::new();
+    for u in 0..count as u32 {
+        if !ok[u as usize] {
+            continue;
+        }
+        neighbours(&units, u, &mut near);
+        if near
+            .iter()
+            .any(|&o| !ok[o as usize] || dot(units.normal(u), units.normal(o)) < CREASE)
+        {
+            depth[u as usize] = 0;
+            queue.push_back(u);
+        }
+    }
+    while let Some(u) = queue.pop_front() {
+        if depth[u as usize] + 1 >= DEPTH {
+            continue;
+        }
+        neighbours(&units, u, &mut near);
+        for &o in &near {
+            if ok[o as usize] && depth[o as usize] > depth[u as usize] + 1 {
+                depth[o as usize] = depth[u as usize] + 1;
+                queue.push_back(o);
+            }
+        }
+    }
+    let mut order: Vec<(f64, u32)> = Vec::new();
+    for u in 0..count as u32 {
+        if !ok[u as usize] {
+            continue;
+        }
+        neighbours(&units, u, &mut near);
+        let turn = near
+            .iter()
+            .filter(|&&o| ok[o as usize])
+            .map(|&o| 1.0 - dot(units.normal(u), units.normal(o)))
+            .fold(0.0f64, f64::max);
+        if turn >= MIN_SEED_TURN {
+            order.push((turn + 10.0 * f64::from(depth[u as usize]), u));
+        }
+    }
+    order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    // What the fits may cost altogether: distance evaluations, counted and not timed, so that the
+    // same input is searched as far on every run. A mesh that has no surface to find (a free-form
+    // hull of a hundred thousand triangles) is given up after this much.
+    let budget =
+        (WORK_PER_UNIT * ok.iter().filter(|&&k| k).count() as u64).clamp(MIN_WORK, MAX_WORK);
+    let mut work = 0u64;
+    for &(_, seed) in &order {
+        if done[seed as usize] || tried[seed as usize] {
+            continue;
+        }
+        if work > budget {
+            break;
+        }
+        let mut best: Option<(Surface, Vec<u32>)> = None;
+        let mut last_group: Vec<u32> = Vec::new();
+        'sizes: for &size in &SEED_SIZES {
+            let group = neighbourhood(&units, &ok, &done, seed, size);
+            last_group.clone_from(&group);
+            if group.iter().map(|&u| weight(&units, u)).sum::<usize>() < MIN_TRIANGLES.min(size) {
+                continue;
+            }
+            let patch = patch_of(&units, &group);
+            if flat(&patch, limit) {
+                continue;
+            }
+            // The normals of a cylinder or a cone turn about one axis; those of a sphere or a
+            // torus spread two ways. What the spread says is not tried against the wrong kind.
+            let thickness = patch.thickness();
+            for family in FAMILIES {
+                let spread = match family {
+                    Family::Cylinder | Family::Cone => thickness <= 0.1,
+                    Family::Sphere => thickness >= 0.005,
+                    Family::Torus => true,
+                };
+                if !spread {
+                    continue;
+                }
+                let Some(surface) = fit_family(&patch, family, limit, &mut work) else {
+                    continue;
+                };
+                // The units of the neighbourhood that are on it start the growth, the rest are
+                // across the end of it.
+                let mut own = Vec::new();
+                let inside: Vec<u32> = group
+                    .iter()
+                    .copied()
+                    .filter(|&u| {
+                        corners_of(&units, u, &mut own);
+                        own.iter()
+                            .all(|&v| surface.distance(cx.positions[v as usize]).abs() <= limit)
+                            && sag_ok(&surface, middle_of(cx, &own))
+                    })
+                    .collect();
+                if weights_of(&units, &inside) < MIN_TRIANGLES.min(size) {
+                    continue;
+                }
+                if !plausible(&surface, &patch_of(&units, &inside), cx.tolerance) {
+                    continue;
+                }
+                best = Some((surface, inside));
+                break 'sizes;
+            }
+        }
+        let Some((surface, group)) = best else {
+            // Nothing fits here, and the neighbours that were looked at with it are in the same
+            // place: they are not tried one by one (a tenth of the time, and the seeds that are
+            // left are the ones that no failed neighbourhood took in).
+            tried[seed as usize] = true;
+            for &u in &last_group {
+                tried[u as usize] = true;
+            }
+            continue;
+        };
+        let members = grow(&units, &ok, &done, group, surface, limit, &mut work);
+        let grown = members.clone();
+        match settle(
+            &units,
+            &around,
+            members,
+            surface,
+            limit,
+            cx.tolerance,
+            &mut work,
+        ) {
+            Some(group) => {
+                for &u in &group.members {
+                    done[u as usize] = true;
+                    taken[u as usize] = true;
+                }
+                for &t in &group.triangles {
+                    done[(planar + t) as usize] = true;
+                    taken[(planar + t) as usize] = true;
+                }
+                found.push(group);
+            }
+            None => {
+                // A surface was there, and it is not one that can be a face: the units that took
+                // part in it are not seeds of the same search again.
+                tried[seed as usize] = true;
+                for &u in &grown {
+                    tried[u as usize] = true;
+                }
+            }
+        }
+    }
+    trim_ends(&units, &ok, &mut done, &mut found, taken, limit);
+    found
+}
+
+/// What the faces found have against loose triangles is a chain of chords, and `brep` gives a face
+/// up as a whole when one of its chords is farther from its surface than a chord may be (see
+/// [`crate::chords`]): the units that have such an edge are taken off, one round after another, in
+/// every face, until none is left (what a face gives up is loose for the faces beside it). A face
+/// that is too small afterwards is no face. The ends against flat faces and against other faces
+/// found are the circles and lines that `brep` knows, and are not judged here.
+fn trim_ends(
+    units: &Units,
+    ok: &[bool],
+    done: &mut [bool],
+    found: &mut Vec<Found>,
+    taken: &mut [bool],
+    limit: f64,
+) {
+    let planar = units.planar;
+    loop {
+        let mut changed = false;
+        let mut k = 0;
+        while k < found.len() {
+            let unit_list: Vec<u32> = found[k]
+                .members
+                .iter()
+                .copied()
+                .chain(found[k].triangles.iter().map(|&t| planar + t))
+                .collect();
+            let free = |u: u32| ok[u as usize] && !done[u as usize];
+            let surface = found[k].surface.clone();
+            let kept = peel(
+                units,
+                &free,
+                unit_list.clone(),
+                &|x| surface.distance(x),
+                limit,
+            );
+            let kept_set: std::collections::HashSet<u32> = kept.iter().flatten().copied().collect();
+            if kept
+                .as_ref()
+                .is_some_and(|kept| kept.len() == unit_list.len())
+            {
+                k += 1;
+                continue;
+            }
+            changed = true;
+            for &u in &unit_list {
+                if !kept_set.contains(&u) {
+                    done[u as usize] = false;
+                    taken[u as usize] = false;
+                }
+            }
+            if kept.is_none() {
+                found.swap_remove(k);
+            } else {
+                found[k].members.retain(|m| kept_set.contains(m));
+                found[k]
+                    .triangles
+                    .retain(|&t| kept_set.contains(&(planar + t)));
+                k += 1;
+            }
+        }
+        if !changed {
+            return;
+        }
+    }
+}
+
+/// The units within reach of `seed` through eligible units, about `size` triangles of them,
+/// never across a crease.
+fn neighbourhood(units: &Units, ok: &[bool], done: &[bool], seed: u32, size: usize) -> Vec<u32> {
+    let mut group = vec![seed];
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(seed);
+    let mut triangles = weight(units, seed);
+    let mut queue = VecDeque::from([seed]);
+    let mut near = Vec::new();
+    while let Some(u) = queue.pop_front() {
+        if triangles >= size {
+            break;
+        }
+        neighbours(units, u, &mut near);
+        for &o in &near {
+            if !ok[o as usize] || done[o as usize] || !seen.insert(o) {
+                continue;
+            }
+            if dot(units.normal(u), units.normal(o)) < CREASE {
+                continue;
+            }
+            triangles += weight(units, o);
+            group.push(o);
+            queue.push_back(o);
+        }
+    }
+    group
+}
+
+/// The corners, the middles, the normals and the weights of a group of units.
+fn patch_of(units: &Units, group: &[u32]) -> Patch {
+    let cx = units.cx;
+    let mut vertices: Vec<u32> = Vec::new();
+    let mut middles = Vec::with_capacity(group.len());
+    let mut normals = Vec::with_capacity(group.len());
+    let mut weights = Vec::with_capacity(group.len());
+    let mut own = Vec::new();
+    let mut per_unit: Vec<Vec<u32>> = Vec::with_capacity(group.len());
+    for &u in group {
+        corners_of(units, u, &mut own);
+        let n = own.len() as f64;
+        middles.push(std::array::from_fn(|i| {
+            own.iter()
+                .map(|&v| cx.positions[v as usize][i])
+                .sum::<f64>()
+                / n
+        }));
+        normals.push(units.normal(u));
+        weights.push(weight(units, u) as f64);
+        vertices.extend_from_slice(&own);
+        per_unit.push(own.clone());
+    }
+    vertices.sort_unstable();
+    vertices.dedup();
+    let corners = per_unit
+        .iter()
+        .map(|list| {
+            list.iter()
+                .map(|v| vertices.binary_search(v).expect("a corner of the group"))
+                .collect()
+        })
+        .collect();
+    Patch {
+        points: vertices.iter().map(|&v| cx.positions[v as usize]).collect(),
+        middles,
+        normals,
+        weights,
+        corners,
+    }
+}
+
+/// Does a plane fit the patch within `limit`? Then it is flat as far as the file can tell, and
+/// the planar recognition owns it.
+fn flat(patch: &Patch, limit: f64) -> bool {
+    let (normal, _) = {
+        let mut cov = [[0.0; 3]; 3];
+        let mean = patch.mean();
+        for &x in &patch.points {
+            let d = sub(x, mean);
+            for i in 0..3 {
+                for j in 0..3 {
+                    cov[i][j] += d[i] * d[j];
+                }
+            }
+        }
+        (unit(smallest_eigenvector(cov)), mean)
+    };
+    let mean = patch.mean();
+    patch
+        .points
+        .iter()
+        .all(|&x| dot(sub(x, mean), normal).abs() <= limit)
+}
+
+/// `family` fitted to a patch, trimmed of what does not belong to it: a neighbourhood that is
+/// across the end of a surface has corners of the next one, which pull the fit off. The surface
+/// is fitted, the corners that are far from it (more than the limit and three times the median)
+/// are left out, and it is fitted again to the rest; it is kept if most of the corners are within
+/// `limit` of it.
+fn fit_family(patch: &Patch, family: Family, limit: f64, work: &mut u64) -> Option<Surface> {
+    if patch.points.len() < 7 {
+        return None;
+    }
+    let (start, kept) = patch.start(family)?;
+    let mut points = patch.points_of(&kept);
+    if points.len() < 7 {
+        return None;
+    }
+    // A first guess that is nowhere near most of the corners is not worth fitting: the guess of
+    // a surface that is there is off by a tenth of the size of the patch at the most.
+    let extent = {
+        let mean = patch.mean();
+        points
+            .iter()
+            .map(|&x| norm(sub(x, mean)))
+            .fold(0.0, f64::max)
+    };
+    let mut off: Vec<f64> = points.iter().map(|&x| start.distance(x).abs()).collect();
+    off.sort_by(f64::total_cmp);
+    if off[off.len() / 2] > PRESCREEN * extent {
+        return None;
+    }
+    let mut fit = refine_with(&points, start, limit, work, true)?;
+    for _ in 0..2 {
+        let mut residuals: Vec<f64> = points.iter().map(|&x| fit.distance(x).abs()).collect();
+        residuals.sort_by(f64::total_cmp);
+        let median = residuals[residuals.len() / 2];
+        let cut = (3.0 * median).max(2.0 * limit);
+        let kept: Vec<[f64; 3]> = points
+            .iter()
+            .copied()
+            .filter(|&x| fit.distance(x).abs() <= cut)
+            .collect();
+        if kept.len() < 7 || kept.len() == points.len() {
+            break;
+        }
+        points = kept;
+        fit = refine_with(&points, fit, limit, work, true)?;
+    }
+    let near = patch
+        .points
+        .iter()
+        .filter(|&&x| fit.distance(x).abs() <= limit)
+        .count();
+    (near as f64 >= MIN_SHARE * patch.points.len() as f64 && near >= 7).then_some(fit)
+}
+
+/// Is the middle of a facet as near the surface as the middle of a facet of it can be? A
+/// facet lies inside the surface by its sag, which for a facet that spans a quarter of a
+/// turn is a twentieth of the radius: a fit that passes through the corners of long facets
+/// and is a dozen radii away from their middles is not the surface they are the facets of.
+fn sag_ok(surface: &Surface, middle: [f64; 3]) -> bool {
+    let p = &surface.p;
+    let radius = match surface.family {
+        Family::Cylinder => p[6],
+        Family::Sphere => p[3],
+        Family::Torus => p[7],
+        Family::Cone => {
+            let a = surface.axis();
+            let d = sub(middle, [p[3], p[4], p[5]]);
+            let h = dot(d, a);
+            let rho = norm([d[0] - h * a[0], d[1] - h * a[1], d[2] - h * a[2]]);
+            rho / p[6].cos().max(0.05)
+        }
+    };
+    surface.distance(middle).abs() <= MAX_SAG * radius
+}
+
+/// Could the surface be one a designer drew? Not a radius smaller than a twentieth of a
+/// millimetre, nor a cone that is a cylinder or a plane, nor one that its own corners are
+/// typically far from (see [`TYPICAL`]).
+fn plausible(surface: &Surface, patch: &Patch, tolerance: f64) -> bool {
+    let mut off: Vec<f64> = patch
+        .points
+        .iter()
+        .map(|&x| surface.distance(x).abs())
+        .collect();
+    off.sort_by(f64::total_cmp);
+    if off[off.len() / 2] > TYPICAL * tolerance {
+        return false;
+    }
+    let p = &surface.p;
+    match surface.family {
+        Family::Cylinder => p[6] >= MIN_RADIUS && turn_about(surface, patch) >= MIN_TURN,
+        Family::Sphere => p[3] >= MIN_RADIUS,
+        Family::Cone => {
+            let half = p[6].abs();
+            (0.026..=1.48).contains(&half) && turn_about(surface, patch) >= MIN_TURN
+        }
+        Family::Torus => {
+            p[7] >= MIN_RADIUS
+                && p[6] > 0.0
+                && turn_about(surface, patch) >= MIN_TURN
+                && profile_turn(surface, patch) >= MIN_TURN
+        }
+    }
+}
+
+/// How far round its axis the corners of the patch go (radians).
+fn turn_about(surface: &Surface, patch: &Patch) -> f64 {
+    let axis = surface.axis();
+    let (u, v) = frame_of(axis);
+    let origin = match surface.family {
+        Family::Sphere => [surface.p[0], surface.p[1], surface.p[2]],
+        _ => [surface.p[3], surface.p[4], surface.p[5]],
+    };
+    angular_span(
+        patch
+            .points
+            .iter()
+            .map(|&x| {
+                let d = sub(x, origin);
+                dot(d, v).atan2(dot(d, u))
+            })
+            .collect(),
+    )
+}
+
+/// How far round the tube of a torus the corners go (radians).
+fn profile_turn(surface: &Surface, patch: &Patch) -> f64 {
+    let p = &surface.p;
+    let axis = surface.axis();
+    let centre = [p[3], p[4], p[5]];
+    angular_span(
+        patch
+            .points
+            .iter()
+            .map(|&x| {
+                let d = sub(x, centre);
+                let h = dot(d, axis);
+                let rho = norm([d[0] - h * axis[0], d[1] - h * axis[1], d[2] - h * axis[2]]);
+                h.atan2(rho - p[6])
+            })
+            .collect(),
+    )
+}
+
+/// The smallest arc of the circle that holds all of the angles.
+fn angular_span(mut angles: Vec<f64>) -> f64 {
+    if angles.len() < 2 {
+        return 0.0;
+    }
+    angles.sort_by(f64::total_cmp);
+    let mut widest = angles[0] + std::f64::consts::TAU - angles[angles.len() - 1];
+    for w in angles.windows(2) {
+        widest = widest.max(w[1] - w[0]);
+    }
+    std::f64::consts::TAU - widest
+}
+
+/// Takes the units round `group` whose corners are on `surface` and that face the way it does,
+/// fitting it again as the group grows. Returns the units of the group.
+fn grow(
+    units: &Units,
+    ok: &[bool],
+    done: &[bool],
+    group: Vec<u32>,
+    mut surface: Surface,
+    limit: f64,
+    work: &mut u64,
+) -> Vec<u32> {
+    let cx = units.cx;
+    let mut member = std::collections::HashSet::new();
+    member.extend(group.iter().copied());
+    let mut members = group;
+    let mut frontier: VecDeque<u32> = members.iter().copied().collect();
+    let mut last_fit = weights_of(units, &members);
+    let mut near = Vec::new();
+    let mut own = Vec::new();
+    while let Some(u) = frontier.pop_front() {
+        neighbours(units, u, &mut near);
+        for &o in &near {
+            if !ok[o as usize] || done[o as usize] || member.contains(&o) {
+                continue;
+            }
+            corners_of(units, o, &mut own);
+            if !own
+                .iter()
+                .all(|&v| surface.distance(cx.positions[v as usize]).abs() <= limit)
+            {
+                continue;
+            }
+            let middle = middle_of(cx, &own);
+            if dot(units.normal(o), surface.normal(middle)).abs() < FACING
+                || !sag_ok(&surface, middle)
+            {
+                continue;
+            }
+            member.insert(o);
+            members.push(o);
+            frontier.push_back(o);
+        }
+        let size = weights_of(units, &members);
+        if size as f64 >= REFIT_GROWTH * last_fit as f64 {
+            last_fit = size;
+            let patch = patch_of(units, &members);
+            if let Some(better) = refine(&patch.points, surface, limit, work) {
+                let worst = patch
+                    .points
+                    .iter()
+                    .map(|&x| better.distance(x).abs())
+                    .fold(0.0, f64::max);
+                if worst <= limit {
+                    surface = better;
+                }
+            }
+        }
+    }
+    members
+}
+
+fn weights_of(units: &Units, members: &[u32]) -> usize {
+    members.iter().map(|&u| weight(units, u)).sum()
+}
+
+/// The last fit of the units found, and the checks that make them a surface: enough triangles,
+/// every corner inside the surface within the tolerance and every corner on its boundary within
+/// the limit, the facets all on one side of it, and a surface that does not go all the way round
+/// its axis. `None` when it is not.
+fn settle(
+    units: &Units,
+    around: &Around,
+    members: Vec<u32>,
+    first: Surface,
+    limit: f64,
+    tolerance: f64,
+    work: &mut u64,
+) -> Option<Found> {
+    let cx = units.cx;
+    let planar = units.planar;
+    if weights_of(units, &members) < MIN_TRIANGLES {
+        return None;
+    }
+    let patch = patch_of(units, &members);
+    let surface = refine(&patch.points, first, limit, work)?;
+    let worst = |s: &Surface| {
+        patch
+            .points
+            .iter()
+            .map(|&x| s.distance(x).abs())
+            .fold(0.0, f64::max)
+    };
+    let surface = if worst(&surface) <= worst(&first) {
+        surface
+    } else {
+        first
+    };
+    if worst(&surface) > limit || !plausible(&surface, &patch, tolerance) {
+        return None;
+    }
+    // The corners inside the group: every triangle round them is in it.
+    let mut inside_unit = std::collections::HashSet::new();
+    inside_unit.extend(members.iter().copied());
+    let mut interior: Vec<u32> = Vec::new();
+    let mut own = Vec::new();
+    for &u in &members {
+        corners_of(units, u, &mut own);
+        for &v in &own {
+            // Inside the group when every triangle round the corner is in it.
+            if around
+                .triangles(v)
+                .iter()
+                .all(|&t| inside_unit.contains(&units.of(t)))
+            {
+                interior.push(v);
+            }
+        }
+    }
+    interior.sort_unstable();
+    interior.dedup();
+    if interior.len() >= 10
+        && interior.iter().any(|&v| {
+            surface.distance(cx.positions[v as usize]).abs() > INTERIOR * tolerance.max(1e-9)
+        })
+    {
+        return None;
+    }
+    // The surface must not go all the way round its axis: its edges would be circles then, which
+    // the march finds with the exact numbers a circle gives.
+    if turn_about(&surface, &patch) > std::f64::consts::TAU * 0.92 {
+        return None;
+    }
+    // A polygon is no round surface: two flat facets that touch turn by 30 degrees at most
+    // (`cylinder.rs` takes the same, so that a ten-sided prism stays a prism).
+    let mut near = Vec::new();
+    for &u in &members {
+        if u >= planar {
+            continue;
+        }
+        neighbours(units, u, &mut near);
+        if near.iter().any(|&o| {
+            o < planar
+                && inside_unit.contains(&o)
+                && dot(units.normal(u), units.normal(o)) < MAX_FACET_COS
+        }) {
+            return None;
+        }
+    }
+    // Which side of the surface the facets are on, all the same.
+    let mut outward = 0;
+    for &u in &members {
+        corners_of(units, u, &mut own);
+        let middle = middle_of(cx, &own);
+        if !sag_ok(&surface, middle) {
+            return None;
+        }
+        if dot(units.normal(u), surface.normal(middle)) > 0.0 {
+            outward += 1;
+        }
+    }
+    if outward != 0 && outward != members.len() {
+        return None;
+    }
+    let concave = outward == 0;
+    let mut regions: Vec<u32> = Vec::new();
+    let mut triangles: Vec<u32> = Vec::new();
+    for &u in &members {
+        if u < planar {
+            regions.push(u);
+        } else {
+            triangles.push(u - planar);
+        }
+    }
+    regions.sort_unstable();
+    triangles.sort_unstable();
+    Some(Found {
+        members: regions,
+        triangles,
+        surface: curved_of(&surface, &patch, concave, limit),
+        rings: Vec::new(),
+        sides: Vec::new(),
+        crossed: Vec::new(),
+    })
+}
+
+/// The units of `members` whose edges on the boundary are all within what a chord may be off
+/// `surface` (the middle of the edge, as far as [`crate::chords::chord_limit`] allows for the
+/// sag of the facets), after the ones that are not are taken off in rounds: each round leaves a
+/// new boundary. `None` when too little is left.
+fn peel(
+    units: &Units,
+    free: &dyn Fn(u32) -> bool,
+    mut members: Vec<u32>,
+    distance: &dyn Fn([f64; 3]) -> f64,
+    limit: f64,
+) -> Option<Vec<u32>> {
+    let cx = units.cx;
+    // What was taken off in an earlier round is loose for the rounds after it.
+    let mut taken_off = std::collections::HashSet::new();
+    loop {
+        if weights_of(units, &members) < MIN_TRIANGLES {
+            return None;
+        }
+        let mut inside = std::collections::HashSet::new();
+        for &u in &members {
+            units.each_triangle(u, |t| {
+                inside.insert(t);
+            });
+        }
+        let sag = inside
+            .iter()
+            .map(|&t| {
+                let c = cx.triangles[t as usize].map(|v| cx.positions[v as usize]);
+                let m: [f64; 3] = std::array::from_fn(|i| (c[0][i] + c[1][i] + c[2][i]) / 3.0);
+                distance(m).abs()
+            })
+            .fold(0.0f64, f64::max);
+        let allowed = crate::chords::chord_limit(limit, sag);
+        let mut bad = std::collections::HashSet::new();
+        for &u in &members {
+            let mut off = false;
+            units.each_triangle(u, |t| {
+                let c = cx.triangles[t as usize];
+                for side in 0..3 {
+                    let e = cx.topology.sides[t as usize][side].0 as usize;
+                    let [x, y] = cx.topology.edge_triangles[e];
+                    let other = if x == t { y } else { x };
+                    // Only the edges that end against loose triangles are chords for sure: against a
+                    // flat face or another surface found, `brep` has the circle or the line.
+                    let beside = units.of(other);
+                    if inside.contains(&other) || !(free(beside) || taken_off.contains(&beside)) {
+                        continue;
+                    }
+                    let (a, b) = (
+                        cx.positions[c[side] as usize],
+                        cx.positions[c[(side + 1) % 3] as usize],
+                    );
+                    let middle: [f64; 3] = std::array::from_fn(|i| (a[i] + b[i]) / 2.0);
+                    off |= distance(middle).abs() > allowed;
+                }
+            });
+            if off {
+                bad.insert(u);
+            }
+        }
+        if bad.is_empty() {
+            return Some(members);
+        }
+        members.retain(|u| !bad.contains(u));
+        taken_off.extend(bad);
+    }
+}
+
+/// The triangles that have each corner: `list[start[v]..start[v + 1]]`.
+struct Around {
+    start: Vec<usize>,
+    list: Vec<u32>,
+}
+
+impl Around {
+    fn new(cx: &Context) -> Self {
+        let vertices = cx.positions.len();
+        let mut start = vec![0usize; vertices + 1];
+        for corners in cx.triangles {
+            for &v in corners {
+                start[v as usize + 1] += 1;
+            }
+        }
+        for v in 0..vertices {
+            start[v + 1] += start[v];
+        }
+        let mut cursor = start.clone();
+        let mut list = vec![0u32; start[vertices]];
+        for (t, corners) in cx.triangles.iter().enumerate() {
+            for &v in corners {
+                list[cursor[v as usize]] = t as u32;
+                cursor[v as usize] += 1;
+            }
+        }
+        Around { start, list }
+    }
+
+    fn triangles(&self, v: u32) -> &[u32] {
+        &self.list[self.start[v as usize]..self.start[v as usize + 1]]
+    }
+}
+
+/// The surface in the form the rest of the converter has.
+fn curved_of(surface: &Surface, patch: &Patch, concave: bool, limit: f64) -> Curved {
+    let p = &surface.p;
+    let eps = limit / 4.0;
+    let canonical = |a: [f64; 3]| axis_of(a).unwrap_or(a);
+    let mean = patch.mean();
+    match surface.family {
+        Family::Cylinder => {
+            let a = canonical(surface.axis());
+            // The point of the axis nearest to the middle of the patch.
+            let d = sub(mean, [p[3], p[4], p[5]]);
+            let h = dot(d, a);
+            let origin: [f64; 3] = std::array::from_fn(|i| p[3 + i] + h * a[i]);
+            Curved::Cylinder(Cylinder {
+                origin,
+                axis: a,
+                ref_dir: start_direction(a),
+                radius: design(p[6], eps),
+                concave,
+            })
+        }
+        Family::Sphere => {
+            let a = canonical([0.0, 0.0, 1.0]);
+            Curved::Sphere(Sphere {
+                centre: [p[0], p[1], p[2]],
+                axis: a,
+                ref_dir: start_direction(a),
+                radius: design(p[3], eps),
+                concave,
+            })
+        }
+        Family::Cone => {
+            let axis = surface.axis();
+            let apex = [p[3], p[4], p[5]];
+            // The height of the middle of the patch: the ring the file describes the cone by.
+            let base = dot(sub(mean, apex), axis).max(0.0);
+            Curved::Cone(Cone {
+                apex,
+                axis,
+                ref_dir: start_direction(axis),
+                half_angle: p[6].abs(),
+                base,
+                concave,
+            })
+        }
+        Family::Torus => {
+            let a = canonical(surface.axis());
+            Curved::Torus(Torus {
+                centre: [p[3], p[4], p[5]],
+                axis: a,
+                ref_dir: start_direction(a),
+                major: design(p[6], eps),
+                minor: design(p[7], eps),
+                concave,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MeshBuilder;
+    use crate::cylinder::build_context;
+    use crate::planar::grow;
+    use crate::testutil::{Tri, rounded_sector, turned};
+    use crate::topology::Topology;
+    use std::f64::consts::FRAC_PI_2;
+
+    /// A small deterministic noise in `[-1, 1]`.
+    fn noise(state: &mut u64) -> f64 {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((*state >> 33) as f64 / (1u64 << 31) as f64) * 2.0 - 1.0
+    }
+
+    /// Points of the surface at the parameters given, turned about `axis`.
+    fn cloud(surface: &Surface, count: usize, seed: u64) -> Vec<[f64; 3]> {
+        let mut state = seed;
+        let axis = surface.axis();
+        let (u, v) = frame_of(axis);
+        let p = &surface.p;
+        (0..count)
+            .map(|_| {
+                let angle = 0.9 * noise(&mut state);
+                let along = 3.0 * noise(&mut state);
+                let (s, c) = angle.sin_cos();
+                let radial: [f64; 3] = std::array::from_fn(|i| c * u[i] + s * v[i]);
+                match surface.family {
+                    Family::Cylinder => {
+                        std::array::from_fn(|i| p[3 + i] + radial[i] * p[6] + axis[i] * along)
+                    }
+                    Family::Sphere => {
+                        let tilt = 0.5 * noise(&mut state);
+                        let (st, ct) = tilt.sin_cos();
+                        std::array::from_fn(|i| p[i] + p[3] * (ct * radial[i] + st * axis[i]))
+                    }
+                    Family::Cone => {
+                        let (s0, c0) = p[6].sin_cos();
+                        let h = 6.0 + along;
+                        std::array::from_fn(|i| p[3 + i] + axis[i] * h + radial[i] * h * s0 / c0)
+                    }
+                    Family::Torus => {
+                        let tube = FRAC_PI_2 * (1.0 + noise(&mut state)) / 2.0 + 0.2;
+                        let (st, ct) = tube.sin_cos();
+                        std::array::from_fn(|i| {
+                            p[3 + i] + radial[i] * (p[6] + p[7] * ct) + axis[i] * p[7] * st
+                        })
+                    }
+                }
+            })
+            .collect()
+    }
+
+    fn surface(family: Family, numbers: &[f64]) -> Surface {
+        let mut p = [0.0; MAX_PARAMETERS];
+        p[..numbers.len()].copy_from_slice(numbers);
+        Surface { family, p }
+    }
+
+    #[test]
+    fn the_least_squares_fit_finds_each_surface_from_a_guess_that_is_off() {
+        let truth = [
+            surface(Family::Cylinder, &[0.3, -0.5, 0.8, 5.0, 2.0, 1.0, 1.7]),
+            surface(Family::Sphere, &[2.0, -1.0, 3.0, 2.5]),
+            surface(Family::Cone, &[0.1, 0.2, 1.0, 1.0, 2.0, 3.0, 0.6]),
+            surface(Family::Torus, &[-0.4, 0.2, 0.9, 1.0, 2.0, 3.0, 4.0, 0.5]),
+        ];
+        for (k, truth) in truth.iter().enumerate() {
+            let points = cloud(truth, 200, 7 + k as u64);
+            // The cloud is on the surface to rounding.
+            for &x in &points {
+                assert!(truth.distance(x).abs() < 1e-9, "{:?}", truth.family);
+            }
+            let mut start = *truth;
+            for (i, slot) in start.p.iter_mut().enumerate().take(truth.parameters()) {
+                *slot += 0.03 * (i as f64 + 1.0).sin() * (1.0 + slot.abs());
+            }
+            let fit = refine(&points, start, 1e-3, &mut 0).expect("a fit");
+            let worst = points
+                .iter()
+                .map(|&x| fit.distance(x).abs())
+                .fold(0.0, f64::max);
+            assert!(worst < 1e-7, "{:?}: {worst:e}", truth.family);
+        }
+    }
+
+    #[test]
+    fn the_fit_is_not_thrown_by_noise_of_a_micron() {
+        let truth = surface(Family::Cylinder, &[0.0, 0.0, 1.0, 3.0, 4.0, 0.0, 0.5]);
+        let mut state = 99;
+        let points: Vec<[f64; 3]> = cloud(&truth, 300, 3)
+            .into_iter()
+            .map(|x| std::array::from_fn(|i| x[i] + 1e-3 * noise(&mut state)))
+            .collect();
+        let mut start = truth;
+        start.p[6] = 0.45;
+        start.p[3] += 0.05;
+        let fit = refine(&points, start, 1e-3, &mut 0).expect("a fit");
+        assert!((fit.p[6] - 0.5).abs() < 5e-4, "{}", fit.p[6]);
+    }
+
+    /// The mesh of a part, its regions and what a search over it has.
+    struct Part {
+        mesh: crate::Mesh,
+        topology: Topology,
+        positions: Vec<[f64; 3]>,
+    }
+
+    fn part(triangles: &[Tri]) -> Part {
+        let mut builder = MeshBuilder::new();
+        for &t in triangles {
+            builder.push_triangle(t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).expect("a closed mesh");
+        let positions = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+        Part {
+            mesh,
+            topology,
+            positions,
+        }
+    }
+
+    /// The surfaces that fitting alone finds in the mesh of a rounded sector (a wall along an
+    /// arc and a quarter of a torus over it), whichever way the part lies.
+    fn found_in(triangles: &[Tri]) -> Vec<(crate::curved::Kind, usize, Curved)> {
+        let part = part(triangles);
+        let regions = grow(&part.mesh, &part.topology);
+        let cx = build_context(
+            &part.mesh,
+            &part.topology,
+            &part.positions,
+            &regions,
+            regions.tolerance,
+        );
+        let mut taken = vec![false; regions.planes.len() + part.mesh.triangles.len()];
+        let limit = regions.boundary_tolerance;
+        candidates(&cx, limit, &mut taken)
+            .into_iter()
+            .map(|f| {
+                let count = f
+                    .members
+                    .iter()
+                    .map(|&m| cx.tris_of(m).len())
+                    .sum::<usize>()
+                    + f.triangles.len();
+                (f.surface.kind(), count, f.surface)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_rounded_edge_of_a_sector_is_found_by_fitting_alone() {
+        let triangles = rounded_sector((20.0, FRAC_PI_2, 10.0), 1.0, (36, 24));
+        let found = found_in(&triangles);
+        let tori: Vec<_> = found
+            .iter()
+            .filter(|f| f.0 == crate::curved::Kind::Torus)
+            .collect();
+        assert_eq!(tori.len(), 1, "{found:?}");
+        // 36 columns of 24 quads.
+        assert_eq!(tori[0].1, 36 * 24 * 2);
+        let Curved::Torus(t) = &tori[0].2 else {
+            unreachable!()
+        };
+        assert!((t.major - 19.0).abs() < 1e-6 && (t.minor - 1.0).abs() < 1e-6);
+        assert!(!t.concave);
+        assert!(t.axis[2].abs() > 1.0 - 1e-9);
+    }
+
+    #[test]
+    fn the_edges_and_corners_of_a_rounded_box_are_found_by_fitting_alone() {
+        use crate::curved::Kind;
+        use crate::testutil::rounded_box;
+        // Twelve strips of a cylinder and eight patches of a sphere, all of radius 4.
+        let found = found_in(&rounded_box((40.0, 30.0, 20.0), 4.0, 8));
+        let count = |kind: Kind| found.iter().filter(|f| f.0 == kind).count();
+        assert_eq!(
+            (count(Kind::Cylinder), count(Kind::Sphere)),
+            (12, 8),
+            "{found:?}"
+        );
+        for (kind, _, surface) in &found {
+            match surface {
+                Curved::Cylinder(c) => assert!((c.radius - 4.0).abs() < 1e-5, "{kind:?} {c:?}"),
+                Curved::Sphere(s) => assert!((s.radius - 4.0).abs() < 1e-5, "{kind:?} {s:?}"),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_surfaces_are_found_in_a_part_that_lies_any_way() {
+        // Turned about a skew axis and moved: nothing is square to anything.
+        let triangles = turned(
+            &rounded_sector((20.0, FRAC_PI_2, 10.0), 1.0, (36, 24)),
+            [0.4, -0.7, 1.1],
+            [35.0, -20.0, 15.0],
+        );
+        let found = found_in(&triangles);
+        let torus = found
+            .iter()
+            .find(|f| f.0 == crate::curved::Kind::Torus)
+            .expect("a torus");
+        let Curved::Torus(t) = &torus.2 else {
+            unreachable!()
+        };
+        assert!(
+            (t.major - 19.0).abs() < 2e-3 && (t.minor - 1.0).abs() < 2e-3,
+            "{t:?}"
+        );
+    }
+
+    /// The units on the torus of a rounded sector of `columns` columns (major radius 19, minor 1, its
+    /// centre on the axis at height 9), and how many of them stay when everything beside the torus is
+    /// loose triangles (the wall found by no other search): the ring where the two meet is then a chain
+    /// of chords.
+    fn units_left_with_a_loose_wall(columns: usize) -> (usize, Option<usize>) {
+        let triangles = rounded_sector((20.0, FRAC_PI_2, 10.0), 1.0, (columns, 24));
+        let part = part(&triangles);
+        let regions = grow(&part.mesh, &part.topology);
+        let cx = build_context(
+            &part.mesh,
+            &part.topology,
+            &part.positions,
+            &regions,
+            regions.tolerance,
+        );
+        let planar = regions.planes.len() as u32;
+        let units = Units { cx: &cx, planar };
+        let torus = |x: [f64; 3]| (x[0].hypot(x[1]) - 19.0).hypot(x[2] - 9.0) - 1.0;
+        let mut group: Vec<u32> = Vec::new();
+        for (t, corners) in cx.triangles.iter().enumerate() {
+            if corners
+                .iter()
+                .all(|&v| torus(cx.positions[v as usize]).abs() < 1e-5)
+            {
+                group.push(units.of(t as u32));
+            }
+        }
+        group.sort_unstable();
+        group.dedup();
+        let inside: std::collections::HashSet<u32> = group.iter().copied().collect();
+        let free = |u: u32| !inside.contains(&u);
+        let kept = peel(
+            &units,
+            &free,
+            group.clone(),
+            &torus,
+            regions.boundary_tolerance,
+        );
+        (group.len(), kept.map(|k| k.len()))
+    }
+
+    #[test]
+    fn a_face_that_ends_in_chords_farther_off_than_a_chord_may_be_is_taken_off() {
+        // Where the torus meets the loose wall the edge is a chain of chords of a circle of radius 19:
+        // 36 columns of 2.5 degrees sag by 4.6e-3, which is 4.6e-3 off the torus where its tube
+        // faces the axis and nothing off it where the tube turns the same way as the chord (the top):
+        // the rows that are more than 2e-3 off, 64 degrees round the tube from the wall and below,
+        // are taken off and the three rows at the top stay. 90 columns sag by 7e-4, under the 9e-4 of the limit of the boundary: all of it stays.
+        let (all, left) = units_left_with_a_loose_wall(36);
+        let left = left.expect("the top of the torus stays");
+        assert!(left > 0 && left < all / 2, "{left} of {all} units");
+        let (all, left) = units_left_with_a_loose_wall(90);
+        assert_eq!(left, Some(all), "{all} units");
+    }
+
+    #[test]
+    fn a_polygon_is_no_round_surface_for_fitting_either() {
+        use crate::testutil::{polygon, prism};
+        // Ten flat walls that turn by 36 degrees have all their corners on a circle; a designer drew a
+        // prism, as `cylinder.rs` takes it (a facet of a round surface turns by 30 degrees at most).
+        let prism10 = prism(&polygon(10, 5.0, [0.0, 0.0], 0.0), 0.0, 4.0);
+        let found = found_in(&prism10);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn a_surface_that_its_own_corners_are_typically_far_from_is_not_plausible() {
+        // Sixteen corners about a cylinder of radius 5, a radian of it round.
+        let cylinder = surface(Family::Cylinder, &[0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0]);
+        let patch = |off: f64| Patch {
+            points: (0..16)
+                .map(|k| {
+                    let angle = 0.07 * f64::from(k);
+                    let radius = 5.0 + off;
+                    [radius * angle.cos(), radius * angle.sin(), f64::from(k % 4)]
+                })
+                .collect(),
+            middles: Vec::new(),
+            normals: Vec::new(),
+            weights: Vec::new(),
+            corners: Vec::new(),
+        };
+        let tolerance = 1e-5;
+        assert!(plausible(&cylinder, &patch(0.0), tolerance));
+        // The corners on an edge of a face are a few tolerances off its surface...
+        assert!(plausible(&cylinder, &patch(5.0 * tolerance), tolerance));
+        // ...a hundred is a row of the facets of a sphere that a cone takes in.
+        assert!(!plausible(&cylinder, &patch(100.0 * tolerance), tolerance));
+    }
+
+    #[test]
+    fn fitting_looks_at_what_is_left_and_not_at_too_much_of_it() {
+        assert!(!worth_trying(&Regions::none(0)), "nothing is left");
+        assert!(worth_trying(&Regions::none(100)));
+        assert!(
+            !worth_trying(&Regions::none(MAX_UNITS + 1)),
+            "a hull, not a part"
+        );
+    }
+
+    #[test]
+    fn a_flat_face_is_never_taken() {
+        // A box: six flat faces, nothing curved.
+        let found = found_in(&crate::testutil::cube([0.0; 3], 10.0, false));
+        assert!(found.is_empty(), "{found:?}");
+    }
+}

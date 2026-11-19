@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
+
 //! Orbit ("turntable") camera and the matrices that describe it.
 //!
 //! The camera looks at a target point from a distance and moves on a sphere

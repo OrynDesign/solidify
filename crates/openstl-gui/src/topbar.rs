@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
+
 //! The bar at the top of the window. At the left: the logo and name, then the
 //! menus; at the right: the tagline.
 //!
@@ -6,7 +10,7 @@
 //! for the current option, a disabled entry greyed, smaller type at each level):
 //!
 //! ```text
-//! File      Import...                       a plain action
+//! File      Import...                       a plain action (one model or several)
 //!           Open Recent >   bracket.stl     the last 8 files, then "Clear menu"
 //!           ----------
 //!           Export as STEP...               the same as the Convert button
@@ -18,26 +22,38 @@
 //!                           Light mode
 //!                           PC mode         (follow the computer)
 //!           Language >      English, Italiano...
-//!           Surfaces >      Merge flat faces
+//!           Surfaces >      Recognise and align shapes   (the default) shapes, then
+//!                                                  parallel, perpendicular, coaxial
+//!                           Recognise shapes       flat faces, cylinders, as fitted
+//!                           Merge flat faces       cylinders stay small flat faces
 //!                           One face per triangle
+//!           Model colour >  [#] Choose a colour...   a swatch of the colour in use; opens the
+//!                                                    card of `colour_card.rs`
+//!                               Reset to default colour   greyed while it is the default
 //!           ----------
 //!           Reset settings...
-//! Help                                      no entries yet: only a title
+//! Help      Report a problem...             the window of `feedback/`, a problem selected
+//!           Send a request or feedback...   the same window, a request selected
+//!           ----------
+//!           About openSTL...                the card of `about_card.rs`: version, copyright, licence
 //! ```
 //!
-//! The look, the language, the surfaces and the recent files are remembered between
-//! runs (see `settings.rs`). To add a menu, an entry or an option, add it to
+//! The look, the language, the surfaces, the colour of the model (if one was chosen) and the
+//! recent files are remembered between runs (see `settings.rs`). To add a menu, an entry or an option, add it to
 //! `App::menus` and say what it does in the `match` of [`App::top_bar`].
 
-use eframe::egui::{self, RichText, Sense, Vec2};
+use eframe::egui::{self, Color32, RichText, Sense, Vec2};
 
 use crate::app::{App, ConvertState, LoadState, file_name, shorten};
+use crate::feedback::report::Kind as ReportKind;
 use crate::i18n::{Lang, Msg};
 use crate::icons;
 use crate::menu::{self, Entry, Menu};
+use crate::model_colour::Rgb;
+use crate::queue::Queue;
 use crate::reveal;
-use crate::settings::{Surfaces, ThemeChoice};
-use crate::theme::{TEXT_TITLE, TOPBAR_HEIGHT, semibold};
+use crate::settings::{Os, Surfaces, ThemeChoice};
+use crate::theme::{Palette, TEXT_TITLE, TOPBAR_HEIGHT, semibold};
 use crate::widgets::palette;
 
 /// Side of the logo in the bar.
@@ -71,18 +87,38 @@ enum MenuAction {
     Language(Lang),
     /// Settings > Surfaces > one of the ways to make faces.
     Surfaces(Surfaces),
-    /// Settings > Reset settings...
+    /// Settings > Model colour > Choose a colour...
+    ChooseModelColour,
+    /// Settings > Model colour > Reset to default colour.
+    ResetModelColour,
+    /// Settings > Reset settings... (opens the card that asks: `reset_card.rs`).
     Reset,
+    /// Help > Report a problem...
+    ReportProblem,
+    /// Help > Send a request or feedback...
+    SendFeedback,
+    /// Help > About openSTL... (the card of `about_card.rs`).
+    About,
 }
 
 impl App {
-    /// The menus of the bar, in the language and the state of the moment.
-    fn menus(&mut self, now: f64) -> Vec<Menu<MenuAction>> {
+    /// The menus of the bar, in the language and the state of the moment; `palette` is that of
+    /// the look in use (the swatch of the model colour is its colour when none was chosen).
+    fn menus(&mut self, now: f64, palette: &Palette) -> Vec<Menu<MenuAction>> {
         let lang = self.lang;
+
+        // A queue that is running is writing files, as a conversion is.
+        let queue_running = self.queue.as_ref().is_some_and(Queue::is_running);
+        let converting = matches!(self.convert, ConvertState::Running(_));
+        // What is being written is not given up for another model: Import and the recent
+        // models wait, as Close model and Exit do.
+        let writing = self.is_writing();
 
         // Open Recent: the file names, with the whole path as a tooltip. A file that
         // is gone stays in the list, greyed and disabled, so that the list does not
-        // change under the hand.
+        // change under the hand. While a queue runs they are all greyed: opening one
+        // would drop the queue, whose workers would go on writing files that nothing
+        // shows or can cancel (and one that converts a model would lose its answer).
         let mut recent: Vec<Entry<MenuAction>> = Vec::new();
         let paths = self.recent.clone();
         for (i, path) in paths.iter().enumerate() {
@@ -92,7 +128,7 @@ impl App {
                     shorten(&file_name(path), RECENT_NAME_CHARS),
                     MenuAction::OpenRecent(i),
                 )
-                .enabled(exists)
+                .enabled(exists && !writing)
                 .hint(path.display().to_string()),
             );
         }
@@ -108,13 +144,20 @@ impl App {
             ));
         }
 
-        let converting = matches!(self.convert, ConvertState::Running(_));
         let loaded = matches!(self.load, LoadState::Loaded(_));
         let can_export = loaded && self.blockers.is_empty() && !converting;
         let can_reveal = self.reveal_target(now).is_some();
-        let can_close = !converting && !matches!(self.load, LoadState::Idle);
+        let can_close = !converting
+            && !queue_running
+            && (!matches!(self.load, LoadState::Idle) || self.queue.is_some());
         let export_label = lang.tf(Msg::MenuExport, &[&self.output_format.name()]);
 
+        // The swatch shows the colour the model has: the one chosen, else that of the look.
+        let [red, green, blue] = self
+            .model_colour
+            .unwrap_or_else(|| Rgb::from_unit(palette.model))
+            .0;
+        let swatch = Color32::from_rgb(red, green, blue);
         let look =
             |label, choice| Entry::choice(label, self.theme == choice, MenuAction::Theme(choice));
         let surface = |label, choice| {
@@ -124,18 +167,22 @@ impl App {
             Menu {
                 title: lang.t(Msg::MenuFile),
                 entries: vec![
-                    Entry::action(lang.t(Msg::MenuImport), MenuAction::Import),
+                    Entry::action(lang.t(Msg::MenuImport), MenuAction::Import).enabled(!writing),
                     Entry::submenu(lang.t(Msg::MenuRecent), recent),
                     Entry::Separator,
                     Entry::action(export_label, MenuAction::Export).enabled(can_export),
-                    Entry::action(lang.t(Msg::MenuShowInFolder), MenuAction::ShowInFolder)
-                        .enabled(can_reveal),
+                    Entry::action(
+                        lang.t(reveal::menu_label(Os::current())),
+                        MenuAction::ShowInFolder,
+                    )
+                    .enabled(can_reveal),
                     Entry::Separator,
                     Entry::action(lang.t(Msg::MenuClose), MenuAction::CloseModel)
                         .enabled(can_close),
                     // A conversion in progress is writing a file: leaving now could
                     // leave a temporary one behind.
-                    Entry::action(lang.t(Msg::MenuExit), MenuAction::Exit).enabled(!converting),
+                    Entry::action(lang.t(Msg::MenuExit), MenuAction::Exit)
+                        .enabled(!converting && !queue_running),
                 ],
             },
             Menu {
@@ -165,18 +212,39 @@ impl App {
                     Entry::submenu(
                         lang.t(Msg::MenuSurfaces),
                         vec![
-                            surface(lang.t(Msg::SurfacesMerge), Surfaces::Merge),
+                            surface(lang.t(Msg::SurfacesAligned), Surfaces::Aligned),
+                            surface(lang.t(Msg::SurfacesShapes), Surfaces::Shapes),
+                            surface(lang.t(Msg::SurfacesMerge), Surfaces::Flat),
                             surface(lang.t(Msg::SurfacesTriangles), Surfaces::Triangles),
+                        ],
+                    ),
+                    Entry::submenu(
+                        lang.t(Msg::MenuModelColour),
+                        vec![
+                            Entry::action(
+                                lang.t(Msg::ModelColourChoose),
+                                MenuAction::ChooseModelColour,
+                            )
+                            .swatch(swatch),
+                            Entry::action(
+                                lang.t(Msg::ModelColourReset),
+                                MenuAction::ResetModelColour,
+                            )
+                            .enabled(self.model_colour.is_some()),
                         ],
                     ),
                     Entry::Separator,
                     Entry::action(lang.t(Msg::MenuReset), MenuAction::Reset),
                 ],
             },
-            // No entries yet: the title is shown and opens nothing.
             Menu {
                 title: lang.t(Msg::Help),
-                entries: Vec::new(),
+                entries: vec![
+                    Entry::action(lang.t(Msg::MenuReportProblem), MenuAction::ReportProblem),
+                    Entry::action(lang.t(Msg::MenuSendFeedback), MenuAction::SendFeedback),
+                    Entry::Separator,
+                    Entry::action(lang.t(Msg::MenuAbout), MenuAction::About),
+                ],
             },
         ]
     }
@@ -185,7 +253,7 @@ impl App {
         let (lang, p) = (self.lang, palette(ui));
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
-        let menus = self.menus(now);
+        let menus = self.menus(now, p);
         let (bar, ()) = egui::Sides::new().height(TOPBAR_HEIGHT).show(
             ui,
             |ui| {
@@ -207,8 +275,9 @@ impl App {
         match bar.picked {
             Some(MenuAction::Import) => self.pick_file(&ctx),
             Some(MenuAction::OpenRecent(i)) => {
+                // Through `accept_many`, which leaves a queue that is running alone.
                 if let Some(path) = self.recent.get(i).cloned() {
-                    self.accept(&ctx, path);
+                    self.accept_many(&ctx, vec![path]);
                 }
             }
             Some(MenuAction::ClearRecent) => self.clear_recent(),
@@ -223,7 +292,12 @@ impl App {
             Some(MenuAction::Theme(choice)) => self.set_theme(&ctx, choice),
             Some(MenuAction::Language(lang)) => self.set_language(&ctx, lang),
             Some(MenuAction::Surfaces(surfaces)) => self.set_surfaces(surfaces),
-            Some(MenuAction::Reset) => self.reset_settings(&ctx),
+            Some(MenuAction::ChooseModelColour) => self.colour_card.toggle(),
+            Some(MenuAction::ResetModelColour) => self.reset_model_colour(),
+            Some(MenuAction::Reset) => self.reset_settings(),
+            Some(MenuAction::ReportProblem) => self.open_feedback(&ctx, ReportKind::Problem),
+            Some(MenuAction::SendFeedback) => self.open_feedback(&ctx, ReportKind::Request),
+            Some(MenuAction::About) => self.open_about(),
             None => {}
         }
         for (name, rect) in ["menu_file", "menu_settings", "menu_help"]
@@ -243,27 +317,30 @@ pub(crate) struct Row {
     pub enabled: bool,
     pub checked: bool,
     pub hint: Option<String>,
+    pub swatch: Option<Color32>,
 }
 
 #[cfg(test)]
 impl Row {
     fn of<A>(entry: &Entry<A>) -> Row {
-        let (label, enabled, checked, hint) = match entry {
+        let (label, enabled, checked, hint, swatch) = match entry {
             Entry::Action {
                 label,
                 enabled,
                 hint,
+                swatch,
                 ..
-            } => (label.to_string(), *enabled, false, hint.clone()),
-            Entry::Choice { label, checked, .. } => (label.to_string(), true, *checked, None),
-            Entry::Submenu { label, .. } => (label.to_string(), true, false, None),
-            Entry::Separator => ("-".to_string(), false, false, None),
+            } => (label.to_string(), *enabled, false, hint.clone(), *swatch),
+            Entry::Choice { label, checked, .. } => (label.to_string(), true, *checked, None, None),
+            Entry::Submenu { label, .. } => (label.to_string(), true, false, None, None),
+            Entry::Separator => ("-".to_string(), false, false, None, None),
         };
         Row {
             label,
             enabled,
             checked,
             hint,
+            swatch,
         }
     }
 }
@@ -274,8 +351,10 @@ impl App {
     /// labels of the entries that open submenus (`["File", "Open Recent"]`).
     pub(crate) fn menu_rows(&mut self, now: f64, path: &[&str]) -> Vec<Row> {
         let (title, rest) = path.split_first().expect("a menu title");
+        // The look the window would have: PC mode counts as dark here (nothing asks the computer).
+        let palette = Palette::of(self.theme != ThemeChoice::Light);
         let menu = self
-            .menus(now)
+            .menus(now, palette)
             .into_iter()
             .find(|menu| menu.title == *title)
             .unwrap_or_else(|| panic!("no menu {title:?}"));

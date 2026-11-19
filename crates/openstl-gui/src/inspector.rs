@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
+
 //! The inspector: a slim floating panel at the right of the 3D view that holds
 //! everything about the loaded model. What scrolls, top to bottom: which file,
 //! whether it can be exported (and why not), its measurements, what the check
@@ -11,7 +15,8 @@ use eframe::egui::{
     Response, RichText, ScrollArea, Sense, Stroke, UiBuilder, Vec2, vec2,
 };
 use openstl_core::{
-    LengthUnit, LoadedModel, MeshReport, OutputFormat, StlKind, format_number, human_size,
+    LengthUnit, LoadedModel, MeshReport, OutputFormat, StlKind, format_distance, format_number,
+    human_size,
 };
 
 use crate::app::{App, ConvertState, LoadState, file_name, shorten};
@@ -27,6 +32,11 @@ use crate::widgets::{self, palette};
 const FILE_CARD_HEIGHT: f32 = 56.0;
 /// Space between the groups of rows.
 const GROUP_GAP: f32 = 14.0;
+/// What the scrolling body keeps at the least when the card of the result is tall: the
+/// file card and the first lines under it.
+const MIN_BODY_HEIGHT: f32 = FILE_CARD_HEIGHT + 64.0;
+/// The least height of the card of the result: a line and its padding.
+const MIN_CARD_HEIGHT: f32 = 64.0;
 /// Width of the selector of the output format; the units take the rest of the row.
 const FORMAT_WIDTH: f32 = 92.0;
 /// Width of the text in the popover of the question mark.
@@ -90,13 +100,19 @@ impl App {
             }
         }
 
+        // What every face became, while a map is shown.
+        self.faces_section(ui);
         ui.add_space(GROUP_GAP);
         widgets::hairline(ui);
         ui.add_space(GROUP_GAP - 6.0);
         report_rows(ui, lang, &model.report);
+        let note = match model.declared_unit {
+            Some(unit) => lang.tf(Msg::UnitDeclaredNote, &[&lang.unit(unit)]),
+            None => lang.t(Msg::NoUnitsNote).to_string(),
+        };
         widgets::centered_text(
             ui,
-            &format!("({})", lang.t(Msg::NoUnitsNote)),
+            &format!("({note})"),
             egui::FontId::proportional(TEXT_SMALL),
             p.text_faint,
         );
@@ -245,6 +261,7 @@ impl App {
         );
         if self.unit != before {
             self.convert = ConvertState::Idle;
+            self.unit_from_file = false; // now it is the user's choice
         }
         ui.add_space(4.0);
         widgets::row(ui, 20.0, Layout::left_to_right(Align::Center), |ui| {
@@ -273,12 +290,31 @@ impl App {
                         &human_size(report.bytes),
                     ],
                 );
-                // Merged flat faces are worth a line of their own (none when every
-                // triangle is a face).
+                // Merged flat faces and curved faces are worth a line of their own
+                // (none when every triangle is a face).
                 let mut notes: Vec<String> = Vec::new();
                 if report.planar_faces > 0 {
                     notes.push(lang.tf(Msg::FlatFaces, &[&report.planar_faces]));
                 }
+                if report.curved_faces() > 0 {
+                    notes.push(lang.tf(Msg::CurvedFaces, &[&report.curved_faces()]));
+                }
+                // The cavities of a solid are worth a line when there are some (and the number
+                // of solids with it: a hollow part is one).
+                if report.voids > 0 {
+                    notes.push(lang.tf(Msg::SolidsVoids, &[&report.solids, &report.voids]));
+                }
+                // How far the result is from the vertices of the model, in the unit
+                // the file was written in.
+                let unit = self.unit.symbol();
+                let length = |value: f64| format!("{} {unit}", format_distance(value));
+                notes.push(lang.tf(
+                    Msg::Deviation,
+                    &[
+                        &length(report.max_deviation),
+                        &length(report.mean_deviation),
+                    ],
+                ));
                 notes.extend(
                     report
                         .warnings
@@ -303,7 +339,14 @@ impl App {
         for note in &notes {
             inner += 4.0 + widgets::bullet_row_height(&painter, note, width - 2.0 * pad);
         }
-        let (rect, _) = ui.allocate_exact_size(vec2(width, inner + 2.0 * pad), Sense::hover());
+        // The card grows with its notes (a repair adds one for each thing it did, and a
+        // path is long) and the foot is laid out before the body, so a card taller than
+        // what the panel can spare would run over the file card at the top: past that
+        // height the notes scroll.
+        let spare = (ui.available_height() - MIN_BODY_HEIGHT).max(MIN_CARD_HEIGHT);
+        let height = (inner + 2.0 * pad).min(spare);
+        let scrolls = height < inner + 2.0 * pad;
+        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         painter.rect(
             rect,
             egui::CornerRadius::same(CONTROL_RADIUS + 4),
@@ -316,11 +359,21 @@ impl App {
                 .max_rect(rect.shrink(pad))
                 .layout(Layout::top_down(Align::Min)),
             |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                widgets::status_row(ui, icon, color, &text, p.text);
-                for note in &notes {
-                    ui.add_space(4.0);
-                    widgets::bullet_row(ui, p.text_faint, note, p.text_soft);
+                let rows = |ui: &mut egui::Ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    widgets::status_row(ui, icon, color, &text, p.text);
+                    for note in &notes {
+                        ui.add_space(4.0);
+                        widgets::bullet_row(ui, p.text_faint, note, p.text_soft);
+                    }
+                };
+                if scrolls {
+                    ScrollArea::vertical()
+                        .id_salt("result_notes")
+                        .auto_shrink([false, false])
+                        .show(ui, rows);
+                } else {
+                    rows(ui);
                 }
             },
         );

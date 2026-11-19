@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
+
 //! Menus in the manner of macOS, as a small reusable structure.
 //!
 //! A menu is described as data and drawn by [`bar`]. This is the pattern for every
@@ -12,6 +16,8 @@
 //!   on it;
 //! - the current option of a group ([`Entry::Choice`]) carries a check mark at the
 //!   left, and every entry of that list is indented to leave room for it;
+//! - a plain action can show a small swatch of a colour in that same column
+//!   ([`Entry::swatch`]), which is how "Model colour" shows the colour in use;
 //! - a [`Entry::Separator`] draws a thin line between groups;
 //! - a menu without entries is only a title that opens nothing (egui would open an
 //!   empty box).
@@ -28,8 +34,8 @@ use std::borrow::Cow;
 
 use eframe::egui::containers::menu::{MenuState, SubMenu};
 use eframe::egui::{
-    self, Button, CornerRadius, FontId, Response, RichText, Sense, Ui, WidgetInfo, WidgetType,
-    pos2, vec2,
+    self, Button, Color32, CornerRadius, FontId, Response, RichText, Sense, StrokeKind, Ui,
+    WidgetInfo, WidgetType, pos2, vec2,
 };
 
 use crate::icons::{self, Icon};
@@ -38,6 +44,10 @@ use crate::theme::{
     menu_text,
 };
 use crate::widgets::palette;
+
+/// The side of the swatch of a colour in the column of the check marks (a little less than the
+/// column, so that the label is not close to it).
+const SWATCH_SIDE: f32 = 13.0;
 
 /// The text of an entry: a fixed text (the translations) or one made on the spot
 /// (a file name, "Export as STEP...").
@@ -52,6 +62,8 @@ pub enum Entry<A> {
         enabled: bool,
         /// Shown when the pointer rests on the entry.
         hint: Option<String>,
+        /// A small square of this colour at the left, where a check mark would be.
+        swatch: Option<Color32>,
     },
     /// One option of a group, with a check mark when it is the current one.
     Choice {
@@ -76,6 +88,7 @@ impl<A> Entry<A> {
             action,
             enabled: true,
             hint: None,
+            swatch: None,
         }
     }
 
@@ -108,6 +121,15 @@ impl<A> Entry<A> {
     pub fn hint(mut self, text: impl Into<String>) -> Self {
         if let Entry::Action { hint, .. } = &mut self {
             *hint = Some(text.into());
+        }
+        self
+    }
+
+    /// Shows a swatch of `colour` at the left of a plain action (the other entries of its list
+    /// leave the room, as they do for check marks).
+    pub fn swatch(mut self, colour: Color32) -> Self {
+        if let Entry::Action { swatch, .. } = &mut self {
+            *swatch = Some(colour);
         }
         self
     }
@@ -167,7 +189,17 @@ pub fn bar<A: Copy>(ui: &mut Ui, menus: &[Menu<A>]) -> Bar<A> {
 /// The entries of one list, at depth `level` (1 for a drop-down).
 fn entries<A: Copy>(ui: &mut Ui, list: &[Entry<A>], level: usize, picked: &mut Option<A>) {
     let font = FontId::proportional(menu_text(level));
-    let has_checks = list.iter().any(|e| matches!(e, Entry::Choice { .. }));
+    // The column at the left holds a check mark or a swatch.
+    let has_marks = list.iter().any(|e| {
+        matches!(
+            e,
+            Entry::Choice { .. }
+                | Entry::Action {
+                    swatch: Some(_),
+                    ..
+                }
+        )
+    });
     let has_arrows = list.iter().any(|e| matches!(e, Entry::Submenu { .. }));
 
     // Every entry of a list is as wide as the widest, so the highlight is a clean bar.
@@ -183,7 +215,7 @@ fn entries<A: Copy>(ui: &mut Ui, list: &[Entry<A>], level: usize, picked: &mut O
         })
         .fold(0.0, f32::max);
     let width = 2.0 * MENU_PAD_X
-        + if has_checks { MENU_CHECK_WIDTH } else { 0.0 }
+        + if has_marks { MENU_CHECK_WIDTH } else { 0.0 }
         + widest
         + if has_arrows {
             MENU_LABEL_GAP + MENU_ARROW_WIDTH
@@ -196,7 +228,7 @@ fn entries<A: Copy>(ui: &mut Ui, list: &[Entry<A>], level: usize, picked: &mut O
 
     let slot = Slot {
         level,
-        has_checks,
+        has_marks,
         has_arrows,
     };
     for entry in list {
@@ -207,8 +239,9 @@ fn entries<A: Copy>(ui: &mut Ui, list: &[Entry<A>], level: usize, picked: &mut O
                 action,
                 enabled,
                 hint,
+                swatch,
             } => {
-                let mut response = item(ui, &slot, label, None, false, *enabled);
+                let mut response = item(ui, &slot, label, (None, *swatch), false, *enabled);
                 if let Some(hint) = hint {
                     response = response.on_hover_text(hint);
                 }
@@ -221,7 +254,7 @@ fn entries<A: Copy>(ui: &mut Ui, list: &[Entry<A>], level: usize, picked: &mut O
                 checked,
                 action,
             } => {
-                if item(ui, &slot, label, Some(*checked), false, true).clicked() {
+                if item(ui, &slot, label, (Some(*checked), None), false, true).clicked() {
                     *picked = Some(*action);
                 }
             }
@@ -229,7 +262,7 @@ fn entries<A: Copy>(ui: &mut Ui, list: &[Entry<A>], level: usize, picked: &mut O
                 label,
                 entries: sub,
             } => {
-                let response = item(ui, &slot, label, None, true, true);
+                let response = item(ui, &slot, label, (None, None), true, true);
                 SubMenu::new().show(ui, &response, |ui| entries(ui, sub, level + 1, picked));
             }
         }
@@ -239,21 +272,23 @@ fn entries<A: Copy>(ui: &mut Ui, list: &[Entry<A>], level: usize, picked: &mut O
 /// How the entries of one list are laid out.
 struct Slot {
     level: usize,
-    has_checks: bool,
+    /// Whether an entry of the list has a check mark or a swatch: all of them leave the room.
+    has_marks: bool,
     has_arrows: bool,
 }
 
-/// One entry: highlight, check mark column, label and arrow. `checked` is `Some`
-/// for an option of a group; `arrow` for an entry that opens a submenu; a disabled
-/// entry is greyed and does not react.
+/// One entry: highlight, column of the marks, label and arrow. `mark` is the check mark of an
+/// option of a group (`Some`: checked or not) and the swatch of an action that shows a colour;
+/// `arrow` for an entry that opens a submenu; a disabled entry is greyed and does not react.
 fn item(
     ui: &mut Ui,
     slot: &Slot,
     label: &str,
-    checked: Option<bool>,
+    mark: (Option<bool>, Option<Color32>),
     arrow: bool,
     enabled: bool,
 ) -> Response {
+    let (checked, swatch) = mark;
     let p = palette(ui);
     let font = FontId::proportional(menu_text(slot.level));
     let line = ui.painter().fonts_mut(|fonts| fonts.row_height(&font));
@@ -288,13 +323,21 @@ fn item(
         painter.rect_filled(rect, CornerRadius::same(MENU_ITEM_RADIUS), p.accent);
     }
     let mut left = rect.left() + MENU_PAD_X;
-    if slot.has_checks {
+    if slot.has_marks {
+        let middle = pos2(left + MENU_CHECK_WIDTH / 2.0 - 2.0, rect.center().y);
         if checked == Some(true) {
-            let mark = egui::Rect::from_center_size(
-                pos2(left + MENU_CHECK_WIDTH / 2.0 - 2.0, rect.center().y),
-                vec2(line * 0.8, line * 0.8),
-            );
+            let mark = egui::Rect::from_center_size(middle, vec2(line * 0.8, line * 0.8));
             icons::draw(painter, Icon::Tick, mark, color);
+        }
+        if let Some(fill) = swatch {
+            // An outline in the colour of the text, so that a colour like the menu's own shows.
+            painter.rect(
+                egui::Rect::from_center_size(middle, vec2(SWATCH_SIDE, SWATCH_SIDE)),
+                CornerRadius::same(3),
+                fill,
+                egui::Stroke::new(1.0, color.gamma_multiply(0.55)),
+                StrokeKind::Inside,
+            );
         }
         left += MENU_CHECK_WIDTH;
     }

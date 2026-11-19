@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
+
 //! Building blocks of the window: the main button, a segmented control, rows of
 //! the inspector and the helpers that paint gradients, shadows and glass.
 //!
@@ -60,7 +64,7 @@ pub fn glass(painter: &Painter, p: &Palette, rect: Rect, radius: u8, lift: f32) 
 }
 
 /// The ring that shows which control has the keyboard focus.
-fn focus_ring(painter: &Painter, p: &Palette, rect: Rect, radius: u8) {
+pub(crate) fn focus_ring(painter: &Painter, p: &Palette, rect: Rect, radius: u8) {
     painter.rect_stroke(
         rect.expand(3.0),
         CornerRadius::same(radius.saturating_add(3)),

@@ -30,6 +30,8 @@
 # ...except small, hand-picked fixtures used by the tests
 !tests/data/**
 !crates/*/tests/data/**
+# ...and the real-world models kept as samples for the recognition work
+!samples/real-world/*.stl
 
 # --- Logs, profiling and coverage ------------------------------------------
 *.log

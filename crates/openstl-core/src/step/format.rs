@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
+
 //! Number, text and date formatting for STEP (ISO 10303-21) files.
 //!
 //! STEP is strict about syntax: a real number always has a decimal point
@@ -65,23 +69,51 @@ pub fn write_real<W: Write>(w: &mut W, value: f64) -> io::Result<()> {
     }
 }
 
+/// Half a unit of the last decimal, for 0 to 12 decimals: what a value must reach not to be written
+/// as zero.
+const HALF_UNITS: [f64; 13] = [
+    0.5, 5e-2, 5e-3, 5e-4, 5e-5, 5e-6, 5e-7, 5e-8, 5e-9, 5e-10, 5e-11, 5e-12, 5e-13,
+];
+
+/// The most decimals a computed value is written with: it carries no more precision than that.
+pub const DERIVED_DECIMALS: u8 = 12;
+
 /// Writes a computed value (a direction, a length) with 12 decimals.
 ///
 /// Computed values carry no more precision than that, and trimming keeps the
 /// file small: `1.000000000000` becomes `1.` and `0.250000000000` `0.25`.
 pub fn write_derived<W: Write>(w: &mut W, value: f64) -> io::Result<()> {
+    write_fixed(w, value, DERIVED_DECIMALS)
+}
+
+/// Writes a computed value with `decimals` decimals (at most 12), trailing zeros trimmed:
+/// [`write_derived`] is this with 12. For positions that need no more than the file's uncertainty.
+pub fn write_fixed<W: Write>(w: &mut W, value: f64, decimals: u8) -> io::Result<()> {
     debug_assert!(value.is_finite(), "STEP cannot hold NaN or infinity");
+    let decimals = decimals.min(DERIVED_DECIMALS);
     if value.abs() >= LARGE {
         return write_real(w, value);
     }
-    if value.abs() < 5e-13 {
+    if value.abs() < HALF_UNITS[usize::from(decimals)] {
         return w.write_all(b"0.");
     }
     let mut buf = [0u8; 64];
-    let n = render(&mut buf, format_args!("{value:.12}"));
+    let n = render(&mut buf, format_args!("{value:.*}", usize::from(decimals)));
     let mut text = &buf[..n];
+    if decimals == 0 {
+        // no point to trim after, and a real always has one
+        return if text == b"-0" {
+            w.write_all(b"0.")
+        } else {
+            w.write_all(text)?;
+            w.write_all(b".")
+        };
+    }
     while text.last() == Some(&b'0') {
         text = &text[..text.len() - 1];
+    }
+    if text == b"-0." {
+        text = b"0.";
     }
     w.write_all(text)
 }
@@ -134,7 +166,7 @@ pub fn timestamp(unix_seconds: u64) -> String {
 }
 
 /// Calendar date for a number of days since 1970-01-01 (proleptic Gregorian).
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
+pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let day_of_era = z.rem_euclid(146_097);
@@ -155,6 +187,13 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`write_fixed`] into a `String`.
+    fn fixed(value: f64, decimals: u8) -> String {
+        let mut out = Vec::new();
+        write_fixed(&mut out, value, decimals).expect("writing to a Vec cannot fail");
+        String::from_utf8(out).expect("numbers are ASCII")
+    }
 
     #[test]
     fn reals_always_have_a_decimal_point() {
@@ -203,6 +242,35 @@ mod tests {
         assert_eq!(derived(1.0 / 3.0), "0.333333333333");
         assert_eq!(derived(2.0f64.sqrt() / 2.0), "0.707106781187");
         assert_eq!(derived(123.456_789_012_345_68), "123.456789012346");
+    }
+
+    #[test]
+    fn positions_are_written_to_the_decimals_they_are_given() {
+        assert_eq!(fixed(134.304_230_229_358, 8), "134.30423023");
+        assert_eq!(fixed(-0.000_015_258_789, 8), "-0.00001526");
+        assert_eq!(fixed(25.4, 8), "25.4");
+        assert_eq!(fixed(2.0, 8), "2.");
+        assert_eq!(fixed(0.999_999_999_6, 8), "1.");
+        // a value below half a unit of the last decimal is zero, with no minus sign
+        assert_eq!(fixed(4.9e-9, 8), "0.");
+        assert_eq!(fixed(-4.9e-9, 8), "0.");
+        assert_eq!(fixed(5.1e-9, 8), "0.00000001");
+        // twelve is what `derived` does, and more than twelve is twelve
+        for value in [
+            1.0 / 3.0,
+            -0.707_106_781_186_547_5,
+            123.456_789_012_345_68,
+            4e-13,
+            1e-12,
+        ] {
+            assert_eq!(fixed(value, 12), derived(value), "{value}");
+            assert_eq!(fixed(value, 15), derived(value), "{value}");
+        }
+        assert_eq!(fixed(0.6, 0), "1.");
+        assert_eq!(fixed(1234.567, 0), "1235.");
+        assert_eq!(fixed(1000.2, 0), "1000.");
+        assert_eq!(fixed(-0.5, 0), "0.");
+        assert_eq!(fixed(1e15, 6), real(1e15));
     }
 
     #[test]

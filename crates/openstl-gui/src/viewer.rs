@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
+
 //! 3D preview of the loaded model: OpenGL drawing inside an egui panel plus
 //! mouse navigation.
 //!
@@ -11,7 +15,9 @@
 //! to zoom, double-click (or the *Fit* button of the toolbar) to frame the whole
 //! model. The toolbar and the stage behind the model belong to the window
 //! (`app.rs`); this module only draws the model and moves the camera. The colour
-//! of the model comes from the palette of the theme in use.
+//! of the model comes from the palette of the theme in use, unless the person chose
+//! another one (`model_colour.rs`); the colour maps of the inspection have colours
+//! of their own that mean something and ignore it.
 
 use std::sync::{Arc, Mutex};
 
@@ -22,11 +28,15 @@ use openstl_core::{LoadedModel, Mesh};
 use openstl_view::{Camera, UpAxis};
 
 use crate::i18n::{Lang, Msg};
+use crate::inspect::MapDraw;
+use crate::inspect_gl::{Look, MapGpu, MapMesh};
+use crate::model_colour::PlainColours;
 use crate::theme::Palette;
 
 /// Colour of surfaces seen from behind: with a correctly oriented closed mesh
-/// they are hidden, so seeing it flags holes or flipped triangles.
-const BACK_COLOR: [f32; 3] = [0.95, 0.55, 0.25];
+/// they are hidden, so seeing it flags holes or flipped triangles. It does not follow the
+/// colour that the person chooses for the model (`model_colour.rs`).
+pub(crate) const BACK_COLOR: [f32; 3] = [0.95, 0.55, 0.25];
 /// Zoom per point of mouse wheel scrolling (about 10% per wheel notch).
 const ZOOM_PER_POINT: f64 = 0.002;
 
@@ -78,6 +88,16 @@ impl Problem {
             Problem::OpenGl(detail) => lang.tf(Msg::ProblemOpenGl, &[detail]),
         }
     }
+}
+
+/// How much of what a driver says about a shader is shown. A log can be a page (the first
+/// lines hold the error), and it is drawn in a small card or in the middle of the preview.
+const LOG_CHARS: usize = 300;
+
+/// `what` and what the driver said about it, cut to [`LOG_CHARS`] (the start and the end of a
+/// long log, joined by dots) and without the line ends that logs finish with.
+pub(crate) fn shader_problem(what: &str, log: &str) -> String {
+    format!("{what}: {}", crate::app::shorten(log.trim(), LOG_CHARS))
 }
 
 /// OpenGL reports its failures as text (`glow` returns `Result<_, String>`).
@@ -160,8 +180,9 @@ impl GlMesh {
         }
     }
 
-    /// Draws the model into the rectangle egui set up for the paint callback.
-    fn paint(&self, gl: &glow::Context, view: &[f32; 16], proj: &[f32; 16], front: [f32; 3]) {
+    /// Draws the model into the rectangle egui set up for the paint callback, in the colours of
+    /// the plain program: `u_front` for the outer surfaces, `u_back` for those seen from behind.
+    fn paint(&self, gl: &glow::Context, view: &[f32; 16], proj: &[f32; 16], colours: PlainColours) {
         // SAFETY: as in `upload`; egui_glow restores its own state after the callback.
         unsafe {
             gl.enable(glow::DEPTH_TEST);
@@ -176,13 +197,9 @@ impl GlMesh {
             gl.use_program(Some(self.program));
             gl.uniform_matrix_4_f32_slice(self.u_view.as_ref(), false, view);
             gl.uniform_matrix_4_f32_slice(self.u_proj.as_ref(), false, proj);
+            let PlainColours { front, back } = colours;
             gl.uniform_3_f32(self.u_front.as_ref(), front[0], front[1], front[2]);
-            gl.uniform_3_f32(
-                self.u_back.as_ref(),
-                BACK_COLOR[0],
-                BACK_COLOR[1],
-                BACK_COLOR[2],
-            );
+            gl.uniform_3_f32(self.u_back.as_ref(), back[0], back[1], back[2]);
             gl.bind_vertex_array(Some(self.vao));
             gl.draw_elements(glow::TRIANGLES, self.index_count, glow::UNSIGNED_INT, 0);
             gl.bind_vertex_array(None);
@@ -230,7 +247,10 @@ unsafe fn build_program(
                 gl.delete_shader(shader);
                 shaders.iter().for_each(|s| gl.delete_shader(*s));
                 gl.delete_program(program);
-                return Err(Problem::OpenGl(format!("shader compilation failed: {log}")));
+                return Err(Problem::OpenGl(shader_problem(
+                    "shader compilation failed",
+                    &log,
+                )));
             }
             gl.attach_shader(program, shader);
             shaders.push(shader);
@@ -245,9 +265,27 @@ unsafe fn build_program(
         }
         if !linked {
             gl.delete_program(program);
-            return Err(Problem::OpenGl(format!("shader linking failed: {log}")));
+            return Err(Problem::OpenGl(shader_problem(
+                "shader linking failed",
+                &log,
+            )));
         }
         Ok(program)
+    }
+}
+
+/// What OpenGL says about itself: the vendor, the renderer and the version, for a report of a
+/// problem (a graphics driver is where many of them are). Read once, when the first frame has
+/// a context.
+pub(crate) fn gl_strings(gl: &glow::Context) -> [String; 3] {
+    // SAFETY: plain OpenGL queries on the context eframe created, made on the UI thread
+    // that owns it.
+    unsafe {
+        [
+            gl.get_parameter_string(glow::VENDOR),
+            gl.get_parameter_string(glow::RENDERER),
+            gl.get_parameter_string(glow::VERSION),
+        ]
     }
 }
 
@@ -268,6 +306,8 @@ pub struct Viewer {
     problem: Option<Problem>,
     /// Whether the user has moved the camera since this model was loaded.
     touched: bool,
+    /// The colour maps on the GPU (`inspect_gl.rs`), apart from the plain preview.
+    maps: MapGpu,
 }
 
 impl Viewer {
@@ -290,6 +330,19 @@ impl Viewer {
             mesh.delete(gl);
         }
         self.uploaded_generation = None;
+        self.maps.destroy(gl);
+    }
+
+    /// Whether the preview cannot be shown at all (and says so instead): there is nothing
+    /// to colour then.
+    pub fn has_problem(&self) -> bool {
+        self.problem.is_some()
+    }
+
+    /// Why the colour maps cannot be drawn, if they cannot (the plain model is drawn
+    /// then).
+    pub fn map_problem(&self) -> Option<&str> {
+        self.maps.problem()
     }
 
     /// Which model axis points up.
@@ -348,6 +401,7 @@ impl Viewer {
     ) {
         if let Some(gl) = gl {
             self.sync_gpu(gl);
+            self.maps.sync(gl, view.map.as_ref().map(|map| map.data));
         }
 
         let (rect, free) = (view.rect, view.free);
@@ -377,13 +431,29 @@ impl Viewer {
         let view_matrix = camera.view_matrix();
         let mut proj = camera.projection_matrix(aspect);
         fit_into(&mut proj, rect, free);
-        let front = view.palette.model;
+        let colours = view.colours;
         let slot = Arc::clone(&self.gl_mesh);
+        // A colour map, when one is chosen and the card has it: it is drawn in place of
+        // the plain model.
+        let map = view
+            .map
+            .as_ref()
+            .and_then(|map| map.which.map(|which| (which, map.highlight)));
+        let map_slot = self.maps.slot();
+        let look = Look {
+            back: BACK_COLOR,
+            fade_to: mid_stage(view.palette),
+        };
         let callback = egui_glow::CallbackFn::new(move |_info, painter| {
+            if let Some(what) = map
+                && MapMesh::draw(&map_slot, painter.gl(), (&view_matrix, &proj), what, &look)
+            {
+                return;
+            }
             if let Ok(guard) = slot.lock()
                 && let Some(mesh) = guard.as_ref()
             {
-                mesh.paint(painter.gl(), &view_matrix, &proj, front);
+                mesh.paint(painter.gl(), &view_matrix, &proj, colours);
             }
         });
         ui.painter().add(egui::PaintCallback {
@@ -444,6 +514,19 @@ pub struct View<'a> {
     /// The mouse over the stage.
     pub response: &'a egui::Response,
     pub palette: &'a Palette,
+    /// The two colours of the plain model (`model_colour::plain_colours`): its outer surfaces,
+    /// in the colour of the look unless the person chose one, and the surfaces seen from behind.
+    pub colours: PlainColours,
+    /// The colours to draw instead of the plain model, if a map is chosen and ready.
+    pub map: Option<MapDraw<'a>>,
+}
+
+/// The middle of the stage behind the model, as the colour that dimmed parts fade to.
+fn mid_stage(palette: &Palette) -> [f32; 3] {
+    let (top, bottom) = (palette.stage_top, palette.stage_bottom);
+    std::array::from_fn(|k| {
+        (f32::from(top.to_array()[k]) + f32::from(bottom.to_array()[k])) / 2.0 / 255.0
+    })
 }
 
 /// Changes a column-major projection matrix that was made for a viewport the size
@@ -463,6 +546,33 @@ fn fit_into(proj: &mut [f32; 16], rect: Rect, free: Rect) {
 mod tests {
     use super::*;
     use eframe::egui::{pos2, vec2};
+
+    #[test]
+    fn what_a_driver_says_about_a_shader_is_cut_to_a_few_lines() {
+        // Mesa's way of writing an error, two hundred times.
+        let page = "0:12(3): error: `x' undeclared\n".repeat(200);
+        let text = shader_problem("shader compilation failed", &page);
+        assert!(
+            text.starts_with("shader compilation failed: 0:12(3): error: `x' undeclared"),
+            "{text}"
+        );
+        assert!(text.contains("..."), "the middle is left out: {text}");
+        assert!(
+            text.chars().count() < 350,
+            "{} characters",
+            text.chars().count()
+        );
+        // A short log stays whole, without the line end it finishes with.
+        assert_eq!(
+            shader_problem("shader linking failed", "link error\n"),
+            "shader linking failed: link error"
+        );
+        // And a log that says nothing says nothing after the colon.
+        assert_eq!(
+            shader_problem("shader linking failed", "\n"),
+            "shader linking failed: "
+        );
+    }
 
     /// The x of a point in normalised device coordinates after `proj`.
     fn ndc_x(proj: &[f32; 16], point: [f32; 3]) -> f32 {

@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
+
 //! The fonts of the window.
 //!
 //! Latin, Greek and Cyrillic come from Open Sans (SIL Open Font License 1.1), cut

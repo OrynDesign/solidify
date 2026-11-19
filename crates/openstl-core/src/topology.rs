@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
+
 //! Edge and shell tables of a closed, consistently oriented mesh.
 //!
 //! The STEP writer needs more than a list of triangles: one shared edge for
@@ -195,6 +199,7 @@ mod tests {
         let mesh = Mesh {
             vertices: vec![[0.0; 3], [1.0, 0.0, 0.0]],
             triangles: vec![[0, 0, 1]],
+            ..Default::default()
         };
         assert!(Topology::build(&mesh).err().unwrap().contains("repeats"));
     }

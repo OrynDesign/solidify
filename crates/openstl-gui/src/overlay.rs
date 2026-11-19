@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
+
 //! What floats over the stage: the toolbar of the 3D view, the hint about the
 //! mouse, the highlight shown while a model is dragged over a loaded window and
 //! the note about a refused drop. Each one fades in and out.
@@ -11,7 +15,8 @@ use crate::app::App;
 use crate::i18n::Msg;
 use crate::icons::{self, Icon};
 use crate::theme::{
-    Palette, STAGE_MARGIN, TEXT_BODY, TEXT_SMALL, TOOLBAR_RADIUS, TOPBAR_HEIGHT, semibold,
+    CONTROL_HEIGHT, Palette, STAGE_MARGIN, TEXT_BODY, TEXT_SMALL, TOOLBAR_RADIUS, TOPBAR_HEIGHT,
+    semibold,
 };
 use crate::viewer::axis_name;
 use crate::widgets::{self, palette};
@@ -20,6 +25,13 @@ use crate::widgets::{self, palette};
 pub const NOTICE_SECONDS: f64 = 8.0;
 /// Height of the toolbar: its controls and the space around them.
 const TOOLBAR_HEIGHT: f32 = 44.0;
+
+/// Where the bottom of the note about a refused drop was in the last frame (it is left out
+/// of the memory when there is no note): what else floats at the top of the view (the
+/// selector of the colours) keeps below it.
+pub(crate) fn notice_bottom(ctx: &egui::Context) -> Option<f32> {
+    ctx.data(|d| d.get_temp::<f32>(Id::new("notice_bottom")))
+}
 
 impl App {
     /// The toolbar floating at the bottom of the 3D view, centred in `free` (the
@@ -125,6 +137,7 @@ impl App {
     /// small pill under the top bar, centred in `free` (what no panel covers), gone
     /// after a few seconds or when closed.
     pub(crate) fn notice_toast(&mut self, ctx: &egui::Context, free: Rect) {
+        ctx.data_mut(|d| d.remove::<f32>(Id::new("notice_bottom")));
         let Some(notice) = &self.notice else { return };
         let age = ctx.input(|i| i.time) - self.notice_since;
         if age >= NOTICE_SECONDS {
@@ -136,7 +149,7 @@ impl App {
         let (lang, p) = (self.lang, Palette::of_context(ctx));
         let text = notice.text(lang);
         let mut close = false;
-        Area::new(Id::new("notice"))
+        let shown = Area::new(Id::new("notice"))
             .movable(false)
             .anchor(
                 Align2::CENTER_TOP,
@@ -159,15 +172,29 @@ impl App {
                             let (slot, _) =
                                 ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
                             icons::draw(ui.painter(), Icon::Warning, slot, p.warn);
-                            ui.add(egui::Label::new(
-                                egui::RichText::new(text).size(TEXT_BODY).color(p.text),
-                            ));
+                            // A long note wraps in what is left of the row after the
+                            // close button (the notes about dialogs are long).
+                            let room = (ui.available_width()
+                                - CONTROL_HEIGHT
+                                - ui.spacing().item_spacing.x)
+                                .max(60.0);
+                            ui.scope(|ui| {
+                                ui.set_max_width(room);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(text).size(TEXT_BODY).color(p.text),
+                                    )
+                                    .wrap(),
+                                );
+                            });
                             if widgets::icon_button(ui, Icon::Close, "x").clicked() {
                                 close = true;
                             }
                         });
                     });
             });
+        let bottom = shown.response.rect.bottom();
+        ctx.data_mut(|d| d.insert_temp(Id::new("notice_bottom"), bottom));
         if close {
             self.notice = None;
         }

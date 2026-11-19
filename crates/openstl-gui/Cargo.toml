@@ -1,3 +1,7 @@
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
+
 [package]
 name = "openstl-gui"
 description = "Minimal drag-and-drop converter window of openSTL"
@@ -16,13 +20,37 @@ path = "src/main.rs"
 openstl-core = { path = "../openstl-core" }
 openstl-view = { path = "../openstl-view" }
 
-# The GUI targets Windows for now. Its dependencies are listed only for
-# Windows, so building the rest of the workspace elsewhere stays fast.
-[target.'cfg(windows)'.dependencies]
 # Minimal feature set: OpenGL rendering through glow and the bundled fonts.
 eframe = { version = "0.35", default-features = false, features = ["glow", "default_fonts"] }
 # Native open-file and choose-folder dialogs.
 rfd = "0.18"
+# Already in the tree through eframe and rfd. It lets the program hear that `rfd`
+# could not show a dialog (no portal and no zenity) and print the warnings of eframe
+# and glutin on the console of Linux.
+log = "0.4"
+
+# Linux and the BSDs (the systems that follow the freedesktop conventions, `xdg` in
+# the sources). eframe opens no window unless a window system is switched on, and
+# there are two: X11 and Wayland. The libraries behind them and behind OpenGL
+# (libX11, libwayland-client, libxkbcommon, libEGL, libGL) are opened when the
+# program runs, so building needs none of their development packages and the
+# executable itself links only to glibc.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+eframe = { version = "0.35", default-features = false, features = ["x11", "wayland"] }
+# Already in the tree through eframe; listed so the program can choose X11 or Wayland
+# (`with_x11`) and so Wayland is opened at run time (`wayland-dlopen`) whatever
+# eframe's clipboard does. `wayland-csd-adwaita` is the frame GNOME needs, because it
+# draws no title bar for a Wayland window (an Adwaita-styled one, with its own font).
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
+
+# macOS: documents that Finder, the Dock or `open` hand to the program arrive as Apple
+# events, not as arguments, and winit 0.30 does not pass them on (`src/macos.rs`). The
+# three crates are in the tree already (eframe, winit and rfd use them): these lines only
+# list them, with the few features the program uses, and bring no new crate.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSString", "NSURL"] }
 
 # Build time only (nothing of it ends up in the program): puts the icon and the
 # version information in the .exe through the Windows SDK's resource compiler.

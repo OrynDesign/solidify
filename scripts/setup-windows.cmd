@@ -1,3 +1,7 @@
+REM Copyright (c) 2026 Edoardo Guerra
+REM SPDX-License-Identifier: GPL-3.0-or-later
+REM Additional terms (GPLv3 section 7): see the file NOTICE.
+
 @echo off
 rem Runs setup-windows.ps1 without being blocked by PowerShell's execution policy
 rem (the policy is bypassed for this one process only). Arguments are passed on:

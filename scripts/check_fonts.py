@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
+
 """Checks that the fonts of the window can draw every text of every language.
 
 The window cannot show a missing glyph as anything but an empty box, and a

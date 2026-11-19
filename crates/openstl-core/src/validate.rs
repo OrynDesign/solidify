@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
+
 //! Mesh validation: the facts a CAD converter needs before it can trust a mesh.
 //!
 //! [`analyze`] derives connectivity from the welded [`Mesh`] and reports size,
@@ -140,7 +144,7 @@ impl fmt::Display for MeshReport {
         writeln!(f, "Vertices      : {}", self.vertices)?;
         writeln!(
             f,
-            "Bounding box  : {} x {} x {} (STL has no units)",
+            "Bounding box  : {} x {} x {} (in the units of the file)",
             format_number(x),
             format_number(y),
             format_number(z)

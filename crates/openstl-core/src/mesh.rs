@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Edoardo Guerra
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms (GPLv3 section 7): see the file NOTICE.
+
 //! Indexed triangle mesh and vertex welding.
 //!
 //! An STL file is a "triangle soup": every triangle repeats its three corners,
@@ -18,6 +22,18 @@ pub struct Mesh {
     pub vertices: Vec<[f32; 3]>,
     /// Triangles as triples of indices into [`Mesh::vertices`].
     pub triangles: Vec<[u32; 3]>,
+    /// The step the coordinates were rounded to in the file they were read from, when
+    /// that was coarser than an `f32` (a text file written with six significant digits
+    /// or four decimals), and `0.0` when it is not known or no finer than an `f32`.
+    pub resolution: f64,
+    /// Where the numbers of [`Mesh::vertices`] stand in the file they were read from: add this
+    /// to a vertex to get its position there. A model of a text format (ASCII STL, PLY, 3MF)
+    /// that stands far from its origin is read from its numbers as `f64` with a round centre
+    /// taken off before they are rounded to `f32` (see `position.rs`), so the faces are
+    /// recognised from small, finely rounded numbers; the finished faces are moved back by this
+    /// offset. `[0.0; 3]` for a mesh that is where its file puts it: a binary file, a part
+    /// near its origin, a mesh made in memory.
+    pub offset: [f64; 3],
 }
 
 impl Mesh {
@@ -72,6 +88,8 @@ impl MeshBuilder {
             mesh: Mesh {
                 vertices: Vec::with_capacity(vertices),
                 triangles: Vec::with_capacity(triangles),
+                resolution: 0.0,
+                offset: [0.0; 3],
             },
             lookup: HashMap::with_capacity_and_hasher(vertices, Default::default()),
         }
