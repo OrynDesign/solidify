@@ -13,18 +13,6 @@ The window and the pages take the look of the brand files (`brand/`). Nothing th
 - **Pictures of the status:** `doc/status/*.svg` are regenerated from the new palette. The note [Visual identity](visual-identity.md) has the tokens, the contrast table, how to regenerate every asset and a study of the Inter font, which is not adopted.
 - **Not seen:** the window on a screen. The layout was looked at in pictures drawn by the repository's own `render_previews` (a CPU picture: no OpenGL, so not the model colour, the deviation ramp or the back faces); not seen either are the icons in the file managers of the systems and the lockups on GitHub.
 
-## 2026-11-19 - The program is renamed: openSTL becomes Solidify (`rename-dev`)
-
-The program is called Solidify from today; it was called openSTL. The conversion and the window do the same as before; what changes for a user is listed here. The entries below were renamed with it: where they say Solidify, the program was still called openSTL.
-
-- **Commands:** `openstl` is `solidify`, `openstl-gui` is `solidify-gui` (`solidify.exe` and `solidify-gui.exe` on Windows). The Cargo packages are `solidify-core`, `solidify-view`, `solidify-cli` and `solidify-gui` (`cargo build --release -p solidify-cli`), their folders `crates/solidify-*`, the Rust paths `solidify_core::`. `solidify --version` prints `solidify 0.1.0`.
-- **Environment variables:** every `OPENSTL_*` is `SOLIDIFY_*` (`SOLIDIFY_GL`, `SOLIDIFY_BACKEND`, `SOLIDIFY_NO_OPEN_EVENTS` and the ones of the tests and the scripts), and `$OPENSTL` of `real_world_report.py` and `make_3mf_slicers.py` is `$SOLIDIFY`. The old names are not read any more.
-- **Settings folder:** `%APPDATA%\openSTL` is `%APPDATA%\Solidify`, `~/Library/Application Support/openSTL` is `~/Library/Application Support/Solidify`, `$XDG_CONFIG_HOME/openstl` (or `~/.config/openstl`) is `$XDG_CONFIG_HOME/solidify` (or `~/.config/solidify`). The old file is not read and not moved: copy `settings.txt` to the new folder to keep the settings.
-- **Repository:** `https://github.com/OrynDesign/Solidify`, written once in `Cargo.toml` (`repository`); the window takes the address of the About card and of the issue page of the Help menu from it. The repository does not exist under this name yet: the links do not open until it is renamed or moved.
-- **What the program writes:** the `FILE_NAME` of a STEP file names `Solidify` (the author) and `Solidify <version>` (the preprocessor and the originating system); the face report has `"format": "solidify-face-report"`; the temporary file next to a result ends in `.solidify-tmp`; the report of the Help menu is the block `solidify-report` with the key `solidify:`, and the zip is `solidify-report-<time>.zip`. `scripts/collect_feedback.py` reads these and, for the issues filed before today, the old ones (`openstl-report`, `openstl:`, `- openSTL:`); its digest column is `solidify`.
-- **Packages and desktop:** `solidify-<version>-linux-<arch>.tar.gz` and `solidify-<version>-macos-<arch>.zip`; `Solidify.app` with the executable `Solidify` and the identifier `org.solidify.solidify`; the desktop entry `solidify.desktop` (`StartupWMClass=solidify`, `Icon=solidify`); the window id is `solidify`. The files of the icons and the logo are named `solidify*`: `assets/icons/solidify*.{svg,ico,icns}`, `brand/solidify-mark.svg`.
-- **Scripts:** `make_batch.py --openstl` is `--solidify`; `real_world_report.py` runs `target/release/solidify` when `--bin` and `$SOLIDIFY` are not given.
-
 ## 2026-11-19 - The maintainer's Fusion answers of 2026-11-17 and 2026-11-18, recorded (`doc-dv`)
 
 Documents only, no code. What Fusion said (the maintainer opened the files of the kits in `fusion-test/` of the branch `rev`):

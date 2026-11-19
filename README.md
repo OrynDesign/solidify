@@ -7,8 +7,6 @@
 
 <p align="center"><b>Turn STL meshes into CAD files you can open and edit.</b></p>
 
-<p align="center">Solidify was called openSTL until 2026-11-19.</p>
-
 ## Goal
 
 An STL file is only a bag of triangles: CAD programs cannot measure it

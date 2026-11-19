@@ -16,9 +16,6 @@ in derived projects, and the list of third-party material. The program shows the
 GPL (free software, no warranty) and the two addresses in Help > About Solidify..., in English in
 every language.
 
-Solidify was called openSTL until 2026-11-19: a notice, a contribution or an agreement made before
-that day under the old name refers to this project.
-
 ## What covers what
 
 | What | Licence | Where |

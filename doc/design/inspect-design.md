@@ -103,8 +103,6 @@ geometry: plane      {normal, offset}
 have numbers too, which is why the ids of `faces` skip). `mode` is `aligned`, `shapes`, `planar`
 or `triangles`. A number that is not finite is `null`. Keys are added at the end of an object
 without a new version; one that is removed, renamed or changes its meaning raises `version`.
-The value of `format` was `openstl-face-report` until the rename of the program on 2026-11-19; the
-rename left `version` at 1.
 The CSV has the columns `id, kind, triangles, area, min_x..max_z, max_deviation,
 mean_deviation, concave, radius, major, minor, half_angle, length, axis_x..z, point_x..z,
 offset` (a column that does not apply to the kind is empty; for a plane the axis columns are
