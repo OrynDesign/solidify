@@ -260,7 +260,7 @@ and in [feedback-design.md](design/feedback-design.md); the findings that are fa
 
 **macOS and distribution**
 
-1. A cold start from Finder that is safe: the saved patch (branch `macos-cold-start-dev`, `fbce4aa`, not merged) or `openURLs` on the delegate of
+1. A cold start from Finder that is safe: the saved patch (branch `macos-cold-start-dev`, not merged) or `openURLs` on the delegate of
    `winit` (half a day to 1 day, with a Mac; high): apply it only if a Finder double click fails on the first Mac test.
 2. A continuous-integration run on a `macos-14` runner of `package-macos.sh`, `--check-bundle`, `codesign --verify` and the tests (3 hours; high; the
    maintainer declined GitHub Actions for now).

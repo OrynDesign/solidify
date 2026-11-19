@@ -1202,13 +1202,13 @@ pub(crate) mod tests {
                     .sections
                     .first()
                     .map_or(egui::Color32::PLACEHOLDER, |s| s.format.color);
-                let colour = text.override_text_color.unwrap_or(
-                    if laid_out == egui::Color32::PLACEHOLDER {
-                        text.fallback_color
-                    } else {
-                        laid_out
-                    },
-                );
+                let colour =
+                    text.override_text_color
+                        .unwrap_or(if laid_out == egui::Color32::PLACEHOLDER {
+                            text.fallback_color
+                        } else {
+                            laid_out
+                        });
                 found.push((
                     text.galley.rect.translate(text.pos.to_vec2()),
                     clip,

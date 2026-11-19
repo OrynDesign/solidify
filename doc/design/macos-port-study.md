@@ -261,8 +261,8 @@ do in the code; it is worth knowing when a first run asks something.
   handler once more from an observer of `NSApplicationWillFinishLaunchingNotification` (posted during the launch,
   before the launch events are sent: Apple's recommended place for such a handler, from memory; +45/-16 lines
   and the `NSNotification` feature of `objc2-foundation`, compiled for both targets by the review, never run; it
-  is **saved, not merged, on the local branch `macos-cold-start-dev`, commit `fbce4aa`** (based on `15d775d`: take
-  the commit with `git cherry-pick fbce4aa` only if a Finder double-click on a closed Solidify fails), the method
+  is **saved, not merged, on the branch `macos-cold-start-dev`** (one commit: take it with
+  `git cherry-pick macos-cold-start-dev` only if a Finder double-click on a closed Solidify fails), the method
   `application:openURLs:` added to `winit`'s
   delegate class with the Objective-C runtime (hackier), or `winit` 0.31 (needs a newer Rust and `eframe`).
   `SOLIDIFY_NO_OPEN_EVENTS=1` turns the handler off if it ever misbehaves.
@@ -481,7 +481,7 @@ a reason not to count on a screenshot test there.
 
 | Risk | Likelihood | Effect | What reduces it |
 |---|---|---|---|
-| Finder does not hand the first document to a program started by it | Medium: depends on the order inside AppKit | Double-click opens the window empty; Dock drops onto a running program work | Section 6 item 10; the saved patch (`macos-cold-start-dev`, `fbce4aa`), the delegate method added through the runtime, or `winit` 0.31 |
+| Finder does not hand the first document to a program started by it | Medium: depends on the order inside AppKit | Double-click opens the window empty; Dock drops onto a running program work | Section 6 item 10; the saved patch (`macos-cold-start-dev`), the delegate method added through the runtime, or `winit` 0.31 |
 | The Apple event code crashes at launch | Low (it compiles, uses the types the runtime wants) | The program does not start | `SOLIDIFY_NO_OPEN_EVENTS=1`; delete `macos.rs`'s `cocoa` module |
 | Apple's GLSL 1.40 rejects a shader | Low to medium | The preview says "OpenGL error" with the message | Read the message; the shaders are in `viewer.rs` |
 | No window in a virtual machine without 3D | Medium there | The retry opens it without multisampling; a Mac with only OpenGL 2.1 shows no preview | Real Macs have 4.1 |
@@ -521,8 +521,8 @@ Console.app, and a screenshot.
 3. B, item 10, in three steps: double-click `Solidify.app` (does it start at all, with the handler installed, and with
    `SOLIDIFY_NO_OPEN_EVENTS=1`); drop a model on the Dock icon of the running app; then the one that decides the
    cold start: quit it and double-click a `.stl` (do the same for a `.ply`). If only the cold start fails, the cause
-   is the order inside AppKit (3.4) and the first remedy to try is the saved patch (branch `macos-cold-start-dev`,
-   commit `fbce4aa`), then the delegate method of `winit`. The handler prints nothing, so
+   is the order inside AppKit (3.4) and the first remedy to try is the saved patch (branch `macos-cold-start-dev`),
+   then the delegate method of `winit`. The handler prints nothing, so
    what tells is whether the model loads; the messages of the program itself (a restart, an OpenGL error) are in files
    if it is started with `open -n -a /path/Solidify.app --stderr /tmp/solidify.err model.stl` (the `--stderr` option of
    `open` is from memory), and an alert of AppKit would show on the screen.

@@ -2084,7 +2084,9 @@ pub fn pin_with_staggered_dome(
     coplanar: &dyn Fn(usize) -> bool,
 ) -> Vec<Tri> {
     let half_step = std::f64::consts::TAU / n as f64 / 2.0;
-    domed_pin(n, radius, height, rows, &|k| coplanar(k).then_some(half_step))
+    domed_pin(n, radius, height, rows, &|k| {
+        coplanar(k).then_some(half_step)
+    })
 }
 
 /// The pin and the dome of [`pin_with_staggered_dome`] and [`pin_with_sliver_dome`]: `first(k)` is
@@ -2352,7 +2354,9 @@ pub fn pin_with_sliver_dome(
     // plane of the facet (which is `radius * cos(step / 2)` from the axis) is
     // `radius * cos(latitude) - radius * cos(step / 2)`.
     let sliver = ((step / 2.0).cos() + sag / radius).acos();
-    domed_pin(n, radius, height, rows, &|k| with_sliver(k).then_some(sliver))
+    domed_pin(n, radius, height, rows, &|k| {
+        with_sliver(k).then_some(sliver)
+    })
 }
 
 /// The triangles with every coordinate rounded to a multiple of `step` (computed in `f64`, then stored as
