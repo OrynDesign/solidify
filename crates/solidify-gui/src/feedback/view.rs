@@ -1123,7 +1123,10 @@ mod tests {
     use solidify_core::{ExportReport, InputFormat};
 
     use super::*;
-    use crate::app::tests::{context, frame, frame_with, texts, wait_for, write_cube};
+    use crate::app::tests::{
+        card_texts, click_frames, click_in, context, frame, frame_with, key_event, opened, probe,
+        problems_of, settle, texts, wait_for, write_cube,
+    };
     use crate::app::{ConvertState, Failure, LoadState};
     use crate::dialogs::Outcome;
     use crate::feedback::Detect;
@@ -1189,13 +1192,6 @@ mod tests {
         app.report_input(&app.feedback, 1.0, &sources)
     }
 
-    /// Frames until the card has settled.
-    fn settle(ctx: &egui::Context, app: &mut App, size: Vec2) {
-        for t in [0.0, 0.1, 0.2] {
-            frame(ctx, app, size, t);
-        }
-    }
-
     /// Scrolls the body of the card until the middle of the probe `name` is inside it (a
     /// person turns the wheel). What is in the header or in the foot is always in view.
     fn scroll_to(ctx: &egui::Context, app: &mut App, size: Vec2, name: &str, t: &mut f64) {
@@ -1256,34 +1252,10 @@ mod tests {
         let mut t = t0.max(ctx.input(|i| i.time) + 0.1);
         scroll_to(ctx, app, size, name, &mut t);
         let pos = probe(app, name).center();
-        let mut commands = Vec::new();
-        for i in 0..7 {
-            let out = frame_with(ctx, app, size, t + i as f64 * 0.1, |input| {
-                input.events.push(egui::Event::PointerMoved(pos));
-                let button = |pressed| egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                };
-                if i == 3 {
-                    input.events.push(button(true));
-                }
-                if i == 4 {
-                    input.events.push(button(false));
-                }
-            });
-            commands.extend(out.platform_output.commands);
-        }
-        commands
-    }
-
-    fn probe(app: &App, name: &str) -> Rect {
-        app.probes
-            .iter()
-            .find(|(n, _)| *n == name)
-            .unwrap_or_else(|| panic!("{name} was not drawn"))
-            .1
+        click_frames(ctx, app, size, pos, t)
+            .into_iter()
+            .flat_map(|out| out.platform_output.commands)
+            .collect()
     }
 
     /// The text of an address as the issue page will show it.
@@ -1311,32 +1283,7 @@ mod tests {
     /// in `without` (the same frame with the card closed), so the window under the dimmed
     /// area is not judged. A text that spills out of its clip, or that overlaps another.
     fn card_problems(with: &egui::FullOutput, without: &egui::FullOutput) -> Vec<String> {
-        let mut under = texts(without);
-        let mut mine = Vec::new();
-        for text in texts(with) {
-            match under.iter().position(|u| u.2 == text.2 && u.0 == text.0) {
-                Some(at) => {
-                    under.swap_remove(at);
-                }
-                None => mine.push(text),
-            }
-        }
-        let mut problems = Vec::new();
-        for (rect, clip, text) in &mine {
-            if rect.left() < clip.left() - 1.0 || rect.right() > clip.right() + 1.0 {
-                problems.push(format!("spills out of {clip:?}: {text:?} at {rect:?}"));
-            }
-        }
-        for (i, (a, clip_a, text_a)) in mine.iter().enumerate() {
-            for (b, clip_b, text_b) in &mine[i + 1..] {
-                let (a, b) = (a.intersect(*clip_a), b.intersect(*clip_b));
-                let both = a.intersect(b);
-                if a.is_positive() && b.is_positive() && both.width() > 2.0 && both.height() > 3.0 {
-                    problems.push(format!("overlap: {text_a:?} and {text_b:?} at {both:?}"));
-                }
-            }
-        }
-        problems
+        problems_of(&card_texts(with, without))
     }
 
     #[test]
@@ -1349,26 +1296,10 @@ mod tests {
                 let usual = "The bore on the left stays as hundreds of triangles in Fusion although the bore on the right is one cylinder.\nSecond line of the text.";
                 let result = dir.join("part.step");
                 std::fs::write(&result, "ISO-10303-21;\n".repeat(50)).unwrap();
-                let report = ExportReport {
-                    output: result.clone(),
-                    vertices: 8,
-                    edges: 12,
-                    faces: 6,
-                    planar_faces: 6,
-                    cylindrical_faces: 0,
-                    conical_faces: 0,
-                    toroidal_faces: 0,
-                    spherical_faces: 0,
-                    extruded_faces: 0,
-                    nurbs_faces: 0,
-                    solids: 1,
-                    voids: 0,
+                app.convert = ConvertState::Done(ExportReport {
                     bytes: 700,
-                    max_deviation: 0.0,
-                    mean_deviation: 0.0,
-                    warnings: Vec::new(),
-                };
-                app.convert = ConvertState::Done(report);
+                    ..export_report(result.clone())
+                });
                 let saved = dir.join("solidify-report-20261111-090807.zip");
                 let notes = [
                     Note::None,
@@ -1572,55 +1503,14 @@ mod tests {
                 ]
             );
             let help = probe(&app, "menu_help").center();
-            let mut pos = help;
-            let mut out = None;
-            for i in 0..7 {
-                out = Some(frame_with(
-                    &ctx,
-                    &mut app,
-                    BIG,
-                    1.0 + i as f64 * 0.1,
-                    |input| {
-                        input.events.push(egui::Event::PointerMoved(pos));
-                        let button = |pressed| egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: Modifiers::NONE,
-                        };
-                        if i == 3 {
-                            input.events.push(button(true));
-                        }
-                        if i == 4 {
-                            input.events.push(button(false));
-                        }
-                    },
-                ));
-            }
-            let at = texts(&out.unwrap())
+            let out = click_in(&ctx, &mut app, BIG, help, 1.0);
+            let at = texts(&out)
                 .into_iter()
                 .find(|t| t.2.trim() == entry)
                 .unwrap_or_else(|| panic!("{entry} is not in the Help menu"))
                 .0
                 .center();
-            pos = at;
-            for i in 0..7 {
-                frame_with(&ctx, &mut app, BIG, 2.0 + i as f64 * 0.1, |input| {
-                    input.events.push(egui::Event::PointerMoved(pos));
-                    let button = |pressed| egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: Modifiers::NONE,
-                    };
-                    if i == 3 {
-                        input.events.push(button(true));
-                    }
-                    if i == 4 {
-                        input.events.push(button(false));
-                    }
-                });
-            }
+            click_in(&ctx, &mut app, BIG, at, 2.0);
             assert!(app.feedback.open, "{entry} opens the card");
             assert_eq!(app.feedback.kind, kind, "{entry}");
             assert_eq!(app.feedback.page, Page::Form);
@@ -1706,13 +1596,7 @@ mod tests {
         settle(&ctx, &mut app, BIG);
 
         let commands = click(&ctx, &mut app, BIG, "fb_open", 1.0);
-        let urls: Vec<&str> = commands
-            .iter()
-            .filter_map(|c| match c {
-                OutputCommand::OpenUrl(open) => Some(open.url.as_str()),
-                _ => None,
-            })
-            .collect();
+        let urls = opened(&commands);
         assert_eq!(urls.len(), 1, "{commands:?}");
         assert!(urls[0].starts_with(&format!("{ISSUES_URL}?title=")));
         assert!(urls[0].len() <= URL_BUDGET);
@@ -1758,15 +1642,9 @@ mod tests {
         let commands = click(&ctx, &mut app, BIG, "fb_open", 1.0);
         let input = input_of(&app);
         let whole = render(&input).text;
-        let url = commands
-            .iter()
-            .find_map(|c| match c {
-                OutputCommand::OpenUrl(open) => Some(open.url.clone()),
-                _ => None,
-            })
-            .expect("the page was asked for");
+        let url = *opened(&commands).first().expect("the page was asked for");
         assert!(url.len() <= URL_BUDGET, "{}", url.len());
-        let sent = body_of(&url);
+        let sent = body_of(url);
         assert!(
             sent.len() < whole.len() && sent.ends_with(super::url::CUT_NOTE),
             "{}",
@@ -1879,13 +1757,7 @@ mod tests {
         app.open_feedback(&ctx, Kind::Problem);
         settle(&ctx, &mut app, BIG);
         frame_with(&ctx, &mut app, BIG, 1.0, |input| {
-            input.events.push(egui::Event::Key {
-                key: Key::Escape,
-                physical_key: Some(Key::Escape),
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            });
+            input.events.push(key_event(Key::Escape, Modifiers::NONE));
         });
         assert!(!app.feedback.open);
         assert_eq!(app.feedback.text, "kept");
@@ -2038,25 +1910,7 @@ mod tests {
         let ctx = context(Theme::Dark, Cjk::Chinese);
         let result = dir.join("part.step");
         std::fs::write(&result, "ISO-10303-21;\n".repeat(100)).unwrap();
-        app.convert = ConvertState::Done(ExportReport {
-            output: result,
-            vertices: 8,
-            edges: 12,
-            faces: 6,
-            planar_faces: 6,
-            cylindrical_faces: 0,
-            conical_faces: 0,
-            toroidal_faces: 0,
-            spherical_faces: 0,
-            extruded_faces: 0,
-            nurbs_faces: 0,
-            solids: 1,
-            voids: 0,
-            bytes: 1400,
-            max_deviation: 0.0,
-            mean_deviation: 0.0,
-            warnings: Vec::new(),
-        });
+        app.convert = ConvertState::Done(export_report(result));
         app.feedback.text = "Something is wrong.".into();
         app.open_feedback(&ctx, Kind::Problem);
         app.feedback.attach_model = true;

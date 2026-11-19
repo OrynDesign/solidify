@@ -3,7 +3,7 @@
 // Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! What a Mac needs that Windows and Linux do not (the reasons are in
-//! `doc/macos-port-study.md`).
+//! `doc/design/macos-port-study.md`).
 //!
 //! * **Documents opened by the system.** Double-clicking an STL in Finder, "Open With",
 //!   dropping a file on the Dock icon or `open -a Solidify model.stl` do not put the file

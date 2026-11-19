@@ -256,7 +256,7 @@ pub fn export_with(
 /// that no circle leads to (the fillet round a tilted hole, a chamfer cut by another surface) are
 /// looked for in the loose triangles by fitting. Off unless asked for: it costs about half a second
 /// on a part of a few thousand triangles, the files of the real models are valid in OpenCASCADE
-/// with it on, and nothing made with it has been opened in a CAD tool (`doc/rounds-design.md`).
+/// with it on, and nothing made with it has been opened in a CAD tool (`doc/design/rounds-design.md`).
 pub fn export_with_fit(
     model: &LoadedModel,
     format: OutputFormat,

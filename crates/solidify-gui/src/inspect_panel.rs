@@ -330,78 +330,22 @@ fn legend_row(ui: &mut egui::Ui, colour: Color32, name: &str, count: &str, hint:
 pub(crate) mod harness {
     use std::sync::Arc;
 
-    use eframe::egui::{self, Pos2, RawInput, Rect, Theme, Vec2};
+    use eframe::egui::{self, Pos2, Vec2};
     use solidify_core::{LoadedModel, export_blockers};
 
+    use crate::app::tests::{click_in, probe};
     use crate::app::{App, LoadState};
-    use crate::fonts::{self, Cjk};
     use crate::i18n::Lang;
     use crate::inspect::Inspection;
-    use crate::theme;
-
-    /// An egui context with the fonts and the look of the window.
-    pub fn context(theme: Theme, cjk: Cjk) -> egui::Context {
-        let ctx = egui::Context::default();
-        theme::apply(&ctx);
-        ctx.set_theme(theme);
-        ctx.set_fonts(fonts::definitions(cjk));
-        ctx
-    }
-
-    /// One frame of `app` in a window of `size` points.
-    pub fn frame(ctx: &egui::Context, app: &mut App, size: Vec2, time: f64) -> egui::FullOutput {
-        frame_with(ctx, app, size, time, |_| {})
-    }
-
-    /// Like [`frame`], with a chance to add input (the mouse).
-    pub fn frame_with(
-        ctx: &egui::Context,
-        app: &mut App,
-        size: Vec2,
-        time: f64,
-        more_input: impl FnOnce(&mut RawInput),
-    ) -> egui::FullOutput {
-        let mut input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-            time: Some(time),
-            ..Default::default()
-        };
-        more_input(&mut input);
-        let mut frame = eframe::Frame::_new_kittest();
-        app.probes.clear();
-        ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame))
-    }
 
     /// Where `name` was drawn in the last frame (the middle of its probe).
     pub fn where_is(app: &App, name: &str) -> Pos2 {
-        app.probes
-            .iter()
-            .find(|(n, _)| *n == name)
-            .unwrap_or_else(|| panic!("{name} was not drawn"))
-            .1
-            .center()
+        probe(app, name).center()
     }
 
-    /// A click at `pos`: the frames of it from time `t0` on, pressed at the fourth and
-    /// released at the fifth. Returns the time after them.
+    /// A click at `pos`: the frames of it from time `t0` on. Returns the time after them.
     pub fn click(ctx: &egui::Context, app: &mut App, size: Vec2, pos: Pos2, t0: f64) -> f64 {
-        for i in 0..7 {
-            frame_with(ctx, app, size, t0 + i as f64 * 0.1, |input| {
-                input.events.push(egui::Event::PointerMoved(pos));
-                let button = |pressed| egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                };
-                if i == 3 {
-                    input.events.push(button(true));
-                }
-                if i == 4 {
-                    input.events.push(button(false));
-                }
-            });
-        }
+        click_in(ctx, app, size, pos, t0);
         t0 + 0.7
     }
 
@@ -417,55 +361,13 @@ pub(crate) mod harness {
         app.load = LoadState::Loaded(Arc::clone(model));
         app
     }
-
-    /// Every piece of text that was painted: its rectangle, the rectangle it is clipped to,
-    /// and the text itself.
-    pub fn texts(out: &egui::FullOutput) -> Vec<(Rect, Rect, String)> {
-        fn walk(shape: &egui::Shape, clip: Rect, found: &mut Vec<(Rect, Rect, String)>) {
-            match shape {
-                egui::Shape::Text(text) => found.push((
-                    text.galley.rect.translate(text.pos.to_vec2()),
-                    clip,
-                    text.galley.job.text.clone(),
-                )),
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, clip, found)),
-                _ => {}
-            }
-        }
-        let mut found = Vec::new();
-        for clipped in &out.shapes {
-            walk(&clipped.shape, clipped.clip_rect, &mut found);
-        }
-        found
-    }
-
-    /// Problems in the text of one frame: text that spills out sideways from where it is
-    /// clipped, and texts that overlap each other.
-    pub fn text_problems(out: &egui::FullOutput) -> Vec<String> {
-        let found = texts(out);
-        let mut problems = Vec::new();
-        for (rect, clip, text) in &found {
-            if rect.left() < clip.left() - 1.0 || rect.right() > clip.right() + 1.0 {
-                problems.push(format!("spills out of {clip:?}: {text:?} at {rect:?}"));
-            }
-        }
-        for (i, (a, clip_a, text_a)) in found.iter().enumerate() {
-            for (b, clip_b, text_b) in &found[i + 1..] {
-                let (a, b) = (a.intersect(*clip_a), b.intersect(*clip_b));
-                let both = a.intersect(b);
-                if a.is_positive() && b.is_positive() && both.width() > 2.0 && both.height() > 3.0 {
-                    problems.push(format!("overlap: {text_a:?} and {text_b:?} at {both:?}"));
-                }
-            }
-        }
-        problems
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::harness::{app_with, context, frame, text_problems, texts};
+    use super::harness::app_with;
     use super::*;
+    use crate::app::tests::{context, frame, text_problems, texts};
     use crate::app::{ConvertState, Notice};
     use crate::dialogs::{Kind, Outcome};
     use crate::fonts::Cjk;

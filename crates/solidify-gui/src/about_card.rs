@@ -338,14 +338,13 @@ mod tests {
     //! on a screen, the keyboard of Windows, Linux and macOS, the browser that opens) has not
     //! been seen: the card was never on a screen.
 
-    use eframe::egui::{Event, FullOutput, OutputCommand, Pos2, RawInput, Theme, Vec2};
+    use eframe::egui::{Pos2, Theme, Vec2};
 
     use super::*;
     use crate::app::LoadState;
     use crate::app::tests::{
-        context, frame_with, rings, scratch_dir, texts, with_model, write_cube,
+        Rig, card_texts, opened, rings, scratch_dir, texts, with_model, write_cube,
     };
-    use crate::fonts::Cjk;
 
     const BIG: Vec2 = Vec2::new(1100.0, 720.0);
     /// The smallest window the program can be made (`with_min_inner_size`).
@@ -353,25 +352,7 @@ mod tests {
     /// Smaller than the window may be made: the card must still fit and keep its button.
     const TINY: Vec2 = Vec2::new(700.0, 400.0);
 
-    /// A window and the clock of its frames, so that a test reads like what a person does.
-    struct Rig {
-        ctx: egui::Context,
-        app: App,
-        size: Vec2,
-        time: f64,
-    }
-
     impl Rig {
-        fn new(app: App, theme: Theme, size: Vec2) -> Rig {
-            let ctx = context(theme, Cjk::first_for(app.lang));
-            Rig {
-                ctx,
-                app,
-                size,
-                time: 0.0,
-            }
-        }
-
         fn open(size: Vec2) -> Rig {
             let mut rig = Rig::new(App::default(), Theme::Dark, size);
             rig.app.open_about();
@@ -379,90 +360,9 @@ mod tests {
             rig
         }
 
-        fn frame_with(&mut self, more_input: impl FnOnce(&mut RawInput)) -> FullOutput {
-            self.time += 0.1;
-            frame_with(&self.ctx, &mut self.app, self.size, self.time, more_input)
-        }
-
-        fn frame(&mut self) -> FullOutput {
-            self.frame_with(|_| {})
-        }
-
-        /// Frames until what was opened has settled.
-        fn settle(&mut self) -> FullOutput {
-            let mut out = self.frame();
-            for _ in 0..3 {
-                out = self.frame();
-            }
-            out
-        }
-
-        /// One frame in which `key` is pressed.
-        fn press(&mut self, key: Key) -> FullOutput {
-            self.frame_with(|input| {
-                input.events.push(Event::Key {
-                    key,
-                    physical_key: Some(key),
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Modifiers::NONE,
-                });
-            })
-        }
-
-        /// A click at `pos` (seven frames: the pointer arrives, is pressed and let go), and
-        /// what the frames asked of the system (the browser).
-        fn click(&mut self, pos: Pos2) -> Vec<OutputCommand> {
-            let mut commands = Vec::new();
-            for i in 0..7 {
-                let out = self.frame_with(|input| {
-                    input.events.push(Event::PointerMoved(pos));
-                    let button = |pressed| Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: Modifiers::NONE,
-                    };
-                    if i == 3 {
-                        input.events.push(button(true));
-                    }
-                    if i == 4 {
-                        input.events.push(button(false));
-                    }
-                });
-                commands.extend(out.platform_output.commands);
-            }
-            commands
-        }
-
-        fn probe(&self, name: &str) -> Rect {
-            self.app
-                .probes
-                .iter()
-                .find(|(n, _)| *n == name)
-                .unwrap_or_else(|| panic!("{name} was not drawn"))
-                .1
-        }
-
-        fn click_on(&mut self, name: &str) -> Vec<OutputCommand> {
-            let at = self.probe(name).center();
-            self.click(at)
-        }
-
         fn focused(&self) -> Option<Id> {
             self.ctx.memory(|memory| memory.focused())
         }
-    }
-
-    /// The addresses that a set of commands asked the browser to open.
-    fn opened(commands: &[OutputCommand]) -> Vec<&str> {
-        commands
-            .iter()
-            .filter_map(|command| match command {
-                OutputCommand::OpenUrl(open) => Some(open.url.as_str()),
-                _ => None,
-            })
-            .collect()
     }
 
     #[test]
@@ -746,22 +646,6 @@ mod tests {
         // A menu that is still open would take the key: the card must not be stuck behind it.
         rig.press(Key::Escape);
         assert!(!rig.app.about_card.open);
-    }
-
-    /// The texts that the card painted: those of `with` that `without` (the same window with
-    /// the card closed) does not have.
-    fn card_texts(with: &FullOutput, without: &FullOutput) -> Vec<(Rect, Rect, String)> {
-        let mut under = texts(without);
-        let mut mine = Vec::new();
-        for text in texts(with) {
-            match under.iter().position(|u| u.2 == text.2 && u.0 == text.0) {
-                Some(at) => {
-                    under.swap_remove(at);
-                }
-                None => mine.push(text),
-            }
-        }
-        mine
     }
 
     /// What is wrong with the card of `lang` in a window of `size` (judged on its own: the

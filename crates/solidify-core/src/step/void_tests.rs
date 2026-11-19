@@ -305,7 +305,7 @@ fn real_the_model_c_is_three_solids_and_a_void() {
 fn real_model_g_is_one_solid_with_the_surfaces_that_fitting_finds() {
     // Fitting is the default: 76 faces, 91 without it, and the independent reader reads both (1.6e-3 off
     // the mesh's volume: the surfaces are rounder than the facets). It refuses model D and model F
-    // with and without fitting, for faces that the search without it has too (see `rounds-design.md`).
+    // with and without fitting, for faces that the search without it has too (see `doc/design/rounds-design.md`).
     real_file("model-g.stl", 1, 0, 2e-3);
 }
 

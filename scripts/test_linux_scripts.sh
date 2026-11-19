@@ -53,7 +53,7 @@ mkdir -p "$here/bin" "$here/share/applications" "$here/share/icons/hicolor/scala
 printf '#!/bin/sh\n' > "$here/bin/solidify-gui"
 chmod +x "$here/bin/solidify-gui"
 cp "$root/crates/solidify-gui/assets/linux/solidify.desktop" "$here/share/applications/"
-cp "$root/doc/logo/solidify-logo.svg" "$here/share/icons/hicolor/scalable/apps/solidify.svg"
+cp "$root/brand/solidify-mark.svg" "$here/share/icons/hicolor/scalable/apps/solidify.svg"
 cp "$root/scripts/install-linux-user.sh" "$here/install.sh"
 data="$tmp/data"
 mkdir -p "$data"

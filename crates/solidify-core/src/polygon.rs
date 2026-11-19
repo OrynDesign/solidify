@@ -3,7 +3,7 @@
 // Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! Cutting polygons into triangles, for the formats whose faces may have more than
-//! three corners (OBJ, PLY).
+//! three corners (OBJ, PLY), and the reading of a corner number that they share.
 
 /// The most corners a face may have. Cutting a polygon into triangles takes time
 /// that grows with the square of it (and the cube, for a spiky one).
@@ -135,6 +135,25 @@ impl Cutter {
             !inside
         })
     }
+}
+
+/// A whole number with an optional sign, as a face corner is written.
+pub(crate) fn whole(word: &[u8]) -> Option<i64> {
+    let (negative, digits) = match word.first()? {
+        b'-' => (true, &word[1..]),
+        b'+' => (false, &word[1..]),
+        _ => (false, word),
+    };
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let mut value: i64 = 0;
+    for &digit in digits {
+        value = value
+            .checked_mul(10)?
+            .checked_add(i64::from(digit - b'0'))?;
+    }
+    Some(if negative { -value } else { value })
 }
 
 #[cfg(test)]

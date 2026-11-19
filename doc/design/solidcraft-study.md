@@ -213,7 +213,7 @@ certified net. At STEP export an exact-class round is written as the analytic su
 **What it suggests for the model E and the model F** (canal fillets, axes that wander):
 1. Their section is an exact circle, so a canal chain has a natural parametrisation: angle along the section, arc length along the
    spine. No LSCM, no folds, and a rational (2, k) surface with three control points per ring instead of a bicubic grid. For
-   chain 1 of the model F (196 control points bicubic at 1e-3, `doc/nurbs-design.md`) a rational quadratic by spine might need
+   chain 1 of the model F (196 control points bicubic at 1e-3, `doc/design/nurbs-design.md`) a rational quadratic by spine might need
    a third to a half; **this is a hypothesis, not measured**, and the exact rational form only holds in their classes (a
    generic spine gives a certified approximation, not an exact surface).
 2. The fit would be of the **spine and radius** (ball centres from the recognised tori, whose axes wander) instead of the
@@ -249,7 +249,7 @@ minimum 1e-7 (`topology.rs:61-63`).
 **Could it serve as an independent judge?** Their *judgement* yes; their *code*, only by building the workspace, which the lead
 has ruled out (and it ships its own healing, so it would also change what it measures). What it would catch that OpenCASCADE's
 volume, area and bounding box do not: a face or edge shifted by a hundredth of a millimetre keeps the volume and the box; an edge
-that does not lie on its face is silently absorbed by OpenCASCADE as a larger edge tolerance (our `doc/nurbs-design.md` measured
+that does not lie on its face is silently absorbed by OpenCASCADE as a larger edge tolerance (our `doc/design/nurbs-design.md` measured
 0.12 mm on the model F rim chords), so a reader stricter than OpenCASCADE (which we cannot rule out for Fusion) could refuse
 or heal it differently; a declared uncertainty (we write 4 x the measured deviation, `ours:step/writer.rs:39-42,239`) smaller than
 the real gap; vertices off their curves; loops that do not close. **Reimplementing it ourselves** is a small job: sample each
@@ -296,7 +296,7 @@ for B-spline faces. It would be a check on the written text, independent of the 
 |---|---|---|---|
 | mesh to analytic faces | planes, cylinders, cones, spheres, tori recognised from triangles, large meshes | constant-section prism only, at most 50,000 triangles | ours |
 | unrecognised triangles | one face per triangle (about 800 B each) | one face per coplanar run (same cost in practice) | equal |
-| free-form faces | B-spline patches designed, not built (`doc/nurbs-design.md`, slice A library only) | none from meshes; B-spline surfaces exist as kernel output | open |
+| free-form faces | B-spline patches designed, not built (`doc/design/nurbs-design.md`, slice A library only) | none from meshes; B-spline surfaces exist as kernel output | open |
 | STEP writer | AP214, `MANIFOLD_SOLID_BREP` over `ADVANCED_FACE`, 3D-only edges, shortest `f32` digits | AP242, products and assemblies, colours, pcurves, `f64` round trip | theirs richer, ours lighter |
 | bytes per face | about 800-850 | same entity graph, same order (not measured) | equal |
 | B-spline face in STEP | not written yet (slice B waits for Fusion answer) | written, with `SURFACE_CURVE` + `PCURVE`; older writer and `smlibpy` wrote none | theirs, untested in Fusion |

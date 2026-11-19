@@ -29,23 +29,12 @@ window change.
 """
 
 import argparse
-import re
+import os
 import sys
 from pathlib import Path
 
-from fontTools import subset
-from fontTools.ttLib import TTFont
-from fontTools.varLib import instancer
-
-ROOT = Path(__file__).resolve().parent.parent
-GUI = ROOT / "crates" / "solidify-gui"
-TABLES = GUI / "src" / "i18n" / "langs"
-LANGUAGES = GUI / "src" / "i18n" / "mod.rs"
-OUT = GUI / "assets" / "fonts"
-
-# Rust sources: `    Id => "text",` in a table, `    Variant: "Name", module;` in the list.
-TEXT = re.compile(r'^\s*\w+ => "(.*)",\s*$', re.MULTILINE)
-NAME = re.compile(r'^\s*\w+: "(.*)", (\w+);\s*$', re.MULTILINE)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # make_cjk_fonts.py, beside this file
+from make_cjk_fonts import LANGUAGES, NAME, OUT, TABLES, TEXT, cut  # noqa: E402
 
 # From here up come the CJK fonts' characters (Han, kana, full-width forms).
 CJK_START = 0x2E80
@@ -66,30 +55,9 @@ def characters():
 
 
 def build(source, wanted, style, weight):
-    font = TTFont(source)
-    options = subset.Options()
-    options.layout_features = ["kern", "mark", "mkmk"]
-    options.hinting = False
-    options.notdef_outline = True
-    options.glyph_names = False
-    options.name_IDs = [0, 1, 2, 3, 4, 5, 6, 13, 14, 16, 17]  # keep copyright and license
-    options.name_languages = [0x409]
-    options.drop_tables += ["BASE", "DSIG", "vhea", "vmtx"]
-    subsetter = subset.Subsetter(options)
-    subsetter.populate(unicodes=[ord(c) for c in wanted])
-    subsetter.subset(font)
-
     # The source is variable: normal width, and the weight of this style.
-    font = instancer.instantiateVariableFont(
-        font, {"wdth": 100, "wght": weight}, inplace=False, updateFontNames=True
-    )
-    if "STAT" in font:
-        del font["STAT"]
-
-    cmap = font.getBestCmap()
-    missing = [c for c in wanted if ord(c) not in cmap]
-    if missing:
-        sys.exit(f"Open Sans has no glyph for: {''.join(missing)}")
+    font = cut(source, wanted, "Open Sans", ["kern", "mark", "mkmk"], ["BASE", "DSIG", "vhea", "vmtx"],
+               {"wdth": 100, "wght": weight})
     destination = OUT / f"OpenSans-{style}-subset.ttf"
     destination.parent.mkdir(parents=True, exist_ok=True)
     font.save(destination)

@@ -693,6 +693,70 @@ pub(crate) mod samples {
         )
     }
 
+    /// The triangles of a round pin (radius 5, height 12, `sides` flat facets, the caps fanned
+    /// from their centres), which a CAD exporter would write for a cylinder.
+    pub(crate) fn pin_triangles(sides: usize) -> Vec<[[f32; 3]; 3]> {
+        let ring = |z: f32| -> Vec<[f32; 3]> {
+            (0..sides)
+                .map(|k| {
+                    let a = std::f64::consts::TAU * k as f64 / sides as f64;
+                    [(5.0 * a.cos()) as f32, (5.0 * a.sin()) as f32, z]
+                })
+                .collect()
+        };
+        let (bottom, top) = (ring(0.0), ring(12.0));
+        let mut triangles = Vec::new();
+        for k in 0..sides {
+            let j = (k + 1) % sides;
+            triangles.push([[0., 0., 12.], top[k], top[j]]);
+            triangles.push([[0., 0., 0.], bottom[j], bottom[k]]);
+            triangles.push([bottom[k], bottom[j], top[j]]);
+            triangles.push([bottom[k], top[j], top[k]]);
+        }
+        triangles
+    }
+
+    /// The triangles of a sphere of radius 10 in `stacks` x `slices` quads (two triangles each,
+    /// one at the poles).
+    pub(crate) fn sphere_triangles(stacks: usize, slices: usize) -> Vec<[[f32; 3]; 3]> {
+        use std::f64::consts::{PI, TAU};
+        let vertex = |i: usize, j: usize| -> [f32; 3] {
+            if i == 0 {
+                return [0.0, 0.0, 10.0];
+            }
+            if i == stacks {
+                return [0.0, 0.0, -10.0];
+            }
+            let (theta, phi) = (
+                PI * i as f64 / stacks as f64,
+                TAU * (j % slices) as f64 / slices as f64,
+            );
+            [
+                (10.0 * theta.sin() * phi.cos()) as f32,
+                (10.0 * theta.sin() * phi.sin()) as f32,
+                (10.0 * theta.cos()) as f32,
+            ]
+        };
+        let mut triangles = Vec::new();
+        for i in 0..stacks {
+            for j in 0..slices {
+                let (a, b, c, d) = (
+                    vertex(i, j),
+                    vertex(i + 1, j),
+                    vertex(i + 1, j + 1),
+                    vertex(i, j + 1),
+                );
+                if i > 0 {
+                    triangles.push([a, d, c]);
+                }
+                if i + 1 < stacks {
+                    triangles.push([a, c, b]);
+                }
+            }
+        }
+        triangles
+    }
+
     /// A tetrahedron: four faces of one triangle each, which no face takes.
     pub(crate) fn tetrahedron(name: &str) -> Arc<LoadedModel> {
         let (o, x, y, z) = ([0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]);
@@ -870,24 +934,7 @@ mod tests {
     fn a_group_keeps_only_the_rows_the_list_shows() {
         // A pin cut in as many flat faces as there are sides: more faces than rows.
         let sides = LIST_ROWS + 40;
-        let ring = |z: f32| -> Vec<[f32; 3]> {
-            (0..sides)
-                .map(|k| {
-                    let a = std::f64::consts::TAU * k as f64 / sides as f64;
-                    [(5.0 * a.cos()) as f32, (5.0 * a.sin()) as f32, z]
-                })
-                .collect()
-        };
-        let (bottom, top) = (ring(0.0), ring(12.0));
-        let mut triangles = Vec::new();
-        for k in 0..sides {
-            let j = (k + 1) % sides;
-            triangles.push([[0., 0., 12.], top[k], top[j]]);
-            triangles.push([[0., 0., 0.], bottom[j], bottom[k]]);
-            triangles.push([bottom[k], bottom[j], top[j]]);
-            triangles.push([bottom[k], top[j], top[k]]);
-        }
-        let model = model_of("many", &triangles);
+        let model = model_of("many", &pin_triangles(sides));
         // Planar: every side is a flat face of its own.
         let ready = work(&model, FaceMode::Planar, 1).unwrap();
         let planes = ready
@@ -1103,47 +1150,11 @@ mod tests {
 
     /// `cargo test --release -p solidify-gui -- --ignored --nocapture the_work_of_the_worker`
     /// times what the worker does for a model of about 200,000 triangles, and counts what it
-    /// makes (see `doc/inspect-design.md`).
+    /// makes (see `doc/design/inspect-design.md`).
     #[test]
     #[ignore = "a measurement, not a check"]
     fn the_work_of_the_worker() {
-        let (stacks, slices) = (300usize, 333usize);
-        let vertex = |i: usize, j: usize| -> [f32; 3] {
-            use std::f64::consts::PI;
-            if i == 0 {
-                return [0.0, 0.0, 10.0];
-            }
-            if i == stacks {
-                return [0.0, 0.0, -10.0];
-            }
-            let (theta, phi) = (
-                PI * i as f64 / stacks as f64,
-                2.0 * PI * (j % slices) as f64 / slices as f64,
-            );
-            [
-                (10.0 * theta.sin() * phi.cos()) as f32,
-                (10.0 * theta.sin() * phi.sin()) as f32,
-                (10.0 * theta.cos()) as f32,
-            ]
-        };
-        let mut triangles = Vec::new();
-        for i in 0..stacks {
-            for j in 0..slices {
-                let (a, b, c, d) = (
-                    vertex(i, j),
-                    vertex(i + 1, j),
-                    vertex(i + 1, j + 1),
-                    vertex(i, j + 1),
-                );
-                if i > 0 {
-                    triangles.push([a, d, c]);
-                }
-                if i + 1 < stacks {
-                    triangles.push([a, c, b]);
-                }
-            }
-        }
-        let model = model_of("measure", &triangles);
+        let model = model_of("measure", &sphere_triangles(300, 333));
         let t = Instant::now();
         let analysis = analyse(&model, FaceMode::Aligned).unwrap();
         let analysed = t.elapsed();

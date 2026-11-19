@@ -6,7 +6,7 @@
 //!
 //! The work is done by `solidify_core::batch`, which the window uses too; this module
 //! reads the options of a batch, prints a line per model as it ends, and the table
-//! and the totals at the end (see `doc/batch-design.md`).
+//! and the totals at the end (see `doc/design/batch-design.md`).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

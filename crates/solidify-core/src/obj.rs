@@ -31,7 +31,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::polygon::{Cutter, MAX_CORNERS};
+use crate::polygon::{Cutter, MAX_CORNERS, whole};
 use crate::precision::{Digits, largest_coordinate};
 use crate::{Error, InputFormat, Mesh, MeshBuilder, Result, Warning};
 
@@ -273,25 +273,6 @@ fn number(word: &[u8], line_no: usize) -> Result<f32> {
             String::from_utf8_lossy(word)
         ))),
     }
-}
-
-/// A whole number with an optional sign, as a face corner is written.
-fn whole(word: &[u8]) -> Option<i64> {
-    let (negative, digits) = match word.first()? {
-        b'-' => (true, &word[1..]),
-        b'+' => (false, &word[1..]),
-        _ => (false, word),
-    };
-    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    let mut value: i64 = 0;
-    for &digit in digits {
-        value = value
-            .checked_mul(10)?
-            .checked_add(i64::from(digit - b'0'))?;
-    }
-    Some(if negative { -value } else { value })
 }
 
 #[cfg(test)]

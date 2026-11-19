@@ -956,8 +956,9 @@ pub(crate) mod tests {
     //! theme and window size. The 3D view needs OpenGL and is not part of this.
 
     use super::*;
+    use crate::inspect::samples::{pin_triangles, sphere_triangles};
     use crate::theme::Palette;
-    use eframe::egui::{Pos2, RawInput, Rect, Theme, Vec2};
+    use eframe::egui::{Key, Modifiers, OutputCommand, Pos2, RawInput, Rect, Theme, Vec2};
     use solidify_core::Warning;
 
     /// One frame of `app` in a window of `size` points.
@@ -968,6 +969,13 @@ pub(crate) mod tests {
         time: f64,
     ) -> egui::FullOutput {
         frame_with(ctx, app, size, time, |_| {})
+    }
+
+    /// The first frames of `app`: the first installs the fonts, the next ones let it settle.
+    pub(crate) fn settle(ctx: &egui::Context, app: &mut App, size: Vec2) {
+        for t in [0.0, 0.1, 0.2] {
+            frame(ctx, app, size, t);
+        }
     }
 
     /// Like [`frame`], with a chance to add input (the mouse, a file being dragged).
@@ -999,34 +1007,64 @@ pub(crate) mod tests {
     fn click_at_frame(pos: Pos2, press: usize) -> impl Fn(usize, &mut RawInput) {
         move |i, input| {
             input.events.push(egui::Event::PointerMoved(pos));
-            let button = |pressed| egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
             if i == press {
-                input.events.push(button(true));
+                input.events.push(pointer_button(pos, true));
             }
             if i == press + 1 {
-                input.events.push(button(false));
+                input.events.push(pointer_button(pos, false));
             }
         }
+    }
+
+    /// The primary button of the mouse going down or up at `pos`.
+    pub(crate) fn pointer_button(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    /// `key` going down, with `modifiers` held.
+    pub(crate) fn key_event(key: Key, modifiers: Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// Where `name` was drawn in the last frame of `app` (the probe of it).
+    pub(crate) fn probe(app: &App, name: &str) -> Rect {
+        app.probes
+            .iter()
+            .find(|(n, _)| *n == name)
+            .unwrap_or_else(|| panic!("{name} was not drawn"))
+            .1
     }
 
     /// Where `name` is drawn once `app` has settled (the middle of its probe).
     pub(crate) fn where_is(theme: Theme, app: &mut App, size: Vec2, name: &str) -> Pos2 {
         let ctx = context(theme, Cjk::first_for(app.lang));
-        for t in [0.0, 0.1, 0.2] {
-            frame(&ctx, app, size, t);
-        }
-        let rect = app
-            .probes
-            .iter()
-            .find(|(n, _)| *n == name)
-            .unwrap_or_else(|| panic!("{name} was not drawn"))
-            .1;
-        rect.center()
+        settle(&ctx, app, size);
+        probe(app, name).center()
+    }
+
+    /// The frames of a click at `pos` in `ctx`, from time `t0` on, as each of them came out.
+    pub(crate) fn click_frames(
+        ctx: &egui::Context,
+        app: &mut App,
+        size: Vec2,
+        pos: Pos2,
+        t0: f64,
+    ) -> Vec<egui::FullOutput> {
+        let click = click_at(pos);
+        (0..7)
+            .map(|i| frame_with(ctx, app, size, t0 + i as f64 * 0.1, |input| click(i, input)))
+            .collect()
     }
 
     /// The frames of a click at `pos` in `ctx`, from time `t0` on; the last frame
@@ -1038,13 +1076,7 @@ pub(crate) mod tests {
         pos: Pos2,
         t0: f64,
     ) -> egui::FullOutput {
-        let click = click_at(pos);
-        let mut last = None;
-        for i in 0..7 {
-            let t = t0 + i as f64 * 0.1;
-            last = Some(frame_with(ctx, app, size, t, |input| click(i, input)));
-        }
-        last.unwrap()
+        click_frames(ctx, app, size, pos, t0).pop().unwrap()
     }
 
     /// A click on `name`, in a context of its own.
@@ -1131,25 +1163,27 @@ pub(crate) mod tests {
         }
     }
 
+    /// Calls `visit` with every shape a frame painted (the groups opened) and the rectangle
+    /// it is clipped to.
+    pub(crate) fn visit_shapes(out: &egui::FullOutput, mut visit: impl FnMut(&egui::Shape, Rect)) {
+        fn walk(shape: &egui::Shape, clip: Rect, visit: &mut impl FnMut(&egui::Shape, Rect)) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, clip, visit)),
+                _ => visit(shape, clip),
+            }
+        }
+        for clipped in &out.shapes {
+            walk(&clipped.shape, clipped.clip_rect, &mut visit);
+        }
+    }
+
     /// Every piece of text that was painted: its rectangle, the rectangle it is
     /// clipped to, and the text itself.
     pub(crate) fn texts(out: &egui::FullOutput) -> Vec<(Rect, Rect, String)> {
-        fn walk(shape: &egui::Shape, clip: Rect, found: &mut Vec<(Rect, Rect, String)>) {
-            match shape {
-                egui::Shape::Text(text) => found.push((
-                    text.galley.rect.translate(text.pos.to_vec2()),
-                    clip,
-                    text.galley.job.text.clone(),
-                )),
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, clip, found)),
-                _ => {}
-            }
-        }
-        let mut found = Vec::new();
-        for clipped in &out.shapes {
-            walk(&clipped.shape, clipped.clip_rect, &mut found);
-        }
-        found
+        painted_texts(out)
+            .into_iter()
+            .map(|(rect, clip, _, text)| (rect, clip, text))
+            .collect()
     }
 
     /// Every piece of text that was painted, with the colour it is painted in: its rectangle, the
@@ -1159,70 +1193,72 @@ pub(crate) mod tests {
     pub(crate) fn painted_texts(
         out: &egui::FullOutput,
     ) -> Vec<(Rect, Rect, egui::Color32, String)> {
-        type Found = Vec<(Rect, Rect, egui::Color32, String)>;
-        fn walk(shape: &egui::Shape, clip: Rect, found: &mut Found) {
-            match shape {
-                egui::Shape::Text(text) => {
-                    let laid_out = text
-                        .galley
-                        .job
-                        .sections
-                        .first()
-                        .map_or(egui::Color32::PLACEHOLDER, |s| s.format.color);
-                    let colour = text.override_text_color.unwrap_or(
-                        if laid_out == egui::Color32::PLACEHOLDER {
-                            text.fallback_color
-                        } else {
-                            laid_out
-                        },
-                    );
-                    found.push((
-                        text.galley.rect.translate(text.pos.to_vec2()),
-                        clip,
-                        colour,
-                        text.galley.job.text.clone(),
-                    ));
-                }
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, clip, found)),
-                _ => {}
-            }
-        }
         let mut found = Vec::new();
-        for clipped in &out.shapes {
-            walk(&clipped.shape, clipped.clip_rect, &mut found);
-        }
+        visit_shapes(out, |shape, clip| {
+            if let egui::Shape::Text(text) = shape {
+                let laid_out = text
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .map_or(egui::Color32::PLACEHOLDER, |s| s.format.color);
+                let colour = text.override_text_color.unwrap_or(
+                    if laid_out == egui::Color32::PLACEHOLDER {
+                        text.fallback_color
+                    } else {
+                        laid_out
+                    },
+                );
+                found.push((
+                    text.galley.rect.translate(text.pos.to_vec2()),
+                    clip,
+                    colour,
+                    text.galley.job.text.clone(),
+                ));
+            }
+        });
+        found
+    }
+
+    /// The texts of a frame that were cut short with an ellipsis: there was no room for them.
+    pub(crate) fn elided(out: &egui::FullOutput) -> Vec<String> {
+        let mut found = Vec::new();
+        visit_shapes(out, |shape, _| match shape {
+            egui::Shape::Text(text) if text.galley.elided => {
+                found.push(text.galley.job.text.clone());
+            }
+            _ => {}
+        });
         found
     }
 
     /// The rings of the keyboard focus that a frame painted: the strokes of two points in the
     /// accent, outside the control, that `widgets::focus_ring` draws around it.
     pub(crate) fn rings(out: &egui::FullOutput, p: &Palette) -> Vec<Rect> {
-        fn walk(shape: &egui::Shape, p: &Palette, found: &mut Vec<Rect>) {
-            match shape {
-                egui::Shape::Rect(rect)
-                    if rect.stroke.width == 2.0
-                        && rect.stroke.color == p.accent
-                        && rect.stroke_kind == egui::StrokeKind::Outside =>
-                {
-                    found.push(rect.rect);
-                }
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, p, found)),
-                _ => {}
-            }
-        }
         let mut found = Vec::new();
-        for clipped in &out.shapes {
-            walk(&clipped.shape, p, &mut found);
-        }
+        visit_shapes(out, |shape, _| match shape {
+            egui::Shape::Rect(rect)
+                if rect.stroke.width == 2.0
+                    && rect.stroke.color == p.accent
+                    && rect.stroke_kind == egui::StrokeKind::Outside =>
+            {
+                found.push(rect.rect);
+            }
+            _ => {}
+        });
         found
     }
 
     /// Problems in the text of one frame: text that spills out sideways from where
     /// it is clipped, and texts that overlap each other.
     pub(crate) fn text_problems(out: &egui::FullOutput) -> Vec<String> {
-        let found = texts(out);
+        problems_of(&texts(out))
+    }
+
+    /// Like [`text_problems`], for the texts `found` (see [`texts`]).
+    pub(crate) fn problems_of(found: &[(Rect, Rect, String)]) -> Vec<String> {
         let mut problems = Vec::new();
-        for (rect, clip, text) in &found {
+        for (rect, clip, text) in found {
             if rect.left() < clip.left() - 1.0 || rect.right() > clip.right() + 1.0 {
                 problems.push(format!("spills out of {clip:?}: {text:?} at {rect:?}"));
             }
@@ -1238,6 +1274,102 @@ pub(crate) mod tests {
             }
         }
         problems
+    }
+
+    /// The texts that a card painted: those of `with` that `without` (the same window with the
+    /// card closed) does not have.
+    pub(crate) fn card_texts(
+        with: &egui::FullOutput,
+        without: &egui::FullOutput,
+    ) -> Vec<(Rect, Rect, String)> {
+        let mut under = texts(without);
+        let mut mine = Vec::new();
+        for text in texts(with) {
+            match under.iter().position(|u| u.2 == text.2 && u.0 == text.0) {
+                Some(at) => {
+                    under.swap_remove(at);
+                }
+                None => mine.push(text),
+            }
+        }
+        mine
+    }
+
+    /// The addresses that a set of commands asked the browser to open.
+    pub(crate) fn opened(commands: &[OutputCommand]) -> Vec<&str> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                OutputCommand::OpenUrl(open) => Some(open.url.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A window and the clock of its frames, so that a test reads like what a person does.
+    pub(crate) struct Rig {
+        pub(crate) ctx: egui::Context,
+        pub(crate) app: App,
+        size: Vec2,
+        time: f64,
+    }
+
+    impl Rig {
+        pub(crate) fn new(app: App, theme: Theme, size: Vec2) -> Rig {
+            let ctx = context(theme, Cjk::first_for(app.lang));
+            Rig {
+                ctx,
+                app,
+                size,
+                time: 0.0,
+            }
+        }
+
+        pub(crate) fn frame_with(
+            &mut self,
+            more_input: impl FnOnce(&mut RawInput),
+        ) -> egui::FullOutput {
+            self.time += 0.1;
+            frame_with(&self.ctx, &mut self.app, self.size, self.time, more_input)
+        }
+
+        pub(crate) fn frame(&mut self) -> egui::FullOutput {
+            self.frame_with(|_| {})
+        }
+
+        /// Frames until what was opened has settled.
+        pub(crate) fn settle(&mut self) -> egui::FullOutput {
+            let mut out = self.frame();
+            for _ in 0..3 {
+                out = self.frame();
+            }
+            out
+        }
+
+        /// One frame in which `key` is pressed.
+        pub(crate) fn press(&mut self, key: Key) -> egui::FullOutput {
+            self.frame_with(|input| input.events.push(key_event(key, Modifiers::NONE)))
+        }
+
+        /// A click at `pos` (seven frames: the pointer arrives, is pressed and let go), and
+        /// what the frames asked of the system (the browser).
+        pub(crate) fn click(&mut self, pos: Pos2) -> Vec<OutputCommand> {
+            let frames = click_frames(&self.ctx, &mut self.app, self.size, pos, self.time + 0.1);
+            self.time += 0.7;
+            frames
+                .into_iter()
+                .flat_map(|out| out.platform_output.commands)
+                .collect()
+        }
+
+        pub(crate) fn probe(&self, name: &str) -> Rect {
+            probe(&self.app, name)
+        }
+
+        pub(crate) fn click_on(&mut self, name: &str) -> Vec<OutputCommand> {
+            let at = self.probe(name).center();
+            self.click(at)
+        }
     }
 
     /// What a conversion of a damaged model with a long path ends with: every kind of
@@ -1810,30 +1942,13 @@ pub(crate) mod tests {
         // it: a text that one of them covers (the inspector under a card, a label under a button)
         // is not on the screen.
         let painted = painted_texts(&out);
-        let solid_after = {
-            fn walk(shape: &egui::Shape, texts: &mut usize, covers: &mut Vec<(usize, Rect)>) {
-                match shape {
-                    egui::Shape::Text(_) => *texts += 1,
-                    egui::Shape::Rect(rect) if rect.fill.a() == 255 => {
-                        covers.push((*texts, rect.rect))
-                    }
-                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, texts, covers)),
-                    _ => {}
-                }
-            }
-            let (mut texts, mut covers) = (0, Vec::new());
-            for clipped in &out.shapes {
-                walk(&clipped.shape, &mut texts, &mut covers);
-            }
-            covers
-        };
-        let card = only_in.map(|probe| {
-            app.probes
-                .iter()
-                .find(|(n, _)| *n == probe)
-                .unwrap_or_else(|| panic!("{probe} was not drawn"))
-                .1
+        let (mut texts, mut solid_after) = (0, Vec::new());
+        visit_shapes(&out, |shape, _| match shape {
+            egui::Shape::Text(_) => texts += 1,
+            egui::Shape::Rect(rect) if rect.fill.a() == 255 => solid_after.push((texts, rect.rect)),
+            _ => {}
         });
+        let card = only_in.map(|name| probe(app, name));
         let canvas = render(
             &ctx.tessellate(out.shapes, 1.0),
             &textures,
@@ -2095,18 +2210,10 @@ pub(crate) mod tests {
         let ctx = context(Theme::Dark, Cjk::Chinese);
         frame(&ctx, &mut app, size, 0.0);
         let before = frame(&ctx, &mut app, size, 0.1);
-        let probe = |app: &App, name: &str| {
-            app.probes
-                .iter()
-                .find(|(n, _)| *n == name)
-                .unwrap()
-                .1
-                .center()
-        };
         let english = |msg| Lang::English.t(msg);
 
         // File shows Import... (a plain action).
-        let pos = probe(&app, "menu_file");
+        let pos = probe(&app, "menu_file").center();
         let out = click_in(&ctx, &mut app, size, pos, 1.0);
         let added = added_texts(&before, &out);
         assert!(added.iter().any(|t| t.2.trim() == english(Msg::MenuImport)));
@@ -2117,7 +2224,7 @@ pub(crate) mod tests {
         // appear in a submenu once Theme is chosen, not before.
         let mut t0 = 3.0;
         let mut choose = |app: &mut App, want: Msg| {
-            let pos = probe(app, "menu_settings");
+            let pos = probe(app, "menu_settings").center();
             let out = click_in(&ctx, app, size, pos, t0);
             let names: Vec<String> = texts(&out).into_iter().map(|t| t.2).collect();
             assert!(names.iter().any(|t| t.trim() == english(Msg::MenuTheme)));
@@ -2334,30 +2441,11 @@ pub(crate) mod tests {
         path
     }
 
-    /// A binary STL of a round pin (radius 5, height 12, 48 flat facets, the caps
-    /// fanned from their centres), which a CAD exporter would write for a cylinder.
-    fn write_pin(dir: &Path, name: &str) -> PathBuf {
-        let sides = 48;
-        let ring = |z: f32| -> Vec<[f32; 3]> {
-            (0..sides)
-                .map(|k| {
-                    let angle = std::f64::consts::TAU * k as f64 / sides as f64;
-                    [(5.0 * angle.cos()) as f32, (5.0 * angle.sin()) as f32, z]
-                })
-                .collect()
-        };
-        let (bottom, top) = (ring(0.0), ring(12.0));
-        let mut triangles = Vec::new();
-        for k in 0..sides {
-            let j = (k + 1) % sides;
-            triangles.push([[0., 0., 12.], top[k], top[j]]);
-            triangles.push([[0., 0., 0.], bottom[j], bottom[k]]);
-            triangles.push([bottom[k], bottom[j], top[j]]);
-            triangles.push([bottom[k], top[j], top[k]]);
-        }
+    /// Writes `triangles` as a binary STL into `dir` and returns its path.
+    fn write_binary_stl(dir: &Path, name: &str, triangles: &[[[f32; 3]; 3]]) -> PathBuf {
         let mut bytes = vec![0u8; 80];
         bytes.extend_from_slice(&(triangles.len() as u32).to_le_bytes());
-        for triangle in &triangles {
+        for triangle in triangles {
             bytes.extend_from_slice(&[0u8; 12]);
             for coordinate in triangle.iter().flatten() {
                 bytes.extend_from_slice(&coordinate.to_le_bytes());
@@ -2968,58 +3056,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// A binary STL of a sphere of radius 10 in `stacks` x `slices` quads (two triangles each,
-    /// one at the poles): a model that takes a while to recognise.
-    fn write_sphere(dir: &Path, name: &str, stacks: usize, slices: usize) -> PathBuf {
-        use std::f64::consts::{PI, TAU};
-        let vertex = |i: usize, j: usize| -> [f32; 3] {
-            if i == 0 {
-                return [0.0, 0.0, 10.0];
-            }
-            if i == stacks {
-                return [0.0, 0.0, -10.0];
-            }
-            let (theta, phi) = (
-                PI * i as f64 / stacks as f64,
-                TAU * (j % slices) as f64 / slices as f64,
-            );
-            [
-                (10.0 * theta.sin() * phi.cos()) as f32,
-                (10.0 * theta.sin() * phi.sin()) as f32,
-                (10.0 * theta.cos()) as f32,
-            ]
-        };
-        let mut triangles: Vec<[[f32; 3]; 3]> = Vec::new();
-        for i in 0..stacks {
-            for j in 0..slices {
-                let (a, b, c, d) = (
-                    vertex(i, j),
-                    vertex(i + 1, j),
-                    vertex(i + 1, j + 1),
-                    vertex(i, j + 1),
-                );
-                if i > 0 {
-                    triangles.push([a, d, c]);
-                }
-                if i + 1 < stacks {
-                    triangles.push([a, c, b]);
-                }
-            }
-        }
-        let mut bytes = vec![0u8; 80];
-        bytes.extend_from_slice(&(triangles.len() as u32).to_le_bytes());
-        for triangle in &triangles {
-            bytes.extend_from_slice(&[0u8; 12]);
-            for coordinate in triangle.iter().flatten() {
-                bytes.extend_from_slice(&coordinate.to_le_bytes());
-            }
-            bytes.extend_from_slice(&[0u8; 2]);
-        }
-        let path = dir.join(name);
-        std::fs::write(&path, bytes).unwrap();
-        path
-    }
-
     #[test]
     fn closing_the_window_in_the_middle_of_a_real_conversion_leaves_no_temporary_file() {
         let dir = scratch_dir("exit_real");
@@ -3046,7 +3082,8 @@ pub(crate) mod tests {
         let Some(dir) = std::env::var_os(ALONE).map(PathBuf::from) else {
             return;
         };
-        let model = solidify_core::load(&write_sphere(&dir, "sphere.stl", 160, 250)).unwrap();
+        let sphere = sphere_triangles(160, 250);
+        let model = solidify_core::load(&write_binary_stl(&dir, "sphere.stl", &sphere)).unwrap();
         let ctx = context(Theme::Dark, Cjk::Chinese);
         let mut app = App {
             blockers: export_blockers(&model),
@@ -3265,13 +3302,7 @@ pub(crate) mod tests {
         frame(&ctx, &mut app, size, 0.1);
 
         // File > Open Recent > there.stl
-        let file = app
-            .probes
-            .iter()
-            .find(|(n, _)| *n == "menu_file")
-            .unwrap()
-            .1
-            .center();
+        let file = probe(&app, "menu_file").center();
         let out = click_in(&ctx, &mut app, size, file, 1.0);
         let recent = texts(&out)
             .into_iter()
@@ -3383,7 +3414,7 @@ pub(crate) mod tests {
     #[test]
     fn recognising_shapes_makes_a_round_pin_a_cylinder_and_the_card_says_so() {
         let dir = scratch_dir("shapes");
-        let model_path = write_pin(&dir, "pin.stl");
+        let model_path = write_binary_stl(&dir, "pin.stl", &pin_triangles(48));
         let size = Vec2::new(1100.0, 720.0);
         let ctx = context(Theme::Light, Cjk::Chinese);
         // (choice, faces, flat faces, cylindrical faces)
@@ -3449,13 +3480,7 @@ pub(crate) mod tests {
         };
         frame(&ctx, &mut app, size, 0.0);
         frame(&ctx, &mut app, size, 0.1);
-        let settings = app
-            .probes
-            .iter()
-            .find(|(n, _)| *n == "menu_settings")
-            .unwrap()
-            .1
-            .center();
+        let settings = probe(&app, "menu_settings").center();
 
         let mut t0 = 1.0;
         let mut choose = |app: &mut App, parent: &str, entry: &str| {
@@ -3502,13 +3527,7 @@ pub(crate) mod tests {
         let ctx = context(Theme::Dark, Cjk::first_for(app.lang));
         frame(&ctx, app, size, 0.0);
         frame(&ctx, app, size, 0.1);
-        let settings = app
-            .probes
-            .iter()
-            .find(|(n, _)| *n == "menu_settings")
-            .unwrap()
-            .1
-            .center();
+        let settings = probe(app, "menu_settings").center();
         let out = click_in(&ctx, app, size, settings, 1.0);
         // The leftmost: the card of the model colour, when it is open, has the same title.
         let parent = texts(&out)
@@ -3664,19 +3683,13 @@ pub(crate) mod tests {
                     ],
                 ),
             ];
-            for (name, probe, parent, wanted) in scenarios {
+            for (name, target, parent, wanted) in scenarios {
                 let mut app = with_model(lang);
                 app.recent = recent.clone();
                 let ctx = context(Theme::Dark, Cjk::first_for(lang));
                 frame(&ctx, &mut app, size, 0.0);
                 let before = frame(&ctx, &mut app, size, 0.1);
-                let pos = app
-                    .probes
-                    .iter()
-                    .find(|(n, _)| *n == probe)
-                    .unwrap()
-                    .1
-                    .center();
+                let pos = probe(&app, target).center();
                 let mut out = click_in(&ctx, &mut app, size, pos, 1.0);
                 if let Some(parent) = &parent {
                     let entry = texts(&out)

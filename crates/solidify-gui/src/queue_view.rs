@@ -753,8 +753,8 @@ mod tests {
 
     use super::*;
     use crate::app::tests::{
-        click_on, context, contrast_of_texts, frame, frame_with, rings, scratch_dir, text_problems,
-        wait_for, write_cube,
+        click_on, context, contrast_of_texts, frame, frame_with, probe, rings, scratch_dir, settle,
+        text_problems, wait_for, write_cube,
     };
     use crate::app::{LoadState, Notice};
     use crate::dialogs::{Kind, Outcome};
@@ -1036,10 +1036,7 @@ mod tests {
                         failures.push(format!("{lang:?} {name} {size:?}: {problem}"));
                     }
                     // The pieces are where they should be.
-                    let probe =
-                        |what: &str| app.probes.iter().find(|(n, _)| *n == what).map(|(_, r)| *r);
-                    let card = probe("queue").unwrap();
-                    let rows = probe("queue_rows").unwrap();
+                    let (card, rows) = (probe(&app, "queue"), probe(&app, "queue_rows"));
                     if !card.contains_rect(rows) {
                         failures.push(format!("{lang:?} {name} {size:?}: rows outside the card"));
                     }
@@ -1049,12 +1046,12 @@ mod tests {
                             rows.height()
                         ));
                     }
-                    let button = match name {
-                        "ready" => probe("queue_convert"),
-                        "finished" => probe("queue_close_bottom"),
-                        _ => probe("queue_cancel"),
-                    }
-                    .unwrap_or_else(|| panic!("{name}: no main button"));
+                    let main_button = match name {
+                        "ready" => "queue_convert",
+                        "finished" => "queue_close_bottom",
+                        _ => "queue_cancel",
+                    };
+                    let button = probe(&app, main_button);
                     if !card.contains_rect(button) || button.top() < rows.bottom() {
                         failures.push(format!(
                             "{lang:?} {name} {size:?}: button {button:?} rows {rows:?} card {card:?}"
@@ -1220,9 +1217,7 @@ mod tests {
         let ctx = context(Theme::Dark, Cjk::Chinese);
         let mut app = App::default();
         app.accept_many(&ctx, files);
-        for t in [0.0, 0.1, 0.2] {
-            frame(&ctx, &mut app, SMALL, t);
-        }
+        settle(&ctx, &mut app, SMALL);
 
         // Convert all.
         let (ctx, _) = click_on(Theme::Dark, &mut app, SMALL, "queue_convert");
@@ -1312,13 +1307,7 @@ mod tests {
         // files that nothing shows and nothing can cancel.
         frame(&ctx, &mut app, LARGE, 0.0);
         frame(&ctx, &mut app, LARGE, 0.1);
-        let file = app
-            .probes
-            .iter()
-            .find(|(n, _)| *n == "menu_file")
-            .unwrap()
-            .1
-            .center();
+        let file = probe(&app, "menu_file").center();
         let out = click_in(&ctx, &mut app, LARGE, file, 1.0);
         let recent = texts(&out)
             .into_iter()

@@ -13,17 +13,8 @@ program was written). Not yet reviewed by the maintainer. Nothing here was opene
 
 ## How to read this report
 
-- **Evidence tags**, as in [the input formats study](input-formats-study.md): `[V]` = checked
-  in a source during this study (link given); `[K]` = from my own knowledge, not re-checked;
-  `[?]` = could not be verified. "Via search" after `[V]` means I saw the fact in a
-  search-result summary and could not open the page myself (the Autodesk forums and blog
-  refuse automated readers, the SOLIDWORKS help needs a browser). A claim with no tag is
-  something I measured or a judgement of mine, and says which.
-- **Sizes** are in MB = 2^20 bytes, as in the other reports of this wave, unless the unit is
-  written. "Default" is what `solidify convert` writes today (`sw-dev` 98472b7, aligned shapes).
-- **Measured** means measured on this server, one thread, lowest priority: the times are
-  indicative. **OpenCASCADE** is `cadquery-ocp` 8.0.1.1 (OpenCASCADE 8.0), the reader of
-  `scripts/verify_step.py`.
+- **Evidence tags**: `[V]` = checked in a source during this study (link given; "via search" = seen in a search summary, the page could not be opened); `[K]` = from my own knowledge, not re-checked; `[?]` = could not be verified. A claim with no tag is something I measured or a judgement of mine, and says which.
+- **Sizes** are in MB = 2^20 bytes unless the unit is written; "default" is what `solidify convert` writes at `sw-dev` 98472b7 (aligned shapes). **Measured** = on one thread at the lowest priority, the times are indicative; OpenCASCADE is `cadquery-ocp` 8.0.1.1 (OpenCASCADE 8.0), the reader of `scripts/verify_step.py`.
 
 ## 1. The answer first
 
@@ -198,20 +189,7 @@ for a `.stpZ` [K]: a second name `part.step.zip` (the same archive, the inner fi
 
 ### 3.5 What I would build (after the lead agrees)
 
-- `crates/solidify-core/src/step/zipped.rs`: write the STEP text into memory with the existing
-  `write_step`, then `zipwrite::write_zip_file` (atomic, never overwrites without being asked,
-  the same as the default). About 60 lines and the tests: the archive has one entry named like
-  the file with `.stp`; the inflated text equals the plain output byte for byte; OpenCASCADE
-  judges the inflated file; refusal to overwrite; a name that is too long. No change of the
-  default writer: a hook in `convert.rs::export_step` and a flag.
-- CLI: `--zip` (the result is `<name>.stpZ`), or by the extension of `-o` (`.stpz`, `.zip`).
-  Batch: the same for every model. Window: a check box in the Output block would need new texts
-  in 17 languages and the font subsets, which only Navy may touch: do it only if the
-  maintainer asks.
-- Memory: the simple way holds the text and its deflated copy (228 MB for the zipping alone on
-  the model A, on top of the conversion's own); a streaming deflate (`miniz_oxide::deflate::core`,
-  in the same crate and feature set) with a ZIP data descriptor would keep it near today's
-  figure. About 120 more lines; worth it only if the memory matters.
+The plan (a `step/zipped.rs`, `export_step_zipped`, `--zip`; about 60 lines for the simple way and 120 more for a streaming deflate) was to be built only if Fusion opened a `.stpZ`. It does not (2026-11-17): the plan is kept in 10.4 as the record of what it would have been.
 
 ## 4. Option 2: AP242 tessellated geometry
 
@@ -391,27 +369,20 @@ line as "lightweight", and the result card would say what was changed:
 
 ## 8. Recommendation, and what to ask the maintainer
 
-**Build, if the lead agrees:** the zipped output of section 3.5, about a day with its tests,
-as `--zip` on the command line. **Do not build** options 2 and 3. Do not spend on option 4
-until the recognition of Team 1 has said how many faces are really left.
+**Build, if the lead agrees:** the zipped output (3.5), about a day with its tests, as `--zip` on the command line. **Do not build** options 2 and 3. Do not spend on option 4 until the recognition of Team 1 has said how many faces are really left.
 
-**One sitting in Fusion, six files** (all from `model G`, 1,578 triangles, so they open
-at once; the kit is made with notes in English for the lead to translate):
+**One sitting in Fusion, six files** (all from `model G`, 1,578 triangles; the kit has notes in English for the lead to translate):
 
-| File | Size, KB (2^10 bytes) | What it is | What to look for |
+| File | KB | What it is | What to look for |
 |---|---:|---|---|
 | `model-g-default.step` | 432 | what the program writes today | the control: solid body, 503 faces |
-| `model-g-default.stpZ` | 105 | the same, zipped (one entry `model-g-default.stp`) | does Fusion take the file (Upload and Open), or refuse it? If it refuses, rename to `.zip`, extract, open the `.stp` |
+| `model-g-default.stpZ` | 105 | the same, zipped (one entry `model-g-default.stp`) | does Fusion take the file (Upload and Open)? If not, rename to `.zip`, extract, open the `.stp` |
 | `model-g-triangles.step` | 1,020 | one advanced face per triangle: the M1 form, opened in Fusion before | solid body, 1,578 faces; how long it takes |
 | `model-g-faceted-planes.step` | 517 | form 3b | **solid body or mesh body?** how many faces if a solid |
 | `model-g-faceted-plain.step` | 210 | form 3a, the classic `FACE` and `POLY_LOOP` | an error, nothing, a mesh, or a solid? |
 | `model-g-tessellated.step` | 50 | AP242 `TESSELLATED_SOLID` | an error, nothing, a mesh body, or a solid? |
 
-For each: what the browser tree shows (solid body, mesh body, surface body), the number of
-faces, the time to open, and any message. What only this test can settle: whether Fusion reads
-a `.stpZ`; whether a faceted B-rep is a mesh or a solid there; whether tessellated AP242 is
-read at all; and, for the future, whether a `FACETED_BREP` with 150,000 faces opens faster than
-the default.
+For each: what the browser tree shows (solid, mesh or surface body), the number of faces, the time to open, any message. Only this test can settle whether Fusion reads a `.stpZ` (answered: no, 2026-11-17), whether a faceted B-rep is a mesh or a solid there, whether tessellated AP242 is read at all, and whether a `FACETED_BREP` with 150,000 faces opens faster than the default.
 
 ## 9. Sources
 
@@ -472,35 +443,16 @@ waiting for the maintainer, and where everything is.
 
 ### 10.3 Where the tools are (the author's session folder, `<scratch>/work/mint/`; it may not survive)
 
-- `spike/`: a Rust crate over `solidify-core` that writes the faceted and tessellated variants and measures DEFLATE
-  (`mint-spike variants|deflate`), and the OpenCASCADE probes (`occ_probe.py`, `occ_xde.py`) and `make_hybrids.py`. Not
-  in the repository; section 2 says how they were made.
-- `kit-probe/`: the six small files for the maintainer and their English read-me (section 8).
-- `vs/`: the old script, the 88-file old-versus-new comparison (`compare_old_new.py`), the profiling experiments and the
-  logs of the final runs. `research/`: the text of the CAx-IF practices (compression v1.3, tessellated geometry v1.1).
+The tools of the study (a Rust spike over `solidify-core` that writes the faceted and tessellated variants and measures DEFLATE, the OpenCASCADE probes, the six small files of the kit and their English read-me, the 88-file old-versus-new comparison, the CAx-IF practices as text) were in the author's session folder and are not in the repository; section 2 says how they were made.
 
 ### 10.4 What the maintainer's answers decide (the kit, section 8)
 
 **Answered on 2026-11-17: `model-g-default.stpZ` does not open in Fusion**, so the second case below holds (the zip stays a
 storage and transfer container, **not built**) and the first one, the plan to build it, is kept only as the record of what
 it would have been. The other answers (the polyline files, the B-spline faces, the voids) are in
-[architecture.md](architecture.md#the-size-of-the-step-file).
+[architecture.md](../architecture.md#the-size-of-the-step-file).
 
-- **`model-g-default.stpZ` opens in Fusion as it is** -> reopen the zip option and build it like this. A new file
-  `crates/solidify-core/src/step/zipped.rs` (a `mod zipped;` line in `step/mod.rs`, a `pub use` in `lib.rs`) with a
-  function beside `convert.rs::export_step`, called `export_step_zipped`: **not** a new field of `ExportOptions` or a new
-  `OutputFormat` (the window matches on them). It writes `<name>.stpZ`, a ZIP with one entry `<name>.stp` (CAx-IF
-  v1.3, ISO 10303-21:2016 Annex A.4), atomically and never over a file that exists (`write_atomically`, as the plain
-  output does). **Streaming deflate**: `miniz_oxide::deflate::core` (`CompressorOxide`, `compress`, `TDEFLFlush`,
-  `create_comp_flags_from_zip_params`: the same crate and features, no new dependency), a local header with bit 3 of the
-  flags set (sizes and CRC after the data), a data descriptor, the central directory and the end record as
-  `zipwrite.rs` writes them; the incremental CRC is `crc32_update` in `threemf/zip.rs`, private today: make it
-  `pub(crate)` (the smallest edit). The memory stays near the converter's 105 MB; the simple way (the text in memory, then
-  `zipwrite::write_zip_file`) costs 228 MB more on the model A. Level 6 (5 s on the model A, 22.7%). CLI: `--zip` in
-  `main.rs` and `batch.rs` (the result is `<name>.stpZ`; `-o` with `.stpz` or `.zip` may choose it). Tests: one entry
-  with the right name; the inflated text equals the plain output byte for byte; OpenCASCADE judges the inflated file;
-  no overwrite; a name of 255 bytes. A window check box needs new texts in 17 languages and the font subsets: only if the
-  maintainer asks.
+- **`model-g-default.stpZ` opens in Fusion as it is** -> reopen the zip option and build it: `crates/solidify-core/src/step/zipped.rs` with `export_step_zipped` beside `convert.rs::export_step` (**not** a new field of `ExportOptions` or a new `OutputFormat`: the window matches on them); it writes `<name>.stpZ`, a ZIP with one entry `<name>.stp` (CAx-IF v1.3, ISO 10303-21:2016 Annex A.4), atomically and never over a file that exists (`write_atomically`). **Streaming deflate** with `miniz_oxide::deflate::core` (same crate, no new dependency), a local header with bit 3 set, a data descriptor, the central directory and end record as `zipwrite.rs` writes them, the incremental CRC `crc32_update` of `threemf/zip.rs` made `pub(crate)`; the memory stays near the converter's 105 MB (the simple way, the text in memory then `zipwrite::write_zip_file`, costs 228 MB more on the model A); level 6 (5 s on the model A, 22.7%). CLI: `--zip` in `main.rs` and `batch.rs` (`-o` with `.stpz` or `.zip` may choose it). Tests: one entry with the right name; the inflated text equals the plain output byte for byte; OpenCASCADE judges the inflated file; no overwrite; a name of 255 bytes. A window check box needs new texts in 17 languages and the font subsets: only if the maintainer asks.
 - **It does not open** -> the zip stays a storage and transfer container, not built (the lead's decision of 2026-11-16).
 - **`model-g-faceted-planes.step` is a solid body** -> reconsider a "faceted" mode, but only for models where the recognition
   finds little: it is 2 times lighter than `--triangles` and 1.1 to 1.2 times *heavier* than the default where planes

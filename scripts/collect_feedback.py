@@ -5,7 +5,7 @@
 
 """Collects the reports that came in about Solidify and sums them up.
 
-The window of the Help menu writes a report (see doc/feedback-design.md): a block that this
+The window of the Help menu writes a report (see doc/design/feedback-design.md): a block that this
 script reads, the person's text and some details, and the person files it as a GitHub issue.
 This script reads the issues and writes
 

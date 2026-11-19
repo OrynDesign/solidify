@@ -314,14 +314,13 @@ mod tests {
 
     use std::path::{Path, PathBuf};
 
-    use eframe::egui::{Event, FullOutput, Pos2, RawInput, Theme};
+    use eframe::egui::{Pos2, Theme};
 
     use super::*;
     use crate::app::LoadState;
     use crate::app::tests::{
-        click_in, context, frame_with, rings, scratch_dir, texts, with_model, write_cube,
+        Rig, card_texts, elided, key_event, rings, scratch_dir, texts, with_model, write_cube,
     };
-    use crate::fonts::Cjk;
     use crate::model_colour::Rgb;
     use crate::settings::{Surfaces, ThemeChoice};
 
@@ -330,25 +329,7 @@ mod tests {
     /// Smaller than the window may be made: the card must still fit.
     const TINY: Vec2 = Vec2::new(700.0, 480.0);
 
-    /// A window and the clock of its frames, so that a test reads like what a person does.
-    struct Rig {
-        ctx: egui::Context,
-        app: App,
-        size: Vec2,
-        time: f64,
-    }
-
     impl Rig {
-        fn new(app: App, theme: Theme, size: Vec2) -> Rig {
-            let ctx = context(theme, Cjk::first_for(app.lang));
-            Rig {
-                ctx,
-                app,
-                size,
-                time: 0.0,
-            }
-        }
-
         /// A window with settings that a reset would forget, in a file of their own.
         fn customised(dir: &Path, size: Vec2) -> Rig {
             let app = App {
@@ -363,58 +344,6 @@ mod tests {
             rig.app.recent = vec![PathBuf::from("/models/a.stl")];
             rig.app.save_settings();
             rig
-        }
-
-        fn frame_with(&mut self, more_input: impl FnOnce(&mut RawInput)) -> FullOutput {
-            self.time += 0.1;
-            frame_with(&self.ctx, &mut self.app, self.size, self.time, more_input)
-        }
-
-        fn frame(&mut self) -> FullOutput {
-            self.frame_with(|_| {})
-        }
-
-        /// Frames until what was opened has settled.
-        fn settle(&mut self) -> FullOutput {
-            let mut out = self.frame();
-            for _ in 0..3 {
-                out = self.frame();
-            }
-            out
-        }
-
-        /// One frame in which `key` is pressed.
-        fn press(&mut self, key: Key) -> FullOutput {
-            self.frame_with(|input| {
-                input.events.push(Event::Key {
-                    key,
-                    physical_key: Some(key),
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Modifiers::NONE,
-                });
-            })
-        }
-
-        /// A click at `pos` (seven frames: the pointer arrives, is pressed and let go).
-        fn click(&mut self, pos: Pos2) -> FullOutput {
-            let out = click_in(&self.ctx, &mut self.app, self.size, pos, self.time + 0.1);
-            self.time += 0.7;
-            out
-        }
-
-        fn probe(&self, name: &str) -> Rect {
-            self.app
-                .probes
-                .iter()
-                .find(|(n, _)| *n == name)
-                .unwrap_or_else(|| panic!("{name} was not drawn"))
-                .1
-        }
-
-        fn click_on(&mut self, name: &str) -> FullOutput {
-            let at = self.probe(name).center();
-            self.click(at)
         }
 
         fn has_focus(&self) -> bool {
@@ -588,15 +517,7 @@ mod tests {
         let mut rig = Rig::customised(&dir, BIG);
         rig.app.reset_settings();
         rig.settle();
-        rig.frame_with(|input| {
-            input.events.push(Event::Key {
-                key: Key::Tab,
-                physical_key: Some(Key::Tab),
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::SHIFT,
-            });
-        });
+        rig.frame_with(|input| input.events.push(key_event(Key::Tab, Modifiers::SHIFT)));
         rig.frame();
         rig.press(Key::Enter);
         assert!(!rig.app.reset_card.open);
@@ -736,40 +657,6 @@ mod tests {
         rig.press(Key::Tab);
         let out = rig.frame();
         assert_eq!(rings(&out, p), [rig.probe("reset_confirm").expand(3.0)]);
-    }
-
-    /// The texts that the card painted: those of `with` that `without` (the same window with
-    /// the card closed) does not have.
-    fn card_texts(with: &FullOutput, without: &FullOutput) -> Vec<(Rect, Rect, String)> {
-        let mut under = texts(without);
-        let mut mine = Vec::new();
-        for text in texts(with) {
-            match under.iter().position(|u| u.2 == text.2 && u.0 == text.0) {
-                Some(at) => {
-                    under.swap_remove(at);
-                }
-                None => mine.push(text),
-            }
-        }
-        mine
-    }
-
-    /// The texts that were cut short with an ellipsis.
-    fn elided(out: &FullOutput) -> Vec<String> {
-        fn walk(shape: &egui::Shape, found: &mut Vec<String>) {
-            match shape {
-                egui::Shape::Text(text) if text.galley.elided => {
-                    found.push(text.galley.job.text.clone());
-                }
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, found)),
-                _ => {}
-            }
-        }
-        let mut found = Vec::new();
-        for clipped in &out.shapes {
-            walk(&clipped.shape, &mut found);
-        }
-        found
     }
 
     /// What is wrong with the card of `lang` in a window of `size` (judged on its own: the

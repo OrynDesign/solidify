@@ -166,7 +166,6 @@ class Classification(unittest.TestCase):
             "Cargo.lock",
             "README.md",
             "doc/status.json",
-            "doc/logo/solidify-logo.svg",
             "samples/real-world/model-a.stl",
             "samples/real-world/model-e.STL",
             "samples/real-world/SHA256SUMS",

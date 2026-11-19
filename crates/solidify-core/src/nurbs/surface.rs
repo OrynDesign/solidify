@@ -260,15 +260,12 @@ impl BSplineSurface {
         (u, v, best.sqrt())
     }
 
-    /// The distinct knots along `u` and their multiplicities, as a STEP file lists them (for the
-    /// writer of a later slice; tested here).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The distinct knots along `u` and their multiplicities, as a STEP file lists them.
     pub(crate) fn knot_list_u(&self) -> (Vec<usize>, Vec<f64>) {
         knot_list(&self.knots_u)
     }
 
     /// The distinct knots along `v` and their multiplicities.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn knot_list_v(&self) -> (Vec<usize>, Vec<f64>) {
         knot_list(&self.knots_v)
     }
@@ -298,7 +295,6 @@ fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn knot_list(knots: &[f64]) -> (Vec<usize>, Vec<f64>) {
     let mut multiplicities: Vec<usize> = Vec::new();
     let mut distinct: Vec<f64> = Vec::new();

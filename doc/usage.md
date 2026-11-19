@@ -104,11 +104,10 @@ A few details:
   again when the program is started from another folder. While a conversion or a queue is writing, the models are
   greyed too (see **Close model** below).
 - **Show in folder** opens the file manager with the file selected: Explorer on
-  Windows (`explorer /select,`, with backslashes: a path that came with forward slashes on the command line is turned
-  into one, because Explorer is known to select nothing for it; not tried on a real PC); on macOS the entry is called **Reveal in Finder**
-  (`open -R`); on Linux the file manager is asked through D-Bus
-  (`org.freedesktop.FileManager1.ShowItems`, by `dbus-send`), and when that fails the
-  folder is opened with `xdg-open`. The arguments of the commands are checked by tests;
+  Windows (a path that came with forward slashes on the command line is turned into one with backslashes,
+  because Explorer is known to select nothing for it; not tried on a real PC); on macOS the entry is called **Reveal in Finder**;
+  on Linux the file manager is asked through D-Bus, and when that fails the folder is opened with `xdg-open`
+  ([Linux study](design/linux-port-study.md#310-show-in-folder)). The arguments of the commands are checked by tests;
   only the one of Windows has been run on a real system.
 - **Close model** also stops reading a model that is still being read. While a STEP
   file is being written (one conversion, or a queue) **Import**, the models of **Open Recent**, **Export**,
@@ -118,36 +117,28 @@ A few details:
   complete, so it is never half written. **Closing the window anyway** (its close button, or Cmd+W or Cmd+Q on a
   Mac) tells a queue to start no new file, gives the files under way, and a single conversion, **at most 3
   seconds** to finish, and then removes the temporary files of the writes that did not end, so that nothing stays
-  next to the model. Read in the code and tested with stand-ins and with a real conversion of a sphere of 80,000
-  triangles in a process of its own; the close button of a real window, Cmd+Q (it reaches the same code through
-  `applicationWillTerminate:` in `winit` and `LoopExiting` in `eframe`, by reading) and, on Windows, the removal of a
-  file that a worker still holds open were not tried.
+  next to the model. Tested with stand-ins and with a real conversion in a process of its own; **not tried**: the
+  close button of a real window, Cmd+Q (read in the code, which reaches the same path: [macOS study](design/macos-port-study.md)) and, on Windows, the removal of a file that a worker still holds open.
 - The window is **dark** until you choose otherwise. **PC mode** makes it follow the
   light or dark setting of the computer, also when that changes while the program
-  runs. (On Linux the program asks the desktop every three seconds through `dbus-send`,
-  `gdbus` or `gsettings`; on Windows and macOS the window system says. When the portal, or the `color-scheme` setting,
-  answers "no preference" the look is not simply light: the name of the GTK theme (`gsettings get
-  org.gnome.desktop.interface gtk-theme`) decides, and a name with "dark" in it, such as `Adwaita-dark` or
-  `Breeze-Dark`, gives a dark window. Desktops that keep their GTK theme under other keys, MATE, Cinnamon and XFCE,
-  are not covered and stay light. The rule is tested with the answers chosen by the tests; no desktop but the
-  server's was tried.)
+  runs. (On Linux the program asks the desktop every three seconds; when the desktop answers "no preference" the
+  name of the GTK theme decides, and a name with "dark" in it gives a dark window; MATE, Cinnamon and XFCE are
+  not covered and stay light. The rule is tested with the answers chosen by the tests and no desktop but the
+  server's was tried: [Linux study](design/linux-port-study.md#38-pc-mode-cannot-see-the-desktop-theme).)
 - **Model colour** changes the colour of the model in the 3D preview. The swatch in the menu is the colour in
-  use (the default one, the grey-blue of the look, until you choose). **Choose a colour...** opens a small card that
-  floats at the top right, over the inspector, and is **not modal**: the model stays in view, turns with the mouse
-  and **changes live** while you choose. The card has a square (saturation to the right, brightness upwards), a bar
-  of hues, a swatch with a field for the hex value (`#RRGGBB`; `RRGGBB` and `#RGB` are read too, in capitals or not;
-  it turns red while the text is no colour, and nothing changes then) and three number fields, R, G and B, that you
-  drag or type in. There is no OK and no Cancel: **Reset to default colour** (in the card and in the menu, greyed
-  while it is the default) is the way back, and **Close**, **Escape** or choosing the entry again closes the card
-  (Escape leaves the card alone while a menu, the window of the Help menu or a native dialog is open). The colour
-  chosen is that of a face that looks at the light: the others are darker, down to 30% of it, as before. **Only the
-  Model view uses it.** *Deviation* and *Shapes* keep their colours, which mean something, and **surfaces seen from
-  behind stay orange** whatever you choose: a model chosen orange loses that signal (holes and flipped triangles are
-  still listed in the inspector). The colour is the same in the dark and the light look; with no choice made the
-  model follows the look, as it always did. It is remembered (see below). **Never seen on a screen**: the card and
-  the picture of the colour were laid out in memory with no display and the shader drew the colour on Mesa
-  (`scripts/check_shaders.py`); how the square and the bar look, and the live change, are for the first hand test
-  ([the design note](model-colour-design.md) has the steps).
+  use (the default one, the grey-blue of the look, until you choose). **Choose a colour...** opens a small card at
+  the top right that is **not modal**: the model stays in view, turns with the mouse and **changes live** while you
+  choose. It has a colour square, a bar of hues, a field for the hex value (`#RRGGBB`; `RRGGBB` and `#RGB` are read
+  too, in capitals or not; it turns red while the text is no colour, and nothing changes then) and three number
+  fields, R, G and B. There is no OK and no Cancel: **Reset to default colour** (in the card and in the menu, greyed
+  while it is the default) is the way back, and **Close**, **Escape** or choosing the entry again closes the card.
+  The colour chosen is that of a face that looks at the light: the others are darker, down to 30% of it, as before.
+  **Only the Model view uses it.** *Deviation* and *Shapes* keep their colours, which mean something, and **surfaces
+  seen from behind stay orange** whatever you choose: a model chosen orange loses that signal (holes and flipped
+  triangles are still listed in the inspector). The colour is the same in the dark and the light look; with no
+  choice made the model follows the look, as it always did. It is remembered (see below). **Never seen on a
+  screen**: how the square and the bar look, and the live change, are for the first hand test ([the design
+  note](design/model-colour-design.md) has the layout of the card and the steps).
 - **Help** has three entries: **Report a problem...** and **Send a request or feedback...**, always enabled, open a card
   that writes a report for the project's GitHub page and, if you ask, a zip with the model and the result. What it does,
   and what it never puts in a report: [Reporting a problem or sending feedback](#reporting-a-problem-or-sending-feedback).
@@ -157,7 +148,7 @@ A few details:
   interface (free software, version 3 or any later version, **without any warranty**), two addresses that open in the browser (the
   licence on gnu.org and the project's repository) and a line that points to the file `NOTICE`. It is in English in every
   language, because it is the wording of the licence; only its title and the menu entry are translated. **Close** and Escape close
-  it; the keyboard starts on Close. What it covers and why: [Licensing](licensing.md).
+  it. What it covers and why: [Licensing](licensing.md).
 - **Reset settings...** asks first, in a card of the window (not a message box of the system): **Cancel** and Escape change
   nothing, and the keyboard starts on Cancel, so that a double Enter cannot reset anything (never seen on a screen yet).
   If you agree, the settings file is deleted and
@@ -191,8 +182,7 @@ recent = C:\Users\you\models\gear-housing.stl
 language (`it`, `fr`, `de`...) and `surfaces` is `aligned`, `shapes-only`, `flat` or
 `triangles`. (`shapes` and `merge`, which earlier versions saved as their default,
 are read as `aligned`.) `model_colour` is there **only when you chose a colour** (`#RRGGBB` in capitals, one colour for both
-looks): without the line the model has the colour of the look, and the file of a person who never chose one is the same as
-before; a value that is no colour is ignored, and a program from before the colour skips the line and drops it the next time it saves. **To reset everything use Settings > Reset settings..., or
+looks): without the line the model has the colour of the look; a value that is no colour is ignored. **To reset everything use Settings > Reset settings..., or
 delete the file.** A line that makes no sense is ignored; if the file cannot be read
 or written, Solidify says nothing and uses the defaults.
 
@@ -202,20 +192,18 @@ it writes only the lines it knows, it drops them the next time it saves: read fr
 not remembered: it is chosen for each model, or declared by the file. **Decided by the maintainer on 2026-11-16, not built:** Help >
 "Check for updates" will open the Releases page of the repository in the browser (the program itself makes no network call), and later
 a notice at start-up when a newer version exists, **on by default** and with no question at the first run, that carries the version and
-a link and nothing else (no download and no installation inside the program) and can be switched off in Settings; whether it also
-announces pre-releases is undecided. It starts when the repository becomes public, which he will do when a stable version converts STL
-to STEP with enough reliability, precision and lightness; until then the page that the Help card opens is a 404 for outsiders
-([Architecture](architecture.md#the-window) has the detail).
+a link and nothing else and can be switched off in Settings. It starts when the repository becomes public; until then the page that the
+Help card opens is a 404 for outsiders ([the roadmap](roadmap.md#roadmap) has the decision and what is undecided,
+[Architecture](architecture.md#the-window) the detail).
 
 ### The look
 
 The logo is the Solidify mark: a black tile with an S in a cyan-to-blue gradient and, behind it, the
 same S with a triangle mesh in it (`brand/solidify-mark.svg`). The window takes its colours from the
 brand's Ocean palette: near-black in the dark look and white with a wash of cyan in the light one, and
-cyan as the one accent colour (a deeper cyan, Ocean Ink, where the surface is light, because cyan
-alone is too pale for lines and small text on white) for the Convert button, the highlighted menu
-entry, the active toggle and the drag-and-drop highlight. Both looks keep every text readable: the
-contrast of each pair is measured by tests and listed in [visual-identity.md](visual-identity.md).
+cyan as the one accent colour (a deeper cyan, Ocean Ink, where the surface is light) for the Convert button,
+the highlighted menu entry, the active toggle and the drag-and-drop highlight. Both looks keep every text
+readable: the contrast of each pair is measured by tests and listed in [visual-identity.md](visual-identity.md).
 
 **Navigating the 3D preview**
 
@@ -266,19 +254,8 @@ solidify convert model.stl --report faces.json   also write what every face beca
 solidify convert a.stl b.3mf models/ -r   several files and folders: a batch (see below)
 ```
 
-A conversion looks like this (an L-shaped bracket of 20 triangles becomes 8
-faces):
-
-```text
-$ solidify convert l_bracket.stl
-Read l_bracket.stl: 20 triangles, closed solid
-Wrote l_bracket.step: 1 solid(s), 8 faces (8 planar), 18 edges, 12 vertices, 7.6 KB
-Deviation: 0 mm at most, 0 mm on average (distance from the vertices of the STL to the result).
-Units: millimetres (the file declares no unit; use --unit to change it).
-```
-
-and a plate with rounded corners, a boss, four holes and a bore (3,568 triangles)
-becomes 7 flat faces and 10 cylinders:
+A conversion looks like this (a plate with rounded corners, a boss, four holes and a bore, 3,568 triangles,
+becomes 7 flat faces and 10 cylinders):
 
 ```text
 $ solidify convert bracket.stl
@@ -288,56 +265,28 @@ Deviation: 3.7e-6 mm at most, 8.1e-7 mm on average (distance from the vertices o
 Units: millimetres (the file declares no unit; use --unit to change it).
 ```
 
-and a plate with a countersunk bore and a boss with a chamfered rim (2,426 triangles)
-becomes 12 faces, three of them cones:
-
-```text
-$ solidify convert chamfered.stl
-Read chamfered.stl: 2426 triangles, closed solid
-Wrote chamfered.step: 1 solid(s), 12 faces (7 planar, 2 cylindrical, 3 conical), 24 edges, 15 vertices, 11.1 KB
-Deviation: 1.9e-6 mm at most, 3.8e-7 mm on average (distance from the vertices of the STL to the result).
-Units: millimetres (the file declares no unit; use --unit to change it).
-```
+A plate with a countersunk bore and a boss with a chamfered rim (`chamfered.stl`, 2,426 triangles) becomes 12 faces (7 planar, 2 cylindrical, 3 conical), 24 edges, 15 vertices, 11.1 KB, with a deviation of 1.9e-6 mm at most and 3.8e-7 mm on average.
 
 The **Deviation** line says how far the vertices of the STL had to be moved: for every vertex of the
 STL that became a corner of the result, how far it was moved to that corner, and for any other vertex the distance to
 the faces it is a corner of; the largest and the mean (the window shows it on the result card, in the unit you
 chose). It is the rounding of the numbers when the model is made of CAD faces and axis-aligned (the 3.7e-6 above is
 what an `f32` coordinate of 20 can be off by), and larger when the STL is rough: a mesh from a scan has no exact
-planes or cylinders, and this is how far the ones Solidify fitted are from it. Only the vertices are measured. The flat
+planes or cylinders, and this is how far the ones Solidify fitted are from it. Only the vertices are measured: the flat
 triangles of a tessellated cylinder cut inside its true surface between their corners, and that gap belongs to the
 mesh: the file has the cylinder itself.
 
 **It is not the distance between the STL and the result**, whatever the line in brackets says. A corner may be
 moved along the faces it lies in, which costs nothing in distance but counts here: on a part turned about a skew axis
-the line says **5 to 57 times more** than OpenCASCADE measures from the same vertices to the file (the `offset` part
-turned: 0.0128 mm against 2.2e-4 mm; the turned bracket 2.4e-5 against 4.7e-6), and where a cylinder is cut by another
-cylinder or by a tilted plane (the saddle B-spline edges) it can say **0.3 to 0.5 times less** (the `slanted` part:
-1.2e-6 mm against 3.3e-6 mm). For an axis-aligned part the two agree (the `offset` part: 5.8e-5 mm both). The
-**uncertainty that the STEP file declares** is another number: four times the largest distance of a corner or of an
+the line says **5 to 57 times more** than OpenCASCADE measures from the same vertices to the file, and where a cylinder
+is cut by another cylinder or by a tilted plane (the saddle B-spline edges) it can say **0.3 to 0.5 times less**; for an
+axis-aligned part the two agree (the `offset` part: 5.8e-5 mm both; the other measurements are in [How it works](how-it-works.md#m4---the-deviation-and-the-alignment)).
+The **uncertainty that the STEP file declares** is another number: four times the largest distance of a corner or of an
 edge from the surfaces it bounds (never less than 1e-7 in the unit of the file), and a CAD that uses it as its
 tolerance (OpenCASCADE does) follows that one.
 
-Example report:
-
-```text
-$ solidify info model.stl
-File          : model.stl (binary STL)
-Triangles     : 1998000
-Vertices      : 999002
-Bounding box  : 2 x 2 x 2 (in the units of the file)
-Surface area  : 12.566314
-Volume        : 4.188752
-Shells        : 1
-Watertight    : yes
-Orientation   : consistent
-Unit          : not declared by the file
-
-Verdict: valid closed solid.
-STEP export: possible.
-```
-
-A model that is not closed is repaired when that can be done, and `info` says what
+`info` prints the measurements of the model and a verdict (a valid model ends with `Verdict: valid closed solid.` and
+`STEP export: possible.`; a closed sphere of radius 1 of 1,998,000 triangles and 999,002 vertices reads: bounding box 2 x 2 x 2, surface area 12.566314, volume 4.188752, 1 shell, watertight, orientation consistent, no unit declared). A model that is not closed is repaired when that can be done, and `info` says what
 `convert` would do (an open box of 10 triangles, a 20 x 10 x 5 box without one side):
 
 ```text
@@ -418,9 +367,9 @@ same for all of them. The numbers are never scaled.
   files that slicers such as Bambu Studio and OrcaSlicer write, a root model that points with the
   production extension (`p:path`) into `3D/Objects/object_1.model`, are read. Colours, materials,
   textures, names and thumbnails are ignored. **What a slicer says is not the shape is left out, and a notice says how
-  many** (since 2026-11-16, [the audit](3mf-audit.md)): supports and surfaces, the **modifiers, support blockers and
+  many** (since 2026-11-16, [the audit](design/3mf-audit.md)): supports and surfaces, the **modifiers, support blockers and
   enforcers** (a part of a Bambu Studio or OrcaSlicer object, a volume of a PrusaSlicer object) and the items that the
-  slicer marks **not printable** (`printable="0"`: kept on the plate, not printed), with a line `warning: objects that are not part of
+  slicer marks **not printable** (`printable="0"`), with a line `warning: objects that are not part of
   the model (supports, surfaces, helpers) were left out: 1` before the `Wrote` line. Before this a PrusaSlicer modifier that
   stuck out of the part became part of the solid, with no word (a part of 6 mm came out 12 mm). **Refused**, with the
   reason: a **negative volume** (a cut that the slicer makes only when it slices: "this 3MF file uses negative volumes ...
@@ -434,9 +383,7 @@ same for all of them. The numbers are never scaled.
   written for hostile files: every size and offset is checked, an entry may not inflate beyond
   what the directory says (nor beyond 4 GiB), checksums are verified and a DOCTYPE is refused; the events of the XML
   (a tag, a text, a comment) are counted over all the parts and a package stops at **250 million** of them ("more than
-  250000000 tags, texts and comments: too many for Solidify": a 1 MB package that inflates to 1 GiB of `<a/>` is refused
-  after about 25 s in a release build, where it used to be read to the end), and the namespaces of the model are read
-  in linear time (40,000 `xmlns:` declarations took 19 s in a debug build). **Not done:** the attributes of the XML are
+  250000000 tags, texts and comments: too many for Solidify"). **Not done:** the attributes of the XML are
   not unescaped, so `id="&#49;"` is refused ("`&#49;` is not an index").
 - **OBJ.** Only `v` (a vertex; a weight or an `r g b` colour after it is read past), `f` (a
   face of three or more corners, written `v`, `v/vt`, `v//vn` or `v/vt/vn`; a negative index
@@ -489,13 +436,13 @@ OpenCASCADE: all valid, with the bounding box, volume and area of the STL. **One
 Bambu Studio 3MF of the maintainer (`samples/real-world/model-b.3mf`; it was refused on 2026-11-14 for the void it
 holds and converts now, 4 solids and a void); what is said above about PrusaSlicer, Cura and the parts of Bambu Studio and
 OrcaSlicer other than a normal part was written from the programs' sources and documentation, and the real files that would settle
-it are listed in [the audit](3mf-audit.md#real-files-that-would-settle-it). **No file from a scanner, a CAD program or a mesh program
+it are listed in [the audit](design/3mf-audit.md#real-files-that-would-settle-it). **No file from a scanner, a CAD program or a mesh program
 has been tried yet**, and none of the three has been opened in Fusion through 3MF, OBJ or PLY.
 
 ## Converting several models
 
 The command line and the window use one engine (`solidify-core::batch`, designed in
-[the batch design note](batch-design.md)): the models are found, named, converted on a few
+[the batch design note](design/batch-design.md)): the models are found, named, converted on a few
 threads within a memory budget, and a table says what happened to each. Every model is converted
 **on its own**, with its own repair, its own unit and its own result; one that fails does not stop
 the others.
@@ -544,20 +491,19 @@ solidify models/                            the shorthand takes folders and seve
 - **Memory.** The workers start the next model only if the estimated peak use of those running
   (8 bytes per byte of an STL, OBJ or PLY, 40 for a zipped 3MF, 13 and 65 with `--report-dir`, plus
   32 MiB each) fits a budget of 2 GiB; a model larger than that is converted alone. The estimate follows the size
-  of the file, not the number of triangles, so it is wrong in both directions (measured by the reviewer: a binary PLY is
-  47% under-estimated, an ASCII STL 3.6 times over-estimated); known, not fixed.
+  of the file, not the number of triangles, so it is wrong in both directions (a binary PLY is 47% under-estimated, an
+  ASCII STL 3.6 times over-estimated); known, not fixed ([batch design](design/batch-design.md#5-parallelism-and-memory)).
 - **Writing.** A result, a report and a summary are written under a temporary name next to the final one and
   renamed when complete, so a file that is there is never half written. The temporary name is
-  `.<the first 24 characters of the name>.<process>-<number>.solidify-tmp` (hidden on Linux and macOS, visible on
-  Windows), so two runs that write one name never touch each other's file. A run that is killed leaves its file; the
-  first write of a process into a folder removes the files of exactly that form, regular files (not a folder, not a
-  link), that are **more than 24 hours old** (the ones of a run in progress are not). A name that a file system does not
-  take fails **before any work** with a sentence: "the file name is 256 bytes long and a file system takes at most
-  255: a shorter name is needed" (Windows counts UTF-16 units, Linux and macOS bytes). A model whose name has up to 250
-  characters converts; with `--report-dir` the name of the report adds 12, so 243 (tried: 250 and 243 convert, 251
-  and 244 are refused). Known, minor: the check that a result does not exist and the rename are two steps, so a file
-  created in between is replaced without `--overwrite`; control characters in a name are printed raw in the table and
-  the notices; a name that is not valid UTF-8 shows as U+FFFD in the summary and the report.
+  `.<the first 24 characters of the name>.<process>-<number>.solidify-tmp` (hidden on Linux and macOS, visible on Windows);
+  a run that is killed leaves its file, and the first write of a process into a folder removes the files of exactly that form
+  (regular files only) that are **more than 24 hours old**. A name
+  that a file system does not take fails **before any work** with a sentence: "the file name is 256 bytes long and a file
+  system takes at most 255: a shorter name is needed" (Windows counts UTF-16 units, Linux and macOS bytes). A model whose
+  name has up to 250 characters converts; with `--report-dir` the name of the report adds 12, so 243 (tried: 250 and 243
+  convert, 251 and 244 are refused). Known, minor: the check that a result does not exist and the rename are two steps,
+  so a file created in between is replaced without `--overwrite`; control characters in a name are printed raw in the
+  table and the notices; a name that is not valid UTF-8 shows as U+FFFD in the summary and the report.
 
 A batch of five files, one of them refused, one repaired and one a text file written with six
 significant digits (see [below](#text-files-with-few-digits)); the file `notes.txt` is not a model
@@ -566,11 +512,6 @@ and is not taken from the folder (these outputs were made with the current build
 ```text
 $ solidify convert models/ --out-dir out --summary summary.json
 Converting 4 at a time.
-[1/5] models/box.stl: converted, 6 faces (0 loose) -> out/box.step
-[2/5] models/box_in.3mf: converted, 6 faces (0 loose) -> out/box_in.step
-[3/5] models/two.3mf: refused: this 3MF file holds 2 objects; Solidify converts a single object per file and does not support several yet
-[4/5] models/box_open.stl: converted, 6 faces (0 loose) -> out/box_open.step
-[5/5] models/tilted-6g.stl: converted, 17 faces (0 loose) -> out/tilted-6g.step
 
 File                  Result     Faces  Loose  Deviation  Time  Reason
 models/box.stl        converted      6      0  0 mm       0.0s
@@ -598,27 +539,25 @@ is not a model is a refused row. At the top of the card you choose where the res
 model, or in a folder), the unit of the files that declare none (a file that declares its unit keeps
 it) and whether to replace results that exist; **Convert all** runs the queue with a progress bar and
 **Cancel** lets the files under way finish. At the end a summary (*Converted: a. Refused: b. Not
-converted: c.*), **Show in folder** and **Close**. While a queue runs, dropping files does nothing and
-Import, Close model, Exit and the models of Open Recent are greyed (opening one would drop a queue whose files go on
-being written). On Linux the desktop entry passes every file (`%F`), so a file
-manager's *Open with* can give it several.
+converted: c.*), **Show in folder** and **Close**. While a queue runs, dropping files does nothing and the menu
+entries that would drop it are greyed (see **Close model** above). On Linux the desktop entry passes every file (`%F`), so a file
+manager's *Open with* can give it several. A mock-up of the card: [the batch design note](design/batch-design.md#6-window).
 
 **Never seen on a screen.** The queue is tested with real files and laid out in memory in the 17
 languages, the two looks and three sizes, but no window was run: the hand test of twelve steps, and what
 was not verified (the real file dialogs, several files from Explorer, Finder or a file manager, patterns
 typed in `cmd.exe` and PowerShell, names that differ only in case on a case-insensitive disk, the hidden
-attribute of Windows), are at the end of [the batch design note](batch-design.md).
+attribute of Windows), are at the end of [the batch design note](design/batch-design.md).
 **Checked** with OpenCASCADE: `scripts/make_batch.py` converts a mixed folder of about twenty models in the four
-formats (units declared by some 3MF files, one name in four formats, a damaged model, a model with two
-objects, a file that is no mesh, a result that exists): every converted model is a valid solid of its
-size in its unit, the same as converting it alone, with and without reports.
+formats: every converted model is a valid solid of its size in its unit, the same as converting it alone, with and
+without reports.
 
 ## Inspecting the result
 
 The result can be checked inside the tool, before it is opened in a CAD. What is shown is what is
 written: the converter recognises the faces once (`solidify_core::analyse`) and writes the STEP file and
 the report from that same analysis, so the numbers are the ones of the file. The design is in
-[the inspection design note](inspect-design.md).
+[the inspection design note](design/inspect-design.md).
 
 **In the window**, a selector at the top left of the 3D view has three entries, with a legend under it:
 
@@ -665,96 +604,57 @@ Face report: faces.json (JSON, version 1): 6 recognised faces, every triangle be
 ```
 
 The JSON has `"format": "solidify-face-report"` and a `"version"` (1) that changes only when a key is removed,
-renamed or changes meaning; keys and their order are fixed. It holds the `model` (file, unit, triangles,
+renamed or changes its meaning; keys and their order are fixed. It holds the `model` (file, unit, triangles,
 vertices, mode), the `totals` (faces, triangles, area, and the faces, triangles and area of each kind: `plane`,
 `cylinder`, `cone`, `torus`, `sphere`, `free-form`, `leftover`; the edges by kind), the `deviation` of the
-vertices (largest, mean, 95th and 99th percentile) and one entry per face in the order of the STEP file (id,
-kind, triangles, area, bounds, deviation, edges and the numbers of its surface: normal and offset of a plane;
-radius, axis and length of a cylinder; half angle of a cone; the two radii of a torus; the control points of a
-free-form wall), and one entry per patch of triangles no face took. The CSV has one row per face and per patch
-with a fixed header. The full format is in [the design note](inspect-design.md#the-format-version-1).
+vertices (largest, mean, 95th and 99th percentile), one entry per face in the order of the STEP file (with the
+numbers of its surface) and one entry per patch of triangles no face took. The CSV has one row per face and per patch
+with a fixed header. The full format is in [the design note](design/inspect-design.md#the-format-version-1).
 
-**What the numbers of a report are** (each tried on the bracket, the domed pin and a cube with the current build):
-
-- `area` and `bounds` of a face are those of **its triangles**, not of the STEP face: the facets of a cylinder cut
-  inside it. Per face the area differs from OpenCASCADE's area of the STEP face by up to 4e-4 on the bracket (about 1% on
-  tiny faces of a `--planar` file, as reported by the reviewer); added up over all the faces it is the area of the
-  mesh (to 1e-9, as reported), and 9e-6 from OpenCASCADE's on the bracket and 1.2e-4 on the domed pin.
-- `model.triangles` leaves out the degenerate triangles that were dropped: the domed pin has 13,954 in the report and
-  13,963 in the file (the `Read` line of the command line says 13,963).
-- `totals.faces` counts the recognised faces **and** the triangles that no face took; `faces` lists the recognised
-  faces only. `totals.kinds.leftover.faces` counts triangles, while `totals.patches` counts the patches (groups of
-  such triangles that touch). With `--triangles` nothing is recognised: `faces` is empty, `totals.faces` is the number
-  of triangles (3,568 for the bracket) and there is one patch per connected group (1 for the bracket, 2 for the pin of
-  two solids).
-- `deviation` is the number of the *Deviation* line, see [Command line](usage.md#command-line): measured to the
-  surfaces as if unbounded, not to the B-spline edges, and the 99th percentile never exceeds the maximum (it could by
-  1e-8 before).
-- The STEP header holds the file name and the time, so two conversions of one model differ in `FILE_NAME`: they are
-  byte for byte equal only after `DATA;`.
+**What the numbers of a report are** (measured on the bracket, the domed pin and a cube; the list with the figures is in
+[the design note](design/inspect-design.md#the-format-version-1)): `area` and `bounds` of a face are those of **its triangles**,
+not of the STEP face (the facets of a cylinder cut inside it), and over all the faces the area adds up to that of the mesh;
+`model.triangles` leaves out the degenerate triangles that were dropped, so it can be a few less than the `Read` line;
+`totals.faces` counts the recognised faces **and** the triangles that no face took, while `faces` lists the recognised
+faces only (with `--triangles` nothing is recognised and `faces` is empty); `deviation` is the number of the *Deviation*
+line, see [Command line](#command-line); and the STEP header holds the file name and the time, so two conversions of one
+model differ in `FILE_NAME` and are byte for byte equal only after `DATA;`.
 
 **Never seen on a screen.** The maps, the legend, the highlight of a face (a second OpenGL shader, kept apart
 so that a failure leaves *Model* working) and the faces list were tested as data and laid out in memory in the
-17 languages, but no window was run on any system. The report and the analysis are tested (counts and deviation
-equal the export for eleven parts in four modes, every triangle has an owner, the report parsed back by a
-strict reader) and were measured on a sphere of about 200,000 triangles: 1.4 s and 66 MB for the analysis.
-If a driver refuses one of the two OpenGL programs, the preview (or the legend of the maps) says why in the driver's
+17 languages, but no window was run on any system. The report and the analysis are tested (the design note has the
+numbers). If a driver refuses one of the two OpenGL programs, the preview (or the legend of the maps) says why in the driver's
 words, **cut to 300 characters** (the start and the end of a longer text, joined by dots: the first lines hold the
 error), so that a page of log does not run off the stage. Both programs compile, link and draw on Mesa's software
 renderer (`scripts/check_shaders.py`, no display: 80 checks); no real GPU or driver was tried.
 
 ## Text files with few digits
 
-The coordinates of a binary STL are `f32` numbers and nothing says they were ever rounded further. A text
-file (an ASCII STL, an OBJ, a PLY) may be: a program that prints with `%g` or C++'s default stream writes six
-significant digits, one that prints `%.4f` four decimals, and a vertex then lies off the surface of the part
-by up to half of the last digit. For a flat face that is not square to the axes that is far more than the
-rounding of an `f32`, the corners of the face are no longer coplanar, and a bracket came out as hundreds of
-flat triangles instead of its 17 faces.
+A text file (an ASCII STL, an OBJ, a PLY) may have been written with few digits: `%g` or C++'s default stream write six
+significant digits, `%.4f` four decimals, and every vertex then lies off the surface of the part by up to half of the last
+digit, which for a flat face that is not square to the axes is far more than the rounding of an `f32`. Solidify counts the
+digits when it reads the file and recognises the solid with a tolerance that follows them, kept only when it builds **at
+most 80% of the faces** of the plain one and no vertex lies farther from its faces than that tolerance; a binary file
+whose numbers were all rounded to a decimal step (the model A: a micrometre) is read like one with few digits. How, and a table
+of four test parts at each number of digits: [How text files with few digits are read](how-it-works.md#how-text-files-with-few-digits-are-read)
+and [the lattice](how-it-works.md#binary-files-rounded-to-a-decimal-step-the-lattice).
 
-The digits are in the file, so the readers count them (`precision.rs`) and the mesh carries the step the
-numbers were rounded to. The solid is then recognised twice, once with the tolerance of an `f32` and once with
-one that follows the step (twice the step, never more than a thousandth of the size of the model). Both are
-built, and the second is kept only when what it builds is **at most 80% of the faces of the first and no vertex lies
-farther from its faces than that tolerance** (it is judged on the faces built, not on the number of regions found,
-which gave worse results than none on some meshes), so a design drawn on a grid keeps the finer tolerance and a mesh
-that the coarse tolerance would spoil is built as if the digits were not known. Text files with seven digits or more have no
-digits to count, and a binary file whose numbers were all rounded to a decimal step (the model A: a micrometre) is read like one with few
-digits ([the lattice](how-it-works.md#binary-files-rounded-to-a-decimal-step-the-lattice)). How it works is in
-[How text files with few digits are read](how-it-works.md#how-text-files-with-few-digits-are-read).
+**Where it stops.** It works from **six significant digits (`%g`) or four decimals (`%.4f`)**: the tilted bracket of
+`scripts/make_parts.py` (3,568 triangles) gives the same 17 faces, 7 planar and 10 cylindrical, as a binary STL and as an ASCII
+STL written with `%g`, with a deviation of 7.7e-4 mm at most for the text file (the rounding of its numbers) against 2.4e-5 mm
+for the binary one. Below that only the axis-aligned parts come out right and the rest is as many flat faces as without the
+digits (five significant digits, `%.4e`: 48 faces for the bracket, 10,482 for the combo; four, `%.3e`: 157 and 8,825). It costs about 29% more time on a
+204,000-triangle text file (measured by the reviewer, not repeated) and nothing on a binary file. A file rounded more
+coarsely than the cap (a step above half of a thousandth of the size of the model) stays flat triangles, a mesh with noise,
+such as a scan, is out of scope, and it was **checked only with files made by the project's scripts**, none from a real program.
 
 **A part far from the origin.** A text file (an ASCII STL, a PLY, a 3MF; not an OBJ) is read from its numbers as `f64`, and a part
 that sits far from its origin is centred before the numbers are rounded to `f32` and moved back afterwards, so that the same part
 gives the same faces wherever it sits (a rounded box written as text: 26 faces at the origin and at (600, -250, 15), 8,510 the old
-way). A binary STL has no digits to read back: it is not touched, and a turned test part still falls apart at 1,000 mm (2,001
-and 2,039 faces for the dome and the rounded box of the tests, tried on 2026-11-16). With seven digits or fewer the result is a
-toss-up. See [How it works](how-it-works.md#where-a-part-sits-text-files-are-read-about-a-centre) and
-[the audit](3mf-audit.md#4-the-position-of-a-text-file).
-
-Example (the tilted bracket of `scripts/make_parts.py`, 3,568 triangles, as a binary STL and as an ASCII STL
-written with `%g`): both give the same 17 faces, 7 planar and 10 cylindrical; the deviation reported is
-2.4e-5 mm at most for the binary file and 7.7e-4 mm for the text one, which is the rounding of its numbers.
-
-**Where it stops.** Faces of the four parts below, written from their binary STL with different formats and converted
-with the current build (the reference is the binary file):
-
-| Written with | bracket | combo | shaft | rounded_box |
-|---|---|---|---|---|
-| a binary file, 7 or more significant digits, 5 or more decimals | 17 | 29 | 10 | 26 |
-| **6 significant digits (`%g`) or 4 decimals (`%.4f`)**: the case the logic is for | 17 | 29 | 10 | 26 |
-| 5 significant digits (`%.4e`) | 48 | 10,482 | 10 | 9,042 |
-| 4 significant digits (`%.3e`) | 157 | 8,825 | 706 | 8,825 |
-| 3 decimals (`%.3f`) | 17 | 10,505 | 720 | 9,014 |
-
-It works from six significant digits or four decimals; below that only the axis-aligned bracket and shaft come out
-right, and the rest is as many flat faces as without the digits. A text file with few digits costs about 29% more time on a 204,000-triangle file (both looks are
-built; measured by the reviewer, not repeated), and a binary file costs nothing.
-
-**Limits.** A file rounded more coarsely than the cap (a step above half of a thousandth of the size of the
-model) stays flat triangles; a mesh with noise, such as a scan, has no exact surface to recover and is out of
-scope; and it was **checked only with files made by the project's scripts** (`%g` and four decimals, from the
-bracket, the combo, the shaft, the squircle and the tab, and a tilted cube with five digits in a test), none
-from a real program.
+way). A binary STL has no digits to read back and is not touched: a turned test part still falls apart at 1,000 mm (2,001
+and 2,039 faces for the dome and the rounded box of the tests, tried on 2026-11-16), and with seven digits or fewer the result is a
+toss-up ([How it works](how-it-works.md#where-a-part-sits-text-files-are-read-about-a-centre),
+[the audit](design/3mf-audit.md#4-the-position-of-a-text-file)).
 
 ## Languages
 
@@ -783,7 +683,7 @@ Good to know:
 ## Reporting a problem or sending feedback
 
 **Help > Report a problem...** and **Help > Send a request or feedback...** open the same card, with the kind
-of report already chosen. Design, privacy rules and hand test: [the design note](feedback-design.md). **The card was
+of report already chosen. Design, privacy rules and hand test: [the design note](design/feedback-design.md). **The card was
 never seen on a screen, on any system, and nothing of GitHub was tried** (the repository is private, see below): it is
 laid out in memory in the 17 languages and tested without a display.
 
@@ -794,68 +694,56 @@ press Submit** (the browser also keeps the address in its history, and on Linux 
 the browser starts). The card says so. **To keep a report private until you decide, use Copy report** and paste it
 yourself.
 
-**The card.** It floats over the window; Escape or its Close button closes it, and a dropped file is ignored while it
-is open.
+**The card** (its layout is in [the design note](design/feedback-design.md#3-the-window)) floats over the window; Escape or its Close
+button closes it, and a dropped file is ignored while it is open. You choose the kind (*Problem with a model*, *Request for a
+feature* or *Other feedback*) and write the text, in any language, at most 6,000 characters (a line says when you reach it;
+**Clear text** empties it; what you typed is kept until the program ends, also after you close the card or open the issue
+page). A Japanese or Chinese character that the embedded fonts do not have is drawn as an empty box here, and the card says
+so; the report keeps the text as you typed it. For a problem the card also has the input and output file types, the
+operating system (the program fills it in; you may edit or empty it) and the Solidify version with the commit it was built from
+(`-dirty` when the build had uncommitted changes). A request or other feedback has no file types, technical details or
+attachments, and no *Save bundle...*.
 
-- **The kind**: *Problem with a model*, *Request for a feature* or *Other feedback*. The Help entries only choose which
-  is selected first.
-- **The text**, in any language, at most 6,000 characters (a line says when you reach it); **Clear text** empties it. What you
-  typed is kept until the program ends, also after you close the card or open the issue page (a person who has to sign in
-  opens it again). It is the first text field of the window: a Japanese or Chinese character that the embedded fonts do not
-  have is drawn as an empty box here, and the card says so; the report keeps the text as you typed it.
-- **For a problem**: the *input file type* (STL, 3MF, OBJ, PLY, or *Other / not sure*; it follows the model that is open, and says
-  *Other / not sure* when none is), the *output file type* (STEP, *None (before converting)* or *Other / not sure*), the
-  *operating system* (the program looks it up once and fills it in; you may edit or empty it) and the *Solidify version* with
-  the commit it was built from (`0.1.0 (ab12cd3)`, `-dirty` when the build had uncommitted changes, just `0.1.0` when the commit
-  is not known, for example a build from a tarball).
-- **Attach, if you want**: *the model* and *the result* (the STEP file of the last conversion of that model). **Both ticks
-  are off every time the card opens and are never remembered.** *Choose a file...* attaches a model that is not the open one
-  (the dialog has only the filters of the four formats). A file is copied as it is: it may hold names and notes that the program
-  that made it wrote, and **an issue on GitHub is public: anyone can download what you attach**.
-- **Add technical details** (on by default): the settings (surfaces, unit, language, display scale), the numbers of the open
-  model and of the last result, the notices and the reasons it cannot be exported, the window system and the graphics driver.
-  Everything is in the preview.
-- **A request or other feedback** has the same card without the file types, the technical details and the attachments (the
-  operating system line stays) and no *Save bundle...*.
+- **Attach, if you want**: *the model* and *the result* (the STEP file of the last conversion of that model); *Choose a file...*
+  attaches another model. **Both ticks are off every time the card opens and are never remembered.** A file is copied as it
+  is: it may hold names and notes that the program that made it wrote, and **an issue on GitHub is public: anyone can
+  download what you attach**.
+- **Add technical details** (on by default): the settings, the numbers of the open model and of the last result, the notices
+  and the reasons it cannot be exported, the window system and the graphics driver. Everything is in the preview.
 - **Preview** shows everything that would leave the computer (the title, the text, the size of the address and what the zip
   would hold); **Copy report** puts the title, a blank line and the text on the clipboard (the program never reads the
   clipboard); **Save bundle...** writes the zip (only for a problem, with some text and a tick on a file); **Open the issue
   page** is the main button. All of them need some text first.
 
 **What is in the report, and what never is.** The report is in English whatever the language of the window. It starts with a small
-block (`solidify-report`, collapsed on GitHub) that the collection script reads: the kind, the file types, the system, the version
-and what is attached; then what you wrote, the details, the technical details and what you chose to attach. **No file path, no
-user name, no home folder, no machine name and no file name is written**: the report is built from counts and kinds, the
-words that a reader quotes from a file in an error (`invalid number ...`) are left out, and a last gate replaces whatever still looks
-like a path, in the operating system line too, by `<path>`. Your own text is not changed, but a line warns you when it seems to hold a
-path or an e-mail address. The program reads neither the clipboard, nor the host name, nor the user name; on Windows it asks
-the registry for four values (the product name and the build number, never the whole key), on Linux it reads two files and starts
-nothing, on macOS it runs `sw_vers` and `sysctl`.
+block (`solidify-report`, collapsed on GitHub) that the collection script reads, then what you wrote, the details, the technical
+details and what you chose to attach. **No file path, no user name, no home folder, no machine name and no file name is
+written**: the report is built from counts and kinds, and a last gate replaces whatever still looks like a path, in the
+operating system line too, by `<path>`. Your own text is not changed, but a line warns you when it seems to hold a path or an
+e-mail address. The program reads neither the clipboard, nor the host name, nor the user name.
 
 **The address has a limit of 4,500 bytes.** A typical report (1.5 to 3.3 KB) fits. A longer one, which means a description of
 more than about 2,500 characters, is cut in the address: the technical details go first, then the end of the text; the preview
 shows where, a line says that the report was cut, and **the whole report is copied to the clipboard when you press the button**:
-on the GitHub page, click in the text box, select all and paste. The limit is that low because a reviewer measured GitHub with
-a visitor who was signed out: the text survives a sign-in only up to about 5,700 bytes (8 KB is the limit of the address itself),
-a Chinese or Japanese text, which an address makes much longer, fails near 4,800. **If GitHub asks you to sign in, press the button
-again afterwards** (the text stays in the box). What a signed-in visitor gets was not measured.
+on the GitHub page, click in the text box, select all and paste. The limit is that low because GitHub was measured with a
+visitor who was signed out: the text survives a sign-in only up to about 5,700 bytes, a Chinese or Japanese text fails near
+4,800 (what a signed-in visitor gets was not measured). **If GitHub asks you to sign in, press the button again afterwards**
+(the text stays in the box). **The repository is private for now**, so the issue page answers *404* for everybody but the
+maintainer until it is made public; you need a GitHub account to submit.
 
-**The repository is private for now**, so the issue page answers *404* for everybody but the maintainer until it is made public.
-You need a GitHub account to submit.
-
-**The bundle.** *Save bundle...* asks where to save `solidify-report-YYYYMMDD-HHMMSS.zip` (the time is UTC; the card shows the
-sizes first and the real size of the zip after). It holds `report.md` (exactly the preview) and, only if ticked, `model.<ext>` and
-`result.step` (`.stp` if that is what the result was saved as; the model keeps its own extension, `bin` when it has none that is short and plain):
-the original file name is never written. The zip is never written over the model or the result; a file over
-128 MB is not offered; where there is no save dialog (Linux without a portal and without `zenity`) the zip goes next to the model,
-never over a file, and a note says so. **GitHub accepts a `.zip` of up to 25 MB as an attachment and, by its documentation,
-not an `.stl`, `.step`, `.3mf`, `.obj` or `.ply`** (read in its documentation by a reviewer; no attachment was tried): that is why the files
-go in a zip. The card warns when the zip is over 25 MB; drag the zip into the text box of the issue on GitHub.
+**The bundle.** *Save bundle...* asks where to save `solidify-report-YYYYMMDD-HHMMSS.zip` (the time is UTC). It holds `report.md`
+(exactly the preview) and, only if ticked, `model.<ext>` and `result.step` (`.stp` if that is what the result was saved as; the
+model keeps its own extension, `bin` when it has none that is short and plain): the original file name is never written. The zip
+is never written over the model or the result; a file over 128 MB is not offered; where there is no save dialog (Linux without a
+portal and without `zenity`) the zip goes next to the model, never over a file, and a note says so. **GitHub accepts a `.zip` of
+up to 25 MB as an attachment and, by its documentation, not an `.stl`, `.step`, `.3mf`, `.obj` or `.ply`** (read in its
+documentation by a reviewer; no attachment was tried): that is why the files go in a zip. The card warns when the zip is over
+25 MB; drag the zip into the text box of the issue on GitHub.
 
 **How the reports are read** by the maintainer: [Building from source](building.md#collecting-the-reports-feedback) describes
 `scripts/collect_feedback.py`.
 
-**Known limits.** The Japanese and Chinese beyond the embedded subsets are boxes in the text field (see above); the *Choose a
+**Known limits.** The Japanese and Chinese beyond the embedded subsets are boxes in the text field; the *Choose a
 file...* dialog has only the filters of the four formats; a build from a tarball unpacked at the root of another repository reports
 that repository's commit in its version line; the translations of the card (61 texts) are machine-made.
 
@@ -866,9 +754,8 @@ The model must be a **closed surface**. Solidify checks it right after reading a
 - **fixes**, with a note: a model whose normals all point inwards (it is turned
   around) and triangles that collapsed to a line (they are left out);
 - **repairs**, with a note for each kind: cracks between faces (corners a hair apart are
-  merged), triangles with no area (also the caps that close a T-junction: three corners on a line, the triangle
-  across is cut at the middle corner and the cap goes, with nothing moved), repeated triangles, triangles that face the wrong way, holes
-  (closed with triangles between their own corners: no vertex is added and no dimension changes)
+  merged), triangles with no area (also the caps that close a T-junction), repeated triangles, triangles that face the
+  wrong way, holes (closed with triangles between their own corners: no vertex is added and no dimension changes)
   and closed pieces that face inwards and lie in no solid (flipped parts: they are turned around; a cavity is no
   flipped part, see below). The tolerance is relative to the size of the model, and
   the way it works, and its limits, are in [How a mesh is repaired](how-it-works.md#how-a-mesh-is-repaired).
@@ -885,19 +772,17 @@ The model must be a **closed surface**. Solidify checks it right after reading a
   line (a cap that is missing), and a cavity that touches, crosses or overlaps another shell of its solid (and any of the
   faults above when `--no-repair` is given, with a closed piece that faces inwards and lies in no solid).
 
-Any combination of the faults is repaired (a repeated triangle used to hide the corners of a crack,
-so a model with both stayed open). The repair was checked in OpenCASCADE on five CAD-like parts damaged
+Any combination of the faults is repaired. The repair was checked in OpenCASCADE on five CAD-like parts damaged
 six ways and on seven parts damaged in every way and written with few digits; it was not opened in
 Fusion, and the maintainer's own damaged files were not tried.
 
 **Hollow parts (cavities).** Two of the seven real models of [`samples/real-world/`](../samples/real-world/README.md) were
 refused until 2026-11-16 for this reason and are converted now: `model-c.stl` (3 solids and a void) and
-`model-b.3mf` (4 solids and a void). The rule is the one a slicer applies (it fills where the closed
-pieces around a point add up to something positive): a piece that faces outwards is a solid, a piece that faces inwards
-inside a solid is a cavity of it, and a piece inside a cavity is a solid of its own. Where the file is ambiguous the way
-the pieces face decides, so three nested pieces that all face outwards stay three solids that overlap, as before ([how it
-is decided and the eight ways to face a wall, a cavity and a ball](how-it-works.md#how-hollow-parts-are-written)). A cube
-of 10 with a cube of 4 inside it that faces inwards:
+`model-b.3mf` (4 solids and a void). The rule is the one a slicer applies: a piece that faces outwards is a
+solid, a piece that faces inwards inside a solid is a cavity of it, and a piece inside a cavity is a solid of its own; where
+the file is ambiguous the way the pieces face decides, so three nested pieces that all face outwards stay three solids that
+overlap, as before ([how it is decided and the eight ways to face a wall, a cavity and a ball](how-it-works.md#how-hollow-parts-are-written)).
+A cube of 10 with a cube of 4 inside it that faces inwards:
 
 ```text
 $ solidify convert hollow.stl
@@ -908,20 +793,17 @@ Units: millimetres (the file declares no unit; use --unit to change it).
 ```
 
 (the 12 faces are the 6 of the wall and the 6 of the cavity; the words about the void appear only when there is one: `info` says
-`Solids        : 1 and 1 void(s)`, the card of the result in the window "Solids: 4. Voids: 1.", a row of the queue "Done. Faces: 6.
-Voids: 2. Deviation: up to 0 mm." and the report of the Help menu ", voids N"; the window was never seen on a screen). A cavity that touches the wall, pokes through it or overlaps another cavity needs a boolean operation and is
-refused with the reason:
-
-```text
-error: this model cannot be exported as a solid yet:
-  - a cavity (12 triangles) crosses the surface of a solid (12 triangles): it is open to the outside, which needs a boolean operation, and that is not supported
-```
+`Solids        : 1 and 1 void(s)`, the card of the result in the window "Solids: 4. Voids: 1.", a row of the queue and the report
+of the Help menu ", voids N"; the window was never seen on a screen). A cavity
+that touches the wall, pokes through it or overlaps another cavity needs a boolean operation and is refused with the reason
+(`a cavity (12 triangles) crosses the surface of a solid (12 triangles): it is open to the outside, which needs a boolean
+operation, and that is not supported`, after `error: this model cannot be exported as a solid yet:`).
 
 A closed piece that faces inwards and lies in no solid is a flipped part: the repair turns it around (`warning: repair: 12
 triangles turned around to face outwards`), and with `--no-repair` it is refused (`1 of 2 shells face inwards but are not a
 cavity of any solid (they lie inside no solid): flipped parts are not supported`). **Checked** in OpenCASCADE and by the
-independent reader of the tests; **not verified in Fusion** (whether it opens a solid with a void as one body with a
-cavity): a kit of test files was handed to the maintainer and his answer is awaited.
+independent reader of the tests; **opened in Fusion by the maintainer on 2026-11-17**: a hollow block opens as one body with
+the cavity, and the model C as two solids and a surface body (details: [How it works](how-it-works.md#how-hollow-parts-are-written)).
 
 An existing output file is never replaced unless you ask (`--overwrite`, or
 *Replace* in the window), the input file is never overwritten, and the result is
@@ -932,10 +814,9 @@ half-written file behind.
 
 The window is built for both, and the command line has no platform-specific code. **The window
 has never been run on a Linux or macOS desktop**: the server it was written on has no display
-and no Mac. What follows is what the code does, read from it and tested without a display (the
-window is laid out in memory and its portable rules are unit tests). The hand tests that are
+and no Mac. What follows is what the code does, read from it and tested without a display. The details of everything below, and the hand tests that are
 still to do, with what to expect and what to send back, are in the
-[Linux study](linux-port-study.md) and the [macOS study](macos-port-study.md); how to build and
+[Linux study](design/linux-port-study.md) and the [macOS study](design/macos-port-study.md); how to build and
 pack each is in [Building from source](building.md).
 
 **Linux** (X11 or Wayland; the program opens the libraries of X11, Wayland, OpenGL and D-Bus at
@@ -943,27 +824,20 @@ run time, so none is needed to build it):
 
 - It needs a graphics driver with OpenGL 3.3 (Mesa will do), an X11 or a Wayland session,
   `xdg-desktop-portal` with a back end for the desktop or `zenity` for the dialogs, and
-  `xdg-utils`; the tarball is made on an old glibc (2.28) so that it runs on newer ones.
+  `xdg-utils`; the tarball is made on glibc 2.28 so that it runs on newer ones.
 - **File drop works on X11 only** (`winit` 0.30 has none on its Wayland back end), so in a
   session that has both the window opens on X11 under Wayland; `SOLIDIFY_BACKEND=wayland` or `x11`
-  forces the other choice. What XWayland costs on a scaled desktop has not been seen.
+  forces the other choice.
 - If the window cannot be opened (no multisampled visual, no OpenGL 3.3 context, no driver) the
   program starts itself again with gentler settings, up to five starts: no multisampling
   (`SOLIDIFY_GL=1`), native Wayland when the window had been sent to XWayland, and Mesa's software renderer (`SOLIDIFY_GL=2`, which
   sets `LIBGL_ALWAYS_SOFTWARE=1`); the same variables can be set by hand. After that the console
-  says what is missing. `eframe` 0.35 does not return an error when no OpenGL configuration is listed on EGL
-  (native Wayland) or on WGL (Windows): it panics. The window now catches that panic and treats it as an OpenGL
-  failure, with the same restarts; any other panic ends the program as before (exit code 101). Read in `eframe` and
-  `glutin`, with the panic of a stand-in for the library tested; the panic of a real driver was not seen.
-- The dialogs run on a thread of their own, so a desktop that pings the window does not offer to
-  kill it. Without a portal and without `zenity` there is no dialog: the window says so in a
+  says what is missing.
+- Without a portal and without `zenity` there is no dialog: the window says so in a
   note, and Convert writes the STEP file next to the model (never over an existing file).
-  File names in capitals (`PART.STL`) are offered by the dialogs too (the GTK filter is believed to be case-sensitive; not seen).
-- **PC mode** follows the desktop (see Menus and settings); **Show in folder** selects the file;
-  the settings are in `$XDG_CONFIG_HOME/solidify` or `~/.config/solidify`.
-- The icon, the id `solidify` and the menu entry come from `solidify.desktop` (the tarball's
+- The icon, the id `solidify` and the menu entry come from `solidify.desktop`: the tarball's
   `install.sh` puts them under `~/.local/share` for the current user, and `--remove` takes them
-  away again); GNOME's Wayland gets a title bar the program draws itself.
+  away again.
 
 **macOS** (macOS 11 or later, Apple silicon and Intel in one program):
 
@@ -975,16 +849,13 @@ run time, so none is needed to build it):
 - Double-clicking a model in Finder, "Open With", dropping a file on the Dock icon and
   `open -a Solidify model.stl` hand the file over as an Apple event, which `winit` ignores; a small
   handler in `macos.rs` takes it. This is the least certain part of the port and has never run
-  (`SOLIDIFY_NO_OPEN_EVENTS=1` keeps the handler from being installed). The bundle offers Solidify
-  in "Open With" for STL, 3MF, OBJ and PLY files without taking the files over.
+  (`SOLIDIFY_NO_OPEN_EVENTS=1` keeps the handler from being installed).
 - **Cmd+O** (Import), **Cmd+W** (close the window) and **Cmd+M** (minimise) are added to the
   menus the window draws; **Show in folder** is called **Reveal in Finder**, in all 17 languages.
-- If a Mac cannot give the window the 4x multisampling it asks for (a virtual machine without 3D
-  acceleration, perhaps) the program starts again without it (`SOLIDIFY_GL=1`).
 - The command line is not in the bundle: it is `bin/solidify` next to it in the zip.
 
 | Variable | Effect |
 |---|---|
 | `SOLIDIFY_BACKEND` | `wayland` or `x11`: the window system of a Linux session that has both |
-| `SOLIDIFY_GL` | `1`: no multisampling; `2`: Mesa's software renderer (Linux). Set by the program when it starts itself again |
+| `SOLIDIFY_GL` | `1`: no multisampling (a Mac without 3D acceleration gets it by itself); `2`: Mesa's software renderer (Linux). Set by the program when it starts itself again |
 | `SOLIDIFY_NO_OPEN_EVENTS` | `1`: do not install the handler of the documents that Finder and the Dock hand over (macOS) |

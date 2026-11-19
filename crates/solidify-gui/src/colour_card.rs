@@ -4,7 +4,7 @@
 
 //! The card where the person picks the colour of the model: Settings > Model colour >
 //! Choose a colour... opens it, Close, Escape or the same menu entry again closes it. The
-//! design is in `doc/model-colour-design.md`; the colours it works with are `model_colour.rs`.
+//! design is in `doc/design/model-colour-design.md`; the colours it works with are `model_colour.rs`.
 //!
 //! ```text
 //! +--------------------------------------+
@@ -524,24 +524,19 @@ fn reset_button(ui: &mut Ui, p: &Palette, label: &str, enabled: bool) -> Respons
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::tests::{context, frame, frame_with, scratch_dir, texts, with_model};
+    use crate::app::tests::{
+        context, elided, frame, frame_with, key_event, pointer_button, probe, scratch_dir, settle,
+        texts, with_model,
+    };
     use crate::fonts::Cjk;
     use crate::settings::Settings;
-    use eframe::egui::{Event, LayerId, PointerButton, Theme, Vec2};
+    use eframe::egui::{Event, LayerId, Theme, Vec2};
     use std::path::PathBuf;
 
     const BIG: Vec2 = Vec2::new(1100.0, 720.0);
     const SMALL: Vec2 = Vec2::new(860.0, 560.0);
     /// The smallest window that the program lets a person make, about.
     const TINY: Vec2 = Vec2::new(700.0, 480.0);
-
-    fn probe(app: &App, name: &str) -> Rect {
-        app.probes
-            .iter()
-            .find(|(n, _)| *n == name)
-            .unwrap_or_else(|| panic!("{name} was not drawn"))
-            .1
-    }
 
     fn drawn(app: &App, name: &str) -> bool {
         app.probes.iter().any(|(n, _)| *n == name)
@@ -555,38 +550,8 @@ mod tests {
             ..App::default()
         };
         app.colour_card.open = true;
-        for t in [0.0, 0.1, 0.2] {
-            frame(&ctx, &mut app, size, t);
-        }
+        settle(&ctx, &mut app, size);
         (ctx, app)
-    }
-
-    fn pressed(pos: Pos2) -> Event {
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed: true,
-            modifiers: Modifiers::NONE,
-        }
-    }
-
-    fn released(pos: Pos2) -> Event {
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed: false,
-            modifiers: Modifiers::NONE,
-        }
-    }
-
-    fn key(key: Key) -> Event {
-        Event::Key {
-            key,
-            physical_key: Some(key),
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        }
     }
 
     /// One frame for each entry of `script` (the events that happen in it), the clock going on
@@ -618,8 +583,8 @@ mod tests {
             t,
             vec![
                 vec![moved.clone()],
-                vec![moved.clone(), pressed(pos)],
-                vec![moved.clone(), released(pos)],
+                vec![moved.clone(), pointer_button(pos, true)],
+                vec![moved.clone(), pointer_button(pos, false)],
                 vec![],
                 vec![],
             ],
@@ -706,7 +671,7 @@ mod tests {
             &mut app,
             BIG,
             &mut t,
-            vec![vec![key(Key::Escape)], vec![]],
+            vec![vec![key_event(Key::Escape, Modifiers::NONE)], vec![]],
         );
         assert!(!app.colour_card.open);
 
@@ -729,7 +694,7 @@ mod tests {
             &mut app,
             BIG,
             &mut t,
-            vec![vec![key(Key::Escape)], vec![]],
+            vec![vec![key_event(Key::Escape, Modifiers::NONE)], vec![]],
         );
         assert!(!egui::Popup::is_any_open(&ctx), "Escape closed the menu");
         assert!(app.colour_card.open, "and not the card");
@@ -739,7 +704,7 @@ mod tests {
             &mut app,
             BIG,
             &mut t,
-            vec![vec![key(Key::Escape)], vec![]],
+            vec![vec![key_event(Key::Escape, Modifiers::NONE)], vec![]],
         );
         assert!(!app.colour_card.open);
     }
@@ -767,7 +732,10 @@ mod tests {
             &mut app,
             BIG,
             &mut t,
-            vec![vec![Event::PointerMoved(start)], vec![pressed(start)]],
+            vec![
+                vec![Event::PointerMoved(start)],
+                vec![pointer_button(start, true)],
+            ],
         );
         let (s, v) = square_value(square, start);
         let expected = Hsv { h: hue, s, v }.rgb();
@@ -809,7 +777,7 @@ mod tests {
             &mut app,
             BIG,
             &mut t,
-            vec![vec![released(far)], vec![]],
+            vec![vec![pointer_button(far, false)], vec![]],
         );
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(
@@ -840,9 +808,9 @@ mod tests {
                 t,
                 vec![
                     vec![Event::PointerMoved(from)],
-                    vec![pressed(from)],
+                    vec![pointer_button(from, true)],
                     vec![Event::PointerMoved(to)],
-                    vec![released(to)],
+                    vec![pointer_button(to, false)],
                     vec![],
                 ],
             );
@@ -939,7 +907,7 @@ mod tests {
             &mut t,
             vec![
                 vec![Event::Text("200".into())],
-                vec![key(Key::Enter)],
+                vec![key_event(Key::Enter, Modifiers::NONE)],
                 vec![],
                 vec![],
             ],
@@ -995,24 +963,6 @@ mod tests {
                 "{theme:?}"
             );
         }
-    }
-
-    /// The texts of a frame that were cut short with an ellipsis: there was no room for them.
-    fn elided(out: &egui::FullOutput) -> Vec<String> {
-        fn walk(shape: &egui::Shape, found: &mut Vec<String>) {
-            match shape {
-                egui::Shape::Text(text) if text.galley.elided => {
-                    found.push(text.galley.job.text.clone());
-                }
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, found)),
-                _ => {}
-            }
-        }
-        let mut found = Vec::new();
-        for clipped in &out.shapes {
-            walk(&clipped.shape, &mut found);
-        }
-        found
     }
 
     /// The texts of `with` that `without` (the window a moment earlier, with the card closed)

@@ -32,8 +32,7 @@ unpacked at the root of another repository would name that repository's commit);
 
 The logo is the mark of the brand, `brand/solidify-mark.svg` (a verbatim copy; `brand/README.md`
 says where it comes from). `scripts/make_icons.py` (Pillow, and Edge or Chrome, or `rsvg-convert`
-with `--renderer rsvg`) derives the three drawings the icons are made from (`doc/logo/solidify-logo.svg`
-and the two simplified ones in `crates/solidify-gui/assets/icons/`) and turns them into `solidify.ico`
+with `--renderer rsvg`) derives the simplified drawings the icons are made from (the two in `crates/solidify-gui/assets/icons/`; the mark itself serves for the large sizes) and turns them into `solidify.ico`
 and the window icon; `--check` verifies the drawings without a renderer. Every asset, and how to make it
 again, is listed in [visual-identity.md](visual-identity.md#regenerating-every-asset). The fonts are
 rebuilt with `scripts/make_latin_fonts.py` and
@@ -48,7 +47,7 @@ or `pkg-config` (the build was repeated with `pkg-config` made blind). The test 
 only to glibc. `cargo test --workspace` works on a machine with no display: the window is laid
 out in memory, and everything that needs a display (the OpenGL drawing, the dialogs, drops, the
 file manager) has no test. **The window itself has never been run on Linux**; the hand tests are in
-the [Linux study](linux-port-study.md).
+the [Linux study](design/linux-port-study.md).
 
 To pack a tarball:
 
@@ -121,7 +120,7 @@ python3 scripts/make_icns.py              # rebuilds the icon from the logo (nee
   from its first line to its last, with stand-ins for Apple's tools that print what the real ones print
   (`python3 scripts/test_package_macos.py`: that found a bug in the default universal build, fixed). It
   **has never been run with the real tools**, and not under the bash 3.2 and the BSD tools of macOS.
-  The details, the hand tests and the risks are in the [macOS study](macos-port-study.md).
+  The details, the hand tests and the risks are in the [macOS study](design/macos-port-study.md).
 
 ## Tools in `scripts/`
 
@@ -138,7 +137,7 @@ python3 scripts/make_icns.py              # rebuilds the icon from the logo (nee
 | `real_world_report.py`, `test_real_world_report.py` | Measure the recognition on the seven real models of `samples/real-world/` (see [its README](../samples/real-world/README.md), which holds the table): the faces by kind, the triangles that no surface took, the planar faces of exactly two triangles (the facets of curved surfaces), the share of the triangles in a real face, the size of the STEP file, the time and the memory, in one table. `--step` converts as well, `--json FILE` keeps the numbers, `--compare FILE` shows what changed since an earlier run, `--bin FILE` names the program; a model that cannot be converted is listed with its reason. Run it after any change to the recognition or to the writer; 4 tests | Python 3.6 or later, standard library only, a built `solidify` |
 | `step_stats.py`, `test_step_stats.py` | Where the bytes of a STEP file go: the entities and bytes of each type, what the bytes are made of (numbers, type names, references, real numbers, text, white space), how many entities repeat another one, and what a few ways of writing the same file smaller would save. It reads any STEP file, memory-mapped, one statement at a time (a 150 MB file takes about two minutes and a few hundred MB); 15 tests | Python 3.6 or later, standard library only |
 | `make_3mf.py`, `make_obj.py`, `make_ply.py` | Write an STL as a 3MF, an OBJ or a PLY in many variants, to try the readers | Python 3 and `numpy` |
-| `make_3mf_slicers.py`, `test_make_3mf_slicers.py` | Write 14 synthetic 3MF packages in the layouts of the programs that write 3MF for 3D printing (the layout of the real Bambu Studio file, the production extension, OrcaSlicer parts, PrusaSlicer volumes, Cura's y-up frame, mirrors, copies, items that are not printable), each with a promise of what a reader must do: `python scripts/make_3mf_slicers.py OUT_DIR --check path/to/solidify` runs `solidify info` over them and compares the box, the triangles, the verdict and the words of a refusal with the promise (exit 1 if any differs); `--list` names the cases, `--stl MODEL.stl` uses any model as the part. The only real slicer file is the Bambu Studio one of the samples; the others follow the programs' sources and documentation ([the audit](3mf-audit.md)); 17 tests, one of which runs the check when the environment variable `SOLIDIFY` names the program (it was run with the binary of the lead's gate of 2026-11-16: all 14 packages keep their promise) | Python 3.6 or later, standard library only; a built `solidify` for `--check` |
+| `make_3mf_slicers.py`, `test_make_3mf_slicers.py` | Write 14 synthetic 3MF packages in the layouts of the programs that write 3MF for 3D printing (the layout of the real Bambu Studio file, the production extension, OrcaSlicer parts, PrusaSlicer volumes, Cura's y-up frame, mirrors, copies, items that are not printable), each with a promise of what a reader must do: `python scripts/make_3mf_slicers.py OUT_DIR --check path/to/solidify` runs `solidify info` over them and compares the box, the triangles, the verdict and the words of a refusal with the promise (exit 1 if any differs); `--list` names the cases, `--stl MODEL.stl` uses any model as the part. The only real slicer file is the Bambu Studio one of the samples; the others follow the programs' sources and documentation ([the audit](design/3mf-audit.md)); 17 tests, one of which runs the check when the environment variable `SOLIDIFY` names the program (it was run with the binary of the lead's gate of 2026-11-16: all 14 packages keep their promise) | Python 3.6 or later, standard library only; a built `solidify` for `--check` |
 | `make_batch.py` | Builds a mixed folder of models in the four input formats (damaged, refused, text files with few digits, free-form walls), converts it in one batch and checks the results with OpenCASCADE; `python make_batch.py WORKDIR [--solidify PATH]` | `cadquery-ocp`, `numpy`, a built `solidify` |
 | `make_icons.py`, `test_make_icons.py`, `make_latin_fonts.py`, `make_cjk_fonts.py`, `check_fonts.py` | The icons of the window, derived from the brand mark (`--renderer {browser,rsvg}`, `--check`), the fonts of the window and the check that every text can be drawn | Pillow (icons), `fonttools` (fonts); a browser or `rsvg-convert` to render the icons |
 | `make_lockups.py`, `test_brand.py` | The lockups of `brand/`, made from the upstream ones without the line under the wordmark (`--check` compares), and the tests of the brand files | Python 3.6 or later, standard library only |
@@ -174,7 +173,7 @@ over an input file, and a cell that starts with `=`, `+`, `-` or `@` gets an apo
 spreadsheet. Tried for this page on the two golden reports of `scripts/fixtures/feedback/`: the digest and the CSV come out as described
 and a second run without `--force` writes nothing and says so (exit 1). Not tried by the author against the real API, a rate limit or the
 private repository (a reviewer ran it against a public repository and it parsed 40 issues); the triage by hand and the labels to create are in
-[the design note](feedback-design.md#7-the-receiving-side-d3).
+[the design note](design/feedback-design.md#7-the-receiving-side-d3).
 
 The tests of the script run with the others: `python3 -m unittest discover -s scripts` (`test_collect_feedback.py`, 37 tests on fixture JSON
 written in the shape of the API and on every hostile case the review found; nothing touches the network). They pass on Python 3.6.8 (the

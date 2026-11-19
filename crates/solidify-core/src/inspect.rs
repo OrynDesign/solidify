@@ -853,7 +853,7 @@ fn triple(v: [f64; 3]) -> String {
 }
 
 /// A JSON string with its escapes.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for c in text.chars() {

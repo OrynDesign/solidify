@@ -32,30 +32,19 @@ Then:     solidify convert out.3mf
           python scripts/verify_step.py REF.stl out.step --unit in   (the unit given above)
 """
 import argparse
-import re
+import os
 import struct
 import sys
 import zipfile
 
 import numpy as np
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # make_obj.py, beside this file
+from make_obj import decimal, read_stl  # noqa: E402
+
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 PRODUCTION = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
 UNITS = ("micron", "millimeter", "centimeter", "meter", "inch", "foot")
-
-
-def read_stl(path):
-    """The triangles of an STL as an (n, 3, 3) float32 array."""
-    data = open(path, "rb").read()
-    if len(data) >= 84:
-        count = struct.unpack_from("<I", data, 80)[0]
-        if 84 + 50 * count == len(data):
-            raw = np.frombuffer(data, dtype=np.uint8, count=50 * count, offset=84).reshape(count, 50)
-            floats = raw[:, 12:48].copy().view("<f4").reshape(count, 3, 3)
-            return floats.astype(np.float32)
-    numbers = re.findall(rb"vertex\s+(\S+)\s+(\S+)\s+(\S+)", data)
-    flat = np.array([[float(c) for c in row] for row in numbers], dtype=np.float32)
-    return flat.reshape(-1, 3, 3)
 
 
 def write_stl(path, triangles):
@@ -66,11 +55,6 @@ def write_stl(path, triangles):
             f.write(struct.pack("<3f", 0, 0, 0))
             f.write(struct.pack("<9f", *np.asarray(t, dtype=np.float32).reshape(-1)))
             f.write(b"\0\0")
-
-
-def decimal(value):
-    """The shortest decimal that reads back as the same float32."""
-    return np.format_float_positional(np.float32(value), unique=True, trim="-")
 
 
 def mesh_xml(triangles):

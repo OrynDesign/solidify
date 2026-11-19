@@ -3,7 +3,7 @@
 // Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! Reporting a problem and sending feedback (the Help menu). The design, the format of the
-//! report and the privacy rules are in `doc/feedback-design.md`.
+//! report and the privacy rules are in `doc/design/feedback-design.md`.
 //!
 //! The program does no networking: it writes a report, opens the browser on the project's
 //! GitHub *new issue* page with the text in the address, and offers a zip that the person

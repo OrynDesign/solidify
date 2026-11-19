@@ -109,7 +109,6 @@ How it was checked, without a screen: tests read `brand/solidify-mark.svg` and c
 
 | Asset | Made by | From |
 |---|---|---|
-| `doc/logo/solidify-logo.svg` | copy | `brand/solidify-mark.svg` (a test keeps them equal; it is also the scalable icon of Linux) |
 | `crates/solidify-gui/assets/icons/solidify-small.svg`, `solidify-medium.svg` | `scripts/make_icons.py` | the mark: the paths and gradients byte for byte, the 113 triangles dropped (small, outline of 18 units) or kept as the edges of 80 units or more (medium, outline of 12) |
 | `solidify.ico` (16, 20, 24, 32, 40, 48 as bitmaps; 64, 128, 256 as PNG), `window-64.rgba` | `scripts/make_icons.py --renderer rsvg` (or `browser`) | the three drawings |
 | `solidify.icns` | `scripts/make_icns.py --rsvg rsvg-convert` | the same; the tile is 80 % of the square (Apple's grid) |

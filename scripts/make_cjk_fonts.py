@@ -63,25 +63,27 @@ def characters(code):
     return sorted({c for c in table_text(code) + native_name(code) if ord(c) > 0x7F})
 
 
-def build(source, wanted, family, destination):
+def cut(source, wanted, family, features, dropped, axes):
+    """The variable font `source` cut down to the characters `wanted` and fixed at `axes`.
+
+    Also used by make_latin_fonts.py. Stops when the font has no glyph for a character.
+    """
     font = TTFont(source)
 
     options = subset.Options()
-    options.layout_features = []  # no shaping: egui draws one character at a time
+    options.layout_features = features
     options.hinting = False
     options.notdef_outline = True
     options.glyph_names = False
     options.name_IDs = [0, 1, 2, 3, 4, 5, 6, 13, 14, 16, 17]  # keep copyright and license
     options.name_languages = [0x409]
-    options.drop_tables += ["BASE", "DSIG", "GDEF", "GPOS", "GSUB", "vhea", "vmtx"]
+    options.drop_tables += dropped
     subsetter = subset.Subsetter(options)
     subsetter.populate(unicodes=[ord(c) for c in wanted])
     subsetter.subset(font)
 
-    # The sources are variable fonts whose default is Thin: fix the weight at 400.
-    font = instancer.instantiateVariableFont(
-        font, {"wght": 400}, inplace=False, updateFontNames=True
-    )
+    # The sources are variable fonts whose default is not the weight we want.
+    font = instancer.instantiateVariableFont(font, axes, inplace=False, updateFontNames=True)
     if "STAT" in font:
         del font["STAT"]
 
@@ -89,6 +91,13 @@ def build(source, wanted, family, destination):
     missing = [c for c in wanted if ord(c) not in cmap]
     if missing:
         sys.exit(f"{family} has no glyph for: {''.join(missing)}")
+    return font
+
+
+def build(source, wanted, family, destination):
+    # No shaping: egui draws one character at a time.
+    font = cut(source, wanted, family, [], ["BASE", "DSIG", "GDEF", "GPOS", "GSUB", "vhea", "vmtx"],
+               {"wght": 400})
     names = font["name"]
     print(
         f"{destination.name}: {len(wanted)} characters, {family} "
