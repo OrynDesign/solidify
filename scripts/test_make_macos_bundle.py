@@ -28,7 +28,7 @@ class Bundle(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.work = Path(self._tmp.name)
         # Any file will do for the program: only its name and its mode are looked at.
-        self.gui = self.work / "openstl-gui"
+        self.gui = self.work / "solidify-gui"
         self.gui.write_bytes(b"not a Mach-O file")
         self.app = mb.make(self.gui, self.work / "out", "1.2.3")
 
@@ -45,9 +45,9 @@ class Bundle(unittest.TestCase):
         plist = self.plist()
         self.assertEqual(plist["CFBundleShortVersionString"], "1.2.3")
         self.assertEqual(plist["CFBundleVersion"], "1.2.3")
-        self.assertEqual(plist["CFBundleExecutable"], "openSTL")
+        self.assertEqual(plist["CFBundleExecutable"], "Solidify")
         self.assertEqual((self.app / "Contents" / "PkgInfo").read_bytes(), b"APPL????")
-        program = self.app / "Contents" / "MacOS" / "openSTL"
+        program = self.app / "Contents" / "MacOS" / "Solidify"
         self.assertTrue(program.stat().st_mode & stat.S_IXUSR)
 
     def test_every_extension_the_program_reads_is_in_the_bundle(self):
@@ -59,8 +59,8 @@ class Bundle(unittest.TestCase):
             mb.make(self.gui, self.work / "out", "1.2.3")
 
     def test_the_check_names_what_is_missing(self):
-        icon = self.app / "Contents" / "Resources" / "openstl.icns"
-        program = self.app / "Contents" / "MacOS" / "openSTL"
+        icon = self.app / "Contents" / "Resources" / "solidify.icns"
+        program = self.app / "Contents" / "MacOS" / "Solidify"
         broken = {
             "is not executable": lambda: program.chmod(0o644),
             "is not in Contents/MacOS": lambda: program.unlink(),

@@ -3,12 +3,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-# Builds openSTL for macOS and packs it:
+# Builds Solidify for macOS and packs it:
 #
-#   openstl-<version>-macos-<arch>.zip, with its .sha256
-#     openstl-<version>-macos-<arch>/
-#       openSTL.app             the window, signed ad hoc (see --sign)
-#       bin/openstl             the command line
+#   solidify-<version>-macos-<arch>.zip, with its .sha256
+#     solidify-<version>-macos-<arch>/
+#       Solidify.app             the window, signed ad hoc (see --sign)
+#       bin/solidify             the command line
 #       README.txt  LICENSE  NOTICE
 #
 # <arch> is `universal` (Apple silicon and Intel in one file, the default), `arm64` or
@@ -21,9 +21,9 @@
 # Usage:
 #   scripts/package-macos.sh [--arch universal|arm64|x86_64] [--out DIR] [--no-build]
 #                            [--sign IDENTITY] [--notarize PROFILE]
-#   scripts/package-macos.sh --check-bundle openSTL.app   only the structure of a bundle
+#   scripts/package-macos.sh --check-bundle Solidify.app   only the structure of a bundle
 #
-# The package is signed AD HOC (`codesign --sign -`): openSTL is free software and has no
+# The package is signed AD HOC (`codesign --sign -`): Solidify is free software and has no
 # Apple Developer account, so it is not notarised and a copy that was downloaded needs
 # the user to allow it once (the README.txt in the zip says how). The two switches below
 # are for someone who has a certificate of their own; the project does not plan to use them.
@@ -83,12 +83,12 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 [ -n "$version" ] || die "cannot read the version from Cargo.toml"
 repository=$(sed -n 's/^repository = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 [ -n "$repository" ] || die "cannot read the repository from Cargo.toml"
-name="openstl-$version-macos-$arch"
+name="solidify-$version-macos-$arch"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 
 if [ "$build" = yes ]; then
     for t in $targets; do
-        cargo build --release --locked --target "$t" -p openstl-cli -p openstl-gui
+        cargo build --release --locked --target "$t" -p solidify-cli -p solidify-gui
     done
 fi
 
@@ -103,7 +103,7 @@ cleanup() { [ "$finished" = yes ] || rm -rf "$stage"; }
 trap cleanup EXIT
 
 # One program per name: the universal one is the two joined by lipo.
-for program in openstl openstl-gui; do
+for program in solidify solidify-gui; do
     inputs=()
     for t in $targets; do
         file="$target_dir/$t/release/$program"
@@ -135,45 +135,45 @@ check_program() {
     return $bad
 }
 echo "Checking the programs:"
-check_program "$out/work/openstl"
-check_program "$out/work/openstl-gui"
+check_program "$out/work/solidify"
+check_program "$out/work/solidify-gui"
 
-python3 "$root/scripts/make_macos_bundle.py" --gui "$out/work/openstl-gui" --out "$stage"
-install -m 755 "$out/work/openstl" "$stage/bin/openstl"
+python3 "$root/scripts/make_macos_bundle.py" --gui "$out/work/solidify-gui" --out "$stage"
+install -m 755 "$out/work/solidify" "$stage/bin/solidify"
 install -m 644 LICENSE "$stage/LICENSE"
 install -m 644 NOTICE "$stage/NOTICE"
 cat > "$stage/README.txt" <<EOF
-openSTL $version for macOS ($arch, macOS 11 Big Sur or later)
+Solidify $version for macOS ($arch, macOS 11 Big Sur or later)
 
-  openSTL.app    the window: drop a model (STL, 3MF, OBJ or PLY) on it or on its icon,
+  Solidify.app    the window: drop a model (STL, 3MF, OBJ or PLY) on it or on its icon,
                  press Convert
-  bin/openstl    the command line (bin/openstl --help)
+  bin/solidify    the command line (bin/solidify --help)
 
-Drag openSTL.app into Applications to install it. Nothing else is needed.
+Drag Solidify.app into Applications to install it. Nothing else is needed.
 
-FIRST START. openSTL is free software and is not signed with an Apple Developer ID (it
+FIRST START. Solidify is free software and is not signed with an Apple Developer ID (it
 has only the ad hoc signature that Apple silicon requires), so a copy that you downloaded
 (or got by AirDrop or Mail) is stopped once by macOS, which says it cannot check the
 app for malicious software. That is expected. To allow it:
 
-  1. Open openSTL.app once and close the message.
+  1. Open Solidify.app once and close the message.
   2. Open System Settings > Privacy & Security and scroll down to the message that
-     says "openSTL" was blocked. Press "Open Anyway", enter your password, press Open.
-     (On macOS 14 and earlier you can instead Control-click openSTL.app and choose Open.)
+     says "Solidify" was blocked. Press "Open Anyway", enter your password, press Open.
+     (On macOS 14 and earlier you can instead Control-click Solidify.app and choose Open.)
 
 Or do it in Terminal, for the app and for the command line, once:
 
-  xattr -dr com.apple.quarantine /Applications/openSTL.app
-  xattr -dr com.apple.quarantine bin/openstl
+  xattr -dr com.apple.quarantine /Applications/Solidify.app
+  xattr -dr com.apple.quarantine bin/solidify
 
 A copy that you built yourself on your own Mac is not stopped at all.
 
-The settings are in ~/Library/Application Support/openSTL/settings.txt.
-If the window does not open: OPENSTL_NO_OPEN_EVENTS=1 in front of
-openSTL.app/Contents/MacOS/openSTL starts it without the hook for documents that
+The settings are in ~/Library/Application Support/Solidify/settings.txt.
+If the window does not open: SOLIDIFY_NO_OPEN_EVENTS=1 in front of
+Solidify.app/Contents/MacOS/Solidify starts it without the hook for documents that
 Finder hands over.
 
-openSTL is free software: you can redistribute it and modify it under the terms of the
+Solidify is free software: you can redistribute it and modify it under the terms of the
 GNU General Public License, version 3 or (at your option) any later version. It comes
 WITHOUT ANY WARRANTY. See LICENSE and NOTICE.
 
@@ -188,9 +188,9 @@ sign() {
         codesign --force --options runtime --timestamp --sign "$identity" "$@"
     fi
 }
-sign "$stage/bin/openstl"
-sign "$stage/openSTL.app"
-codesign --verify --deep --strict --verbose=2 "$stage/openSTL.app"
+sign "$stage/bin/solidify"
+sign "$stage/Solidify.app"
+codesign --verify --deep --strict --verbose=2 "$stage/Solidify.app"
 
 archive() { # makes $out/$name.zip from the folder $stage
     rm -f "$out/$name.zip"
@@ -200,13 +200,13 @@ archive
 
 if [ -n "$profile" ]; then
     xcrun notarytool submit "$out/$name.zip" --keychain-profile "$profile" --wait
-    xcrun stapler staple "$stage/openSTL.app"
-    xcrun stapler validate "$stage/openSTL.app"
+    xcrun stapler staple "$stage/Solidify.app"
+    xcrun stapler validate "$stage/Solidify.app"
     archive # again: the ticket is in the app now
 fi
 
 (cd "$out" && shasum -a 256 "$name.zip" > "$name.zip.sha256")
-rm -f "$out/work/openstl" "$out/work/openstl-gui"
+rm -f "$out/work/solidify" "$out/work/solidify-gui"
 rmdir "$out/work" 2>/dev/null || true
 finished=yes
 echo "Wrote:"

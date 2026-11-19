@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""Tries the batch conversion of openSTL on a mixed folder, with OpenCASCADE.
+"""Tries the batch conversion of Solidify on a mixed folder, with OpenCASCADE.
 
 It builds a folder of models in all four input formats (STL, 3MF, OBJ, PLY) from CAD-like
 parts (scripts/make_parts.py, so the meshes are what a CAD system exports), with units
@@ -12,7 +12,7 @@ damaged but can be repaired, a model with two objects (refused), a file that is 
 (failed), a model whose result already exists, and a file that is not a model at all.
 Then it runs one batch,
 
-    openstl convert FOLDER -r --out-dir OUT --summary OUT/summary.json --jobs 3 --report-dir REP
+    solidify convert FOLDER -r --out-dir OUT --summary OUT/summary.json --jobs 3 --report-dir REP
 
 and checks, with OpenCASCADE as an independent reader:
 
@@ -32,7 +32,7 @@ and checks, with OpenCASCADE as an independent reader:
 This is a development tool, not part of the program. All the files go in WORKDIR.
 
 Setup (once):   python3 -m venv venv && venv/bin/pip install cadquery-ocp
-Usage:          venv/bin/python scripts/make_batch.py WORKDIR [--openstl target/release/openstl]
+Usage:          venv/bin/python scripts/make_batch.py WORKDIR [--solidify target/release/solidify]
 Exit status 0 when everything passes.
 """
 import argparse
@@ -204,10 +204,10 @@ def without_time(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("workdir")
-    parser.add_argument("--openstl", default="target/release/openstl")
+    parser.add_argument("--solidify", default="target/release/solidify")
     args = parser.parse_args()
     work = Path(args.workdir).resolve()
-    openstl = Path(args.openstl).resolve()
+    solidify = Path(args.solidify).resolve()
     root, expect = build(work)
 
     out = work / "out"
@@ -218,7 +218,7 @@ def main():
     (out / "exists" / "old.step").write_text("a result that is already there\n")
     # From the work folder and with relative names, as a person types them.
     status, stdout, stderr = run(
-        [openstl, "convert", "models", "-r", "--out-dir", "out", "--unit", "cm", "--jobs", "3",
+        [solidify, "convert", "models", "-r", "--out-dir", "out", "--unit", "cm", "--jobs", "3",
          "--summary", "out/summary.json", "--report-dir", "rep"],
         check=False,
         cwd=work,
@@ -260,7 +260,7 @@ def main():
         alone_step = work / "alone" / (relative.replace("/", "_") + ".step")
         alone_step.parent.mkdir(exist_ok=True)
         unit_flags = ["--unit", "cm"] if row["unit_source"] != "declared" else []
-        run([openstl, "convert", "models/" + relative, "-o", alone_step, "--report", alone_report] + unit_flags, cwd=work)
+        run([solidify, "convert", "models/" + relative, "-o", alone_step, "--report", alone_report] + unit_flags, cwd=work)
         if face_report is not None:
             check(
                 relative + " report is the one made alone",
@@ -320,7 +320,7 @@ def main():
     out2 = work / "out2"
     shutil.rmtree(str(out2), ignore_errors=True)
     status2, stdout2, _ = run(
-        [openstl, "convert", "models", "-r", "--out-dir", "out2", "--unit", "cm", "--jobs", "2", "-q"],
+        [solidify, "convert", "models", "-r", "--out-dir", "out2", "--unit", "cm", "--jobs", "2", "-q"],
         check=False,
         cwd=work,
     )

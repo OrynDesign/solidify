@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""Writes a binary or ASCII STL as a 3MF file, to try the 3MF reader of openSTL.
+"""Writes a binary or ASCII STL as a 3MF file, to try the 3MF reader of Solidify.
 
 The package is made with Python's `zipfile` and `xml`-free string building, so it is
 an independent writer: whatever it makes, the Rust reader has to understand it. This
@@ -16,7 +16,7 @@ Usage:    python scripts/make_3mf.py model.stl out.3mf [options]
   --move X Y Z        move it by (X, Y, Z) in the build transform
   --mirror            mirror it in x (a transform with a negative determinant)
   --objects N         place N copies of the object side by side (N > 1 makes a file
-                      that openSTL must refuse)
+                      that Solidify must refuse)
   --layout plain      one model file (default), the layout of Fusion and most tools
   --layout production the root model has only components that point, with the
                       production extension (`p:path`), into `3D/Objects/object_1.model`,
@@ -28,7 +28,7 @@ Usage:    python scripts/make_3mf.py model.stl out.3mf [options]
                       the transform is applied here in float64 with numpy, apart from
                       the Rust code, and a mirror turns the triangles round
 
-Then:     openstl convert out.3mf
+Then:     solidify convert out.3mf
           python scripts/verify_step.py REF.stl out.step --unit in   (the unit given above)
 """
 import argparse

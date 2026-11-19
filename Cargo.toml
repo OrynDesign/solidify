@@ -5,20 +5,20 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/openstl-core",
-    "crates/openstl-view",
-    "crates/openstl-cli",
-    "crates/openstl-gui",
+    "crates/solidify-core",
+    "crates/solidify-view",
+    "crates/solidify-cli",
+    "crates/solidify-gui",
 ]
-# Plain `cargo build/test` skips the GUI (and its many dependencies); use `-p openstl-gui`.
-default-members = ["crates/openstl-core", "crates/openstl-view", "crates/openstl-cli"]
+# Plain `cargo build/test` skips the GUI (and its many dependencies); use `-p solidify-gui`.
+default-members = ["crates/solidify-core", "crates/solidify-view", "crates/solidify-cli"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/OrynDesign/openSTL"
+repository = "https://github.com/OrynDesign/Solidify"
 authors = ["Edoardo Guerra"]
 
 # Release builds favour speed and a small, self-contained executable.

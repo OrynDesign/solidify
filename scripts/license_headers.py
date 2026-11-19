@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Edoardo Guerra
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
-"""Checks, or adds, the licence header at the top of the source files of openSTL.
+"""Checks, or adds, the licence header at the top of the source files of Solidify.
 
 Every file of ours that can carry a comment starts with three lines, in the comment
 syntax of its language:
@@ -88,7 +88,7 @@ SKIP_BY_EXTENSION = {
 
 # Files left alone, by exact path or by name (no path), with the reason.
 SKIP_BY_PATH = {
-    "crates/openstl-gui/assets/linux/openstl.desktop": (
+    "crates/solidify-gui/assets/linux/solidify.desktop": (
         "the desktop entry is embedded with include_str! and installed on the user's "
         "machine, and the format has no copyright field"
     ),

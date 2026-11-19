@@ -1,7 +1,7 @@
 # Inspect: checking the result without opening the CAD
 
 Design note (2026-11-13, branch `inspect-dev`), written before the code and brought up to
-date with what was built. The point of openSTL is a STEP file that behaves as if the
+date with what was built. The point of Solidify is a STEP file that behaves as if the
 original CAD had written it, so the user must be able to see, in the tool, **what was
 recognised** and **how far it is from the STL**, before saving. Three things come out of it:
 a *deviation map* and a *shape map* in the 3D view, a list of the faces with their numbers
@@ -64,7 +64,7 @@ needs a ray cast and a decision about clicks versus the camera). A group lists a
 by area while the shapes are shown and the worst by deviation while the deviation is shown, and
 says how many there are.
 
-**Report** (`openstl convert ... --report FILE`, `openstl info ... --report FILE`): JSON
+**Report** (`solidify convert ... --report FILE`, `solidify info ... --report FILE`): JSON
 (`.json`, or any name that does not end in `.csv`) with the model, the totals, the deviation
 statistics and one entry per face, or CSV (`.csv`) with one row per face. A face is the
 exporter's face; the leftover triangles are reported as patches (`kind: "leftover"`), not
@@ -78,7 +78,7 @@ converted file, over another file only with `--overwrite`, and this is checked b
 ### The format, version 1
 
 ```text
-{ "format": "openstl-face-report", "version": 1,
+{ "format": "solidify-face-report", "version": 1,
   "model":     { "file", "unit", "triangles", "vertices", "mode" },
   "totals":    { "faces", "triangles", "area",
                  "kinds": { "plane" | "cylinder" | "cone" | "torus" | "sphere" | "free-form" | "leftover":
@@ -129,7 +129,7 @@ its normal).
 
 ## The API (core)
 
-Module `openstl_core::inspect`, no new dependency. Core stays as it was: the report is written
+Module `solidify_core::inspect`, no new dependency. Core stays as it was: the report is written
 by hand (a small JSON writer that escapes strings and writes `null` for a number that is not
 finite).
 

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""Checks a STEP file written by openSTL with OpenCASCADE, against its STL.
+"""Checks a STEP file written by Solidify with OpenCASCADE, against its STL.
 
 OpenCASCADE (the kernel behind FreeCAD and many CAD tools) is an independent
 reader: if it accepts the file as a valid solid with the same size as the
@@ -673,7 +673,7 @@ def main():
         props = GProp_GProps()
         BRepGProp.VolumeProperties_s(shape, props)
         mass = props.Mass()
-    # A model turned inside out has a negative signed volume; openSTL turns it around.
+    # A model turned inside out has a negative signed volume; Solidify turns it around.
     wanted = abs(volume) * scale**3
     rel = abs(mass - wanted) / wanted
     limit = size_limit(bool(curved))

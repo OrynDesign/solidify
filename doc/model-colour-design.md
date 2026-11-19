@@ -124,7 +124,7 @@ the swatch and `Reset to default colour` enabled: click it, **the model is exact
 the entry is greyed. (7) Choose a colour, switch Dark and Light (it stays; with the default the model
 changes with the look), then Deviation and Shapes (their own colours). Try a colour close to orange: the
 back faces of a model with a hole are no longer told apart (by design). (8) Close the program and open it:
-the colour is back, `%APPDATA%\openSTL\settings.txt` has `model_colour = #...` and nothing else changed.
+the colour is back, `%APPDATA%\Solidify\settings.txt` has `model_colour = #...` and nothing else changed.
 (9) `Reset settings...`: default again and the line is gone. (10) Open the Help menu with the card open
 (Escape belongs to the Help window), and open a menu and press Escape (it closes the menu, not the card).
 

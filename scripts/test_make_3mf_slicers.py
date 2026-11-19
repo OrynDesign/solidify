@@ -7,8 +7,8 @@
 
     python -m unittest discover -s scripts          (Python 3.6 or later, standard library only)
 
-Set OPENSTL to the path of the `openstl` program to run the command line over every package too
-(`python scripts/make_3mf_slicers.py OUT_DIR --check $OPENSTL` does the same by hand).
+Set SOLIDIFY to the path of the `solidify` program to run the command line over every package too
+(`python scripts/make_3mf_slicers.py OUT_DIR --check $SOLIDIFY` does the same by hand).
 """
 import os
 import subprocess
@@ -228,7 +228,7 @@ class Packages(unittest.TestCase):
         self.assertEqual(m.number(128), "128")
 
 
-@unittest.skipUnless(os.environ.get("OPENSTL"), "set OPENSTL to the path of the openstl program")
+@unittest.skipUnless(os.environ.get("SOLIDIFY"), "set SOLIDIFY to the path of the solidify program")
 class CommandLine(unittest.TestCase):
     def test_the_program_does_with_every_package_what_the_case_promises(self):
         part = m.bracket()
@@ -236,7 +236,7 @@ class CommandLine(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             for case in cases.values():
                 m.write_package(os.path.join(folder, case.name + ".3mf"), case.files)
-            wrong = m.check(os.environ["OPENSTL"], folder, list(cases.values()), part)
+            wrong = m.check(os.environ["SOLIDIFY"], folder, list(cases.values()), part)
         self.assertEqual(wrong, 0)
 
 

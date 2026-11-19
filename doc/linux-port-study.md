@@ -36,11 +36,11 @@ registry.
 
 | Item | Where | State now |
 |---|---|---|
-| The window's modules and `main` were `#[cfg(windows)]`; other systems got a stub | `crates/openstl-gui/src/main.rs` | **Done**: built everywhere. Only `windows_subsystem = "windows"` (no console in the release build) stays Windows-only, as it should |
-| The GUI dependencies (`eframe`, `rfd`) were listed for Windows only | `crates/openstl-gui/Cargo.toml` | **Done**: plain dependencies; on Linux and the BSDs `eframe` gets `x11` and `wayland`, and `winit` is listed to choose X11 and to draw the Wayland frame (section 7) |
+| The window's modules and `main` were `#[cfg(windows)]`; other systems got a stub | `crates/solidify-gui/src/main.rs` | **Done**: built everywhere. Only `windows_subsystem = "windows"` (no console in the release build) stays Windows-only, as it should |
+| The GUI dependencies (`eframe`, `rfd`) were listed for Windows only | `crates/solidify-gui/Cargo.toml` | **Done**: plain dependencies; on Linux and the BSDs `eframe` gets `x11` and `wayland`, and `winit` is listed to choose X11 and to draw the Wayland frame (section 7) |
 | Icon and version information of the `.exe` | `build.rs`, build-dependency `winresource` (host Windows only) | Windows only by nature. On Linux the icon comes from the desktop entry and the PNGs and SVG of the tarball (3.9) |
 | Static C runtime | `.cargo/config.toml`, only for `x86_64-pc-windows-msvc` | MSVC only. On Linux the program is dynamic against glibc (3.11) |
-| Settings file | `settings.rs`: `%APPDATA%\openSTL\settings.txt`, `~/Library/Application Support/openSTL/`, `$XDG_CONFIG_HOME/openstl/` or `~/.config/openstl/` | **Already portable**, tested for the three systems (an empty or relative `XDG_CONFIG_HOME` is ignored, as the XDG rules say). Paths in the file are raw text, one per line; a Linux path that is not valid UTF-8 is left out of the file |
+| Settings file | `settings.rs`: `%APPDATA%\Solidify\settings.txt`, `~/Library/Application Support/Solidify/`, `$XDG_CONFIG_HOME/solidify/` or `~/.config/solidify/` | **Already portable**, tested for the three systems (an empty or relative `XDG_CONFIG_HOME` is ignored, as the XDG rules say). Paths in the file are raw text, one per line; a Linux path that is not valid UTF-8 is left out of the file |
 | "Show in folder" | `reveal.rs` | **Done**: Linux selects the file through `FileManager1.ShowItems`, else opens the folder (3.10). Never run with a file manager |
 | File dialogs | `app.rs` through `rfd` | **Done**: off the UI thread on Linux, a note when none exists, a fall-back save (3.3). The question of Reset settings is not a dialog any more: it is a card of the window (`reset_card.rs`, 2026-11-16), which needs nothing from the system |
 | Window icon | `app.rs`: `with_icon` with 64x64 RGBA | X11 and Windows: yes. macOS: eframe sets the Dock icon. Wayland: winit ignores it, so the desktop entry and the application id give the icon (3.9) |
@@ -50,7 +50,7 @@ registry.
 | Paths and separators | `Path`/`PathBuf` everywhere | Portable. File names that are not UTF-8 are shown lossily and are not remembered as recent files |
 | Scripts | `scripts/setup-windows.{cmd,ps1}` | Windows only. A Linux machine needs `rustup` and a C linker (`cc`); `scripts/package-linux.sh` is the new one |
 | Line endings | `.gitattributes` | **Done**: `*.sh` and `*.desktop` are LF everywhere |
-| The command line (`openstl`) | `crates/openstl-cli` | Nothing Windows-only |
+| The command line (`solidify`) | `crates/solidify-cli` | Nothing Windows-only |
 | Documentation | `README.md` says "Linux: GUI not yet"; `doc/architecture.md` has "Portability on Windows" | To be updated by the documentation branch after a merge |
 
 ### What the window does on Windows, checked against Linux
@@ -59,11 +59,11 @@ registry.
 |---|---|
 | Drop a model on the window, hover highlight | Yes on X11 (and so, by default, on a Wayland session with XWayland). Not on native Wayland |
 | Click the drop card, File > Import, Open Recent | Yes (the dialog is the desktop's: GTK or Qt through the portal, or `zenity`) |
-| Model given on the command line (`openstl-gui model.stl`) | Yes; the desktop entry passes the file with `%f` ("Open with openSTL") |
+| Model given on the command line (`solidify-gui model.stl`) | Yes; the desktop entry passes the file with `%f` ("Open with Solidify") |
 | Convert: save dialog with the suggested name and folder, extension added when missing, no silent overwrite | Yes; without any dialog it saves next to the model and says so |
 | Result card, units, surfaces, languages (17), fonts, CJK | Yes: embedded fonts, nothing from the system |
 | Menus (File, Settings, Help), "?" popover | Drawn inside the window: the same |
-| Settings and recent files, Reset settings | Yes: `~/.config/openstl/settings.txt`; the reset question is a card of the window and needs nothing (it needed `zenity` as a message box until 2026-11-16; never run on a desktop) |
+| Settings and recent files, Reset settings | Yes: `~/.config/solidify/settings.txt`; the reset question is a card of the window and needs nothing (it needed `zenity` as a message box until 2026-11-16; never run on a desktop) |
 | Show in folder | Yes: selects the file where the file manager supports `ShowItems` |
 | Dark, light, PC mode | Yes: PC mode asks the desktop every three seconds |
 | 3D preview: rotate, pan (right or middle button, Shift+drag), wheel, fit, up axis | Yes if the driver gives OpenGL 3.1 or more; otherwise the window says so and goes on |
@@ -91,8 +91,8 @@ Environment variables the program reads on Linux and the BSDs (all optional):
 
 | Variable | Values | What it does |
 |---|---|---|
-| `OPENSTL_BACKEND` | `x11`, `wayland`, `auto` | The window system. `auto` (the default): X11 when the session has both, else what `winit` finds |
-| `OPENSTL_GL` | `0`, `1`, `2` | 0: 4x multisampling. 1: none. 2: none (and set `LIBGL_ALWAYS_SOFTWARE=1` yourself for software rendering). The program raises it by itself after a failure |
+| `SOLIDIFY_BACKEND` | `x11`, `wayland`, `auto` | The window system. `auto` (the default): X11 when the session has both, else what `winit` finds |
+| `SOLIDIFY_GL` | `0`, `1`, `2` | 0: 4x multisampling. 1: none. 2: none (and set `LIBGL_ALWAYS_SOFTWARE=1` yourself for software rendering). The program raises it by itself after a failure |
 | `LIBGL_ALWAYS_SOFTWARE` | `1` | Mesa's own: software rendering. The program sets it on its last start |
 
 Results, all on this server:
@@ -100,7 +100,7 @@ Results, all on this server:
 | Check | Result |
 |---|---|
 | `fmt --check`, `clippy --workspace --all-targets -D warnings` (Linux) | clean |
-| `clippy -p openstl-gui --all-targets -D warnings`, `x86_64-pc-windows-msvc`, `x86_64-pc-windows-gnu`, `aarch64-apple-darwin` | clean (no linker; macOS compile only) |
+| `clippy -p solidify-gui --all-targets -D warnings`, `x86_64-pc-windows-msvc`, `x86_64-pc-windows-gnu`, `aarch64-apple-darwin` | clean (no linker; macOS compile only) |
 | `cargo test --workspace` on Linux, without `DISPLAY` | 329 passed, 1 ignored (core 218, view 19, cli 15 and 10, gui 67); at `57a97f4`, by the lead's gate: 744 passed, 4 ignored (core 460 and one integration test, view 15, cli 26 and 74, gui 168) |
 | `scripts/check_fonts.py` (17 languages) | every text can be drawn (the CJK subsets were rebuilt) |
 | Test binary: `readelf -d` | `NEEDED`: `libdl`, `libgcc_s`, `libpthread`, `libm`, `libc`, `ld-linux`; nothing else |
@@ -126,7 +126,7 @@ desktop.
 start-up: **Wayland if `WAYLAND_DISPLAY` (or `WAYLAND_SOCKET`) is set, otherwise X11
 if `DISPLAY` is set**, otherwise an error ("neither WAYLAND_DISPLAY nor ... is
 set"). `WINIT_UNIX_BACKEND` no longer exists (removed in winit 0.29). A user can force
-X11 under XWayland with `WAYLAND_DISPLAY= openstl-gui`. In code, a backend can be
+X11 under XWayland with `WAYLAND_DISPLAY= solidify-gui`. In code, a backend can be
 forced with `EventLoopBuilderExtX11::with_x11()` through eframe's
 `NativeOptions::event_loop_builder`, but the trait lives in `winit::platform::x11`,
 which eframe does not re-export: it would need `winit` as a direct dependency (it is
@@ -153,7 +153,7 @@ Wayland library would be linked at build time and run time: keep an eye on
 `session.rs` hands it to eframe: when `WAYLAND_DISPLAY` and `DISPLAY` are both set
 (the usual Wayland session, XWayland being there) the window opens on **X11**, because
 dropping a model on the window is how the program is used and only X11 delivers it
-(see 3.4); with only one of the two it is left to `winit`; `OPENSTL_BACKEND=x11` or
+(see 3.4); with only one of the two it is left to `winit`; `SOLIDIFY_BACKEND=x11` or
 `wayland` forces either. X11 windows also have the title bar of the desktop and a real
 icon. Native Wayland, when it is used, gets an Adwaita-styled frame
 (`wayland-csd-adwaita`, 3.9) and the program prints a note that drops do not work
@@ -203,9 +203,9 @@ iterator does; **the panic of a real driver, which needs a stack that lists no c
 **Done (commit `gui: open on X11 under Wayland...`).** If the window cannot be opened
 (`NoGlutinConfigs`, a glutin or OpenGL error, or the panic above: no multisampled visual, no 3.3 core
 context, no driver) the program starts itself again with `exec`, since `winit` cannot
-create its event loop twice: first without multisampling (`OPENSTL_GL=1`), then, if the
+create its event loop twice: first without multisampling (`SOLIDIFY_GL=1`), then, if the
 window had been sent to XWayland on the program's own initiative, on native Wayland
-from the start, and last with Mesa's software renderer (`OPENSTL_GL=2` and
+from the start, and last with Mesa's software renderer (`SOLIDIFY_GL=2` and
 `LIBGL_ALWAYS_SOFTWARE=1`). Five starts at the most; then the console says what is
 missing. A window that opens with less than OpenGL 3.1 still says so in the preview
 and works otherwise. `retry.rs` holds the rules as data (tested), `session.rs` the
@@ -271,7 +271,7 @@ the last model (Windows keeps its own memory; the portal does what the desktop d
   `DroppedFile` or `HoveredFile` event at all (grepped in the sources), so on a native
   Wayland session the drop card does not react to a file. `with_drag_and_drop(true)`
   only matters on Windows. The window still works through the card (click to open),
-  File > Open, and the command line argument (`openstl-gui model.stl`, also what a
+  File > Open, and the command line argument (`solidify-gui model.stl`, also what a
   desktop entry with `%f` passes).
 - Options, from cheap to costly: (a) accept it and tell users; (b) prefer XWayland
   when `DISPLAY` is also set (drops work, but X11 windows on a scaled Wayland desktop
@@ -284,7 +284,7 @@ the last model (Windows keeps its own memory; the portal does what the desktop d
 
 **Done:** the window opens on X11 under Wayland (3.1), which is what makes the drop
 work. Native Wayland remains for sessions without XWayland and for
-`OPENSTL_BACKEND=wayland`; there the drop does not work and the console says so.
+`SOLIDIFY_BACKEND=wayland`; there the drop does not work and the console says so.
 
 ### 3.5 HiDPI
 
@@ -298,7 +298,7 @@ at on a 150% screen.
 ### 3.6 Settings folder
 
 Done and tested (`settings.rs`, section 1): XDG on Linux, `~/Library/Application
-Support/openSTL` on macOS. Note the lower-case folder on Linux (`openstl`), as XDG
+Support/Solidify` on macOS. Note the lower-case folder on Linux (`solidify`), as XDG
 programs do.
 
 ### 3.7 Fonts
@@ -356,17 +356,17 @@ tried.
   It is on now (the maintainer accepted the dependency).
 - No window icon on Wayland (see section 1). A desktop shows the icon of the
   **desktop entry whose name equals the window's application id**. The program sets
-  no id: on X11 `WM_CLASS` is then the executable name (`openstl-gui`), on Wayland the
+  no id: on X11 `WM_CLASS` is then the executable name (`solidify-gui`), on Wayland the
   id is empty, so the compositor groups the window under a generic icon. The fix is
   `ViewportBuilder::with_app_id(...)` plus a `.desktop` file of the same name and the
-  icons in `hicolor/<size>/apps/`. The choice of the id (`openstl`, `openstl-gui`, or a
-  reverse-DNS name such as `org.openstl.openstl` that Flatpak and AppStream
+  icons in `hicolor/<size>/apps/`. The choice of the id (`solidify`, `solidify-gui`, or a
+  reverse-DNS name such as `org.solidify.solidify` that Flatpak and AppStream
   expect) is the maintainer's: it is the name of the file in the package.
 
 **Done (commit `gui: open on X11 under Wayland...`, `build:` for the files).** The window
-id is `openstl` (`with_app_id`; X11 class and Wayland application id), the desktop entry
-is `crates/openstl-gui/assets/linux/openstl.desktop` (`StartupWMClass=openstl`, opens
-STL files), the icons are the SVG logo and the PNGs of `openstl.ico`; `install.sh` of the
+id is `solidify` (`with_app_id`; X11 class and Wayland application id), the desktop entry
+is `crates/solidify-gui/assets/linux/solidify.desktop` (`StartupWMClass=solidify`, opens
+STL files), the icons are the SVG logo and the PNGs of `solidify.ico`; `install.sh` of the
 tarball adds them for the user. The Adwaita frame is on (`winit` as a direct dependency
 with `wayland-csd-adwaita`, nine small crates, 31 KB Cantarell font inside `sctk-adwaita`).
 
@@ -398,8 +398,8 @@ falls back to `xdg-open <folder>`; the commands run on a thread of their own.
   host's Mesa or NVIDIA driver, which a musl program could not load anyway. The
   **command line** has no dependency and could be a static musl binary that runs on
   any distribution (not tried: the musl target is not installed here).
-- **Tarball (recommended first)**: `openstl-gui`, `openstl`, `LICENSE`, a short
-  `README` with the run-time needs, `openstl.desktop` and the icons in the
+- **Tarball (recommended first)**: `solidify-gui`, `solidify`, `LICENSE`, a short
+  `README` with the run-time needs, `solidify.desktop` and the icons in the
   `hicolor` layout. It matches "portable, no installation": unpack and run. Releases
   are already built `strip = "symbols"`, LTO.
 - **AppImage**: the same binary plus the desktop entry and the icon in one file. It
@@ -416,7 +416,7 @@ falls back to `xdg-open <folder>`; the commands run on a thread of their own.
 **Done (commit `build: add the desktop entry and a script that packs the Linux tarball`).**
 `scripts/package-linux.sh` builds with `--locked`, refuses a binary that needs a glibc
 newer than `--max-glibc` (2.28) or links to anything but glibc, and packs
-`openstl-<version>-linux-<arch>.tar.gz` and its SHA-256 in `dist/linux` (git ignores it):
+`solidify-<version>-linux-<arch>.tar.gz` and its SHA-256 in `dist/linux` (git ignores it):
 `bin/`, the desktop entry, the icons, `install.sh`, `README.txt`, `LICENSE`.
 `--check-only` runs just the checks. It was **not run to the end** (no package is made
 here); its checks, the PNG extraction and `install.sh` were run on a test binary and on
@@ -427,7 +427,7 @@ dummy files.
 A GitHub Actions workflow would need: a Linux job (a container with an old glibc, see
 above; `rustup` with the version of `rust-toolchain.toml`; **no development package**,
 checked here) running `cargo test --workspace` (the GUI tests need no display and took
-about 30 s here) and `cargo build --release -p openstl-cli -p openstl-gui`, then
+about 30 s here) and `cargo build --release -p solidify-cli -p solidify-gui`, then
 packaging the tarball and uploading it as an artifact or a release asset; a Windows job
 (`windows-latest`); and, for macOS, a `macos` runner (section 3.13). A smoke test of the
 real window in CI would need `xvfb-run` and Mesa's software renderer; it is the one
@@ -462,7 +462,7 @@ the maintainer's call.
 
 | Risk | Likelihood | Effect | What reduces it |
 |---|---|---|---|
-| XWayland blurs the window on a scaled Wayland desktop | Unknown (general knowledge says it can) | The preview and text look soft | Look at it first (section 6, item 8); `OPENSTL_BACKEND=wayland` for sharpness at the price of the drop; a future `winit` with Wayland drops |
+| XWayland blurs the window on a scaled Wayland desktop | Unknown (general knowledge says it can) | The preview and text look soft | Look at it first (section 6, item 8); `SOLIDIFY_BACKEND=wayland` for sharpness at the price of the drop; a future `winit` with Wayland drops |
 | The OpenGL fall-back does not reach a window on some remote X desktop | Low to medium | The console shows what is missing | `LIBGL_ALWAYS_SOFTWARE=1`; try an Xvnc session |
 | A dialog backend works but looks wrong (no parent window, modal only by the veil) | Medium | Cosmetic | Look at it on GNOME and KDE; a parent window can be added later (rfd `set_parent`) |
 | `dbus-send`, `gdbus` and `gsettings` are all missing | Low on desktops | PC mode stays dark; Show in folder opens the folder | They are in every desktop install; the program does not complain |
@@ -470,7 +470,7 @@ the maintainer's call.
 | An uncommon file manager rejects `ShowItems` | Low | Falls back to opening the folder | `xdg-open` |
 | Binary too new for older distributions | Certain on a new build host | "GLIBC_2.xx not found" | `package-linux.sh` refuses a binary newer than glibc 2.28 |
 | `wayland-sys` loses its `dlopen` feature by accident | Low (now set by `winit` directly) | Build needs `libwayland-dev` | Check `cargo tree -e features -i wayland-sys` after dependency changes |
-| Every `cargo clippy --workspace` and `cargo test --workspace` on Linux compiles the window's ~170 crates | Certain | The first build of each target folder takes one to one and a half minutes with two jobs | Use `-p openstl-core` while iterating |
+| Every `cargo clippy --workspace` and `cargo test --workspace` on Linux compiles the window's ~170 crates | Certain | The first build of each target folder takes one to one and a half minutes with two jobs | Use `-p solidify-core` while iterating |
 
 ## 5. Plan: where each step stands
 
@@ -480,7 +480,7 @@ the maintainer's call.
 | 2. Dialogs off the UI thread, a message when none exists | **Done** (3.3); without a parent window |
 | 3. Wayland: the drop and the frame | **Done**: the window opens on X11 under Wayland; native Wayland has the Adwaita frame |
 | 4. PC mode | **Done** (3.8) |
-| 5. Desktop integration: id, `openstl.desktop`, icons | **Done** (3.9) |
+| 5. Desktop integration: id, `solidify.desktop`, icons | **Done** (3.9) |
 | 6. Tarball | **Script done, never run to the end** (3.11) |
 | 7. CI | **Not done**: it touches the repository settings (3.12) |
 | 8. Documentation | This file; `README.md` and `doc/architecture.md` are for the documentation branch: "Building from source" for Linux (`rustup` and `cc`), the run-time needs of the tarball, the new settings variables, "What is supported", the fonts section (Cantarell, 31 KB, inside `sctk-adwaita`; and the licences of the nine new crates, section 7) |
@@ -489,20 +489,20 @@ the maintainer's call.
 ## 6. Hand tests on a Linux desktop (nothing of this could be run here)
 
 Get the program with `scripts/package-linux.sh` on an old host (or `cargo build --release
--p openstl-gui -p openstl-cli` on the desktop itself), and have a few STL files, one of
+-p solidify-gui -p solidify-cli` on the desktop itself), and have a few STL files, one of
 them named `PART.STL` in capitals. Start it from a terminal so that the console can be
 read. When something fails, send: the console output, `echo $XDG_SESSION_TYPE
 $XDG_CURRENT_DESKTOP`, the graphics driver (`glxinfo -B` or `eglinfo -B`), and a screenshot.
 
 **A. GNOME on Wayland with XWayland (the common case), then KDE Plasma (Wayland), then an X11 session**
 
-1. `./bin/openstl-gui`. The window opens, with the logo as its icon and the title bar of
+1. `./bin/solidify-gui`. The window opens, with the logo as its icon and the title bar of
    the desktop; the console shows nothing, or only warnings of libraries. `xprop WM_CLASS`
-   (click the window) mentions `openstl`: the window is on X11. There is no line "running
+   (click the window) mentions `solidify`: the window is on X11. There is no line "running
    on native Wayland".
-2. `OPENSTL_BACKEND=wayland ./bin/openstl-gui`. The console says that drops do not work. On
+2. `SOLIDIFY_BACKEND=wayland ./bin/solidify-gui`. The console says that drops do not work. On
    GNOME the window has an Adwaita-style title bar drawn by the program (the title reads
-   "openSTL"; close, minimise, maximise, move and resize by the edges work); on KDE the
+   "Solidify"; close, minimise, maximise, move and resize by the edges work); on KDE the
    desktop's own title bar. Check the theme of that frame in Dark and Light.
 3. Drop `PART.STL` from the file manager onto the window: the drop card lights up while the
    file hovers, then the model loads and the preview shows it. Drop a folder, then a `.step`:
@@ -523,10 +523,10 @@ $XDG_CURRENT_DESKTOP`, the graphics driver (`glxinfo -B` or `eglinfo -B`), and a
 7. Settings: language (a few, and Chinese and Japanese), the surfaces, Reset settings (asks
    in a card of the window, which needs no `zenity`: Cancel and Escape change nothing, and the
    keyboard starts on Cancel; after the confirm button the window is dark and English). Quit and
-   start again: the language and look are remembered; `~/.config/openstl/settings.txt` exists
+   start again: the language and look are remembered; `~/.config/solidify/settings.txt` exists
    (or under `$XDG_CONFIG_HOME`). Recent models are listed.
 8. HiDPI: at 100%, 150% and 200% scale, on X11-under-Wayland (default) and with
-   `OPENSTL_BACKEND=wayland`: is the window sharp, are the sizes right? Report which one
+   `SOLIDIFY_BACKEND=wayland`: is the window sharp, are the sizes right? Report which one
    looks better, and whether XWayland blurs it.
 9. PC mode: Settings > Theme > PC mode, then change the desktop between light and dark
    (GNOME: Settings > Appearance; KDE: Global Theme). The window and its title bar follow
@@ -534,22 +534,22 @@ $XDG_CURRENT_DESKTOP`, the graphics driver (`glxinfo -B` or `eglinfo -B`), and a
    desktop says. Start the program with PC mode saved and a light desktop: no dark flash. A desktop that never set
    its color scheme but has a dark GTK theme (`Adwaita-dark`, `Breeze-Dark`) gives a dark window; MATE, Cinnamon and XFCE
    keep the theme under other keys and stay light (3.8).
-10. `install.sh` (in the tarball): "openSTL" appears in the menu of the desktop (log out and
+10. `install.sh` (in the tarball): "Solidify" appears in the menu of the desktop (log out and
     in if it does not) with its icon; start it from the menu: the dock or panel shows the
-    icon and groups the window under it; in the file manager "Open with openSTL" on an STL
+    icon and groups the window under it; in the file manager "Open with Solidify" on an STL
     file loads it. `./install.sh --remove` removes it.
 
 **B. Missing pieces and failures (each is a simulation, nothing is broken)**
 
 11. No dialog at all: `PATH=/nonexistent DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
-    ./bin/openstl-gui part.stl`. Import says in a note that there is no file dialog;
+    ./bin/solidify-gui part.stl`. Import says in a note that there is no file dialog;
     Convert saves `part.step` next to the model and says so; Reset settings still asks in its
     card, which needs no dialog (it used to say that there was no message dialog). The console
     shows the errors of the library.
-12. OpenGL: `OPENSTL_GL=1 ./bin/openstl-gui` works (jagged edges); `LIBGL_ALWAYS_SOFTWARE=1
-    ./bin/openstl-gui` works with software rendering. On a remote desktop (Xvnc, X2Go, xrdp)
+12. OpenGL: `SOLIDIFY_GL=1 ./bin/solidify-gui` works (jagged edges); `LIBGL_ALWAYS_SOFTWARE=1
+    ./bin/solidify-gui` works with software rendering. On a remote desktop (Xvnc, X2Go, xrdp)
     or a virtual machine without 3D: start it and read the console. It either opens (perhaps
-    after "starting again with OPENSTL_GL=..." lines) or ends with a sentence that says what
+    after "starting again with SOLIDIFY_GL=..." lines) or ends with a sentence that says what
     to install. If a window opens but the preview says it needs OpenGL 3.1, that is the
     old behaviour of the preview and the rest works.
 13. A session with `WAYLAND_DISPLAY` set and no XWayland (some wlroots setups): the window
@@ -559,16 +559,16 @@ $XDG_CURRENT_DESKTOP`, the graphics driver (`glxinfo -B` or `eglinfo -B`), and a
 
 14. `scripts/package-linux.sh` on an old host (AlmaLinux 8, Rocky 8, a `manylinux_2_28`
     container): it builds, accepts the two binaries, and writes
-    `dist/linux/openstl-<version>-linux-<arch>.tar.gz` and its `.sha256`. On a newer host it
+    `dist/linux/solidify-<version>-linux-<arch>.tar.gz` and its `.sha256`. On a newer host it
     refuses with "too new" unless `--allow-newer-glibc`. Unpack the tarball on a new
     (Fedora, Ubuntu 24.04) and an old (Ubuntu 20.04, Debian 10) distribution and start it.
-    `openstl --help` and a conversion work.
+    `solidify --help` and a conversion work.
 
 ## 7. Dependencies and decisions
 
 Added to the window in this round (the maintainer accepted dependencies that are pure Rust,
 need no system development package, build on Windows, Linux and macOS with Rust 1.92, have a
-licence compatible with the licence of the project (Apache-2.0 when this was written, GPL-3.0-or-later now) and few transitive crates). `crates/openstl-gui/Cargo.toml`:
+licence compatible with the licence of the project (Apache-2.0 when this was written, GPL-3.0-or-later now) and few transitive crates). `crates/solidify-gui/Cargo.toml`:
 
 | Dependency | Version | Licence | Where | Why | New crates it brings |
 |---|---|---|---|---|---|

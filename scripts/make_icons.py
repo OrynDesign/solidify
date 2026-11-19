@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""Builds the icons of the openSTL window from the logo.
+"""Builds the icons of the Solidify window from the logo.
 
     pip install pillow
     python scripts/make_icons.py [--browser PATH]
@@ -11,13 +11,13 @@
 Inputs (SVG, three drawings of the same logo, because the mesh on the left face
 cannot be read at small sizes):
 
-    doc/logo/openstl-logo.svg                            128 and 256
-    crates/openstl-gui/assets/icons/openstl-medium.svg   64
-    crates/openstl-gui/assets/icons/openstl-small.svg    16, 20, 24, 32, 40, 48
+    doc/logo/solidify-logo.svg                            128 and 256
+    crates/solidify-gui/assets/icons/solidify-medium.svg   64
+    crates/solidify-gui/assets/icons/solidify-small.svg    16, 20, 24, 32, 40, 48
 
-Outputs, in crates/openstl-gui/assets/icons/:
+Outputs, in crates/solidify-gui/assets/icons/:
 
-    openstl.ico      every size above: the icon of the .exe
+    solidify.ico      every size above: the icon of the .exe
                      (embedded by build.rs). Up to 48 px the frames are plain
                      32-bit bitmaps, the biggest ones PNG, as Windows expects.
     window-64.rgba   64 x 64 pixels, 4 bytes each (R, G, B, A), no header: the
@@ -46,10 +46,10 @@ except ImportError:
     sys.exit("This script needs Pillow: pip install pillow")
 
 ROOT = Path(__file__).resolve().parent.parent
-ICONS = ROOT / "crates" / "openstl-gui" / "assets" / "icons"
-LARGE = ROOT / "doc" / "logo" / "openstl-logo.svg"
-MEDIUM = ICONS / "openstl-medium.svg"
-SMALL = ICONS / "openstl-small.svg"
+ICONS = ROOT / "crates" / "solidify-gui" / "assets" / "icons"
+LARGE = ROOT / "doc" / "logo" / "solidify-logo.svg"
+MEDIUM = ICONS / "solidify-medium.svg"
+SMALL = ICONS / "solidify-small.svg"
 
 RENDER = 1024
 # (size, drawing) of every frame of the .ico, smallest first.
@@ -170,8 +170,8 @@ def main():
 
     frames = [(s, big[svg].resize((s, s), Image.LANCZOS)) for s, svg in FRAMES]
     ico = build_ico(frames)
-    (ICONS / "openstl.ico").write_bytes(ico)
-    print(f"openstl.ico: {len(ico)} bytes, sizes {[s for s, _ in frames]}")
+    (ICONS / "solidify.ico").write_bytes(ico)
+    print(f"solidify.ico: {len(ico)} bytes, sizes {[s for s, _ in frames]}")
 
     window = big[WINDOW_DRAWING].resize((WINDOW_SIZE, WINDOW_SIZE), Image.LANCZOS)
     (ICONS / "window-64.rgba").write_bytes(window.tobytes("raw", "RGBA"))

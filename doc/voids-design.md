@@ -79,7 +79,7 @@ can, the extreme vertices of the cavity along each axis and others spread throug
 triangle tests allow for the pair), and the vertices of the wall that lie in the box of the cavity are tested against the cavity. A budget of 300 million
 triangle tests for the whole model cuts the samples down to the 6 extremes, and to none after twice that.
 
-Measured (fast release build, one `openstl info`, which classifies twice):
+Measured (fast release build, one `solidify info`, which classifies twice):
 
 | model | shells | `info` |
 |---|---|---|
@@ -139,7 +139,7 @@ Entities of the solid section, per solid: the `CLOSED_SHELL` of the outer shell,
   (nesting about 0.1 s); OpenCASCADE reads that file (159 s of CPU, 3.4 GB) as a valid shape of 4 solids and 5 shells, volume 135,599.050 mm3 against the mesh's
   135,599.028 (1.6e-7), the cavity -1.226463 against -1.226460, area 32,926.192 against 32,926.194. The size of the model B is the size of its faces (organic: 154,362 of
   its triangles are in 5 patches that no surface took), not of the cavity: it is far too big for the kit that goes to the maintainer (it is the same structure as the model C).
-  Both files are also read back by the independent reader (`step/void_tests.rs`, ignored tests: `cargo test -p openstl-core -- --ignored real_`; the model B in 31 s and
+  Both files are also read back by the independent reader (`step/void_tests.rs`, ignored tests: `cargo test -p solidify-core -- --ignored real_`; the model B in 31 s and
   0.7 GB), which needed two of its strict checks (the loop of a plane against its normal, the seam of a torus) to allow for the uncertainty the file declares: real meshes
   are noisier than the synthetic parts it was written for. One more finding, which has nothing to do with cavities: on the model C the end vertex of a circle of a post is 2.9e-4 mm off its
   circle while the file declares an uncertainty of 2.7e-4 (the writer declares 4 times the largest distance of a vertex from its plane, which does not include the vertices of circles);

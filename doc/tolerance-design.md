@@ -19,7 +19,7 @@ of it (`ROUGH`, `STRICT`, the sliver limit, the move of a node, the radii of the
 
 Method (scripts outside the repository, see section 8; the method is all that is needed to redo it): read a
 binary STL, move every vertex by an exact amount computed in `f64` and rounded once to `f32` (what an exporter
-that wrote the part there would have done), run `openstl info --report` (the recognition of the export without
+that wrote the part there would have done), run `solidify info --report` (the recognition of the export without
 writing the STEP file) and read the face report. Positions: the file as it is (*place*); moved towards the
 origin by a multiple of 32 mm, which is exact in `f32` (*origin*: the noise of the file does not change, only
 the tolerance); the model at the origin moved by +100, +300 and +600 mm along x, y and z and by (300, 300, 300).

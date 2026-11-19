@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""Writes a binary or ASCII STL as a PLY file, to try the PLY reader of openSTL.
+"""Writes a binary or ASCII STL as a PLY file, to try the PLY reader of Solidify.
 
 It is an independent writer (numpy and plain Python): whatever it makes, the Rust
 reader has to understand it. This is a development tool, not part of the program.
@@ -17,7 +17,7 @@ Usage:    python scripts/make_ply.py model.stl out.ply [options]
                    ushort int uint, or int8 uint8 int16 uint16 int32 uint32
   --quads          join pairs of triangles that lie in ONE plane (to f32 noise) into quads,
                    some of them concave, as scanners and CAD systems write flat faces
-  --extras         add what a program may add and openSTL does not want: normals, colours,
+  --extras         add what a program may add and Solidify does not want: normals, colours,
                    a confidence value in the vertices; flags and texture coordinates in
                    the faces
   --split          write every corner as a vertex of its own, to be welded
@@ -25,7 +25,7 @@ Usage:    python scripts/make_ply.py model.stl out.ply [options]
   --comments       add `comment` and `obj_info` lines, and a header that ends its lines
                    with CR LF
 
-Then:     openstl convert out.ply
+Then:     solidify convert out.ply
           python scripts/verify_step.py model.stl out.step      (same units, same size)
 """
 import argparse

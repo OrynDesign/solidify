@@ -2,13 +2,13 @@
 
 Design note (2026-11-16, branch `nurbs-dev`), written after the feasibility study and before any
 code: the question, what was measured, the method that worked, its limits and the plan with its
-price. **What is built:** slice A of the plan below, the library `openstl_core::nurbs` (`crates/openstl-core/src/nurbs/`: the
+price. **What is built:** slice A of the plan below, the library `solidify_core::nurbs` (`crates/solidify-core/src/nurbs/`: the
 surface, the fit, the parametrisation, the check in both directions, the study of a patch and the survey of the free-form
 regions), merged into `sw-dev` as `74f7e8b`. **Slice B, the writing side, was built on 2026-11-18** (`bspline-write-dev`, the
 last section of this note): `Surface::Nurbs` in `brep.rs`, the entity in the STEP file, the evaluator and the checks in the independent
-reader, and an opt-in `openstl convert --nurbs[=TOL]` that replaces the patches of the survey by faces on B-spline surfaces with the
+reader, and an opt-in `solidify convert --nurbs[=TOL]` that replaces the patches of the survey by faces on B-spline surfaces with the
 straight mesh edges as their boundary. The maintainer's Fusion test of 2026-11-17 said yes to a face of this kind (one solid, the right
-volume, with and without parameter-space curves, non-rational and rational), and on 2026-11-18 the six files of milestone M1 that openSTL wrote
+volume, with and without parameter-space curves, non-rational and rational), and on 2026-11-18 the six files of milestone M1 that Solidify wrote
 (the plate, the model F and the model D, each plain and with `--nurbs`) opened as one solid each, editable, with chamfers and extrusions working;
 **no file with B-spline curves for the edges (2026-11-19) was opened in Fusion yet**. **Not built:** `PCURVE`s, rational surfaces, the layout of big components (slice C). "Slice A2" says what the library gained after that
 (edges that follow the surface, smoother fits, a surface that follows the chords that stay), how they are wired into the writer (the edge where a flat face cuts a patch is a B-spline curve in the file, 2026-11-19),
@@ -231,7 +231,7 @@ of 134 edges: the file goes from 7.62 to 6.74 MB; the synthetic bump from 1.33 M
 - **Fusion, answered (2026-11-17 and 2026-11-18).** A trimmed B-spline face whose edges are 3D curves
   without pcurves, and edges that are only tolerant to 1e-3, were new; the free-form walls of M5 were
   exact. The maintainer's kit of 2026-11-17 (hand-made faces, with and without `PCURVE`, non-rational and rational) opened as one
-  solid with the right volume, and on 2026-11-18 the six files that openSTL wrote opened as one solid each, editable, with chamfers
+  solid with the right volume, and on 2026-11-18 the six files that Solidify wrote opened as one solid each, editable, with chamfers
   and extrusions working. Files with B-spline *curves* for the edges (2026-11-19) wait for his test.
 
 ## Plan, effort and risk
@@ -268,7 +268,7 @@ counts, no hash order). No new dependency and no `unsafe`: only `+ - * /`, compa
 ## Slice A: what exists (2026-11-16)
 
 The lead said GO for slice A and held slice B until the maintainer has tried the Fusion kit.
-`openstl_core::nurbs` (`crates/openstl-core/src/nurbs/`) is a library that nothing calls: no output,
+`solidify_core::nurbs` (`crates/solidify-core/src/nurbs/`) is a library that nothing calls: no output,
 no CLI and no STEP entity changes. `surface.rs` (the bicubic surface, nearest point), `fit.rs` (banded
 Cholesky, fairness, knot insertion, foot-point correction), `param.rs` (LSCM by conjugate gradient),
 `check.rs` (the distances in both directions), `study.rs` (`study_patch`: boundary, topology, map, fit,
@@ -315,9 +315,9 @@ The skips: 34 patches fold under the map, 215 to 220 wander (the model A), 1,918
 
 ## Slice A2: the edges, the fairness and the layout (2026-11-18, `bspline-fit-dev`)
 
-Three things were built on top of slice A, wired into the writer of `sw-dev` (`nurbs_faces.rs`, `openstl convert --nurbs`) on 2026-11-19 and measured on the
-seven models with the ignored tests of `nurbs/real.rs` (`cargo test -p openstl-core --release -- --ignored real_ --nocapture --test-threads 1`;
-`OPENSTL_MODEL`, `OPENSTL_PATCHES`, `OPENSTL_FAIRNESS` and `OPENSTL_MAX_OFF_MESH` choose what the diagnostics look at):
+Three things were built on top of slice A, wired into the writer of `sw-dev` (`nurbs_faces.rs`, `solidify convert --nurbs`) on 2026-11-19 and measured on the
+seven models with the ignored tests of `nurbs/real.rs` (`cargo test -p solidify-core --release -- --ignored real_ --nocapture --test-threads 1`;
+`SOLIDIFY_MODEL`, `SOLIDIFY_PATCHES`, `SOLIDIFY_FAIRNESS` and `SOLIDIFY_MAX_OFF_MESH` choose what the diagnostics look at):
 
 1. **The edges of a patch follow the surface** (`nurbs/boundary.rs`): along a run of the outline against one recognised plane the edge is the curve where the plane
    cuts the fitted surface, instead of the chords.
@@ -327,7 +327,7 @@ seven models with the ignored tests of `nurbs/real.rs` (`cargo test -p openstl-c
 
 ### What a writer takes (the data shapes)
 
-All in `crates/openstl-core/src/nurbs/`. The types a report needs are public (`nurbs::{BoundaryStudy, Curve, Edge, EdgeShape, Kept}`); the functions are
+All in `crates/solidify-core/src/nurbs/`. The types a report needs are public (`nurbs::{BoundaryStudy, Curve, Edge, EdgeShape, Kept}`); the functions are
 `pub(crate)`, and a `pub(crate) use` in `nurbs.rs` is all it takes to call them from outside (`nurbs_faces.rs` calls `fit_with_edges`, `check`, `faces_across` and `plane_faces` that way).
 
 - **The patch.** `LocalPatch::new(&mesh, &triangles)` is the patch as a mesh of its own: `positions` (`f64`, **in the frame of the mesh**: a writer adds `Mesh::offset`),
@@ -367,7 +367,7 @@ All in `crates/openstl-core/src/nurbs/`. The types a report needs are public (`n
 
 ### How it is wired (`nurbs_faces.rs`, 2026-11-19)
 
-`Analysis::export_nurbs` (`openstl convert --nurbs[=TOL]`) gives `with_nurbs` the analysis as well as the survey. For every fitted patch `replacement` makes the survey's own fit again, with the
+`Analysis::export_nurbs` (`solidify convert --nurbs[=TOL]`) gives `with_nurbs` the analysis as well as the survey. For every fitted patch `replacement` makes the survey's own fit again, with the
 same call (`fit_with_edges`: the same surface and the same runs, the plane of every flat face across coming from `faces_across` and `plane_faces`), and then:
 
 1. **Keeps the patch as triangles if its surface leaves the facets between the vertices**: the check in both directions with 12 points to a side of every triangle (`DENSE_SAMPLES`; the survey takes 3)
@@ -393,10 +393,10 @@ estimates from the mesh alone how much volume the surfaces hold more than the fa
 
 ### The numbers
 
-**These are the numbers of the search without fitting** (the search of `sw-dev` until 2026-11-18, `OPENSTL_NO_FIT=1` for the diagnostics; the search by fitting, the default since, is in the next section: it leaves the
+**These are the numbers of the search without fitting** (the search of `sw-dev` until 2026-11-18, `SOLIDIFY_NO_FIT=1` for the diagnostics; the search by fitting, the default since, is in the next section: it leaves the
 model F 2,311 loose triangles of 6,590, and changes nothing for the model E, the model B and the model A, where it is skipped).
 
-The survey of the seven models (`cargo test -p openstl-core --release -- --ignored real_models_are_surveyed --nocapture --test-threads 1`, one JSON line each): `sw-dev` 5305661 as it was
+The survey of the seven models (`cargo test -p solidify-core --release -- --ignored real_models_are_surveyed --nocapture --test-threads 1`, one JSON line each): `sw-dev` 5305661 as it was
 (the harness of this branch run on its library, commit `55d273b`), then this branch; default options; candidate triangles are the triangles that no recogniser took and the flat faces of at most
 12 triangles; the bytes are the survey's own estimate (850 a face, 92 a control point).
 
@@ -679,7 +679,7 @@ byte for byte those of `sw-dev` 5305661 but for the time of the header.
   from their curves, and this (the rule of the section on the boundary above: four times the largest distance). The chords that a
   patch ends in are off the surface by the sagitta of the mesh, **so this is not the 1e-3 of the fit but the distance of the chords**:
   0.0100 mm on the synthetic plate (the file declares 0.040), 0.0194 on the one patch of the model F that the library fits (0.078).
-- **The path.** `Analysis::export_nurbs` (`openstl convert --nurbs[=TOL]`, one model, no `--report` or `--fit`): `nurbs::survey`, then
+- **The path.** `Analysis::export_nurbs` (`solidify convert --nurbs[=TOL]`, one model, no `--report` or `--fit`): `nurbs::survey`, then
   `nurbs_faces.rs`: a patch is replaced only if it holds every face it touches whole (a flat facet of up to 12 triangles may lie in two
   pieces of a cut), its outline is a closed chain with no vertex visited twice, its loops are one outer loop and holes, the faces of
   the patch are in one shell, **and its chords are not farther than ten tolerances from the surface** (`MAX_OFFSET`: the file would

@@ -31,7 +31,7 @@ way the reports come in is GitHub Issues, read by a script.
   `gio open`, `kde-open`, ..., `x-www-browser`. A failure is only logged (`log::warn!`): the window cannot
   know that the browser did not open. In a test, both calls only queue an `OutputCommand` in
   `FullOutput::platform_output.commands`: nothing runs, so tests can check them.
-- `openstl-core` has `miniz_oxide` with `with-alloc`, so `miniz_oxide::deflate::compress_to_vec` (a raw deflate
+- `solidify-core` has `miniz_oxide` with `with-alloc`, so `miniz_oxide::deflate::compress_to_vec` (a raw deflate
   stream, what ZIP method 8 wants) is there: a ZIP writer needs **no new dependency**. The reader
   (`threemf/zip.rs`) has the CRC-32 (slice-by-eight) but keeps it private, and `Archive` is `pub(super)`; its
   tests have a throw-away `build()` that writes ZIPs. `step/format.rs` has `timestamp` (public) and
@@ -47,12 +47,12 @@ way the reports come in is GitHub Issues, read by a script.
   The result card's numbers are an `ExportReport` (faces by kind, deviation, bytes, notices).
 - `frame.gl()` gives `Option<&glow::Context>` every frame (`App::draw`). `unsafe` is only used in `viewer.rs`,
   `inspect_gl.rs` and `macos.rs`; `glow`'s `get_parameter_string` is an `unsafe fn`.
-- `backend::choose` (which window system the program asks for on Linux) and `retry::gl_level` (`OPENSTL_GL`)
+- `backend::choose` (which window system the program asks for on Linux) and `retry::gl_level` (`SOLIDIFY_GL`)
   are pure functions of the environment: the report can say what the program did without asking the OS again.
 - `dialogs.rs` runs native dialogs on a thread of their own on Linux; `Kind`/`Job` have no zip case yet.
   `reveal.rs` shows a file in the file manager. `Msg` has 178 texts; a new text is a variant in `msg.rs`, its
   `ALL` entry and one line in each of the 17 files.
-- `.github/` does not exist and the repository is **private** (`https://github.com/EdoGue/openSTL`): the issue
+- `.github/` does not exist and the repository is **private** (`https://github.com/OrynDesign/Solidify`): the issue
   page answers "404" to everybody but the maintainer until it is public.
 - On this server (a real Linux, the only system available): `/etc/os-release` has `PRETTY_NAME="AlmaLinux 8.10
   (Cerulean Leopard)"`, `/proc/sys/kernel/osrelease` is `4.18.0-553.170.1.el8_10.x86_64`; `XDG_SESSION_TYPE`,
@@ -64,7 +64,7 @@ way the reports come in is GitHub Issues, read by a script.
 | | Decision | In this note |
 |---|---|---|
 | D1 | No networking; open the browser on the *new issue* page with `title` and `body`, a plain Markdown issue; "Copy the report" for a text that does not fit; keep the address under about 6,000 bytes; cut at a character boundary; commands for the browser built as data | Kept, except: **the browser is opened with `ctx.open_url`** (section 1: it works, `webbrowser` is already linked, three untested command lists are not needed); the window **always shows the plain address and a Copy button**, because a failure is invisible; **the budget is 4,500 bytes, not 6,000** (`URL_BUDGET`; GitHub keeps the text through a login only up to about 5,700 bytes, measured by a reviewer, section 4.2); the promise line says in so many words that **opening the page already sends the text to GitHub** (it is in the address), which the first version did not |
-| D2 | The bundle: `openstl-report-<date>-<time>.zip` with `report.md` and, only if ticked, `model.<ext>` and `result.step`; asks where to save, shows the size, warns above 25 MB, shows it in the file manager; hand-made ZIP writer in `core` | Kept. Added: each entry is deflated unless that does not make it smaller (a 3MF is a zip already), the name is UTC, a file over 128 MB is not offered, **the original file name is not written at all, not even in the bundle** (a stricter reading of D4; the STEP file has it in its header, see 4.1), `report.md` is exactly the preview text |
+| D2 | The bundle: `solidify-report-<date>-<time>.zip` with `report.md` and, only if ticked, `model.<ext>` and `result.step`; asks where to save, shows the size, warns above 25 MB, shows it in the file manager; hand-made ZIP writer in `core` | Kept. Added: each entry is deflated unless that does not make it smaller (a 3MF is a zip already), the name is UTC, a file over 128 MB is not offered, **the original file name is not written at all, not even in the bundle** (a stricter reading of D4; the STEP file has it in its header, see 4.1), `report.md` is exactly the preview text |
 | D3 | GitHub Issues: Markdown templates, `config.yml`, `scripts/collect_feedback.py`, labels and triage by hand; one constant for the destination | Kept. Added: **`blank_issues_enabled: true`** (else the prefilled address may land on a chooser page), the window does not use `template=` or `labels=`, the templates come in their own commit, the script can also read a folder of bundles that came by e-mail |
 | D4 | Privacy by construction: show first, nothing attached unless ticked, no paths, no names | Kept and extended (4.1): the report is built from data, never from the text of an error that holds a path or quotes a word of a file, and a last gate cleans every string (the system lines too); the ticks are reset every time the window opens; the person's own text is checked (a hint, not a block) for paths and e-mail addresses; no file on disk but the zip they save |
 | D5 | One window, two entries, kinds | Kept, **simpler**: the window always has the three kinds in a selector; the entries only decide which is selected first, and the title follows the kind. Nothing is hidden by the entry |
@@ -102,7 +102,7 @@ prose). 640 points wide, at most 700 high and the height of the window less the 
 |                                                                      |
 |  Input file type [STL v]        Output file type [STEP v]            |
 |  Operating system [Windows 11 Pro 23H2 (build 22631.4460), x86_64 ] |
-|  openSTL version: 0.1.0 (ab12cd3)                                    |
+|  Solidify version: 0.1.0 (ab12cd3)                                   |
 |                                                                      |
 |  ATTACH, IF YOU WANT      saved as a zip file that you add yourself  |
 |  [ ] The model (STL, 12.4 MB)       [ ] The result (STEP, 1.3 MB)    |
@@ -111,7 +111,7 @@ prose). 640 points wide, at most 700 high and the height of the window less the 
 |  can download what you attach.                                       |
 |  [x] Add technical details    settings, numbers, graphics driver     |
 |                                                                      |
-|  openSTL sends nothing by itself, but opening the issue page puts    |
+|  Solidify sends nothing by itself, but opening the issue page puts   |
 |  the whole text in the address: GitHub receives it as soon as the    |
 |  page opens, even if you never press Submit. To keep it private      |
 |  until you decide, use Copy report. You need a GitHub account.       |
@@ -128,8 +128,8 @@ prose). 640 points wide, at most 700 high and the height of the window less the 
 |  This is everything that would leave your computer.                  |
 |  Title: [Problem] The bore on the left stays as hundreds of triangles|
 |  +----------------------------------------------------------------+  |
-|  | <details><summary>openSTL report data</summary>                |  |
-|  | ```openstl-report                                              |  |
+|  | <details><summary>Solidify report data</summary>               |  |
+|  | ```solidify-report                                             |  |
 |  | report-format: 1                                               |  |
 |  | kind: problem                                                  |  |
 |  | ...                                                            |  |
@@ -147,7 +147,7 @@ prose). 640 points wide, at most 700 high and the height of the window less the 
 The text is read-only, selectable and drawn in the proportional font (the monospace family has the same
 fallbacks, but the preview should look like the text of the window). The line "Address: N of 4,500 bytes" is
 always there and the cut marker only when the report is too long for the address. After an action the foot says what happened, in place of
-the promise line: *Report copied: 2.4 KB* / *Saving the bundle...* / *Saved: openstl-report-20261113-143015.zip
+the promise line: *Report copied: 2.4 KB* / *Saving the bundle...* / *Saved: solidify-report-20261113-143015.zip
 (3.2 MB)* with *Show in folder* (reveal.rs) and a warning in the warning colour when the zip is over 25 MB /
 *The issue page was sent to your browser. If GitHub asks you to sign in, press the button again afterwards. If it did
 not open, copy the report and open this address yourself:* followed by the plain address (selectable) / *Add the zip file
@@ -165,7 +165,7 @@ they may show as empty boxes, with the report keeping the text as typed; for Chi
 **The other kinds.** *Request for a feature* and *Other feedback* have the same card without the input and
 output types, the technical details and the attachments; the operating system line stays (it can be emptied)
 and there is no *Save bundle...* (a zip with only `report.md` helps nobody). The labels change with the kind:
-"WHAT WENT WRONG", "WHAT WOULD YOU LIKE OPENSTL TO DO?", "YOUR FEEDBACK"; the title of the card is "Report a
+"WHAT WENT WRONG", "WHAT WOULD YOU LIKE SOLIDIFY TO DO?", "YOUR FEEDBACK"; the title of the card is "Report a
 problem" for a problem and "Send a request or feedback" for the other two, which are also the two Help entries
 (*Report a problem...*, *Send a request or feedback...*).
 
@@ -218,16 +218,16 @@ the technical facts, what is attached), so a golden test can pin every byte: thi
 `collect_feedback.py` read (the request has `request.md`).
 
 ````text
-<details><summary>openSTL report data</summary>
+<details><summary>Solidify report data</summary>
 
-```openstl-report
+```solidify-report
 report-format: 1
 kind: problem
 input: stl
 output: step
 system: Windows 11 Pro 23H2 (build 22631.4460), x86_64
 os: windows
-openstl: 0.1.0 (ab12cd3)
+solidify: 0.1.0 (ab12cd3)
 language: it
 surfaces: aligned
 unit: mm
@@ -250,7 +250,7 @@ Second line.
 - Input file type: STL
 - Output file type: STEP
 - Operating system: Windows 11 Pro 23H2 (build 22631.4460), x86_64
-- openSTL: 0.1.0 (ab12cd3)
+- Solidify: 0.1.0 (ab12cd3)
 
 ### Technical details
 
@@ -275,14 +275,14 @@ The reporter chose to attach: the model (a zip file is added to this issue).
 - **The block, `report-format: 1`.** `key: value`, one per line, the key lower case, the value free text up to
   the end of the line. `kind` is `problem`, `request` or `feedback`; `input` `stl|3mf|obj|ply|other`; `output`
   `step|none|other`; `os` is the system the program was built for (`std::env::consts::OS`: `windows`, `macos`,
-  `linux`, ...); `openstl` the version and the commit (`0.1.0 (ab12cd3)`); the keys
+  `linux`, ...); `solidify` the version and the commit (`0.1.0 (ab12cd3)`); the keys
   `language`, `surfaces`, `unit`, `triangles`, `faces`, `loose_faces` appear only with *technical details*;
   `model_attached` and `result_attached` say what the person ticked. A request or feedback has `report-format`,
-  `kind`, `system`, `os` and `openstl` only. Keys are added at the end without a new version; one removed or
+  `kind`, `system`, `os` and `solidify` only. Keys are added at the end without a new version; one removed or
   changed in meaning raises `report-format` (the rule of the face report, `inspect-design.md`).
 - **A person who deletes half of it.** `collect_feedback.py` takes (1) the first fenced block whose info string
-  is `openstl-report`, else (2) the lines `- Input file type: ...`, `- Output file type: ...`, `- Operating
-  system: ...`, `- openSTL: ...` of *Details*, else (3) the prefix of the title (`[Problem]`, `[Request]`,
+  is `solidify-report`, else (2) the lines `- Input file type: ...`, `- Output file type: ...`, `- Operating
+  system: ...`, `- Solidify: ...` of *Details*, else (3) the prefix of the title (`[Problem]`, `[Request]`,
   `[Feedback]`), else (4) the labels, else the issue is listed as "not parsed" for the maintainer to read. The
   values are normalised (`.stl`, `Binary STL` and `STL` are `stl`; anything unknown is `other`), CR LF is
   accepted, a value edited by hand is kept.
@@ -407,10 +407,10 @@ pinned by a test; the numbers above are in its comment.
 
 ## 5. The bundle (D2)
 
-`openstl-report-YYYYMMDD-HHMMSS.zip` (UTC: the standard library has no local time; the name says nothing about
+`solidify-report-YYYYMMDD-HHMMSS.zip` (UTC: the standard library has no local time; the name says nothing about
 the person), entries in this order: `report.md` (exactly the preview text), `model.<ext>` (the extension of the
 model's real file, lower case, ASCII, at most five characters, else `bin`) and `result.step`, the last two
-only if ticked. Written by a hand-made writer in `openstl-core` next to the reader (module `zipwrite`; **a new
+only if ticked. Written by a hand-made writer in `solidify-core` next to the reader (module `zipwrite`; **a new
 public API, listed in section 8**):
 
 ```text
@@ -452,13 +452,13 @@ that prints more than a pipe holds, 64 KiB, or a grandchild that keeps the pipe 
 ends its output is waited for a quarter of a second), any failure gives `unknown`, never an error, and the result is
 kept for the run. **Every program is started by its full path** (`%SystemRoot%\System32\reg.exe`,
 `%SystemRoot%\System32\cmd.exe`, `/usr/bin/sw_vers`, `/usr/sbin/sysctl`): started by its bare name Windows looks in the
-folder of `openstl-gui.exe` first, so a portable tool unpacked in Downloads with a `reg.exe` beside it would run that one.
+folder of `solidify-gui.exe` first, so a portable tool unpacked in Downloads with a `reg.exe` beside it would run that one.
 What was read goes through `scrub` before it is kept. The parsers are pure functions of text; their tests use real outputs where this server has them (Linux)
 and the documented format elsewhere (said as such in the tests and in "Not verified").
 
 | System | Where from | Parsed into |
 |---|---|---|
-| Linux | `/etc/os-release` (`PRETTY_NAME`, else `NAME` and `VERSION`; quotes removed; `/usr/lib/os-release` if the first is missing), `/proc/sys/kernel/osrelease` (a name with `microsoft` says WSL), `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP`, and for what the program did `backend::choose` and `retry::gl_level` (`OPENSTL_BACKEND`, `OPENSTL_GL`, `WAYLAND_DISPLAY`, `DISPLAY` as present or not) | `AlmaLinux 8.10 (Cerulean Leopard), x86_64`; details, a line each: `Kernel: 4.18.0-553.170.1.el8_10.x86_64`, `Session: x11, desktop: GNOME`, `Window system: X11 requested, OpenGL level 0`. No process is started on Linux. Never `/proc/version` (it has the build host) and never `uname -a` |
+| Linux | `/etc/os-release` (`PRETTY_NAME`, else `NAME` and `VERSION`; quotes removed; `/usr/lib/os-release` if the first is missing), `/proc/sys/kernel/osrelease` (a name with `microsoft` says WSL), `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP`, and for what the program did `backend::choose` and `retry::gl_level` (`SOLIDIFY_BACKEND`, `SOLIDIFY_GL`, `WAYLAND_DISPLAY`, `DISPLAY` as present or not) | `AlmaLinux 8.10 (Cerulean Leopard), x86_64`; details, a line each: `Kernel: 4.18.0-553.170.1.el8_10.x86_64`, `Session: x11, desktop: GNOME`, `Window system: X11 requested, OpenGL level 0`. No process is started on Linux. Never `/proc/version` (it has the build host) and never `uname -a` |
 | Windows | four `reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion" /v <Name>` (lines `    Name    REG_SZ    value`: `ProductName`, `CurrentBuildNumber`, `DisplayVersion`, `UBR`; never the whole key), else `cmd.exe /d /c ver` (`Microsoft Windows [Version 10.0.22631.4460]`, localised words, the dotted number is what is read); `PROCESSOR_ARCHITEW6432` or `PROCESSOR_ARCHITECTURE` | the **build number decides**, because `ProductName` still says "Windows 10" on Windows 11: 22000 or more is Windows 11, else Windows 10 (a server name from `ProductName` is kept as it is): `Windows 11 Pro 23H2 (build 22631.4460), x86_64`. Both commands are started with `CREATE_NO_WINDOW` (`CommandExt::creation_flags`), because a console program started by the GUI build would flash a console window |
 | macOS | `/usr/bin/sw_vers -productVersion` and `-buildVersion` (with `SYSTEM_VERSION_COMPAT=0` as a precaution: a process built for an old SDK is told `10.16`), `std::env::consts::ARCH`, `/usr/sbin/sysctl -n sysctl.proc_translated` (`1` under Rosetta, `0` native; the key is missing on Intel Macs and old systems: exit status 1 means "not translated") | `macOS 14.4.1 (23E224), arm64`; the Intel build on Apple silicon: `macOS 14.4.1 (23E224), x86_64 build running under Rosetta`. No marketing names (a table that goes stale) |
 
@@ -485,7 +485,7 @@ open is the one that needs it. Without a context the line says "OpenGL context n
   for or read from the environment**:
 
   ```text
-  collect_feedback.py [--repo EdoGue/openSTL] [--issues FILE.json ...] [--reports DIR] [--state all|open|closed]
+  collect_feedback.py [--repo OrynDesign/Solidify] [--issues FILE.json ...] [--reports DIR] [--state all|open|closed]
                       [--since YYYY-MM-DD] [--max-pages 10] [--csv FILE] [--md FILE] [--force]
   ```
 
@@ -493,7 +493,7 @@ open is the one that needs it. Without a context the line says "OpenGL context n
   without a token for a public repository (60 requests an hour; a 403 says that the limit is reached, with the reset
   time, only when GitHub says that nothing is left (`X-RateLimit-Remaining: 0`) or a 429, else it says that GitHub
   refused for another reason; a 404 says that a private repository must be read with
-  `gh api --paginate repos/EdoGue/openSTL/issues -f state=all > issues.json` and `--issues`; a network that is down,
+  `gh api --paginate repos/OrynDesign/Solidify/issues -f state=all > issues.json` and `--issues`; a network that is down,
   a timeout or an answer that is not JSON says so instead of a traceback; **when the pages that were asked for
   (`--max-pages`, 10) were all full, a warning says that there may be more**, on the standard error and at the top of the
   digest); (b) JSON files saved with `gh api` (one array, several arrays one after another as
@@ -509,7 +509,7 @@ open is the one that needs it. Without a context the line says "OpenGL context n
   that does not exist, or to one that exists when `--force` is given, never over an input file (`--issues`), never into the
   folder of `--reports` and never twice to one file**.
   Output: a **CSV** (UTF-8 with BOM, for a spreadsheet: `number, created, state, kind, input, output, os,
-  system, openstl, language, surfaces, model_attached, result_attached, labels, comments, title, url`) and a
+  system, solidify, language, surfaces, model_attached, result_attached, labels, comments, title, url`) and a
   **Markdown digest**: counts by kind; problems by input format and output format; by operating system; the
   open problems, requests and feedback as short tables (number, date, system, title), then "to triage" (no
   kind label, no block, or a problem with no model and no `needs-model` label) and "not parsed". The system
@@ -527,21 +527,21 @@ open is the one that needs it. Without a context the line says "OpenGL context n
 repository), added to the three of the issue kinds:
 
 ```text
-gh label create feedback      --color 6B7280 --description "Not a bug and not a request" --repo EdoGue/openSTL
-gh label create needs-model   --color D93F0B --description "Cannot be reproduced without the model" --repo EdoGue/openSTL
-gh label create needs-info    --color FBCA04 --description "Waiting for the reporter" --repo EdoGue/openSTL
-gh label create confirmed     --color 0E8A16 --description "Reproduced" --repo EdoGue/openSTL
-gh label create fixed-in-dev  --color 1D76DB --description "Fixed on a branch, not released" --repo EdoGue/openSTL
-gh label create "os: windows" --color C5DEF5 --repo EdoGue/openSTL        (the same for macos and linux)
-gh label create "format: stl" --color BFD4F2 --repo EdoGue/openSTL        (the same for 3mf, obj and ply)
+gh label create feedback      --color 6B7280 --description "Not a bug and not a request" --repo OrynDesign/Solidify
+gh label create needs-model   --color D93F0B --description "Cannot be reproduced without the model" --repo OrynDesign/Solidify
+gh label create needs-info    --color FBCA04 --description "Waiting for the reporter" --repo OrynDesign/Solidify
+gh label create confirmed     --color 0E8A16 --description "Reproduced" --repo OrynDesign/Solidify
+gh label create fixed-in-dev  --color 1D76DB --description "Fixed on a branch, not released" --repo OrynDesign/Solidify
+gh label create "os: windows" --color C5DEF5 --repo OrynDesign/Solidify        (the same for macos and linux)
+gh label create "format: stl" --color BFD4F2 --repo OrynDesign/Solidify        (the same for 3mf, obj and ply)
 ```
 
 **Triage, by hand, with no Action**: (1) once a week `gh api --paginate ... > issues.json` and
 `collect_feedback.py --issues issues.json --since <last date> --md digest.md --csv digest.csv`; (2) for each issue in
 "to triage": the kind label (`bug`, `enhancement`, `feedback`), the system and format labels from its block,
 duplicates closed with a link; (3) a problem with no model: one canned comment asking for the zip (or a link,
-or a description of how the model was made) and `needs-model`; (4) reproduce with the model: `openstl info
-model.stl --report faces.json`, `openstl convert`, the window's inspection; `confirmed`; (5) a fix on a branch
+or a description of how the model was made) and `needs-model`; (4) reproduce with the model: `solidify info
+model.stl --report faces.json`, `solidify convert`, the window's inspection; `confirmed`; (5) a fix on a branch
 gets `fixed-in-dev` and is closed by the merge message; (6) a request that is accepted goes to the roadmap
 (the lead's `doc-dv`), one that is not is closed "not planned" with one sentence; (7) the digest of the week
 is the raw material of the changelog's "reported by users". A label cannot be applied by the address (and `labels=` in it would turn the page into a 404 for a person without the right,
@@ -558,12 +558,12 @@ of section 13 is folded into the commit it belongs to; the hashes are those of t
 | `d84fa0c` `doc:` | this note, before the code |
 | `9c2f32a` `core:` | `zipwrite.rs`, and the reader's `Archive`, `Entry`, `open`, `find`, `read_to_vec` and `crc32` and `step::format::civil_from_days` made `pub(crate)` (visibility only) |
 | `d773dd0` `gui:` | `feedback/{destination,scrub,report,url,sysinfo,bundle}.rs`: the logic that needs no display, with its tests |
-| `b8cba41` `build:` | `build.rs` puts the commit in `OPENSTL_GIT` (it watches HEAD and its branch, not the index); `feedback::program_version()` |
+| `b8cba41` `build:` | `build.rs` puts the commit in `SOLIDIFY_GIT` (it watches HEAD and its branch, not the index); `feedback::program_version()` |
 | `5c34e34` `gui:` | the card (`feedback/view.rs`), the state (`feedback/mod.rs`), the two Help entries, `viewer::gl_strings`, 61 texts x 17 languages, the font subsets |
 | `ac2fe3a` `build:` | the templates, `scripts/collect_feedback.py`, its 37 tests, the golden texts shared with the window's tests |
 | the last `doc:` | this note brought up to date |
 
-**New public API of `openstl-core`** (for the lead's pages): the module `openstl_core::zipwrite`, `ZipEntry
+**New public API of `solidify-core`** (for the lead's pages): the module `solidify_core::zipwrite`, `ZipEntry
 { name, data }` (and `ZipEntry::new`), `ZipTime` (`EARLIEST`, `from_unix(seconds)`, `now()`), `write_zip(&[ZipEntry],
 ZipTime) -> io::Result<Vec<u8>>` and `write_zip_file(path, &[ZipEntry], ZipTime, overwrite) -> Result<u64>`. At most
 65,534 entries (65,535 is the sign of ZIP64 in the end record) and nothing at or over 4 GiB; names with no `..`,
@@ -596,7 +596,7 @@ subsets of Open Sans were **not** rebuilt at first, because the source font was 
 of Greek, Polish, Czech, Romanian, Ukrainian and Russian only used letters that the subsets already had, which is why
 some of their section labels were shorter than the English ones and the four of the Greek card in sentence case. In the third round the Latin, Greek and Cyrillic subsets were rebuilt from the variable font of Google Fonts (`make_latin_fonts.py --open-sans`, together with the Chinese and Japanese ones), and the natural wording of the 31 texts of Greek, Polish, Czech, Romanian, Ukrainian and Russian that had been bent to the letters of the old subsets was restored (`check_fonts.py` passes for all 17 languages).
 
-**Checked on this server** (Linux, no display), on the final tree of the third round: `cargo fmt --all --check`; `clippy --workspace --all-targets -D warnings` and, for the window, `clippy -p openstl-gui --all-targets -D warnings` on `x86_64-pc-windows-msvc`, `x86_64-pc-windows-gnu`, `aarch64-apple-darwin` and `x86_64-apple-darwin`; `cargo test --workspace`: command line 26 + 74, core 473 (13 of them for `zipwrite`; 2 ignored) + 1, window 261 (95 of them in `feedback`; 5 ignored: one writes addresses for Python, one times the frames of the card), view 15: 850 passed, none failed; `python -m unittest discover -s scripts`: 115 on Python 3.6.8 and on 3.12.15 (37 of them for the collector); `check_fonts.py`: all 17 languages; `check_shaders.py`: 52 checks, none failed; `test_linux_scripts.sh`: all pass.
+**Checked on this server** (Linux, no display), on the final tree of the third round: `cargo fmt --all --check`; `clippy --workspace --all-targets -D warnings` and, for the window, `clippy -p solidify-gui --all-targets -D warnings` on `x86_64-pc-windows-msvc`, `x86_64-pc-windows-gnu`, `aarch64-apple-darwin` and `x86_64-apple-darwin`; `cargo test --workspace`: command line 26 + 74, core 473 (13 of them for `zipwrite`; 2 ignored) + 1, window 261 (95 of them in `feedback`; 5 ignored: one writes addresses for Python, one times the frames of the card), view 15: 850 passed, none failed; `python -m unittest discover -s scripts`: 115 on Python 3.6.8 and on 3.12.15 (37 of them for the collector); `check_fonts.py`: all 17 languages; `check_shaders.py`: 52 checks, none failed; `test_linux_scripts.sh`: all pass.
 
 A zip written by the ignored test passes Python `zipfile.testzip()` and `unzip -t` (and a reviewer's `zipinfo -v` and `jar`);
 eleven addresses (accents, CJK, emoji, `&`, `#`, `+`, `%`, newlines, three cut at the budget) decode exactly with
@@ -703,11 +703,11 @@ out or with another account need it public); the hand test of section 9 on the t
   a retention rule), an HTTP client with TLS in the window (a crate such as `ureq` with `rustls` brings dozens of
   crates; or the system's own API on each of the three systems), and a consent text. Weeks, not days, and it
   breaks "no networking".
-- **`openstl report` on the command line**: `report.rs` and `zipwrite` move to `core`; one or two days.
+- **`solidify report` on the command line**: `report.rs` and `zipwrite` move to `core`; one or two days.
 - **A screenshot of the window in the bundle** (opt-in): `ViewportCommand::Screenshot` exists, the PNG would be
   written by hand (stored deflate with the same `miniz_oxide`); one day; it shows what the person sees.
 - **Crash reports** (a panic hook that writes a report file to offer next time), **telemetry**: not proposed.
-- **An "About openSTL" window** (version, licences of the fonts and crates): **done on 2026-11-17** as Help > About openSTL... (`about.rs`, `about_card.rs`:
+- **An "About Solidify" window** (version, licences of the fonts and crates): **done on 2026-11-17** as Help > About Solidify... (`about.rs`, `about_card.rs`:
   the version line of this report, the copyright, the notice of the GPL and two addresses; the licences of the fonts and crates are in
   `NOTICE` and [licensing.md](licensing.md), not in the card). **A "Project page" entry** is still to do (the card has the address of the
   repository as a link): small.
@@ -756,7 +756,7 @@ reviewer saw 323 ms in the same case. The harness is the ignored test `measures_
 Menu: `MenuReportProblem` "Report a problem..."; `MenuSendFeedback` "Send a request or feedback...".
 Card: `FbTitleProblem` "Report a problem"; `FbTitleFeedback` "Send a request or feedback"; `FbClose` "Close";
 `FbKindProblem` "Problem with a model"; `FbKindRequest` "Request for a feature"; `FbKindFeedback` "Other feedback";
-`FbLabelProblem` "WHAT WENT WRONG"; `FbLabelRequest` "WHAT WOULD YOU LIKE OPENSTL TO DO?"; `FbLabelFeedback`
+`FbLabelProblem` "WHAT WENT WRONG"; `FbLabelRequest` "WHAT WOULD YOU LIKE SOLIDIFY TO DO?"; `FbLabelFeedback`
 "YOUR FEEDBACK"; `FbAnyLanguage` "Any language is fine. Do not write private data: all of it is shown in the
 preview."; `FbBoxesHint` "Some Japanese and Chinese characters may show as empty boxes here; the report still has the text as
 you typed it."; `FbLooksPrivate` "Your text seems to hold a file path or an e-mail address. Check it before you send it."; `FbBoxesAny`
@@ -765,15 +765,15 @@ you typed it."; `FbLooksPrivate` "Your text seems to hold a file path or an e-ma
 out.".
 Fields: `FbInputType` "Input file type"; `FbOutputType` "Output file type"; `FbTypeOther` "Other / not sure";
 `FbTypeNone` "None (before converting)"; `FbSystem` "Operating system"; `FbSystemLooking` "Looking up...";
-`FbVersion` "openSTL version: {0}"; `FbTechnical` "Add technical details"; `FbTechnicalHint` "Settings, the
+`FbVersion` "Solidify version: {0}"; `FbTechnical` "Add technical details"; `FbTechnicalHint` "Settings, the
 numbers of the last result and the graphics driver. All of it is in the preview.".
 Attachments: `FbAttach` "ATTACH, IF YOU WANT"; `FbAttachHow` "Saved as a zip file that you add to the issue
 yourself."; `FbModel` "The model ({0}, {1})"; `FbResult` "The result ({0}, {1})"; `FbNoModel` "No model is open.";
 `FbNoResult` "No result saved yet."; `FbChooseFile` "Choose a file..."; `FbTooBig` "Too large to attach (over
 {0})."; `FbCopiedAsIs` "A file is copied as it is: it may hold names and notes that the program that made it
 wrote."; `FbPublic` "An issue on GitHub is public: anyone can download what you attach."; `FbPrivateEmail` "To
-send a model in private, write to {0}."; `FbNothingSent` (**changed in the third round**; it was "openSTL sends nothing by itself. Opening the issue page
-puts the text in the address of the page, and you press Submit there. You need a GitHub account.") "openSTL sends nothing by
+send a model in private, write to {0}."; `FbNothingSent` (**changed in the third round**; it was "Solidify sends nothing by itself. Opening the issue page
+puts the text in the address of the page, and you press Submit there. You need a GitHub account.") "Solidify sends nothing by
 itself, but opening the issue page puts the whole text in the address: GitHub receives it as soon as the page opens, even if you
 never press Submit. To keep it private until you decide, use Copy report. You need a GitHub account.".
 Buttons and tips: `FbPreview` "Preview"; `FbBack` "Back to the form"; `FbCopy` "Copy report"; `FbSave` "Save

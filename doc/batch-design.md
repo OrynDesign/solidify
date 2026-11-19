@@ -1,12 +1,12 @@
 # Batch conversion: design
 
-How `openstl` converts many models in one go, in the command line and in the window.
+How `solidify` converts many models in one go, in the command line and in the window.
 Written before the code (branch `batch-dev`); the sections "What was built" and "Hand
 test" at the end say what exists and how to try the window.
 
 ## 1. One engine for both
 
-Everything that is not drawing or printing lives in `openstl-core::batch`
+Everything that is not drawing or printing lives in `solidify-core::batch`
 (std only, no new dependency), so the command line and the window cannot disagree:
 
 | Step | Function | What it decides |
@@ -25,13 +25,13 @@ command line prints the English text.
 ## 2. Command line
 
 ```text
-openstl model.stl                         one file: exactly as before
-openstl convert model.stl -o out.step     one file: exactly as before
-openstl convert a.stl b.3mf c.obj         several files
-openstl convert models/                   a folder (its models, not the subfolders)
-openstl convert models/ -r                ... and the subfolders
-openstl convert "models/*.stl" "scans/**/*.ply"    globs
-openstl models/                           the shorthand takes folders and several files too
+solidify model.stl                         one file: exactly as before
+solidify convert model.stl -o out.step     one file: exactly as before
+solidify convert a.stl b.3mf c.obj         several files
+solidify convert models/                   a folder (its models, not the subfolders)
+solidify convert models/ -r                ... and the subfolders
+solidify convert "models/*.stl" "scans/**/*.ply"    globs
+solidify models/                           the shorthand takes folders and several files too
 ```
 
 A glob is expanded by the program when the shell did not (cmd and PowerShell never do);
@@ -130,8 +130,8 @@ Repair notices and other warnings are listed below the table, per file.
 not converted because its result exists (as a single conversion does in that case); 2 for a
 wrong command line. Nothing can be done about Ctrl-C without a dependency: the process ends.
 A result, a report and the summary are written to a temporary file and renamed when complete, so a `.step` is
-never half written. The temporary name is `.<the first 24 characters of the name>.<process>-<number>.openstl-tmp` (two
-writers of one name no longer share one: with the old `.<name>.openstl-tmp` the second deleted the first's file); a
+never half written. The temporary name is `.<the first 24 characters of the name>.<process>-<number>.solidify-tmp` (two
+writers of one name no longer share one: with the old `.<name>.solidify-tmp` the second deleted the first's file); a
 file left by a process that was killed in the middle stays until the first write of another process into that folder
 removes, once, the regular files of exactly that form that are more than 24 hours old. Names are checked before the work
 against the 255 bytes (255 UTF-16 units on Windows) that a file system takes: a model of up to 250 characters converts,
@@ -213,7 +213,7 @@ subfolders: drop those folders too; a folder with none says so).
 | Commit | What |
 |---|---|
 | `doc:` | this note |
-| `core:` | `openstl-core/src/batch.rs`: `collect` (with globs), `output_paths`, `convert_file`, `run`, `totals`, `to_json`, `to_csv`; `ExportReport::loose_faces`; `Error` and `FileResult` are `Clone` |
+| `core:` | `solidify-core/src/batch.rs`: `collect` (with globs), `output_paths`, `convert_file`, `run`, `totals`, `to_json`, `to_csv`; `ExportReport::loose_faces`; `Error` and `FileResult` are `Clone` |
 | `cli:` | `convert` with several files, folders, patterns; `-r`, `--only`, `--out-dir`, `-j`, `--summary`, `-q`; table, notices, totals, exit code; 15 end-to-end tests |
 | `gui:` | the texts in 17 languages (+ the four font subsets) |
 | `gui:` | the queue: `queue.rs`, `queue_view.rs`, multi-select import, folder dialog, `%F` in the Linux entry, all the files given on the command line |
@@ -240,8 +240,8 @@ with and without `--report-dir`).
 3. Drop a model and a file that is not a model together with another model: a row *Refused:
    not a supported model file*.
 4. File > Import, select several files (Ctrl or Shift): the queue; select one: the 3D view.
-   Windows: select several in Explorer and drop them on `openstl-gui.exe`. Linux: select
-   several, *Open with openSTL* (reinstall the desktop entry: `%F`). macOS: several in Finder,
+   Windows: select several in Explorer and drop them on `solidify-gui.exe`. Linux: select
+   several, *Open with Solidify* (reinstall the desktop entry: `%F`). macOS: several in Finder,
    *Open With*.
 5. *Next to each model* is chosen. Click *In a folder*: the folder dialog opens; cancel it and
    nothing changes; choose a folder and its name appears; *Choose folder...* changes it.

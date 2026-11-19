@@ -7,10 +7,10 @@
 
 An SVG shown through `<img>` (how GitHub shows a picture) cannot load fonts, so
 a word set in a font would come out in whatever font the reader's system has. The
-pictures therefore draw "openSTL" and the tagline of the window (the banner) and
+pictures therefore draw "Solidify" and the tagline of the window (the banner) and
 the digits and the percent sign (the progress bars) as paths: the outlines of the
 very fonts the window embeds, Open Sans SemiBold and Regular (SIL Open Font
-License 1.1, `crates/openstl-gui/assets/fonts/OFL-OpenSans.txt`).
+License 1.1, `crates/solidify-gui/assets/fonts/OFL-OpenSans.txt`).
 
 The outlines are committed (`scripts/wordmark.json`), so building the banner needs
 nothing but `scripts/make_status.py`. Run this script only when a word, or the
@@ -35,13 +35,13 @@ from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont
 
 ROOT = Path(__file__).resolve().parent.parent
-FONTS = ROOT / "crates" / "openstl-gui" / "assets" / "fonts"
+FONTS = ROOT / "crates" / "solidify-gui" / "assets" / "fonts"
 OUT = ROOT / "scripts" / "wordmark.json"
 
 # name -> (font file, text). The text of the tagline is `Msg::Subtitle` of the window
-# in English (`crates/openstl-gui/src/i18n/langs/en.rs`).
+# in English (`crates/solidify-gui/src/i18n/langs/en.rs`).
 WORDS = {
-    "name": ("OpenSans-SemiBold-subset.ttf", "openSTL"),
+    "name": ("OpenSans-SemiBold-subset.ttf", "Solidify"),
     "subtitle": ("OpenSans-Regular-subset.ttf", "mesh to CAD converter"),
 }
 

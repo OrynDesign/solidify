@@ -7,7 +7,7 @@
 
 The window cannot show a missing glyph as anything but an empty box, and a
 translation is easy to write with a character that no font has. This script
-rebuilds the font stack of `crates/openstl-gui/src/fonts.rs` for each language
+rebuilds the font stack of `crates/solidify-gui/src/fonts.rs` for each language
 (the Open Sans subset, the Latin font of egui, then the Chinese and Japanese
 subsets in the order of the language, then egui's emoji fonts) and looks every
 character of the following up in it:
@@ -41,7 +41,7 @@ from pathlib import Path
 from fontTools.ttLib import TTFont
 
 ROOT = Path(__file__).resolve().parent.parent
-GUI = ROOT / "crates" / "openstl-gui"
+GUI = ROOT / "crates" / "solidify-gui"
 TABLES = GUI / "src" / "i18n" / "langs"
 LANGUAGES = GUI / "src" / "i18n" / "mod.rs"
 ASSETS = GUI / "assets" / "fonts"

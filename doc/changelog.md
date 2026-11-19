@@ -9,7 +9,7 @@ Documents only, no code. What Fusion said (the maintainer opened the files of th
 
 - **Yes:** B-spline faces with and without `PCURVE`, non-rational and rational (one solid, the right volume, chamfer, fillet and Press/Pull work); polyline edges (a bracket,
   the model F and the model D: one solid, a chamfer and a fillet on an edge work); a hollow block (`BREP_WITH_VOIDS`) as one body with the cavity, in both orientations
-  of the cavity shell; the model F found by fitting (1,692 faces: one solid); and the six files of milestone M1 that openSTL wrote (a plate, the model F and the model D,
+  of the cavity shell; the model F found by fitting (1,692 faces: one solid); and the six files of milestone M1 that Solidify wrote (a plate, the model F and the model D,
   each plain and with `--nurbs`): one solid each, editable, chamfers and extrusions work, the top of the plate is one smooth face.
 - **No:** a zipped STEP (`.stpZ`) does not open, so the zipped output is closed and will not be built. The model C (3 solids and 1 void) opens with two solids and its largest body as a
   surface body (1,917 faces in the file, 1,916 in Fusion; Stitch at 0.01 and 0.1 mm changes nothing; the shell is closed and valid in OpenCASCADE): it is kept as a test model and not chased.
@@ -23,7 +23,7 @@ Documents only, no code. What Fusion said (the maintainer opened the files of th
 ## 2026-11-19 - B-spline patches: the curves where a flat face cuts a patch are in the STEP file, and `--nurbs` follows the default search
 
 (`bspline-fit-dev`, on `sw-dev` `e04f047`; the numbers, the data a writer takes, how it is wired and the proposal for slice C are in [nurbs-design.md](nurbs-design.md), "Slice A2"). The survey numbers of the first three items are those of the search without fitting
-(`OPENSTL_NO_FIT=1`); with the default search the model F has 2,311 loose triangles left instead of 6,590, and the model E, the model B and the model A are the same.
+(`SOLIDIFY_NO_FIT=1`); with the default search the model F has 2,311 loose triangles left instead of 6,590, and the model E, the model B and the model A are the same.
 
 - **Edges that follow the surface** (`nurbs/boundary.rs`): along a run of the outline of a patch against one recognised plane the edge is the curve where the plane cuts the fitted surface
   (Newton's method on the signed distance, a cubic B-spline through the points, the ends stay the mesh vertices), as plain data for a writer (`Edge`, `Curve`). On the synthetic plate 99 of 126
@@ -37,7 +37,7 @@ Documents only, no code. What Fusion said (the maintainer opened the files of th
   4.3e-3 on the two canal fillets and the first patch, so the three patches that hold 4,176 of its 4,560 fitted triangles are within the ten tolerances at which the writer of B-spline faces keeps a patch as triangles (none was);
   the four patches of 96 triangles keep 1.4e-2 (and 0.025 against a cylinder or a cone, where no cut is made). On the model E, the model B and the model A the edges add almost nothing: what keeps a patch out is a
   cut between two patches (0.4 to 1.1 mm), which is slice C.
-- **The curves are written** (`nurbs_faces.rs`, `brep.rs`; `openstl convert --nurbs`): for every run of the outline of a patch where a flat face cuts the surface, one B-spline edge (the writer's
+- **The curves are written** (`nurbs_faces.rs`, `brep.rs`; `solidify convert --nurbs`): for every run of the outline of a patch where a flat face cuts the surface, one B-spline edge (the writer's
   `Curve::Spline`: no new STEP entity) takes the place of the chain of chords in the loops of both faces, and the file declares the distance of the curve, not of the chords (the bump plate has three of its
   four walls cut as curves and declares 6.8e-4 where it declared 4e-2). A patch whose surface leaves the facets between the vertices (the check in both directions at 12 points to a side, where the survey
   takes 3) stays triangles, whatever the survey said. `convert` prints how many edges are curves and why patches stay triangles (`Kept as triangles:`, with their triangles). `Brep::node_of` (the node every
@@ -61,7 +61,7 @@ Documents only, no code. What Fusion said (the maintainer opened the files of th
   with 12 points to a side instead of 3 (model F: nothing over the limit; the model E 5 patches, the model B 2 and the model A 43 are over it: the writer takes 12 and keeps them as triangles, the survey keeps 3),
   read the files of the writer back with the independent reader and estimate the volume that the surfaces hold more than the facets; the unit tests cut an exactly known graph and the synthetic plate, make a
   surface that left a chord follow it, refuse chords that the vertices contradict, and write the plate with its curves (the independent reader finds three B-spline edges on both faces).
-- **Not verified**: Fusion on a file with these curves (only the maintainer has Fusion, and no file of this kind written by openSTL was opened there), OpenCASCADE on the model E, the model B and the model A (the shared PC
+- **Not verified**: Fusion on a file with these curves (only the maintainer has Fusion, and no file of this kind written by Solidify was opened there), OpenCASCADE on the model E, the model B and the model A (the shared PC
   had 1 GB of RAM free), and the experiment of slice C in OpenCASCADE. On this Windows PC four tests fail for Windows reasons that are not in this code (two of the CLI expect `rep/` where the program prints
   `rep\`, two of the core write a file named `we,ird "name".stl`).
 
@@ -69,7 +69,7 @@ Documents only, no code. What Fusion said (the maintainer opened the files of th
 
 ([rounds-design.md](rounds-design.md) section 8; numbers in [the samples](../samples/real-world/README.md); `recog-dev`)
 
-- **`fit` is on by default** in the library, the command line, the batch and the window, and **`openstl convert --no-fit`** turns it off (a
+- **`fit` is on by default** in the library, the command line, the batch and the window, and **`solidify convert --no-fit`** turns it off (a
   conversion, a conversion with `--report`, a batch, and `info --report`; `--fit`, which was experimental and off, is gone; `analyse_with_fit`
   and `batch::Options::fit` are the same switch for a program). Model G 91 to 76 faces, model F 5,390 to 2,055 (3.4 to 1.7 MB with the polyline edges), model D 2,131 to
   2,091 (1.37 to 1.35 MB), the model C 2,632 to 2,612 (1.733 to 1.727 MB); the model E, the model A and the model B are byte for byte as before (more than 20,000 triangles are left
@@ -95,7 +95,7 @@ Documents only, no code. What Fusion said (the maintainer opened the files of th
 
 (`bspline-write-dev`; [nurbs-design.md](nurbs-design.md#slice-b-the-writing-side-what-exists-2026-11-18), [step-size-design.md](step-size-design.md))
 
-- **Polyline edges and planes without a reference direction are the default** (`StepOptions::compact`, `ExportOptions::compact`; `openstl convert
+- **Polyline edges and planes without a reference direction are the default** (`StepOptions::compact`, `ExportOptions::compact`; `solidify convert
   --no-compact` writes the usual entities; the window takes the default). The maintainer opened such files in Fusion on 2026-11-17 (one solid, the right
   volume, chamfer and fillet work). The seven real models are 12% (model G) to 21.5% (model E) smaller, 20.3% in all (342.5 MB to 273.1 MB); with `--no-compact` the
   files are byte for byte the old ones but for the time of the header. OpenCASCADE judges model G, model D, model F and the model C valid;
@@ -105,7 +105,7 @@ Documents only, no code. What Fusion said (the maintainer opened the files of th
 - **The independent reader evaluates B-spline surfaces** (`step/testkit.rs`): de Boor from the textbook, the nearest point, the distance of every edge point from the
   surface within the declared uncertainty, the volume and the area by Green's theorem over the parameters that the loops enclose; seven negative tests (corrupted files that it
   must refuse).
-- **`openstl convert --nurbs[=TOL]`** (experimental, off by default, one model): the patches that `nurbs::survey` fits to within TOL become faces on B-spline
+- **`solidify convert --nurbs[=TOL]`** (experimental, off by default, one model): the patches that `nurbs::survey` fits to within TOL become faces on B-spline
   surfaces with the straight mesh edges as their boundary; a patch whose chords are farther than ten tolerances from its surface stays triangles. A synthetic bump plate goes
   from 869 faces and 465 KB to 6 faces and 29 KB (valid in OpenCASCADE, volume 2.9e-5 of the STL's). **The model F: the library fits one patch of 188 triangles (47 faces) and
   its chords are 0.019 mm off the surface (0.088 with the tight fit), so the file declares 0.078 mm; at the default tolerance no patch is replaced.** `scripts/verify_step.py`
@@ -113,7 +113,7 @@ Documents only, no code. What Fusion said (the maintainer opened the files of th
 - **The real models with `--nurbs=0.002`** (the model F needs `0.005`): model D 2,131 to 1,909 faces (two patches), the model C 2,632 to 2,332 (six), both valid in
   OpenCASCADE with the volume within 1.4e-4 and the area within 1.0e-4 of the STL's; the independent reader reads the faces on B-spline surfaces of these three files
   (an ignored test). Files to open in Fusion: `out/m1/` of the work (the model F, the model D and the bump plate, each with its normal file beside it).
-- **Not verified:** Fusion on a file that openSTL wrote with a B-spline face; OpenCASCADE on the model E, the model A and the model B with the compact entities (not enough
+- **Not verified:** Fusion on a file that Solidify wrote with a B-spline face; OpenCASCADE on the model E, the model A and the model B with the compact entities (not enough
   memory on the shared PC at the time); the independent reader on the whole real model D and model F (it cannot read a cylinder with arcs on three circles, nor a torus
   that ends in chords, with or without any of this).
 
@@ -127,7 +127,7 @@ of the work. See [Licensing](licensing.md).
 
 - **Arcs that end against flat faces** (open chains against one or several oblique planes, a perpendicular plane in a chain, one closed loop of flat faces; a face is accepted only if every edge of its loop is justified by what lies across it and at least three edges across a slanted flat face, so that the strips of a sphere or a torus stay refused), **a pin with one flat** (a D-shaft: 183 faces to 4 on a synthetic pin) and **the patches of an already found cylinder**: the model C 2,978 to 2,632 faces, model D 2,315 to 2,131.
 - **Cylinders that end in chords against loose triangles and the quads of a fillet** (twelve holes of the model E; its declared uncertainty 5.6e-3 to 7.0e-3 mm): the model E 75,456 to 74,508.
-- **`openstl convert --fit`** (experimental, off by default): the finder of surfaces from loose triangles is valid in OpenCASCADE on the real models (positions keep 7 decimals with it; two grazing pieces of one fillet are written in chords; neighbouring flat facets turn by at most 30 degrees) and takes the model F from 5,390 to 1,692 faces; it stayed off because two repository tests failed with it on (it is the default since 2026-11-18, above). A latent crash (a curved face across the straight edge of a cone read as a plane) was fixed.
+- **`solidify convert --fit`** (experimental, off by default): the finder of surfaces from loose triangles is valid in OpenCASCADE on the real models (positions keep 7 decimals with it; two grazing pieces of one fillet are written in chords; neighbouring flat facets turn by at most 30 degrees) and takes the model F from 5,390 to 1,692 faces; it stayed off because two repository tests failed with it on (it is the default since 2026-11-18, above). A latent crash (a curved face across the straight edge of a cone read as a plane) was fixed.
 - **A read-only study of SolidCraft** ([solidcraft-study.md](solidcraft-study.md)): no recognition of surfaces from meshes, the same STEP entity graph as ours, nothing to reuse now.
 - **Dead ends, recorded:** a per-patch cap or a bigger budget for the finder on the model E (four times slower, no gain), the arch of the model F and its 45-degree cones (they need the arcs, the cones, the end fillets and the resolution at once), the R5 bore of the model E (a chord of radius 5 sags 6.8e-3, 3.4 times the cap: it needs the fillets beside it to carry the exact circle, that is B-spline patches).
 - **Not verified:** Fusion on any of these files; the window (the About card in particular) on any screen.
@@ -143,7 +143,7 @@ of the work. See [Licensing](licensing.md).
   `--apply` adds them; the release program converts a model into the same STEP before and after). The metadata, the macOS
   `Info.plist.in`, the Windows version resource and the `README.txt` of the two archives (which now carry `NOTICE` and say where the source is) say the same.
   The STEP files that the program writes carry no copyright and no owner.
-- **Help > About openSTL...** (`about.rs`, `about_card.rs`): version, copyright, the notice of the GPL, two links and a line about
+- **Help > About Solidify...** (`about.rs`, `about_card.rs`): version, copyright, the notice of the GPL, two links and a line about
   `NOTICE`, in English in every language (two new texts, machine-made: the menu entry and the title). Never seen on a screen.
 - **`CLA.md`** (a draft: a licence grant, not an assignment), `CONTRIBUTING.md` and the pull-request template.
 - **`scripts/make_third_party_notices.py`** and the inventory of the 224 crates and the fonts in `doc/licensing.md`.
@@ -212,7 +212,7 @@ seen on a screen.** The numbers of the seven models are in the README of the sam
 - **Walls of real meshes** (`walls-dev`, `3bae42f`, `8987a0f`; [walls-design.md](walls-design.md)). The arcs of an outline and the short last facet
   of an arc go to the cylinders; **arcs that end against planes that cut them obliquely** are cylinders with B-spline edges;
   **a countersink that cuts into the wall of a counterbore** is a cone, a cylinder and the curve between them; the tip of a small oval stays
-  in its wall (a test of curvature). Model G **503 to 91 faces**, model D 2,888 to 2,315, the model C 3,099 to 2,978; `crates/openstl-core/tests/real_world.rs`
+  in its wall (a test of curvature). Model G **503 to 91 faces**, model D 2,888 to 2,315, the model C 3,099 to 2,978; `crates/solidify-core/tests/real_world.rs`
   keeps model G at 100 faces or less; the 88 conversions of the regression give no difference and the position battery (308 conversions) has none that
   differs from the part at the origin. Explanation: [Walls of real meshes](how-it-works.md#walls-of-real-meshes-oblique-ends-countersinks-and-the-tips-of-ovals).
 - **Chords** (`rounds-dev`, `ac7335a`; `chords.rs`, `StepOptions.chords`, on by default). A curved face whose boundary is no exact curve ends along a
@@ -246,7 +246,7 @@ seen on a screen.** The numbers of the seven models are in the README of the sam
 - **Tests.** The gate of the lead at `ac7335a` read 1,075 passed and 15 ignored (command line 26 and 75, core 642 with 9 ignored and
   2 integration tests, window 315 with 6 ignored, view 15), the 88 conversions judged by OpenCASCADE gave no difference, and
   `make_batch.py` and the 80 shader checks passed. The guard of `Brep::translate` (`a42b917`) and the ignored tests of the independent
-  reader on the real models (`cargo test -p openstl-core --release -- --ignored real_`: the model C and the model B as `BREP_WITH_VOIDS`,
+  reader on the real models (`cargo test -p solidify-core --release -- --ignored real_`: the model C and the model B as `BREP_WITH_VOIDS`,
   the real Bambu file, the survey of the free-form regions) pass; two of them had failed on `sw-dev` because nobody had run them, and
   the reader now reads a circle cut into arcs by the faces beside it and a reference direction that is perpendicular to a millionth of
   a radian, as a receiver does (`2cecf7d`).
@@ -351,8 +351,8 @@ author, corrected after the cross-review). Usage: [Reporting a problem or sendin
 - **No networking, no new dependency.** The browser is opened on the project's GitHub *new issue* page with the text in the address, and the
   person presses Submit there. **The text is in the address, so GitHub receives it when the page opens**; the card says so and *Copy report*
   keeps it private until the person decides. The address is under 4,500 bytes; a longer report is cut there, with the whole report on the clipboard.
-- **The bundle**: `openstl-report-YYYYMMDD-HHMMSS.zip` with `report.md`, `model.<ext>` and `result.step` (the last two if ticked), written by a
-  new ZIP writer in the core, **`openstl_core::zipwrite`** (a new public API: `ZipEntry`, `ZipTime`, `write_zip`, `write_zip_file`; no ZIP64,
+- **The bundle**: `solidify-report-YYYYMMDD-HHMMSS.zip` with `report.md`, `model.<ext>` and `result.step` (the last two if ticked), written by a
+  new ZIP writer in the core, **`solidify_core::zipwrite`** (a new public API: `ZipEntry`, `ZipTime`, `write_zip`, `write_zip_file`; no ZIP64,
   at most 65,534 entries). GitHub takes a `.zip` of up to 25 MB and, by its documentation, not an `.stl`, `.step`, `.3mf`, `.obj` or `.ply`.
 - **The commit in the version line** (`0.1.0 (ab12cd3)`; `-dirty`; just `0.1.0` without `git`): `build.rs` of the window.
 - **The receiving side**: `.github/ISSUE_TEMPLATE/` (two templates and `config.yml`) and `scripts/collect_feedback.py`, a CSV and a Markdown digest of the
@@ -462,7 +462,7 @@ Round 1:
 - **File > Open Recent was still enabled while a queue ran.** Choosing a model there dropped the queue and its cancel
   flag, but the batch thread went on writing the rest of the files, which nothing showed and nothing could cancel; the
   recent models are now greyed while a queue runs and open through `accept_many`, which leaves a running queue alone.
-- **A model given by a relative path** (`openstl-gui part.stl`) was remembered as `part.stl` and, from another folder,
+- **A model given by a relative path** (`solidify-gui part.stl`) was remembered as `part.stl` and, from another folder,
   found nothing or another file; it is now stored by its whole path.
 - **The result card ran over the file card** when a repair added several notes and the path was long (15 of the 17
   languages at 860 x 560); the notes now scroll inside a card that is taller than the panel can spare.
@@ -476,14 +476,14 @@ Round 1:
 Round 2:
 
 - **A window that could not be opened was silent on Windows** (no console, no message box, no second try). It now
-  starts once more without multisampling (`OPENSTL_GL=1`, a new process) and, if that fails or the cause is not OpenGL,
+  starts once more without multisampling (`SOLIDIFY_GL=1`, a new process) and, if that fails or the cause is not OpenGL,
   says why in an English message box. `eframe` 0.35 panics, and does not return an error, when `glutin` lists no OpenGL
   configuration (WGL and EGL; GLX and CGL return an error): the panic is now caught on Linux and Windows and treated as
   an OpenGL failure (Linux restarts; any other panic ends the program as before). macOS is not wired. **Never run on
   Windows**; the panic of a real driver was not seen.
 - **Closing the window during a conversion or a queue** ended the process in the middle of a write and left its
   temporary file (visible on Windows). It now tells a queue to start no new file, waits at most 3 seconds, and removes the
-  temporary files of the writes that did not end (`openstl_core::remove_unfinished_temporary_files`). **This corrects the
+  temporary files of the writes that did not end (`solidify_core::remove_unfinished_temporary_files`). **This corrects the
   sentence of an earlier commit of the documents ("closing the window is not guarded").**
 - Import, Open Recent, the drop card, Cmd+O and a dropped file are greyed or ignored while a conversion (not only a
   queue) is writing: they replaced the model and lost the answer of the conversion.
@@ -537,11 +537,11 @@ on Windows or on a screen.
 
 ### The command line, the batch and the reports (`batch-dev` and `inspect-dev`, merged as `ea202f5` and `bdece35`)
 
-- The command line no longer panics on a closed pipe (`openstl ... | head`), reports a write error of the standard
+- The command line no longer panics on a closed pipe (`solidify ... | head`), reports a write error of the standard
   output (`> /dev/full` was exit 0), shows the help after `convert` and `info`, names the file in an error of reading,
   writes the summary through a temporary file, refuses an `--out-dir` or `--report-dir` that is a file and a `--report` in a
   missing folder before the work, and starts the table of `--quiet` with the table.
-- Every temporary file of a write has a name of its own (`.<start of the name>.<process>-<number>.openstl-tmp`): two
+- Every temporary file of a write has a name of its own (`.<start of the name>.<process>-<number>.solidify-tmp`): two
   instances writing one output used to fail (12 of 12), and names of 238 to 250 bytes failed with "os error 36". A name
   that no file system takes fails before the work with a sentence that says its length. The first write of a process into
   a folder removes such files that are more than 24 hours old.
@@ -554,7 +554,7 @@ on Windows or on a screen.
 ### macOS packaging (`macos-dev`, merged as `d0f53f2`)
 
 - `package-macos.sh`: the default universal build stopped at its own check of the libraries with "links to
-  .../work/openstl: only the system's libraries are allowed". `otool -L` prints a header line for each architecture of
+  .../work/solidify: only the system's libraries are allowed". `otool -L` prints a header line for each architecture of
   a universal program ("file (architecture arm64):"); the check skipped only the first and took the second for a
   library. It now reads the lines that start with a tab. Found by running the script from its first line to its last
   with stand-ins for `lipo`, `otool`, `codesign`, `ditto` and `shasum` (the real tools were not run: there is no Mac).
@@ -589,7 +589,7 @@ deflection of 0.05 was 32,377 faces, a coarse `combo` 69 instead of 29, the oval
 commits of `m5-dev`, merged as `7fcadf8`. Explanation: [Slivers, short corners and the order of the
 search](how-it-works.md#slivers-short-corners-and-the-order-of-the-search).
 
-**Changed** (all in `openstl-core`)
+**Changed** (all in `solidify-core`)
 
 - **The slivers of a sphere** (`cylinder.rs`, `shapes.rs`). A finely meshed sphere puts a row of nodes a few
   hundredths of a millimetre from the circle where it meets a fillet. A sliver between that row and the circle is
@@ -700,7 +700,7 @@ Several models, a folder or a pattern in one command, and a queue in the window.
   repair, the unit that the file declares else the chosen one else millimetres, export, time; a failure never gets
   out), `run` (a few threads, a memory budget, cancelling between files), `totals`, `to_json` and `to_csv`.
   `ExportReport::loose_faces`; errors and results are `Clone`.
-- `openstl convert a.stl b.3mf dir/ "scans/*.ply"` and `openstl dir/`: `-r`, `--only`, `--out-dir`, `-j`, `--summary`,
+- `solidify convert a.stl b.3mf dir/ "scans/*.ply"` and `solidify dir/`: `-r`, `--only`, `--out-dir`, `-j`, `--summary`,
   `-q`; a line per model as it ends, the table (file, result, faces, loose faces, deviation, time, reason), the notices
   and the totals; exit 0 when every model was converted, 1 when not, 2 for a wrong command line (`-o` and `--report`
   are for a single file). One file with no batch option is the single conversion it always was.
@@ -850,22 +850,22 @@ what was not verified.
 - **`macos.rs`.** Documents: Finder, "Open With", the Dock and `open -a` hand a file over as an Apple event,
   which `winit` 0.30 ignores; a small Objective-C class (`objc2`, `define_class!`) that `NSAppleEventManager`
   calls reads the file list into an inbox, which the window takes at every frame like dropped files
-  (`OPENSTL_NO_OPEN_EVENTS=1` keeps it out; the least certain part of the port, never run). The Dock icon of
+  (`SOLIDIFY_NO_OPEN_EVENTS=1` keeps it out; the least certain part of the port, never run). The Dock icon of
   the bundle is kept (eframe would replace it with a 64-pixel one: inside an `.app` the window gets no icon).
   Cmd+O (Import), Cmd+W and Cmd+M (`App::mac_shortcuts`).
 - **"Reveal in Finder"**: the File menu entry has the name macOS uses for the command, in each of the 17
   languages (`Msg::MenuRevealInFinder`, `reveal::menu_label`); the Chinese text needed a character the
   embedded subset lacked and the subset was rebuilt.
 - **A restart without multisampling** when no pixel format with samples can be had (a virtual machine
-  without 3D acceleration, perhaps): the program starts again with `OPENSTL_GL=1` (`retry::plan_mac`;
+  without 3D acceleration, perhaps): the program starts again with `SOLIDIFY_GL=1` (`retry::plan_mac`;
   `session.rs` is shared with Linux).
-- **The bundle**: `assets/macos/Info.plist.in` (identifier `org.openstl.openstl`, macOS 11 as the minimum
+- **The bundle**: `assets/macos/Info.plist.in` (identifier `org.solidify.solidify`, macOS 11 as the minimum
   because `rfd` uses the UniformTypeIdentifiers framework, a document type for each input format, role
-  Viewer, rank Alternate: openSTL is offered in "Open With" and does not take the files over),
-  `assets/icons/openstl.icns` (`scripts/make_icns.py`, from the three drawings of the logo),
+  Viewer, rank Alternate: Solidify is offered in "Open With" and does not take the files over),
+  `assets/icons/solidify.icns` (`scripts/make_icns.py`, from the three drawings of the logo),
   `scripts/make_macos_bundle.py` (standard library only; `--check` reads a bundle back) and
   `scripts/package-macos.sh` (both architectures, `lipo`, an **ad hoc** signature, `ditto`: a zip, with
-  `bin/openstl`, `LICENSE` and a `README.txt` for the user).
+  `bin/solidify`, `LICENSE` and a `README.txt` for the user).
 - **No Apple Developer account**, so no Developer ID and no notarisation: a downloaded copy is stopped once by
   Gatekeeper and the user allows it ("Open Anyway" in System Settings > Privacy & Security, or
   `xattr -dr com.apple.quarantine`). `--sign` and `--notarize` exist for someone with a certificate and are
@@ -1020,16 +1020,16 @@ and the table of what was not verified.
   Wayland, OpenGL and D-Bus are opened at run time, so building needs no development package and the test binary links
   only to glibc. `main.rs` builds the window everywhere.
 - **`backend.rs`, `session.rs`**: `winit` 0.30 has no file drop on native Wayland, so a session that has both
-  `WAYLAND_DISPLAY` and `DISPLAY` gets the window on X11 under Wayland (`OPENSTL_BACKEND=wayland` or `x11` overrides);
-  the window id `openstl` and the Adwaita frame GNOME's Wayland needs. **`retry.rs`**: when the window cannot open, the
-  program starts itself again with `exec` and gentler settings (no multisampling, `OPENSTL_GL=1`; native Wayland; Mesa's
-  software renderer, `OPENSTL_GL=2`), five starts at most.
+  `WAYLAND_DISPLAY` and `DISPLAY` gets the window on X11 under Wayland (`SOLIDIFY_BACKEND=wayland` or `x11` overrides);
+  the window id `solidify` and the Adwaita frame GNOME's Wayland needs. **`retry.rs`**: when the window cannot open, the
+  program starts itself again with `exec` and gentler settings (no multisampling, `SOLIDIFY_GL=1`; native Wayland; Mesa's
+  software renderer, `SOLIDIFY_GL=2`), five starts at most.
 - **`dialogs.rs`**: the dialogs run on a thread of their own, so a desktop does not offer to kill the window, and a
   note says when there is no dialog at all (no portal and no `zenity`); Convert then saves next to the model.
   **`desktop_theme.rs`**: PC mode follows the desktop through `dbus-send`, `gdbus` or `gsettings`, asked every three
   seconds. **`reveal.rs`**: "Show in folder" selects the file through D-Bus (`FileManager1.ShowItems`), else opens
   the folder with `xdg-open`. The file dialogs list capitalised names.
-- `assets/linux/openstl.desktop`, `scripts/package-linux.sh` (builds with `--locked`, refuses a binary that needs a
+- `assets/linux/solidify.desktop`, `scripts/package-linux.sh` (builds with `--locked`, refuses a binary that needs a
   glibc newer than 2.28 or links to anything but glibc, packs a tarball and its SHA-256 in `dist/linux`) and
   `scripts/install-linux-user.sh` (the tarball's `install.sh`); `.gitattributes` keeps `*.sh` and `*.desktop` with LF.
 - Nine small crates come in with the Adwaita frame; `Cargo.lock` gains 31 entries (the X11 and Wayland crates and the
@@ -1056,7 +1056,7 @@ licence) and the long material is in pages: [usage](usage.md), [how it works](ho
 **Added**
 
 - **A banner and pictures in the look of the window**, as committed SVG files in a dark and a light version that the
-  README picks with `<picture>`: the palette comes from `crates/openstl-gui/src/theme.rs`, the logo from
+  README picks with `<picture>`: the palette comes from `crates/solidify-gui/src/theme.rs`, the logo from
   `doc/logo`, and the words and digits are outlines of the window's Open Sans (`scripts/make_wordmark.py`).
 - **A Status section with percentages** (Input, Output, OS), from `doc/status.json`: the percentage of an item is the
   `percent` of its level in `scales` (0 to 100 in steps of 20), computed by `scripts/make_status.py`, never typed.
@@ -1508,7 +1508,7 @@ cylinder meets another (valid, that one stays flat).
 - Triangles that are not part of a flat region stay faces of their own in the same
   solid (hybrid output), and a region whose outline is not a clean outer loop with
   holes goes back to triangles, so the result is always a valid solid.
-- `openstl convert --triangles` writes one face per triangle, as before; the
+- `solidify convert --triangles` writes one face per triangle, as before; the
   conversion message says how many faces are planar. In the library, `FaceMode` and
   `export_with` expose the choice, and `ExportReport` has a new field
   `planar_faces` (`ExportOptions` is unchanged).
@@ -1552,9 +1552,9 @@ cylinder meets another (valid, that one stays flat).
   light or dark setting, also while the program runs; the native title bar follows
   the choice too.
 - **Settings remembered between runs**: the look and the language, in a small
-  plain-text file in the per-user configuration folder (`%APPDATA%\openSTL\settings.txt`
-  on Windows, `~/Library/Application Support/openSTL/settings.txt` on macOS,
-  `$XDG_CONFIG_HOME/openstl/settings.txt` or `~/.config/openstl/settings.txt` on
+  plain-text file in the per-user configuration folder (`%APPDATA%\Solidify\settings.txt`
+  on Windows, `~/Library/Application Support/Solidify/settings.txt` on macOS,
+  `$XDG_CONFIG_HOME/solidify/settings.txt` or `~/.config/solidify/settings.txt` on
   Linux), found without any dependency and without installing anything. A file that
   cannot be read or written is ignored in silence; deleting it resets everything.
 - Menus as a reusable structure (`menu.rs`) in the manner of macOS: an entry with
@@ -1602,7 +1602,7 @@ cylinder meets another (valid, that one stays flat).
   **Help**, still without entries.
 - A new logo (a charcoal tile with the cube, white and silver solid faces and a
   blue mesh, the "Charcoal blue" colourway), drawn at three levels of detail, with
-  `scripts/make_icons.py` to build `openstl.ico` and the window icon. The icon
+  `scripts/make_icons.py` to build `solidify.ico` and the window icon. The icon
   and the version information are embedded in the .exe by `build.rs`
   (`winresource`, a build-time dependency only).
 - The colours of the window follow the logo: charcoal (dark theme) and white and
@@ -1657,7 +1657,7 @@ cylinder meets another (valid, that one stays flat).
   every problem, warning and error.
 - Chinese and Japanese: Noto Sans SC and Noto Sans JP cut down to the characters
   the texts use (223 and 225 characters, about 50 KB each, SIL OFL 1.1, licence
-  in `crates/openstl-gui/assets/fonts/OFL.txt`). `scripts/make_cjk_fonts.py`
+  in `crates/solidify-gui/assets/fonts/OFL.txt`). `scripts/make_cjk_fonts.py`
   builds them; `scripts/check_fonts.py` checks that every text of every language
   can be drawn.
 - In the core, `Warning`, `Issue` and `Blocker` describe problems as data (their
@@ -1707,7 +1707,7 @@ cylinder meets another (valid, that one stays flat).
 - Safe writing: temporary file renamed when complete, no replacement of an
   existing file unless asked, the input file is never overwritten.
 - Command line: `--unit`, `--overwrite`, a summary of the result and the unit used,
-  and `openstl info` says whether the model can be exported.
+  and `solidify info` says whether the model can be exported.
 - Window: units selector, the report says why a model cannot be exported and the
   Convert button is disabled then, Replace/Cancel before overwriting, result with
   faces and size.
@@ -1754,7 +1754,7 @@ cylinder meets another (valid, that one stays flat).
 
 **Added**
 
-- `openstl-view` crate: turntable orbit camera with view and projection
+- `solidify-view` crate: turntable orbit camera with view and projection
   matrices, selectable up axis (Z or Y), zoom clamped in model radii, pan, fit
   and clipping planes that always enclose the model. Unit-tested.
 - 3D preview of the loaded model in the window: left-drag rotates, the wheel
@@ -1768,15 +1768,15 @@ cylinder meets another (valid, that one stays flat).
 
 - The OpenGL drawing and the mouse handling have been compiled and linted for
   Windows but never run. If the window does not open at all, try
-  `multisampling: 0` in `crates/openstl-gui/src/app.rs`.
+  `multisampling: 0` in `crates/solidify-gui/src/app.rs`.
 - STEP export (milestone M1).
 
 ## M0 - Project skeleton
 
 **Added**
 
-- Cargo workspace with three crates: `openstl-core` (library, no dependencies),
-  `openstl-cli` (`openstl`) and `openstl-gui` (`openstl-gui`, Windows).
+- Cargo workspace with three crates: `solidify-core` (library, no dependencies),
+  `solidify-cli` (`solidify`) and `solidify-gui` (`solidify-gui`, Windows).
 - STL reader for binary and ASCII files with structural format detection, which
   copes with binary files whose header starts with `solid`, trailing bytes, a
   BOM, CRLF and several solids. Truncated files, NaN/infinite coordinates and
@@ -1785,7 +1785,7 @@ cylinder meets another (valid, that one stays flat).
 - Mesh validation: bounding box, surface area, signed volume, shells, boundary
   (hole) edges, non-manifold edges, flipped triangles, inverted normals and
   degenerate triangles, with a readable report.
-- Command line: `openstl info`, `openstl convert` and the `openstl <file>`
+- Command line: `solidify info`, `solidify convert` and the `solidify <file>`
   shorthand, with exit codes 0/1/2.
 - Minimal window: input zone and output zone with format selectors, drag-and-drop
   or click-to-browse, validation report and a Convert button.

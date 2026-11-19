@@ -1,4 +1,4 @@
-# SolidCraft: a read-only study of its code, and what openSTL can take from it
+# SolidCraft: a read-only study of its code, and what Solidify can take from it
 
 Study of 2026-11-17 (branch `rd-dev`), by reading only: nothing of SolidCraft was built, run or executed, and nothing of
 it is copied here (a cited line or two at most). Material: a shallow clone of `https://github.com/tangency-labs/solidcraft`,
@@ -34,7 +34,7 @@ at scale by agents (section 7), has 26,757 `#[test]` functions and 168 MB of rec
    pcurves itself with the kernel (`solidcore-step/src/topology.rs:30-34`); two fixtures in the tree (one written by `smlibpy`,
    the Python binding of SMLib, per its header; one by their previous exporter) are exactly such files. This says nothing about Fusion.
 4. **NURBS fitting is a port of the NURBS Book for regular grids** (`solidcore/crates/solidcore/src/nurbs/srf_fit.rs`,
-   `crv_fit/`), with no scattered-data fitting and no parametrisation of a triangle patch. Our `crates/openstl-core/src/nurbs/`
+   `crv_fit/`), with no scattered-data fitting and no parametrisation of a triangle patch. Our `crates/solidify-core/src/nurbs/`
    (LSCM, adaptive banded least squares, foot-point correction) answers the question they do not ask. Their theory of blends
    (`solidcore/docs/generic-blend.md`: exact rational classes of rolling-ball fillets, certified nets) is worth reading for our
    canal fillets; there is little code to lift.
@@ -153,7 +153,7 @@ Spline rounds that are of an exact class are promoted to `TOROIDAL_SURFACE` and 
 `SURFACE_OF_LINEAR_EXTRUSION`; B-spline curves and surfaces (rational, Bezier, uniform, quasi-uniform); `SURFACE_CURVE`,
 `SEAM_CURVE`, `TRIMMED_CURVE`; length and angle units including `CONVERSION_BASED_UNIT`; assemblies (`docs/step-import.md:39`;
 "not read yet: offset surfaces, pcurve-only edges"). Caps: 500,000 faces per solid, 5 million per file (`topology.rs:67,73`).
-**Would it read our files?** Everything we write from `ours:crates/openstl-core/src/step/` is in the list: `MANIFOLD_SOLID_BREP`,
+**Would it read our files?** Everything we write from `ours:crates/solidify-core/src/step/` is in the list: `MANIFOLD_SOLID_BREP`,
 `BREP_WITH_VOIDS`, `ORIENTED_CLOSED_SHELL`, `ADVANCED_FACE`, `FACE_OUTER_BOUND`/`FACE_BOUND`, `EDGE_LOOP`, `ORIENTED_EDGE`,
 `EDGE_CURVE`, `VERTEX_POINT`, `LINE`, `CIRCLE`, `B_SPLINE_CURVE_WITH_KNOTS`, `PLANE`, `CYLINDRICAL_SURFACE`,
 `CONICAL_SURFACE`, `SPHERICAL_SURFACE`, `TOROIDAL_SURFACE`, `SURFACE_OF_LINEAR_EXTRUSION`, `SI_UNIT`,
@@ -176,7 +176,7 @@ non-conforming transformations.
 
 ### Q3. NURBS and fitting
 
-| Topic | SolidCraft | Evidence | Ours (`crates/openstl-core/src/nurbs/`) |
+| Topic | SolidCraft | Evidence | Ours (`crates/solidify-core/src/nurbs/`) |
 |---|---|---|---|
 | curve fit | global interpolation (plain, end derivatives, first derivatives), least squares with chosen knots, chord / centripetal / uniform parameters, knots by averaging (NURBS Book 9.2) | `solidcore/.../nurbs/crv_fit/p1.rs:224,267,420,485`, `p2.rs:205,246`, `p3.rs:241,344`; 4,385 lines | none (cubic through nine points in a prototype only) |
 | surface fit | **regular grids only**: parameters per row and column, global interpolation, least squares with a chosen net size, function interpolation | `srf_fit.rs:145,194,272,496,683`; 938 lines; header says "regular grids of points" (`:1-5`) | scattered vertices of a patch, LSCM parameters (`param.rs`), banded Cholesky, adaptive knot insertion by error, foot-point re-projection (`fit.rs`, `survey.rs`, `study.rs`) |
@@ -292,7 +292,7 @@ for B-spline faces. It would be a check on the written text, independent of the 
 
 ## 4. Comparison with ours
 
-| Topic | openSTL | SolidCraft | Better |
+| Topic | Solidify | SolidCraft | Better |
 |---|---|---|---|
 | mesh to analytic faces | planes, cylinders, cones, spheres, tori recognised from triangles, large meshes | constant-section prism only, at most 50,000 triangles | ours |
 | unrecognised triangles | one face per triangle (about 800 B each) | one face per coplanar run (same cost in practice) | equal |
@@ -338,7 +338,7 @@ for B-spline faces. It would be a check on the written text, independent of the 
 
 ### 5.2 Reuse table
 
-| Candidate | Where | Licence, holder | Lines | Fit with `openstl-core` | Effort | Risk | Verdict |
+| Candidate | Where | Licence, holder | Lines | Fit with `solidify-core` | Effort | Risk | Verdict |
 |---|---|---|---|---|---|---|---|
 | NURBS Book fitting (curve interpolation, grid least squares) | `solidcore/.../nurbs/crv_fit/`, `srf_fit.rs` (+ `knots`, `basis_*`, `math`, `fit_arrays`) | Apache-2.0, NVIDIA (port, notices to add) | 5.3k (about 15k with dependencies) | no: kernel types, `serde`/`thiserror`, SMLib block idioms; grids only | high (3-5 days) | medium (derivative work, notices) | **no**; write the 150-300 lines needed from the book |
 | LS patch fill with G0/G1/G2 | `crates/geom/src/fill_general.rs`, `fill.rs`, `network.rs`, `spline_space.rs`, `bspline.rs` | MIT OR Apache-2.0, SolidCraft contributors | 1,157 + 1,170 + 1,715 + 630 + 1,185 | partly: pure Rust but built on `solidcore_record::Vec3` and their prelude | medium-high | low | **no now**; read when we fill holes between patches |
@@ -405,7 +405,7 @@ uses truck" while no `Cargo.toml` mentions truck: their docs lag their code.
    (`crates/io/src/dxf_out.rs:15,1360`), plugin tests that use `f3d`/`ipt` as example extensions
    (`crates/craft-plugin/src/tests.rs:203`) and trademark notes (`NOTICE`); their policy forbids Autodesk assets
    (`ATTRIBUTION.md:7-9`). The external `cadmpeg` crate (Apache-2.0) reads FreeCAD and Rhino files; I did not read it.
-6. **One-way street:** their rules forbid reading GPL code (`CONTRIBUTING.md:155`). Nothing of openSTL (GPL) may ever go back into
+6. **One-way street:** their rules forbid reading GPL code (`CONTRIBUTING.md:155`). Nothing of Solidify (GPL) may ever go back into
    SolidCraft; if the maintainer wants to give them a fix or a finding, it has to be a description or an MIT-licensed snippet.
 
 **Open questions for the maintainer.**

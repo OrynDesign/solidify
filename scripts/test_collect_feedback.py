@@ -38,7 +38,7 @@ def issue(number, title="A title", body="", labels=(), state="open", created="20
         "state": state,
         "labels": [{"name": name} for name in labels],
         "created_at": created,
-        "html_url": "https://github.com/EdoGue/openSTL/issues/%d" % number,
+        "html_url": "https://github.com/OrynDesign/Solidify/issues/%d" % number,
         "comments": 0,
         "user": {"login": "someone"},
     }
@@ -48,7 +48,7 @@ def issue(number, title="A title", body="", labels=(), state="open", created="20
 
 def block(**values):
     lines = ["report-format: 1"] + ["%s: %s" % item for item in values.items()]
-    return "<details><summary>openSTL report data</summary>\n\n```openstl-report\n" + "\n".join(lines) + "\n```\n\n</details>\n"
+    return "<details><summary>Solidify report data</summary>\n\n```solidify-report\n" + "\n".join(lines) + "\n```\n\n</details>\n"
 
 
 class ParseTests(unittest.TestCase):
@@ -61,9 +61,38 @@ class ParseTests(unittest.TestCase):
             ("problem", "stl", "step", "windows"),
         )
         self.assertEqual(found["system"], "Windows 11 Pro 23H2 (build 22631.4460), x86_64")
-        self.assertEqual(found["openstl"], "0.1.0 (ab12cd3)")
+        self.assertEqual(found["solidify"], "0.1.0 (ab12cd3)")
         self.assertEqual((found["language"], found["surfaces"]), ("it", "aligned"))
         self.assertEqual((found["model_attached"], found["result_attached"]), ("yes", "no"))
+
+    def test_a_report_filed_before_the_rename_is_read(self):
+        # The program was called openSTL until 2026-11-19: the fence `openstl-report` and the key
+        # `openstl:` of the issues already filed still count, and give the version in the same column.
+        text = (FIXTURES / "problem-openstl.md").read_text(encoding="utf-8")
+        found = cf.parse_report("[Problem] The bore stays as triangles", text, ["bug"])
+        self.assertEqual(found["source"], "block")
+        self.assertEqual(
+            (found["kind"], found["input"], found["output"], found["os"]),
+            ("problem", "stl", "step", "windows"),
+        )
+        self.assertEqual(found["solidify"], "0.1.0 (ab12cd3)")
+        self.assertEqual((found["language"], found["surfaces"]), ("it", "aligned"))
+        record = cf.record_of_issue(issue(6, "[Request] Please add DXF input.",
+                                          (FIXTURES / "request-openstl.md").read_text(encoding="utf-8")))
+        self.assertEqual((record["kind"], record["os"], record["solidify"]), ("request", "macos", "0.1.0"))
+
+    def test_the_details_of_a_report_filed_before_the_rename_are_read(self):
+        text = (
+            "### Details\n\n- Input file type: STL (ASCII)\n- Output file type: STEP\n"
+            "- Operating system: Linux x86_64\n- openSTL: 0.1.0 (ab12cd3)\n"
+        )
+        found = cf.parse_report("[Problem] It fails", text)
+        self.assertEqual(found["source"], "details")
+        self.assertEqual((found["input"], found["os"], found["solidify"]), ("stl", "linux", "0.1.0 (ab12cd3)"))
+
+    def test_a_block_with_both_keys_keeps_the_first(self):
+        text = "```solidify-report\nkind: feedback\nsolidify: 0.2.0\nopenstl: 0.1.0\n```\n"
+        self.assertEqual(cf.parse_report("t", text)["solidify"], "0.2.0")
 
     def test_a_request_has_no_formats(self):
         text = (FIXTURES / "request.md").read_text(encoding="utf-8")
@@ -79,18 +108,18 @@ class ParseTests(unittest.TestCase):
 
     def test_a_block_edited_by_hand_is_read_too(self):
         # Capitals, spaces, a longer fence, a tilde fence, a name instead of a word.
-        text = "```` openstl-report \nKind:  Problem \nINPUT : Binary STL\nOutput:   STEP (AP214)\nOS: Linux\nsystem: Ubuntu 24.04\n````\n"
+        text = "```` solidify-report \nKind:  Problem \nINPUT : Binary STL\nOutput:   STEP (AP214)\nOS: Linux\nsystem: Ubuntu 24.04\n````\n"
         found = cf.parse_report("t", text)
         self.assertEqual((found["kind"], found["input"], found["output"], found["os"]), ("problem", "stl", "step", "linux"))
-        tilde = "~~~openstl-report\nkind: feedback\nos: windows\n~~~\n"
+        tilde = "~~~solidify-report\nkind: feedback\nos: windows\n~~~\n"
         self.assertEqual(cf.parse_report("t", tilde)["kind"], "feedback")
         # A fence that is not closed by one as long goes on to the end.
-        short = "````openstl-report\nkind: request\n```\nos: macos\n````\n"
+        short = "````solidify-report\nkind: request\n```\nos: macos\n````\n"
         self.assertEqual(cf.parse_report("t", short)["os"], "macos")
 
     def test_the_first_block_wins_over_one_in_the_text_of_the_person(self):
         text = block(kind="problem", input="stl", output="step", os="windows") + (
-            "\n### What happened\n\n```openstl-report\nkind: feedback\ninput: obj\nos: linux\n```\n"
+            "\n### What happened\n\n```solidify-report\nkind: feedback\ninput: obj\nos: linux\n```\n"
         )
         found = cf.parse_report("t", text)
         self.assertEqual((found["kind"], found["input"], found["os"]), ("problem", "stl", "windows"))
@@ -104,12 +133,12 @@ class ParseTests(unittest.TestCase):
         text = (
             "### What happened\n\nIt fails.\n\n### Details\n\n- Input file type: 3MF (binary)\n"
             "- Output file type: STEP\n- Operating system: Windows 10 Home 2009 (build 19045.3399), x86_64\n"
-            "- openSTL: 0.1.0 (ab12cd3)\n"
+            "- Solidify: 0.1.0 (ab12cd3)\n"
         )
         found = cf.parse_report("[Problem] It fails", text)
         self.assertEqual(found["source"], "details")
         self.assertEqual((found["kind"], found["input"], found["output"], found["os"]), ("problem", "3mf", "step", "windows"))
-        self.assertEqual(found["openstl"], "0.1.0 (ab12cd3)")
+        self.assertEqual(found["solidify"], "0.1.0 (ab12cd3)")
 
     def test_without_both_the_title_or_the_labels_say_what_it_is(self):
         self.assertEqual(cf.parse_report("[Request] more", "no data")["kind"], "request")
@@ -168,7 +197,7 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(record["created"], "2026-11-14")
         self.assertEqual(record["labels"], "bug, os: windows")
         self.assertEqual(record["comments"], 3)
-        self.assertEqual(record["url"], "https://github.com/EdoGue/openSTL/issues/12")
+        self.assertEqual(record["url"], "https://github.com/OrynDesign/Solidify/issues/12")
         closed = cf.record_of_issue(issue(13, state="closed", state_reason="not_planned"))
         self.assertEqual(closed["state"], "closed (not planned)")
 
@@ -295,7 +324,7 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual((status, printed), (0, ""))
             rows = list(csv.reader(io.StringIO((folder / "d.csv").read_text(encoding="utf-8").lstrip("﻿"))))
             self.assertEqual([row[0] for row in rows[1:]], ["1", "3"])  # the old one is left out
-            self.assertIn("# openSTL feedback digest", (folder / "d.md").read_text(encoding="utf-8"))
+            self.assertIn("# Solidify feedback digest", (folder / "d.md").read_text(encoding="utf-8"))
             # Only the open ones.
             status, printed = self.run_main(["--issues", str(folder / "issues.json"), "--state", "open"])
             self.assertEqual(status, 0)
@@ -308,7 +337,7 @@ class CommandLineTests(unittest.TestCase):
         status, printed = self.run_main(["--issues", "-", "--csv", "-"], stdin=stdin)
         self.assertEqual(status, 0)
         self.assertTrue(printed.startswith("﻿number,created,state,kind"))
-        self.assertNotIn("# openSTL feedback digest", printed)
+        self.assertNotIn("# Solidify feedback digest", printed)
 
     def test_a_wrong_date_is_refused(self):
         with self.assertRaises(SystemExit):
@@ -341,10 +370,10 @@ class ApiTests(unittest.TestCase):
             page = int(request.full_url.rsplit("page=", 1)[1])
             return FakeResponse(pages[page])
 
-        issues = cf.fetch_issues("EdoGue/openSTL", "all", 10, opener)
+        issues = cf.fetch_issues("OrynDesign/Solidify", "all", 10, opener)
         self.assertEqual(len(issues), 101)
         self.assertEqual(len(seen), 2)
-        self.assertIn("/repos/EdoGue/openSTL/issues?state=all&per_page=100&page=1", seen[0].full_url)
+        self.assertIn("/repos/OrynDesign/Solidify/issues?state=all&per_page=100&page=1", seen[0].full_url)
         for request in seen:
             names = [name.lower() for name in request.headers]
             self.assertNotIn("authorization", names)
@@ -359,8 +388,8 @@ class ApiTests(unittest.TestCase):
             return opener
 
         with self.assertRaises(SystemExit) as caught:
-            cf.fetch_issues("EdoGue/openSTL", "all", 1, refuse(404))
-        self.assertIn("gh api --paginate repos/EdoGue/openSTL/issues", str(caught.exception))
+            cf.fetch_issues("OrynDesign/Solidify", "all", 1, refuse(404))
+        self.assertIn("gh api --paginate repos/OrynDesign/Solidify/issues", str(caught.exception))
         self.assertIn("never uses one", str(caught.exception))
         with self.assertRaises(SystemExit) as caught:
             cf.fetch_issues("a/b", "all", 1, refuse(403, {"X-RateLimit-Reset": "1794388087"}))
@@ -410,12 +439,12 @@ class HostileTextTests(unittest.TestCase):
             self.assertNotIn(found[:1], "=+-@\t\r")
         # Every column is looked after, not only the title: the system line, the version, the
         # language and the labels come from the same hands.
-        body = block(kind="problem", system="=1+1", openstl="@x", os="+y", language="-z")
+        body = block(kind="problem", system="=1+1", solidify="@x", os="+y", language="-z")
         record = cf.record_of_issue(issue(9, "[Problem] a", body, ["=label"]))
         out = io.StringIO()
         cf.write_csv([record], out)
         row = list(csv.reader(io.StringIO(out.getvalue().lstrip("\ufeff"))))[1]
-        for column in ("system", "openstl", "language", "labels"):
+        for column in ("system", "solidify", "language", "labels"):
             self.assertTrue(row[cf.COLUMNS.index(column)].startswith("'"), column)
         # Text that does not start like one is not touched, and a number stays a number.
         plain = cf.record_of_issue(issue(10, "A title with = and - inside", labels=["bug"]))

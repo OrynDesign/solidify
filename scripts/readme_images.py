@@ -8,10 +8,10 @@ GitHub removes CSS and scripts from a README, so the look of the project page ca
 only come from pictures. They are SVG files committed in `doc/readme/` and
 `doc/status/`, drawn here, with the standard library only, from
 
-  - the palette of the window, read from `crates/openstl-gui/src/theme.rs` (the dark
+  - the palette of the window, read from `crates/solidify-gui/src/theme.rs` (the dark
     and the light `Palette`, the brand blue and the corner radii), so that the page
     and the tool keep one set of colours;
-  - the logo, `doc/logo/openstl-logo.svg`, copied into the banner;
+  - the logo, `doc/logo/solidify-logo.svg`, copied into the banner;
   - the outlines of the words of the banner, `scripts/wordmark.json` (an SVG shown
     through `<img>` cannot load a font; see `scripts/make_wordmark.py`).
 
@@ -31,8 +31,8 @@ import xml.dom.minidom
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-THEME = ROOT / "crates" / "openstl-gui" / "src" / "theme.rs"
-LOGO = ROOT / "doc" / "logo" / "openstl-logo.svg"
+THEME = ROOT / "crates" / "solidify-gui" / "src" / "theme.rs"
+LOGO = ROOT / "doc" / "logo" / "solidify-logo.svg"
 WORDMARK = ROOT / "scripts" / "wordmark.json"
 
 MODES = ("dark", "light")
@@ -213,7 +213,7 @@ def mesh(accent, soft):
 def banner_svg(theme, mode, logo=LOGO, wordmark=WORDMARK):
     """The picture at the top of the README, in the `mode` palette of the window: the
     stage of the 3D view as background, a patch of mesh fading in from the right, the
-    logo, "openSTL" in the semibold type of the top bar and the window's tagline."""
+    logo, "Solidify" in the semibold type of the top bar and the window's tagline."""
     p, radius = theme[mode], theme["radius"]["HERO_RADIUS"]
     words = _load_wordmark(wordmark)
     w, h = BANNER_W, BANNER_H

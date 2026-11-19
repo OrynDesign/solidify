@@ -10,7 +10,7 @@
 ## Goal
 
 An STL file is only a bag of triangles: CAD programs cannot measure it
-precisely, select its faces or edit it like a real part. **openSTL** converts
+precisely, select its faces or edit it like a real part. **Solidify** converts
 such meshes into boundary-representation CAD files (first target: **STEP**), so
 the result opens in tools like Autodesk Fusion with real faces, edges and exact
 measurements.
@@ -31,7 +31,7 @@ Design goals:
 
 ## Status
 
-> **Status: early development.** openSTL reads STL, 3MF, OBJ and PLY models (OBJ is on hold and
+> **Status: early development.** Solidify reads STL, 3MF, OBJ and PLY models (OBJ is on hold and
 > was never tried with a real file; one model, or a whole folder), repairs the usual damage (holes, turned or repeated triangles, cracks), shows them in
 > a 3D preview and writes **STEP solids** with real faces: flat areas with their holes,
 > cylinders, cones, tori and spheres aligned as the design had them, free-form walls and the
@@ -78,13 +78,13 @@ Design goals:
 | &emsp;Free-form walls (B-spline) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STEP output, Free-form walls (B-spline): 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: Outlines that are a smooth curve but no circle, as a B-spline swept along a line, and the miter of two chamfers as a B-spline edge. Opened in Fusion by the maintainer with the models he tried. Walls whose facets lean up to a degree (some exporters mesh a B-spline wall with staggered nodes: a squircle, a tab, a D) are found by marching from the outline of a flat face and written with the profile as the edges (M5 step 2): checked in OpenCASCADE, not yet opened in Fusion. Since M5 step 3 an oval plate with an oval hole is 4 faces (2 planes and 2 walls that go all round), the faces of the original part; the oval that was opened in Fusion had 14, and no wall that goes all round has been opened there yet. |
 | &emsp;Curves where surfaces cross | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="STEP output, Curves where surfaces cross: 60%" width="190" height="24"></picture><br><b>checked in OpenCASCADE</b>: A hole drilled across a shaft, a branch on a pipe, a pin cut at an angle: the cylinder keeps its faces and the curve is a B-spline edge. Checked in OpenCASCADE, not yet opened in Fusion, and none of the maintainer's own files tried. Only a cylinder against another cylinder (not parallel) or a tilted plane, and closed curves, with two additions of 2026-11-16: an arc of a cylinder that ends against a plane that cuts it obliquely (an open B-spline edge) and a countersink that cuts into the wall of a counterbore (a cone and a cylinder meeting along a B-spline); a cone, a sphere or a torus across a cylinder, and other open or overlapping cases, stay as flat triangles unless they end along chords (two overlapping through holes lose both walls: 206 flat faces instead of 8). |
 | &emsp;Chords where no exact edge is known | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="STEP output, Chords where no exact edge is known: 60%" width="190" height="24"></picture><br><b>checked in OpenCASCADE</b>: A curved face whose boundary is no exact curve (a fillet that runs into a flat face that cuts it, into loose triangles or into a surface about another axis) keeps its surface and ends along a chain of straight chords, inside the uncertainty the file declares (a chord may be off by 1.5 times the sag of the facets, at most 2e-3 mm): model F 8,716 to 5,390 faces, the model E 76,694 to 75,456, the model A 192,669 to 192,646. Checked in OpenCASCADE on those three models, not opened in Fusion; positions keep seven decimals in such a file. |
-| &emsp;Organic surfaces (NURBS) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="STEP output, Organic surfaces (NURBS): 60%" width="190" height="24"></picture><br><b>checked in OpenCASCADE</b>: Organic surfaces stay as flat triangles unless you ask: `openstl convert --nurbs` (opt-in, one model) writes the smooth patches that a bicubic B-spline surface follows within the tolerance as faces on such surfaces, with a B-spline curve as the edge where a flat face cuts a patch (a bump plate of 869 faces becomes 6; the model F's 2,055 faces become 1,726, the model E's 74,508 become 43,050, the model A's 192,646 become 141,096, the model B's 155,389 become 151,767). The file declares up to 0.04 mm for such a face (four times the ten tolerances that its edges may be from its surface). Checked in OpenCASCADE and by an independent reader on a synthetic plate, the model D, the model F and the model C; not on the model E, the model B and the model A (memory). With `--no-fit` the model F's volume is 4.4e-3 below the STL's, because the surfaces are rounder than its coarse facets. Fusion opened B-spline faces with straight edges (hand-made ones on 2026-11-17, six files written by openSTL on 2026-11-18: one solid each, editable, chamfers and extrusions work); a file with B-spline curves for the edges was not opened yet. The model B stays 98% triangles: most of its patches end at a cut against another patch, which is slice C. |
+| &emsp;Organic surfaces (NURBS) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="STEP output, Organic surfaces (NURBS): 60%" width="190" height="24"></picture><br><b>checked in OpenCASCADE</b>: Organic surfaces stay as flat triangles unless you ask: `solidify convert --nurbs` (opt-in, one model) writes the smooth patches that a bicubic B-spline surface follows within the tolerance as faces on such surfaces, with a B-spline curve as the edge where a flat face cuts a patch (a bump plate of 869 faces becomes 6; the model F's 2,055 faces become 1,726, the model E's 74,508 become 43,050, the model A's 192,646 become 141,096, the model B's 155,389 become 151,767). The file declares up to 0.04 mm for such a face (four times the ten tolerances that its edges may be from its surface). Checked in OpenCASCADE and by an independent reader on a synthetic plate, the model D, the model F and the model C; not on the model E, the model B and the model A (memory). With `--no-fit` the model F's volume is 4.4e-3 below the STL's, because the surfaces are rounder than its coarse facets. Fusion opened B-spline faces with straight edges (hand-made ones on 2026-11-17, six files written by Solidify on 2026-11-18: one solid each, editable, chamfers and extrusions work); a file with B-spline curves for the edges was not opened yet. The model B stays 98% triangles: most of its patches end at a cut against another patch, which is slice C. |
 
 ### OS
 
 | System | Command line | Window |
 |---|---|---|
-| **Windows** | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="Windows command line: 60%" width="190" height="24"></picture><br><sub><b>tests pass</b>: MSVC build on Windows 11: the maintainer has used `openstl.exe` by hand and it worked, and the tests passed there when last recorded (M2: they were 179, there were 895 at `6330180` and 1,075 at `ac7335a`, and `cargo test --workspace` on the PC, two minutes, is the first thing to run); the batch options (`-r`, `--only`, `--out-dir`, `-j`, `--summary`, `--report-dir`) and `--report` were never run there. Back to 80% once he has tried them.</sub> | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="Windows window: 60%" width="190" height="24"></picture><br><sub><b>tests pass</b>: MSVC build on Windows 11: every function it had when the maintainer tried it worked, and the tests passed there when last recorded (M2); the queue (several files, a folder), the maps Model/Deviation/Shapes with the legend, the faces list with its highlight, the file and folder dialogs for several files and the new start-up failure message were never run, nor was the reset card (Settings > Reset settings..., which replaces the Windows message box he found out of place) or the lines about the voids on the card of the result and on a row of the queue. Back to 80% once he has tried them (the hand tests are in the roadmap).</sub> |
+| **Windows** | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="Windows command line: 60%" width="190" height="24"></picture><br><sub><b>tests pass</b>: MSVC build on Windows 11: the maintainer has used `solidify.exe` by hand and it worked, and the tests passed there when last recorded (M2: they were 179, there were 895 at `6330180` and 1,075 at `ac7335a`, and `cargo test --workspace` on the PC, two minutes, is the first thing to run); the batch options (`-r`, `--only`, `--out-dir`, `-j`, `--summary`, `--report-dir`) and `--report` were never run there. Back to 80% once he has tried them.</sub> | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="Windows window: 60%" width="190" height="24"></picture><br><sub><b>tests pass</b>: MSVC build on Windows 11: every function it had when the maintainer tried it worked, and the tests passed there when last recorded (M2); the queue (several files, a folder), the maps Model/Deviation/Shapes with the legend, the faces list with its highlight, the file and folder dialogs for several files and the new start-up failure message were never run, nor was the reset card (Settings > Reset settings..., which replaces the Windows message box he found out of place) or the lines about the voids on the card of the result and on a row of the queue. Back to 80% once he has tried them (the hand tests are in the roadmap).</sub> |
 | **Linux** | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="Linux command line: 60%" width="190" height="24"></picture><br><sub><b>tests pass</b>: Built, run and tested on a server, batch and `--report` included.</sub> | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-20-dark.svg"><img src="doc/status/bar-20-light.svg" alt="Linux window: 20%" width="190" height="24"></picture><br><sub><b>compiles</b>: Builds, and passes the compiler, the linter and its portable tests (the queue and the inspection too; both OpenGL programs also compile, link and draw on Mesa with no display); never run with a display: the hand test is still to do.</sub> |
 | **macOS** | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-20-dark.svg"><img src="doc/status/bar-20-light.svg" alt="macOS command line: 20%" width="190" height="24"></picture><br><sub><b>compiles</b>: The CLI crate is built and linted for Apple Silicon and Intel with `--workspace` (no linker); never run on a Mac.</sub> | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-20-dark.svg"><img src="doc/status/bar-20-light.svg" alt="macOS window: 20%" width="190" height="24"></picture><br><sub><b>compiles</b>: Compiles and lints for Apple Silicon and Intel (the queue and the inspection too); never run on a Mac.</sub> |
 
@@ -95,7 +95,7 @@ Design goals:
 
 ### Window
 
-Start `openstl-gui.exe` (Windows), drop an `.stl`, `.3mf`, `.obj` or `.ply` file on the window (or use
+Start `solidify-gui.exe` (Windows), drop an `.stl`, `.3mf`, `.obj` or `.ply` file on the window (or use
 **File > Import...**) and look at it in the 3D preview. The inspector says whether the model
 can be exported, what was repaired and, if it cannot be exported, why. Press **Convert**: a
 save dialog asks for the folder and the name of the STEP file. Drop several files or a folder to
@@ -112,11 +112,11 @@ and it has **never been run on a desktop**: see [Building from source](doc/build
 ### Command line
 
 ```text
-openstl info model.stl                        check the model and say if it can be exported
-openstl convert model.stl -o part.step        convert (output defaults to model.step)
-openstl model.3mf                             shorthand for `convert`; STL, 3MF, OBJ and PLY are read
-openstl convert models/ -r --out-dir out      a folder and its subfolders: a result per model, a table
-openstl convert model.stl --report faces.json also write what every face became (JSON, or CSV)
+solidify info model.stl                        check the model and say if it can be exported
+solidify convert model.stl -o part.step        convert (output defaults to model.step)
+solidify model.3mf                             shorthand for `convert`; STL, 3MF, OBJ and PLY are read
+solidify convert models/ -r --out-dir out      a folder and its subfolders: a result per model, a table
+solidify convert model.stl --report faces.json also write what every face became (JSON, or CSV)
 ```
 
 The unit is `mm` unless the file declares one (3MF does); `--unit um|mm|cm|m|in|ft` chooses it.
@@ -131,9 +131,9 @@ Rust 1.92.0 (pinned in `rust-toolchain.toml`; on Windows also the Visual Studio 
 with the C++ workload):
 
 ```text
-cargo build --release -p openstl-cli     # command line  -> target/release/openstl
-cargo build --release -p openstl-gui     # the window     -> target/release/openstl-gui(.exe)
-cargo test                               # core, view and command-line tests
+cargo build --release -p solidify-cli     # command line  -> target/release/solidify
+cargo build --release -p solidify-gui     # the window     -> target/release/solidify-gui(.exe)
+cargo test                                # core, view and command-line tests
 ```
 
 Scripts pack a tarball for Linux (`scripts/package-linux.sh`) and a zip for macOS
@@ -171,7 +171,7 @@ system, and a script that sets up a Windows machine: [Building from source](doc/
 
 ## License
 
-openSTL is free software: you can redistribute it and modify it under the terms of the
+Solidify is free software: you can redistribute it and modify it under the terms of the
 GNU General Public License, version 3 or (at your option) any later version
 (`GPL-3.0-or-later`), see [LICENSE](LICENSE). Copyright (c) 2026 Edoardo Guerra. The few
 additional terms that the licence allows are in [NOTICE](NOTICE); what the licence covers and
@@ -187,14 +187,14 @@ the same on every platform:
   languages plus ASCII and Latin-1 (about 26 KB each), for Latin, Greek and
   Cyrillic. Copyright 2020 The Open Sans Project Authors, SIL Open Font License
   1.1: the licence is
-  [`crates/openstl-gui/assets/fonts/OFL-OpenSans.txt`](crates/openstl-gui/assets/fonts/OFL-OpenSans.txt).
+  [`crates/solidify-gui/assets/fonts/OFL-OpenSans.txt`](crates/solidify-gui/assets/fonts/OFL-OpenSans.txt).
   `scripts/make_latin_fonts.py` rebuilds them from the original variable font. The banner
-  at the top of this page draws "openSTL" and the tagline as outlines of Open Sans
+  at the top of this page draws "Solidify" and the tagline as outlines of Open Sans
   SemiBold and Regular (`scripts/make_wordmark.py`).
 - **Noto Sans SC** and **Noto Sans JP**, cut down to the few hundred characters of
   the Chinese and Japanese texts (about 106 and 84 KB), for those two languages.
   Copyright 2014-2021 Adobe, SIL Open Font License 1.1: the licence is
-  [`crates/openstl-gui/assets/fonts/OFL.txt`](crates/openstl-gui/assets/fonts/OFL.txt).
+  [`crates/solidify-gui/assets/fonts/OFL.txt`](crates/solidify-gui/assets/fonts/OFL.txt).
   `scripts/make_cjk_fonts.py` rebuilds them from the original fonts.
 - The fonts of the [egui](https://github.com/emilk/egui) toolkit (crate
   `epaint_default_fonts`): Ubuntu Light (Ubuntu Font Licence 1.0), Hack (MIT and

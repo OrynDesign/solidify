@@ -1,12 +1,12 @@
 # How it works
 
-Part of the [openSTL documentation](../README.md#documentation).
+Part of the [Solidify documentation](../README.md#documentation).
 
 ## How a mesh is repaired
 
 Most STL files found on the internet are not closed solids: a face is missing, two
 neighbours do not quite meet, some triangles face the wrong way, a triangle appears
-twice. After reading (an STL, a 3MF, an OBJ or a PLY alike) openSTL checks what stops the model
+twice. After reading (an STL, a 3MF, an OBJ or a PLY alike) Solidify checks what stops the model
 from being a solid. If something does, and it can be fixed without guessing the shape of
 the part, the mesh is repaired and each kind of repair is reported (a line of the command
 line, a notice of the window in the 17 languages). A model that is already a valid solid
@@ -140,7 +140,7 @@ A piece that encloses (almost) no volume is still refused: it is neither a solid
   an integer away from a closed surface whatever the triangles look like, 1 inside a piece that faces outwards, -1
   inside one that faces inwards, 0 outside, a fraction on the surface, so there is no ray to graze an edge). One test
   per candidate pair; only the pieces that face inwards look for a container. A model with 500 cavities in one
-  shell of 107,000 triangles takes about 4.6 s to classify (9.2 s for `openstl info`, which does it twice); nobody
+  shell of 107,000 triangles takes about 4.6 s to classify (9.2 s for `solidify info`, which does it twice); nobody
   has such a file.
 - **The pieces of one solid stay apart.** A cavity that touches the solid around it at a corner would make the surface
   not a manifold, and a cavity that pokes through the wall is open to the outside: both need a boolean operation. They
@@ -342,7 +342,7 @@ corner is the exact intersection of the planes that meet there.
 ## How cylinders are found
 
 A CAD exporter writes a hole, a bore, a boss or a rounded edge as a ring or a strip
-of long thin flat facets. Among the flat faces just made, openSTL looks for facets
+of long thin flat facets. Among the flat faces just made, Solidify looks for facets
 that share straight, parallel edges and turn a little from one to the next, fits
 a circle through their corners and keeps the group only if it behaves as a cylinder
 does: the corners lie on the circle, the facets turn by what two chords of that
@@ -381,7 +381,7 @@ circles and arcs.
 ## How cones, tori and spheres are found
 
 Chamfers, countersinks, the rounded rim of a boss or the fillet at its foot, and
-domes are rings of facets between two circles. openSTL **marches** over them from a
+domes are rings of facets between two circles. Solidify **marches** over them from a
 circle it already knows, the circular edge of a flat face or the end of a cylinder.
 That circle gives the axis, and every corner of the facets across it is described by
 two numbers: its height along the axis and its distance from it. Together they trace
@@ -415,7 +415,7 @@ parallel, perpendicular or coaxial comes out a few parts in ten million off, whi
 way the part lies (the numbers of an STL are `f32`). The CAD would see two faces that
 are *almost* parallel, and the circle where a hole meets a plate would not be quite in
 the plane of the plate (a strict reader of the file says so). After the shapes are found
-openSTL gives the design back:
+Solidify gives the design back:
 
 - planes that are parallel get one normal; a cylinder, cone or torus whose axis is
   parallel to a normal, or to another axis, takes the same direction;
@@ -454,7 +454,7 @@ them as they were fitted.
 
 A plate cut to an oval, a slot, the flank of a clip: a part that is an outline extruded has
 walls of long thin facets like those of a cylinder, but the outline is any smooth curve.
-Among the flat faces the cylinders left, openSTL looks for chains of facets that share
+Among the flat faces the cylinders left, Solidify looks for chains of facets that share
 edges parallel to one axis and turn by at most 20 degrees from one to the next. Seen along
 the axis, every facet is a chord, and the corners where the chords meet are points of the
 outline, which lie on the true curve like those of any tessellation. A **cubic B-spline**
@@ -705,7 +705,7 @@ really wrote. [walls-design.md](walls-design.md) has the evidence, the first ver
 give no difference, and the position battery (44 parts of `make_parts.py`, plain and turned, at 0, +100, +200, +300 mm in x, +600 mm in
 x and in z and at (-250, 120, 60)) has 0 of 308 conversions that differ from the same part at the origin; with the 12 positions of the
 tolerance work (528 runs) 13 differ, all of them the `offset` part, whose numbers are on a grid of 6e-5, below the noise. A test
-(`crates/openstl-core/tests/real_world.rs`) keeps model G at 100 faces or less, with at least 12 cylinders and 4 cones. **Not opened in
+(`crates/solidify-core/tests/real_world.rs`) keeps model G at 100 faces or less, with at least 12 cylinders and 4 cones. **Not opened in
 Fusion.** model G's largest deviation is 5.0e-4 mm (7.2e-5 before the arcs of radius 14 became cylinders: a corner of the arc against its
 tangent flat is that far off, which is under the 1e-3 that a corner on a boundary is allowed).
 
@@ -780,7 +780,7 @@ has the numbers and says which were tried again and which are the reviewer's):
   faces of the model A, the model E and the model B, about 800 bytes each in the STEP file. A study of 2026-11-16 found that
   a smooth patch of thousands of triangles can be one trimmed B-spline surface face within a stated deviation, which
   would make the faces it replaces 8 to 30 times smaller (the survey of the real models, counting the bytes of the
-  fitted patches only); a library for it exists (`nurbs/`) and the opt-in `openstl convert --nurbs` writes the
+  fitted patches only); a library for it exists (`nurbs/`) and the opt-in `solidify convert --nurbs` writes the
   patches that it fits as faces on B-spline surfaces, with a B-spline curve where a flat face cuts a patch (the model F
   2,055 faces to 1,726, the model E 74,508 to 43,050, the model A 192,646 to 141,096; no such file was opened in Fusion yet;
   [the note](nurbs-design.md)).

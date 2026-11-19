@@ -20,7 +20,7 @@ program was written). Not yet reviewed by the maintainer. Nothing here was opene
   refuse automated readers, the SOLIDWORKS help needs a browser). A claim with no tag is
   something I measured or a judgement of mine, and says which.
 - **Sizes** are in MB = 2^20 bytes, as in the other reports of this wave, unless the unit is
-  written. "Default" is what `openstl convert` writes today (`sw-dev` 98472b7, aligned shapes).
+  written. "Default" is what `solidify convert` writes today (`sw-dev` 98472b7, aligned shapes).
 - **Measured** means measured on this server, one thread, lowest priority: the times are
   indicative. **OpenCASCADE** is `cadquery-ocp` 8.0.1.1 (OpenCASCADE 8.0), the reader of
   `scripts/verify_step.py`.
@@ -62,7 +62,7 @@ program was written). Not yet reviewed by the maintainer. Nothing here was opene
   repaired as `convert` repairs it, prepared as a solid (welded corners, triangles
   counter-clockwise seen from outside), and each corner is written as the writer writes a
   vertex of the mesh (the shortest decimal that identifies the `f32`). A scratch program over
-  `openstl-core` wrote them; it is not in the repository. The 12-triangle box and the
+  `solidify-core` wrote them; it is not in the repository. The 12-triangle box and the
   hand-made hybrids of section 4.3 and 5.4 were written by a Python script.
 - **Readers.** `STEPControl_Reader` and the XDE `STEPCAFControl_Reader`, with
   `read.step.tessellated` set to `On`, `OnNoBRep` and `Off` (OpenCASCADE 8 reads tessellated
@@ -198,7 +198,7 @@ for a `.stpZ` [K]: a second name `part.step.zip` (the same archive, the inner fi
 
 ### 3.5 What I would build (after the lead agrees)
 
-- `crates/openstl-core/src/step/zipped.rs`: write the STEP text into memory with the existing
+- `crates/solidify-core/src/step/zipped.rs`: write the STEP text into memory with the existing
   `write_step`, then `zipwrite::write_zip_file` (atomic, never overwrites without being asked,
   the same as the default). About 60 lines and the tests: the archive has one entry named like
   the file with `.stp`; the inflated text equals the plain output byte for byte; OpenCASCADE
@@ -472,7 +472,7 @@ waiting for the maintainer, and where everything is.
 
 ### 10.3 Where the tools are (the author's session folder, `<scratch>/work/mint/`; it may not survive)
 
-- `spike/`: a Rust crate over `openstl-core` that writes the faceted and tessellated variants and measures DEFLATE
+- `spike/`: a Rust crate over `solidify-core` that writes the faceted and tessellated variants and measures DEFLATE
   (`mint-spike variants|deflate`), and the OpenCASCADE probes (`occ_probe.py`, `occ_xde.py`) and `make_hybrids.py`. Not
   in the repository; section 2 says how they were made.
 - `kit-probe/`: the six small files for the maintainer and their English read-me (section 8).
@@ -487,7 +487,7 @@ it would have been. The other answers (the polyline files, the B-spline faces, t
 [architecture.md](architecture.md#the-size-of-the-step-file).
 
 - **`model-g-default.stpZ` opens in Fusion as it is** -> reopen the zip option and build it like this. A new file
-  `crates/openstl-core/src/step/zipped.rs` (a `mod zipped;` line in `step/mod.rs`, a `pub use` in `lib.rs`) with a
+  `crates/solidify-core/src/step/zipped.rs` (a `mod zipped;` line in `step/mod.rs`, a `pub use` in `lib.rs`) with a
   function beside `convert.rs::export_step`, called `export_step_zipped`: **not** a new field of `ExportOptions` or a new
   `OutputFormat` (the window matches on them). It writes `<name>.stpZ`, a ZIP with one entry `<name>.stp` (CAx-IF
   v1.3, ISO 10303-21:2016 Annex A.4), atomically and never over a file that exists (`write_atomically`, as the plain

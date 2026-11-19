@@ -4,7 +4,7 @@
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
 """Writes synthetic 3MF packages in the style of the programs that write 3MF files for 3D
-printing, to try the 3MF reader of openSTL against what a slicer does and not only against what
+printing, to try the 3MF reader of Solidify against what a slicer does and not only against what
 we write ourselves. A development tool, not part of the program. Python 3.6 or later, standard
 library only.
 
@@ -19,7 +19,7 @@ many things that must simply be ignored (thumbnails, settings, colours).
 Usage:
     python scripts/make_3mf_slicers.py OUT_DIR [--case NAME ...] [--stl MODEL.stl]
     python scripts/make_3mf_slicers.py --list
-    python scripts/make_3mf_slicers.py OUT_DIR --check path/to/openstl     # run `openstl info` on each
+    python scripts/make_3mf_slicers.py OUT_DIR --check path/to/solidify     # run `solidify info` on each
 
 Without `--stl` the part is a small L-shaped bracket (one closed shell, 20 triangles). With
 `--stl` any binary or ASCII STL is the part (the slicers store a mesh of its own, near its own
@@ -721,7 +721,7 @@ def main():
     parser.add_argument("--case", action="append", help="only this case (more than once)")
     parser.add_argument("--stl", help="the part, instead of the L-shaped bracket")
     parser.add_argument("--list", action="store_true")
-    parser.add_argument("--check", metavar="OPENSTL", help="run `openstl info` on each package")
+    parser.add_argument("--check", metavar="SOLIDIFY", help="run `solidify info` on each package")
     args = parser.parse_args()
 
     part = centred(read_stl(args.stl)) if args.stl else bracket()

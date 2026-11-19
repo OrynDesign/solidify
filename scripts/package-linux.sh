@@ -3,14 +3,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-# Packs openSTL for Linux into a tarball:
+# Packs Solidify for Linux into a tarball:
 #
-#   openstl-<version>-linux-<arch>.tar.gz
-#     openstl-<version>-linux-<arch>/
-#       bin/openstl            the command line
-#       bin/openstl-gui        the window
-#       share/applications/openstl.desktop
-#       share/icons/hicolor/{scalable,64x64,128x128,256x256}/apps/openstl.{svg,png}
+#   solidify-<version>-linux-<arch>.tar.gz
+#     solidify-<version>-linux-<arch>/
+#       bin/solidify            the command line
+#       bin/solidify-gui        the window
+#       share/applications/solidify.desktop
+#       share/icons/hicolor/{scalable,64x64,128x128,256x256}/apps/solidify.{svg,png}
 #       install.sh             puts the window in the menu of the desktop (~/.local/share)
 #       README.txt  LICENSE  NOTICE
 #
@@ -30,7 +30,7 @@
 #   scripts/package-linux.sh --check-only BINARY...     only the two checks, on files
 #
 # Needs: bash, cargo (unless --no-build), objdump and readelf (binutils), tar, gzip,
-# sha256sum, python3 (to cut the PNG icons out of openstl.ico; without it the icon
+# sha256sum, python3 (to cut the PNG icons out of solidify.ico; without it the icon
 # is the SVG only).
 
 set -euo pipefail
@@ -78,10 +78,10 @@ check_binary() {
     return $bad
 }
 
-# Writes the PNG icons that openstl.ico holds (64, 128 and 256 pixels) under $1.
+# Writes the PNG icons that solidify.ico holds (64, 128 and 256 pixels) under $1.
 png_icons() {
     command -v python3 >/dev/null 2>&1 || { echo "no python3: the icon is the SVG only"; return 0; }
-    python3 - "$root/crates/openstl-gui/assets/icons/openstl.ico" "$1" <<'PY'
+    python3 - "$root/crates/solidify-gui/assets/icons/solidify.ico" "$1" <<'PY'
 import os, struct, sys
 ico, out = sys.argv[1], sys.argv[2]
 data = open(ico, "rb").read()
@@ -93,7 +93,7 @@ for i in range(count):
         width = width or 256
         folder = os.path.join(out, f"{width}x{width}", "apps")
         os.makedirs(folder, exist_ok=True)
-        open(os.path.join(folder, "openstl.png"), "wb").write(blob)
+        open(os.path.join(folder, "solidify.png"), "wb").write(blob)
 PY
 }
 
@@ -117,37 +117,37 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 repository=$(sed -n 's/^repository = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 [ -n "$repository" ] || die "cannot read the repository from Cargo.toml"
 arch=$(uname -m)
-name="openstl-$version-linux-$arch"
+name="solidify-$version-linux-$arch"
 target="${CARGO_TARGET_DIR:-$root/target}/release"
 
 if [ "$build" = yes ]; then
-    cargo build --release --locked -p openstl-cli -p openstl-gui
+    cargo build --release --locked -p solidify-cli -p solidify-gui
 fi
-for bin in openstl openstl-gui; do
-    [ -x "$target/$bin" ] || die "$target/$bin is missing (build with cargo build --release -p openstl-cli -p openstl-gui)"
+for bin in solidify solidify-gui; do
+    [ -x "$target/$bin" ] || die "$target/$bin is missing (build with cargo build --release -p solidify-cli -p solidify-gui)"
 done
 
 echo "Checking the binaries:"
-check_binary "$target/openstl"
-check_binary "$target/openstl-gui"
+check_binary "$target/solidify"
+check_binary "$target/solidify-gui"
 
 stage="$out/$name"
 mkdir -p "$out"
 [ ! -e "$stage" ] || die "$stage exists already: remove it first"
 mkdir -p "$stage/bin" "$stage/share/applications" "$stage/share/icons/hicolor/scalable/apps"
-install -m 755 "$target/openstl" "$target/openstl-gui" "$stage/bin/"
-install -m 644 crates/openstl-gui/assets/linux/openstl.desktop "$stage/share/applications/"
-install -m 644 doc/logo/openstl-logo.svg "$stage/share/icons/hicolor/scalable/apps/openstl.svg"
+install -m 755 "$target/solidify" "$target/solidify-gui" "$stage/bin/"
+install -m 644 crates/solidify-gui/assets/linux/solidify.desktop "$stage/share/applications/"
+install -m 644 doc/logo/solidify-logo.svg "$stage/share/icons/hicolor/scalable/apps/solidify.svg"
 png_icons "$stage/share/icons/hicolor"
 install -m 755 scripts/install-linux-user.sh "$stage/install.sh"
 install -m 644 LICENSE "$stage/LICENSE"
 install -m 644 NOTICE "$stage/NOTICE"
 cat > "$stage/README.txt" <<EOF
-openSTL $version for Linux ($arch)
+Solidify $version for Linux ($arch)
 
-  bin/openstl-gui    the window: drop an STL on it, press Convert
-  bin/openstl        the command line (openstl --help)
-  ./install.sh       optional: adds openSTL to the menu of your desktop for your user
+  bin/solidify-gui    the window: drop an STL on it, press Convert
+  bin/solidify        the command line (solidify --help)
+  ./install.sh       optional: adds Solidify to the menu of your desktop for your user
                      (nothing is installed system-wide; ./install.sh --remove undoes it)
 
 Nothing else has to be installed to run it, but the desktop has to provide:
@@ -159,12 +159,12 @@ Nothing else has to be installed to run it, but the desktop has to provide:
     or zenity (also needed for the question of "Reset settings");
   - xdg-utils (Show in folder).
 
-If the window does not open: OPENSTL_GL=1 (no antialiasing) or OPENSTL_GL=2 (also
-software rendering) in front of the command; on Wayland OPENSTL_BACKEND=x11 or
-OPENSTL_BACKEND=wayland chooses the window system. The settings are in
-~/.config/openstl/settings.txt.
+If the window does not open: SOLIDIFY_GL=1 (no antialiasing) or SOLIDIFY_GL=2 (also
+software rendering) in front of the command; on Wayland SOLIDIFY_BACKEND=x11 or
+SOLIDIFY_BACKEND=wayland chooses the window system. The settings are in
+~/.config/solidify/settings.txt.
 
-openSTL is free software: you can redistribute it and modify it under the terms of the
+Solidify is free software: you can redistribute it and modify it under the terms of the
 GNU General Public License, version 3 or (at your option) any later version. It comes
 WITHOUT ANY WARRANTY. See LICENSE and NOTICE.
 
