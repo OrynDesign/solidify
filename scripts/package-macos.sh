@@ -9,12 +9,14 @@
 #     solidify-<version>-macos-<arch>/
 #       Solidify.app             the window, signed ad hoc (see --sign)
 #       bin/solidify             the command line
-#       README.txt  LICENSE  NOTICE
+#       README.txt  LICENSE  NOTICE  THIRD-PARTY-NOTICES.txt
 #
 # <arch> is `universal` (Apple silicon and Intel in one file, the default), `arm64` or
 # `x86_64`. A Mac is needed: the macOS SDK, `lipo`, `codesign`, `ditto` and the linker of
 # Apple come with Xcode or its Command Line Tools, and none of them runs anywhere else.
 # A Mac on Apple silicon builds both architectures (the SDK has both).
+# THIRD-PARTY-NOTICES.txt is written from the licence files of the crates of all targets, so
+# `cargo fetch` runs first (the first time that needs the network).
 #
 # Nothing is published. The result goes to --out (default dist/macos, which git ignores).
 #
@@ -142,6 +144,11 @@ python3 "$root/scripts/make_macos_bundle.py" --gui "$out/work/solidify-gui" --ou
 install -m 755 "$out/work/solidify" "$stage/bin/solidify"
 install -m 644 LICENSE "$stage/LICENSE"
 install -m 644 NOTICE "$stage/NOTICE"
+# The licence texts that the binaries need to travel with them (the same file for every system).
+cargo fetch --locked
+python3 scripts/make_third_party_notices.py --out "$stage/THIRD-PARTY-NOTICES.txt" ||
+    die "cannot write THIRD-PARTY-NOTICES.txt (see above); the programs are built, so --no-build tries again"
+chmod 644 "$stage/THIRD-PARTY-NOTICES.txt"
 cat > "$stage/README.txt" <<EOF
 Solidify $version for macOS ($arch, macOS 11 Big Sur or later)
 
@@ -175,7 +182,8 @@ Finder hands over.
 
 Solidify is free software: you can redistribute it and modify it under the terms of the
 GNU General Public License, version 3 or (at your option) any later version. It comes
-WITHOUT ANY WARRANTY. See LICENSE and NOTICE.
+WITHOUT ANY WARRANTY. See LICENSE and NOTICE; THIRD-PARTY-NOTICES.txt has the licences of
+the code and the fonts of other people that are inside the program.
 
 Copyright (c) 2026 Edoardo Guerra. The source code of this version is at
 $repository

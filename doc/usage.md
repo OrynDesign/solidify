@@ -102,8 +102,8 @@ Help       Report a problem...               a card that prepares a report
 - **Help > Report a problem...** and **Send a request or feedback...** are described in
   [Reporting a problem or sending feedback](#reporting-a-problem-or-sending-feedback).
 
-The look, the language, the way faces are made, the model colour (if chosen) and the recent models are **remembered between
-runs** in a small text file in your own configuration folder (nothing is installed; the program stays portable):
+The look, the language, the way faces are made, the model colour (if chosen), the folder you last chose for the results and
+the recent models are **remembered between runs** in a small text file in your own configuration folder (nothing is installed; the program stays portable):
 
 | System | The settings file |
 |---|---|
@@ -112,20 +112,23 @@ runs** in a small text file in your own configuration folder (nothing is install
 | Linux | `$XDG_CONFIG_HOME/solidify/settings.txt`, or `~/.config/solidify/settings.txt` |
 
 It is plain text, one setting per line. **It holds the full paths of the models you opened last** (at most eight
-`recent = ...` lines), so look at it before you share it:
+`recent = ...` lines) and of the folder you last chose for the results, so look at it before you share it:
 
 ```text
 theme = dark
 language = en
 surfaces = aligned
 model_colour = #3D6CF0
+last_save_dir = C:\Users\you\models\results
 recent = C:\Users\you\models\bracket.stl
 ```
 
 `theme` is `dark`, `light` or `system` (PC mode); `language` is the language code (`it`, `fr`, `de`...); `surfaces` is
 `aligned`, `shapes-only`, `flat` or `triangles` (`shapes` and `merge` of earlier versions are read as `aligned`);
 `model_colour` is there **only when you chose a colour** (`#RRGGBB`, one colour for both looks; a value that is no colour
-is ignored). A line that makes no sense is ignored; if the file cannot be read or written the defaults are used, silently.
+is ignored); `last_save_dir` is there **only after you chose a folder for the results** (the Save window of one model, or the
+folder of a queue) and is where the next such window starts, also in the next run: it never changes where the results go
+when you choose nothing (next to each model), and a folder that is gone is skipped. A line that makes no sense is ignored; if the file cannot be read or written the defaults are used, silently.
 The file survives an update (a newer version only adds lines; an older one skips the lines it does not know and drops them
 the next time it saves). The unit is not remembered: it is chosen for each model or declared by the file.
 

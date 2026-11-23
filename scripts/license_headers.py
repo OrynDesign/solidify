@@ -72,6 +72,7 @@ SKIP_BY_EXTENSION = {
     ".md": "a document: the copyright lives in the source code and in the About window",
     ".txt": "a plain text file (the licence texts of the fonts, which are third-party)",
     ".json": "JSON has no comments",
+    ".manifest": "JSON has no comments (the manifest of the Fusion script)",
     ".svg": (
         "an image: the logo and icon artwork (input of scripts/make_icons.py) or a picture "
         "that scripts/make_status.py and scripts/readme_images.py generate"

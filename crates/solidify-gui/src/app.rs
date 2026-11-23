@@ -88,9 +88,10 @@ fn window_icon() -> IconData {
 /// Opens the window; `initial` pre-selects the input file, or opens the queue when
 /// there are several (the files that were dropped on the program's icon, or that the
 /// file manager opened it with). The look, the language,
-/// the surfaces and the recent files of the last run come back from the settings
-/// file (see `settings.rs`); without one the window is dark and English, merges flat
-/// faces, shows the model in the colour of the look and has no recent files.
+/// the surfaces, the last folder for the results and the recent files of the last run come
+/// back from the settings file (see `settings.rs`); without one the window is dark and
+/// English, merges flat faces, shows the model in the colour of the look and has no recent
+/// files.
 pub fn run(initial: Vec<PathBuf>) -> eframe::Result {
     let settings_path = settings::path();
     let saved = settings_path
@@ -211,7 +212,10 @@ pub(crate) struct App {
     /// The several models that were dropped, being converted one after the other
     /// (see `queue.rs`); then there is no single model.
     pub(crate) queue: Option<Queue>,
-    /// Folder of the last file saved, where the next save dialog starts.
+    /// The folder the person last chose for the results (the Save dialog of one model, the
+    /// folder of a queue), remembered between runs: where the next dialog about results starts,
+    /// before the folder of the model (see [`App::results_dialog_start`]). It never decides
+    /// where results go when nothing is chosen.
     pub(crate) last_save_dir: Option<PathBuf>,
     /// How long closing the window waits for what is being written (a field so that the
     /// tests do not wait three seconds).
@@ -298,6 +302,7 @@ impl App {
             theme: saved.theme,
             surfaces: saved.surfaces,
             model_colour: saved.model_colour,
+            last_save_dir: saved.last_save_dir,
             recent: saved.recent,
             settings_path,
             follow_desktop: cfg!(xdg),
@@ -393,7 +398,7 @@ impl App {
                 // it silently.
                 let output = self.output_format.ensure_extension(&chosen);
                 let confirmed = output == chosen;
-                self.last_save_dir = output.parent().map(Path::to_path_buf);
+                self.remember_save_dir(output.parent());
                 self.start_convert(ctx, output, confirmed);
             }
             (
@@ -409,7 +414,7 @@ impl App {
             (Kind::Destination, Outcome::Unavailable) => self.refuse(ctx, Notice::NoFolderDialog),
             (Kind::Save { suggested }, Outcome::Unavailable) => {
                 self.refuse(ctx, Notice::NoSaveDialog);
-                self.last_save_dir = suggested.parent().map(Path::to_path_buf);
+                self.remember_save_dir(suggested.parent());
                 self.start_convert(ctx, suggested, false);
             }
             // Cancelled.
@@ -451,9 +456,9 @@ impl App {
     }
 
     /// Writes what the window remembers (the look, the language, the surfaces, the colour of
-    /// the model if one was chosen, the recent files) to the settings file, if there is one
-    /// (silently: a settings file that cannot be written is not a reason to bother
-    /// anyone).
+    /// the model if one was chosen, the last folder for the results, the recent files) to the
+    /// settings file, if there is one (silently: a settings file that cannot be written is not a
+    /// reason to bother anyone).
     pub(crate) fn save_settings(&self) {
         if let Some(path) = &self.settings_path {
             Settings {
@@ -461,6 +466,7 @@ impl App {
                 language: self.lang,
                 surfaces: self.surfaces,
                 model_colour: self.model_colour,
+                last_save_dir: self.last_save_dir.clone(),
                 recent: self.recent.clone(),
             }
             .save_to(path);
@@ -504,7 +510,28 @@ impl App {
         self.apply_language(ctx, defaults.language);
         self.surfaces = defaults.surfaces;
         self.model_colour = defaults.model_colour;
+        self.last_save_dir = defaults.last_save_dir;
         self.recent = defaults.recent;
+    }
+
+    /// `dir` is where the results were just sent: the next dialog about results starts there,
+    /// also in the next run. `None` (a path with no folder) changes nothing.
+    pub(crate) fn remember_save_dir(&mut self, dir: Option<&Path>) {
+        if let Some(dir) = dir {
+            self.last_save_dir = Some(dir.to_path_buf());
+            self.save_settings();
+        }
+    }
+
+    /// Where a dialog about results starts: the last folder chosen for them, else `fallback`
+    /// (the folder of the model). A folder that is gone is skipped, as the fallback is when it
+    /// is gone too: the dialog then starts where the system puts it.
+    pub(crate) fn results_dialog_start(&self, fallback: Option<PathBuf>) -> Option<PathBuf> {
+        let usable = |dir: &PathBuf| dir.is_dir();
+        self.last_save_dir
+            .clone()
+            .filter(usable)
+            .or_else(|| fallback.filter(usable))
     }
 
     /// File > Open Recent > Clear menu.
@@ -593,10 +620,7 @@ impl App {
             return;
         }
         let suggested = self.output_format.default_output_path(&model.path, None);
-        let start_in = self
-            .last_save_dir
-            .clone()
-            .or_else(|| model.path.parent().map(Path::to_path_buf));
+        let start_in = self.results_dialog_start(model.path.parent().map(Path::to_path_buf));
 
         let mut dialog = rfd::FileDialog::new()
             .set_title(self.lang.t(Msg::SaveDialogTitle))
@@ -605,7 +629,7 @@ impl App {
                 &dialog_extensions(self.output_format.extensions()),
             )
             .set_file_name(file_name(&suggested));
-        if let Some(dir) = start_in.filter(|d| d.is_dir()) {
+        if let Some(dir) = start_in {
             dialog = dialog.set_directory(dir);
         }
         self.begin_dialog(ctx, Kind::Save { suggested }, Job::Save(dialog));
@@ -2306,6 +2330,7 @@ pub(crate) mod tests {
         app.set_language(&ctx, Lang::Japanese);
         app.set_surfaces(Surfaces::Triangles);
         app.model_colour = Some(Rgb::new(61, 108, 240));
+        app.last_save_dir = Some(PathBuf::from("/models/results"));
         app.recent = vec![PathBuf::from("/models/a.stl")];
         app.save_settings();
         assert!(path.exists());
@@ -2320,9 +2345,88 @@ pub(crate) mod tests {
             app.model_colour, None,
             "the model has the colour of the look again"
         );
+        assert_eq!(app.last_save_dir, None, "the last folder is forgotten too");
         assert!(app.recent.is_empty());
         // The window goes on working in the language it fell back to.
         frame(&ctx, &mut app, Vec2::new(860.0, 560.0), 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_last_folder_for_the_results_is_remembered_and_comes_back() {
+        let dir = scratch_dir("save_dir");
+        let path = dir.join("settings.txt");
+        let ctx = context(Theme::Dark, Cjk::Chinese);
+        let results = dir.join("results");
+        std::fs::create_dir_all(&results).unwrap();
+        let save = || Kind::Save {
+            suggested: dir.join("cube.step"),
+        };
+        let mut app = App {
+            settings_path: Some(path.clone()),
+            ..App::default()
+        };
+        app.save_settings();
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("last_save_dir")
+        );
+
+        // A cancelled dialog remembers nothing; a chosen file remembers its folder, on disk too.
+        app.dialog_done(&ctx, save(), Outcome::Path(None));
+        assert_eq!(app.last_save_dir, None);
+        app.dialog_done(&ctx, save(), Outcome::Path(Some(results.join("a.step"))));
+        assert_eq!(app.last_save_dir.as_deref(), Some(results.as_path()));
+        assert_eq!(
+            Settings::load_from(&path).last_save_dir.as_deref(),
+            Some(results.as_path())
+        );
+        // The next run starts with it, and the other settings do not lose it.
+        app.set_surfaces(Surfaces::Flat);
+        let next = App::from_settings(Settings::load_from(&path), Some(path.clone()));
+        assert_eq!(next.last_save_dir.as_deref(), Some(results.as_path()));
+        assert_eq!(next.surfaces, Surfaces::Flat);
+        // A file with no such line (a run of the older kind): no folder, and no trouble.
+        let older = App::from_settings(Settings::parse("theme = light\n"), None);
+        assert_eq!(older.last_save_dir, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_dialogs_about_results_start_in_the_last_folder_then_the_folder_of_the_model() {
+        let dir = scratch_dir("save_start");
+        let (models, results) = (dir.join("models"), dir.join("results"));
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::create_dir_all(&results).unwrap();
+        let gone = dir.join("gone");
+        let mut app = App::default();
+
+        // Nothing chosen yet: the folder of the model (and nowhere if that is not a folder).
+        assert_eq!(
+            app.results_dialog_start(Some(models.clone())),
+            Some(models.clone())
+        );
+        assert_eq!(app.results_dialog_start(Some(gone.clone())), None);
+        assert_eq!(app.results_dialog_start(None), None);
+        // A folder chosen comes first, whatever the model is.
+        app.remember_save_dir(Some(&results));
+        assert_eq!(
+            app.results_dialog_start(Some(models.clone())),
+            Some(results.clone())
+        );
+        assert_eq!(app.results_dialog_start(None), Some(results.clone()));
+        // A path with no folder in it forgets nothing.
+        app.remember_save_dir(None);
+        assert_eq!(app.last_save_dir.as_deref(), Some(results.as_path()));
+        // When the folder is gone at the time of use, it is skipped (and it is not changed).
+        app.remember_save_dir(Some(&gone));
+        assert_eq!(
+            app.results_dialog_start(Some(models.clone())),
+            Some(models.clone())
+        );
+        assert_eq!(app.results_dialog_start(Some(gone.clone())), None);
+        assert_eq!(app.last_save_dir.as_deref(), Some(gone.as_path()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

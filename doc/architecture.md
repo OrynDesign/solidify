@@ -463,8 +463,9 @@ the faces list and the report in [Inspecting the result](#inspecting-the-result)
   computer, also while the program runs) and the native title bar follows the choice. What is remembered goes in a plain-text file
   in the per-user configuration folder (`%APPDATA%\Solidify\settings.txt`, `~/Library/Application Support/Solidify/settings.txt`,
   `$XDG_CONFIG_HOME/solidify/settings.txt` or `~/.config/solidify/settings.txt`): `theme = dark|light|system`, `language = <code>`,
-  `surfaces = aligned|shapes-only|flat|triangles`, `model_colour = #RRGGBB` (only when chosen) and up to eight lines
-  `recent = <full path>`; **not the unit**. The reader is tolerant (unknown keys, bad values and lines without `=` are ignored); it
+  `surfaces = aligned|shapes-only|flat|triangles`, `model_colour = #RRGGBB` (only when chosen), `last_save_dir = <folder>` (only
+  after a folder was chosen for the results: the start of the next Save and queue-folder dialogs, used only if it is still a folder)
+  and up to eight lines `recent = <full path>`; **not the unit**. The reader is tolerant (unknown keys, bad values and lines without `=` are ignored); it
   is read at start-up and the file is written whenever a setting changes or a model is opened. Anything unreadable means the
   defaults. The old values `merge` and `shapes` of `surfaces` read as `aligned`. The module is portable and the window tests set no
   settings path, so they never touch the settings of whoever runs them. The file holds paths of the person's own files.

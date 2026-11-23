@@ -34,11 +34,14 @@ class Scenario:
     be made (or None); `pull_untracked`: Press/Pull changes the body and leaves no feature (the undo cannot work);
     `import_error`: the import raises; `extra_edges`: more degree-1 NURBS edges between planar faces; `attribute_error`:
     the chamfer code raises AttributeError (a mistake of the script, not Fusion's verdict); `error_type`: the class of the
-    exception a failing chamfer or fillet raises."""
+    exception a failing chamfer or fillet raises; `intent`: the design intent of the imported document (a DesignIntentTypes
+    value, Part if None) and `intent_fixable`: False if setting it raises; `parametric_error`: switching to a parametric
+    design raises. A feature in an assembly design raises, as in Fusion."""
 
-    def __init__(self, fail=None, pull_untracked=False, import_error=None, extra_edges=0, attribute_error=False, health=None, error_type=RuntimeError):
+    def __init__(self, fail=None, pull_untracked=False, import_error=None, extra_edges=0, attribute_error=False, health=None, error_type=RuntimeError, intent=None, intent_fixable=True, parametric_error=False):
         self.fail, self.pull_untracked, self.import_error = fail, pull_untracked, import_error
         self.extra_edges, self.attribute_error, self.health, self.error_type = extra_edges, attribute_error, health, error_type
+        self.intent, self.intent_fixable, self.parametric_error = intent, intent_fixable, parametric_error
 
 
 # ---------------------------------------------------------------------------------------------- the model's geometry (cm)
@@ -412,6 +415,9 @@ class _FeatureCollection(Base):
         doc = self.x_component.x_doc
         STATE["feature_calls"].append((self.x_kind, size_mm))
         CLOCK["now"] += CLOCK["per_feature"]
+        if doc.x_design.designIntent == DesignIntentTypes.AssemblyDesignIntentType:
+            STATE["last_error"] = (3, "modelling is not allowed in an assembly design")
+            raise RuntimeError("3 : modelling is not allowed in an assembly design")
         if scenario.attribute_error and self.x_kind == "chamfer":
             raise AttributeError("'NoneType' object has no attribute 'chamferEdgeSets'")
         message = scenario.fail(self.x_kind, size_mm, curve, length_mm) if scenario.fail and self.x_kind != "pull" else None
@@ -582,8 +588,29 @@ class _Units:
 class Design(Base):
     def __init__(self, doc):
         self.x_doc = doc
-        self.designType, self.designIntent, self.unitsManager = DesignTypes.DirectDesignType, DesignIntentTypes.PartDesignIntentType, _Units()
+        scenario = doc.x_scenario
+        self._type, self._intent, self.unitsManager = DesignTypes.DirectDesignType, DesignIntentTypes.PartDesignIntentType if scenario.intent is None else scenario.intent, _Units()
         self.rootComponent, self.allComponents = doc.x_root, Components(doc)
+
+    @property
+    def designType(self):
+        return self._type
+
+    @designType.setter
+    def designType(self, value):
+        if value == DesignTypes.ParametricDesignType and self.x_doc.x_scenario.parametric_error:
+            raise RuntimeError("3 : the design cannot capture history")
+        self._type = value
+
+    @property
+    def designIntent(self):
+        return self._intent
+
+    @designIntent.setter
+    def designIntent(self, value):
+        if not self.x_doc.x_scenario.intent_fixable:
+            raise RuntimeError("3 : the design intent cannot be changed")
+        self._intent = value
 
     @property
     def timeline(self):
@@ -622,6 +649,7 @@ class Document(Base):
         if saveChanges:
             STATE["saved"] += 1
         self.x_closed = True
+        STATE.setdefault("trace", []).append("document.close")
         STATE["documents"].remove(self)
         STATE["active"] = STATE["documents"][-1] if STATE["documents"] else None
         return True
@@ -646,6 +674,7 @@ class Documents(Base):
         return STATE["documents"][i]
 
     def add(self, documentType, visible=True, options=None):
+        STATE.setdefault("trace", []).append("documents.add")
         doc = Document("Untitled", STATE.get("control_scenario") or Scenario(), None)
         STATE["documents"].append(doc)
         STATE["active"] = doc
@@ -664,6 +693,9 @@ class ImportManager(Base):
     def importToNewDocument(self, importOptions):
         name = os.path.basename(importOptions.filename)
         scenario = STATE["scenarios"].get(name, Scenario())
+        if STATE.get("import_fails_with_progress") and STATE.get("progress_open"):
+            STATE["last_error"] = (3, "the progress window blocks the import")
+            raise RuntimeError("3 : the progress window blocks the import")
         if scenario.import_error:
             STATE["last_error"] = (3, scenario.import_error)
             raise RuntimeError("3 : " + scenario.import_error)
@@ -685,9 +717,15 @@ class ProgressDialog(Base):
     isCancelButtonShown = False
 
     def show(self, title, message, minimumValue, maximumValue, delay):
+        if STATE.get("progress_show_fails"):
+            raise RuntimeError("3 : cannot show the progress dialog")
+        STATE.setdefault("trace", []).append("progress.show")
+        STATE["progress_open"] = True
+        STATE["progress_shows"] = STATE.get("progress_shows", 0) + 1
         return True
 
     def hide(self):
+        STATE["progress_open"] = False
         return True
 
     @property

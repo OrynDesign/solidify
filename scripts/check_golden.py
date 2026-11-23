@@ -29,6 +29,18 @@ compares a file of its own (a baseline of `--nurbs`, never the default one: the 
 `--only` and no model, runs model G, model D, model F and model C. A check that OpenCASCADE already failed in the file given to
 `--compare` is printed as `known` and does not make the run worse; a new failure does.
 
+`--corpus FOLDER` measures the real models of `scripts/corpus.json` (about 60 STL files of the public mesh data set, which
+`scripts/fetch_corpus.py` puts in a folder outside the repository; `--corpus-list FILE` reads another list) in the
+default mode or, with `--nurbs`, in that one, with a baseline of its own (a corpus file is not compared with one of
+the real-world models). Every model of the list is in one half, `dev` or `test`, and `--set dev|test|all` (default
+`dev`) takes the half: the people who work on the recognition measure `dev`, `test` is for the merge, to see whether a
+gain holds beyond the models one worked on. A baseline holds the whole corpus (`--set all`) and `--compare` looks only
+at the models of the run. One model never stops the rest: a refusal, a crash, a conversion or a check that takes more
+than `--timeout` seconds (default 600) is a row (`REFUSED`, `ERROR`, `TIMEOUT`), and the numbers are those of the other
+models. The kind of each model (mechanical, organic, prismatic, thin, defective) and its half are in its row. The
+clean-edge count is made, for the circles and arcs only, for the models that have a curved face (it is one fork of
+OpenCASCADE per edge chain: the whole count is a minute on a model with 500 edges to chamfer).
+
 `--only` takes parts of the file names (case does not matter); `--compare` prints `WORSE model: what` for a model
 whose faces, STEP bytes, largest deviation, declared uncertainty or loose triangles grew, whose recognised share fell
 or that OpenCASCADE rejects, and exits 1; models that are not in the earlier file are not compared. `--no-clean`
@@ -41,6 +53,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -49,11 +62,15 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import real_world_report  # noqa: E402
+from fetch_corpus import load_list, sha256_of  # noqa: E402
 from real_world_report import KINDS, refusal_reason, repo_root, run  # noqa: E402
 
 # solids and voids that the STEP must hold (verify_step.py --solids and --voids)
 EXPECT = {"model-c.stl": (3, 1), "model-b.3mf": (4, 1)}
 CLEAN = ("model-g.stl", "model-d.stl", "model-f.stl")  # the models of the clean-edge count
+CORPUS_CLEAN_KINDS = "circle"  # corpus: the clean-edge count looks at the circles and arcs only (the whole count is minutes a model)
+CORPUS_TIMEOUT = 600  # seconds, per conversion, per check of OpenCASCADE and per clean-edge count of a corpus model
 WROTE = re.compile(r"^Wrote .*?: .*?, (\d+) faces(?: \((.*?)\))?, \d+ edges", re.M)
 READ = re.compile(r"^Read .*?: (\d+) triangles", re.M)
 DEVIATION = re.compile(r"^Deviation: (\S+) mm at most, (\S+) mm on average", re.M)
@@ -93,21 +110,36 @@ def select_models(folder, only):
 
 
 def execute(cmd, timeout):
-    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=timeout)
-    return p.returncode, p.stdout
+    """Runs a command and returns (exit code, stdout); after `timeout` seconds the whole process group is killed (the
+    probe forks) and subprocess.TimeoutExpired is raised."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, start_new_session=True)
+    try:
+        out, _ = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        raise
+    return p.returncode, out
 
 
 def verify(a, stl, step, solids, voids):
-    code, out = execute([a.python, a.verify, stl, step, "--solids", str(solids), "--voids", str(voids)], 3600)
+    try:
+        code, out = execute([a.python, a.verify, stl, step, "--solids", str(solids), "--voids", str(voids)], a.timeout or 3600)
+    except subprocess.TimeoutExpired:
+        return {"verify_ok": False, "valid_shape": False, "failed": ["timeout"], "summary": "", "checks": {}}
     return {"verify_ok": code == 0, "valid_shape": "[ok] valid shape" in out, "failed": re.findall(r"\[FAIL\] ([^:]+):", out),
             "summary": next((l.split(": ", 1)[1] for l in out.splitlines() if "solid(s)" in l), ""),
             "checks": {m.group(2): m.group(1) + ": " + m.group(3) for m in re.finditer(r"^  \[(ok|FAIL)\] ([^:]+): (.*)$", out, re.M)}}
 
 
 def clean_edges(a, step, work):
-    """The summary of `probe_edit.py --clean` of a STEP file (without the list of the edges)."""
+    """The summary of `probe_edit.py --clean` of a STEP file (without the list of the edges); the corpus counts circles only."""
     path = os.path.join(work, "clean.json")
-    execute([a.python, os.path.join(HERE, "probe_edit.py"), step, "--clean", "--json", path], 3600)
+    kinds = ["--kinds", CORPUS_CLEAN_KINDS] if a.corpus else []
+    try:
+        execute([a.python, os.path.join(HERE, "probe_edit.py"), step, "--clean", "--json", path] + kinds, a.timeout or 3600)
+    except subprocess.TimeoutExpired:
+        return None
     if not os.path.exists(path):
         return None
     with open(path) as f:
@@ -153,6 +185,16 @@ def read_nurbs_output(entry, text):
     entry["deviation_max"], entry["deviation_mean"] = float(deviation.group(1)), float(deviation.group(2))
 
 
+def wants_clean(a, name, entry):
+    """Whether the clean-edge count is made for this model: the three models of the real-world set, or (corpus) a model
+    with a curved face, that is, with circles and arcs among its edges."""
+    if a.no_clean:
+        return False
+    if not a.corpus:
+        return name in CLEAN
+    return any(entry[k] for k in ("cylinder", "cone", "torus", "sphere"))
+
+
 def measure(a, model):
     name = os.path.basename(model)
     entry = {"model": name, "mode": "nurbs" if a.nurbs else "default", "input_bytes": os.path.getsize(model)}
@@ -162,6 +204,9 @@ def measure(a, model):
         command = [a.bin, "convert", model, "-o", step, "--overwrite"] + (["--nurbs"] if a.nurbs else ["--report", report])
         code, seconds, _, text = run(command, work)
         entry["seconds"] = round(seconds, 2)  # no RSS: ru_maxrss of a forked child inherits the parent's
+        if code == -1:
+            entry.update(status="timeout", reason="no result in %d s" % real_world_report.TIMEOUT)
+            return entry
         if code != 0 or not os.path.exists(step):
             entry.update(status="refused", reason=refusal_reason(text))
             return entry
@@ -179,7 +224,7 @@ def measure(a, model):
             stl = os.path.join(work, "m.stl")
             three_mf_to_stl(model, stl)
         entry["occ"] = verify(a, stl, step, *EXPECT.get(name, (1, 0)))
-        if name in CLEAN and not a.no_clean:
+        if wants_clean(a, name, entry):
             entry["clean_edges"] = clean_edges(a, step, work)
         if a.keep and entry["step_bytes"] < 20 << 20:
             os.makedirs(a.keep, exist_ok=True)
@@ -201,7 +246,7 @@ def worse(new, old):
     if old.get("status") != "ok":
         return []
     if new.get("status") != "ok":
-        return ["REFUSED: " + new.get("reason", "")]
+        return [new.get("status", "error").upper() + ": " + new.get("reason", "")]
     found = ["%s %s -> %s" % (k, old[k], new[k]) for k in ("faces", "step_bytes", "deviation_max", "uncertainty", "leftover_triangles")
              if new[k] is not None and old[k] is not None and new[k] > old[k] * (1 + 1e-9)]
     if None not in (new["recognised_pct"], old["recognised_pct"]) and new["recognised_pct"] < old["recognised_pct"] - 1e-9:
@@ -225,10 +270,10 @@ def clean_note(new, old):
 
 def table(rows):
     head = "model faces plane cyl cone torus sph free bspl left pairs loose% recog% STEPbytes dev_max dev_p99 uncert s occ clean%".split()
-    lines = [head]
+    lines, failed = [head], []
     for r in rows:
         if r["status"] != "ok":
-            lines.append([r["model"], "REFUSED " + r["reason"]])
+            failed.append("%s  %s %s" % (r["model"], r["status"].upper(), r["reason"]))  # a long reason must not widen a column
             continue
         clean = r.get("clean_edges")
         number = lambda key, form: "-" if r.get(key) is None else form % r[key]  # noqa: E731  (`--nurbs` has no pairs, recog%, p99)
@@ -238,7 +283,43 @@ def table(rows):
                       r["seconds"], "PASS" if r["occ"]["verify_ok"] else "FAIL " + ",".join(r["occ"]["failed"]),
                       "-" if not clean else "%s(%d/%d)" % (clean["pct"], clean["clean"], clean["candidates"])])
     widths = [max(len(str(l[i])) for l in lines if len(l) > i) for i in range(len(head))]
-    return "\n".join("  ".join(str(c).ljust(widths[i]) if i == 0 else str(c).rjust(widths[i]) for i, c in enumerate(l)) for l in lines)
+    return "\n".join(["  ".join(str(c).ljust(widths[i]) if i == 0 else str(c).rjust(widths[i]) for i, c in enumerate(l)) for l in lines] + failed)
+
+
+def corpus_models(folder, only, listing, half="all"):
+    """The (path, entry of the list) of the corpus models of a half (`dev`, `test` or `all`) in `folder`, after checking
+    that each is there with the size and the hash of the list; `only` keeps those whose id, kind, name or file holds one
+    of its comma-separated parts."""
+    models = [m for m in load_list(listing) if half in ("all", m["set"])]
+    if only:
+        wanted = [w.strip().lower() for w in only.split(",") if w.strip()]
+        text = lambda m: ("%d %s %s %s" % (m["id"], m["kind"], m["name"], m["file"])).lower()  # noqa: E731
+        for w in wanted:
+            if not any(w in text(m) for m in models):
+                raise SystemExit("--only %s: no model of the corpus has that in its id, kind, name or file" % w)
+        models = [m for m in models if any(w in text(m) for w in wanted)]
+    found = []
+    for m in models:
+        path = os.path.join(folder, "%d.stl" % m["id"])
+        if not os.path.isfile(path):
+            found.append((path, "missing"))
+        elif os.path.getsize(path) != m["bytes"] or sha256_of(path) != m["sha256"]:
+            found.append((path, "not the file of the list"))
+    if found:
+        raise SystemExit("corpus: %d of %d models are not in %s (%s: %s): run scripts/fetch_corpus.py --dir %s (it never replaces a different file: delete it first)"
+                         % (len(found), len(models), folder, found[0][1], os.path.basename(found[0][0]), folder))
+    return [(os.path.join(folder, "%d.stl" % m["id"]), m) for m in models]
+
+
+def measure_safe(a, model, listed):
+    """`measure` of a corpus model, which never raises: whatever goes wrong with it is its row (status error)."""
+    try:
+        entry = measure(a, model)
+    except (Exception, SystemExit) as e:  # SystemExit: the converter printed what read_nurbs_output cannot read
+        entry = {"model": os.path.basename(model), "mode": "nurbs" if a.nurbs else "default", "input_bytes": os.path.getsize(model),
+                 "status": "error", "reason": str(e).strip()[-300:] or type(e).__name__}
+    entry["kind"], entry["set"] = listed["kind"], listed["set"]
+    return entry
 
 
 def main():
@@ -252,22 +333,37 @@ def main():
     ap.add_argument("--keep", metavar="DIR", help="keep the STEP files under 20 MB there")
     ap.add_argument("--nurbs", action="store_true", help="the opt-in path (solidify convert --nurbs); its own baseline; default --only %s" % NURBS_ONLY)
     ap.add_argument("--no-clean", action="store_true", help="skip the clean-edge count")
+    ap.add_argument("--corpus", metavar="FOLDER", help="measure the models of scripts/corpus.json that fetch_corpus.py put in FOLDER; its own baseline")
+    ap.add_argument("--set", choices=("dev", "test", "all"), default="dev", help="with --corpus: the half of the corpus to measure (default dev; test is for the merge)")
+    ap.add_argument("--corpus-list", metavar="FILE", default=os.path.join(HERE, "corpus.json"), help="the corpus list (default scripts/corpus.json)")
+    ap.add_argument("--timeout", type=int, metavar="SECONDS", help="most seconds of a conversion, of a check and of a clean-edge count (default: %d with --corpus, else 900 and 3600)" % CORPUS_TIMEOUT)
     ap.add_argument("--python", default=sys.executable, help="the interpreter with cadquery-ocp for verify_step.py and probe_edit.py")
     ap.add_argument("--verify", default=os.path.join(HERE, "verify_step.py"))
     a = ap.parse_args()
     if not os.path.isfile(a.bin):
         sys.exit("no solidify binary at %s: build it or pass --bin" % a.bin)
-    if a.nurbs and not a.only and not a.models:
+    if a.corpus and a.models:
+        sys.exit("--corpus measures the models of the list: no files besides")
+    if a.corpus and a.timeout is None:
+        a.timeout = CORPUS_TIMEOUT
+    if a.timeout:
+        real_world_report.TIMEOUT = a.timeout  # the limit of `run`, which the conversion goes through
+    if a.nurbs and not a.only and not a.models and not a.corpus:
         a.only = NURBS_ONLY
-    models = [os.path.abspath(m) for m in a.models] or select_models(os.path.join(repo_root(), "samples", "real-world"), a.only)
     rows = []
-    for model in models:
-        rows.append(measure(a, model))
-        sys.stderr.write("  measured %s\n" % rows[-1]["model"])
-        sys.stderr.flush()
+    if a.corpus:
+        for model, listed in corpus_models(a.corpus, a.only, a.corpus_list, a.set):
+            rows.append(measure_safe(a, model, listed))
+            sys.stderr.write("  measured %s: %s\n" % (rows[-1]["model"], rows[-1]["status"]))
+            sys.stderr.flush()
+    else:
+        for model in [os.path.abspath(m) for m in a.models] or select_models(os.path.join(repo_root(), "samples", "real-world"), a.only):
+            rows.append(measure(a, model))
+            sys.stderr.write("  measured %s\n" % rows[-1]["model"])
+            sys.stderr.flush()
     with open(a.out, "w") as f:
-        json.dump({"format": "solidify-baseline", "version": 1, "binary": os.path.abspath(a.bin),
-                   "units": "mm; seconds are indicative (shared server)", "models": rows}, f, indent=1)
+        json.dump(dict({"format": "solidify-baseline", "version": 1, "binary": os.path.abspath(a.bin), "units": "mm; seconds are indicative (shared server)"},
+                       **({"suite": "corpus", "half": a.set} if a.corpus else {}), models=rows), f, indent=1)
         f.write("\n")
     text = table(rows)
     print(text)
@@ -276,7 +372,11 @@ def main():
             f.write(text + "\n")
     if a.compare:
         with open(a.compare) as f:
-            old = {r["model"]: r for r in json.load(f)["models"]}
+            data = json.load(f)
+        old = {r["model"]: r for r in data["models"]}
+        kind = "corpus" if a.corpus else "real-world"
+        if data.get("suite", "real-world") != kind:
+            sys.exit("%s is a baseline of the %s models, this run measures the %s models: compare a run with its own kind" % (a.compare, data.get("suite", "real-world"), kind))
         mode = "nurbs" if a.nurbs else "default"
         if {r.get("mode", "default") for r in old.values()} != {mode}:
             sys.exit("%s is not a baseline of the %s mode: compare a run with its own kind" % (a.compare, mode))

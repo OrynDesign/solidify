@@ -4,7 +4,8 @@
 
 //! What the window remembers between runs: the look (dark, light, or the same as
 //! the computer), the language, how triangles become faces (the surfaces), the colour
-//! of the model when the person chose one, and the files opened last.
+//! of the model when the person chose one, the folder the results were last sent to, and
+//! the files opened last.
 //!
 //! They are kept in a small plain-text file in the per-user configuration folder of
 //! the system, so nothing has to be installed and the program stays portable:
@@ -23,6 +24,7 @@
 //! language = en
 //! surfaces = shapes
 //! model_colour = #3D6CF0
+//! last_save_dir = C:\models\results
 //! recent = C:\models\bracket.stl
 //! recent = C:\models\gear.stl
 //! ```
@@ -31,6 +33,12 @@
 //! one colour for both looks); without the line the model has the colour of the look, as
 //! it always had. A program from before the colour does not know the key and skips the
 //! line, and this one reads a file without it as no colour chosen.
+//!
+//! `last_save_dir` is there only after the person chose a folder for the results (the Save
+//! dialog of one model, or the folder of a queue): it is where the next such dialog starts,
+//! also in the next run, and nothing else (the results still go beside the model when no
+//! folder is chosen). It is not checked when read: the window uses it only if it still is a
+//! folder. A program that does not know the key skips the line.
 //!
 //! Reading and writing never fail loudly: a missing, unreadable or half-written
 //! file just means the defaults (dark look, English, shapes recognised, the colour of
@@ -149,6 +157,10 @@ pub struct Settings {
     /// The colour the person chose for the model, the same in both looks; `None` is no
     /// choice, and the model has the colour of the look (the default, written nowhere).
     pub model_colour: Option<Rgb>,
+    /// The folder the person last chose for the results (the Save dialog, the folder of a
+    /// queue), where the next dialog about results starts; `None` is none yet. Not checked
+    /// here: a folder that is gone is dealt with where it is used.
+    pub last_save_dir: Option<PathBuf>,
     /// The files opened last, the most recent first (at most [`MAX_RECENT`]).
     pub recent: Vec<PathBuf>,
 }
@@ -189,6 +201,12 @@ impl Settings {
                         settings.model_colour = Some(colour);
                     }
                 }
+                "last_save_dir" => {
+                    // Like `recent`, the case is kept; no value leaves what is there.
+                    if !raw.is_empty() {
+                        settings.last_save_dir = Some(PathBuf::from(raw));
+                    }
+                }
                 "recent" => {
                     let path = PathBuf::from(raw);
                     if !raw.is_empty()
@@ -220,11 +238,17 @@ impl Settings {
         if let Some(colour) = self.model_colour {
             text.push_str(&format!("model_colour = {}\n", colour.hex()));
         }
-        for path in &self.recent {
-            // One path per line: a path that cannot be written that way is left out.
-            if let Some(path) = path.to_str().filter(|p| !p.contains(['\n', '\r'])) {
-                text.push_str(&format!("recent = {path}\n"));
-            }
+        // One path per line: a path that cannot be written that way is left out.
+        let one_line = |path: &Path| {
+            path.to_str()
+                .filter(|p| !p.contains(['\n', '\r']))
+                .map(str::to_owned)
+        };
+        if let Some(folder) = self.last_save_dir.as_deref().and_then(one_line) {
+            text.push_str(&format!("last_save_dir = {folder}\n"));
+        }
+        for path in self.recent.iter().filter_map(|path| one_line(path)) {
+            text.push_str(&format!("recent = {path}\n"));
         }
         text
     }
@@ -343,6 +367,7 @@ mod tests {
         assert_eq!(settings.language, Lang::English);
         assert_eq!(settings.surfaces, Surfaces::Aligned);
         assert_eq!(settings.model_colour, None);
+        assert_eq!(settings.last_save_dir, None);
         assert!(settings.recent.is_empty());
         assert_eq!(Settings::parse(""), settings);
     }
@@ -358,6 +383,7 @@ mod tests {
                             language,
                             surfaces,
                             model_colour,
+                            last_save_dir: Some(PathBuf::from("out")),
                             recent: vec![PathBuf::from("a.stl")],
                         };
                         assert_eq!(Settings::parse(&settings.to_text()), settings);
@@ -520,6 +546,7 @@ mod tests {
                    theme = system\nlanguage = ja\nsurfaces = triangles\nrecent = x.stl\n";
         let parsed = Settings::parse(old);
         assert_eq!(parsed.model_colour, None);
+        assert_eq!(parsed.last_save_dir, None);
         assert_eq!(parsed.theme, ThemeChoice::System);
         assert_eq!(parsed.language, Lang::Japanese);
         assert_eq!(parsed.surfaces, Surfaces::Triangles);
@@ -545,6 +572,112 @@ mod tests {
             FILE_WITHOUT_A_COLOUR
         );
         assert_eq!(Settings::load_from(&path).model_colour, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_last_folder_is_one_more_line_after_the_colour_and_before_the_files() {
+        // None: the file is what it always was, byte for byte.
+        let with_files = Settings {
+            model_colour: Some(BLUE),
+            recent: vec![PathBuf::from("a.stl")],
+            ..Settings::default()
+        };
+        let chosen = Settings {
+            last_save_dir: Some(PathBuf::from("/Out/Results")),
+            ..with_files.clone()
+        };
+        let lines: Vec<String> = chosen.to_text().lines().map(String::from).collect();
+        assert_eq!(
+            lines[lines.len() - 3..],
+            [
+                "model_colour = #3D6CF0",
+                "last_save_dir = /Out/Results",
+                "recent = a.stl"
+            ]
+        );
+        // The older program skips the line: without it the file is the one of no folder.
+        let without_the_line: String = chosen
+            .to_text()
+            .lines()
+            .filter(|line| !line.starts_with("last_save_dir"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_eq!(without_the_line, with_files.to_text());
+        // And the file with the line is read back whole.
+        assert_eq!(Settings::parse(&chosen.to_text()), chosen);
+    }
+
+    #[test]
+    fn the_last_folder_keeps_its_case_and_is_read_in_every_way_it_may_be_written() {
+        let wanted = Some(PathBuf::from("C:\\Models\\Out = 1"));
+        for line in [
+            "last_save_dir = C:\\Models\\Out = 1",
+            "last_save_dir=C:\\Models\\Out = 1",
+            "  LAST_SAVE_DIR =   C:\\Models\\Out = 1  ",
+            "Last_Save_Dir = C:\\Models\\Out = 1\r",
+        ] {
+            assert_eq!(
+                Settings::parse(&format!("{line}\n")).last_save_dir,
+                wanted,
+                "{line:?}"
+            );
+        }
+        // No value, or a key that only looks like it: no folder. A later empty line does not
+        // take away an earlier good one, and the last good line wins.
+        for text in ["last_save_dir =\n", "last_save_dir\n", "save_dir = /x\n"] {
+            assert_eq!(Settings::parse(text), Settings::default(), "{text:?}");
+        }
+        let text = "last_save_dir = /a\nlast_save_dir =\n";
+        assert_eq!(
+            Settings::parse(text).last_save_dir,
+            Some(PathBuf::from("/a"))
+        );
+        let text = "last_save_dir = /a\nlast_save_dir = /b\n";
+        assert_eq!(
+            Settings::parse(text).last_save_dir,
+            Some(PathBuf::from("/b"))
+        );
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_is_read_all_the_same() {
+        // The file does not check the folder: the window does, when it uses it.
+        let text = "last_save_dir = /this/folder/does/not/exist\n";
+        assert_eq!(
+            Settings::parse(text).last_save_dir,
+            Some(PathBuf::from("/this/folder/does/not/exist"))
+        );
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_one_line_is_left_out_of_the_file() {
+        let settings = Settings {
+            last_save_dir: Some(PathBuf::from("two\nlines")),
+            ..Settings::default()
+        };
+        assert_eq!(settings.to_text(), FILE_WITHOUT_A_COLOUR);
+    }
+
+    #[test]
+    fn resetting_the_settings_forgets_the_last_folder() {
+        let chosen = Settings {
+            last_save_dir: Some(PathBuf::from("results")),
+            ..Settings::default()
+        };
+        let dir = folder();
+        let path = dir.join(FILE_NAME);
+        chosen.save_to(&path);
+        assert_eq!(
+            Settings::load_from(&path).last_save_dir,
+            Some(PathBuf::from("results"))
+        );
+        Settings::default().save_to(&path);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            FILE_WITHOUT_A_COLOUR
+        );
+        assert_eq!(Settings::load_from(&path).last_save_dir, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -701,12 +834,14 @@ mod tests {
             language: Lang::Japanese,
             surfaces: Surfaces::Triangles,
             model_colour: Some(BLUE),
+            last_save_dir: Some(PathBuf::from("results")),
             recent: vec![PathBuf::from("one.stl"), PathBuf::from("two.stl")],
         };
         settings.save_to(&path);
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(written.contains("theme = system"));
         assert!(written.contains("model_colour = #3D6CF0"));
+        assert!(written.contains("last_save_dir = results"));
         assert!(written.contains("recent = one.stl"));
         assert_eq!(Settings::load_from(&path), settings);
         let _ = std::fs::remove_dir_all(&dir);

@@ -20,6 +20,7 @@ import platform
 import sys
 import time
 import traceback
+from importlib import reload
 
 import adsk.core
 import adsk.fusion
@@ -28,6 +29,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import probe_logic as L  # noqa: E402
+
+try:
+    reload(L)  # Fusion keeps imported modules between runs: a second run must see an edited probe_logic.py
+except Exception:
+    pass
 
 TITLE = "SolidifyProbe"
 SCRIPT_BUG = "errore dello script, non dei modelli"
@@ -117,6 +123,19 @@ def _cast(cls, obj):
     return obj if result is None else result
 
 
+def safe_text(get):
+    """str(get()), or 'non disponibile' if it raises: the system data of the report must never stop the run."""
+    try:
+        return str(get())
+    except Exception:
+        return "non disponibile"
+
+
+def system_text():
+    # not platform.platform(): on Windows with Python 3.12+ it asks WMI
+    return " ".join(safe_text(get) for get in (lambda: sys.platform, platform.release, platform.machine))
+
+
 def pt_mm(p):
     return [L.cm_to_mm(p.x), L.cm_to_mm(p.y), L.cm_to_mm(p.z)]
 
@@ -137,19 +156,40 @@ def get_design(doc):
     return adsk.fusion.Design.cast(doc.products.itemByProductType("DesignProductType"))
 
 
-def ensure_parametric(design, info):
-    """The timeline (so that a feature can be undone) exists only in a parametric design: make it one."""
+def read_intent(design):
     try:
-        info["design_type_before"] = DESIGN_TYPE.get(design.designType, str(design.designType))
+        return INTENT.get(design.designIntent, str(design.designIntent))
+    except Exception:
+        return None  # a Fusion before 2026 has no design intent
+
+
+def make_parametric(design, info):
+    try:
+        info.setdefault("design_type_before", DESIGN_TYPE.get(design.designType, str(design.designType)))
         if design.designType != adsk.fusion.DesignTypes.ParametricDesignType:
             design.designType = adsk.fusion.DesignTypes.ParametricDesignType
         info["design_type_after"] = DESIGN_TYPE.get(design.designType, str(design.designType))
+        info.pop("design_type_error", None)
     except Exception as ex:
         info["design_type_error"] = L.clip("%s: %s" % (type(ex).__name__, ex))
-    try:
-        info["design_intent"] = INTENT.get(design.designIntent, str(design.designIntent))
-    except Exception:
-        info["design_intent"] = None  # a Fusion before 2026 has no design intent
+
+
+def ensure_parametric(design, info):
+    """The timeline (so that a feature can be undone) exists only in a parametric design: make it one. An assembly design
+    (or one that would not become parametric) is given the intent Part, which allows modelling; `info` says what happened
+    (design_intent_before/after, intent_error) and, if modelling stays impossible, carries modeling_blocked."""
+    make_parametric(design, info)
+    info["design_intent_before"] = intent = read_intent(design)
+    if intent == "assembly" or ("design_type_error" in info and intent not in (None, "part")):
+        try:
+            design.designIntent = adsk.fusion.DesignIntentTypes.PartDesignIntentType
+        except Exception as ex:
+            info["intent_error"] = L.clip("%s: %s" % (type(ex).__name__, ex))
+        if "design_type_error" in info:
+            make_parametric(design, info)
+    info["design_intent_after"] = intent_after = read_intent(design)
+    if intent_after == "assembly":
+        info["modeling_blocked"] = "intento non modificabile: il documento importato e' un assembly e non permette di modellare (%s)" % (info.get("intent_error") or "il cambio a 'part' non ha effetto")
 
 
 def components(design):
@@ -259,6 +299,7 @@ class ModelCtx:
     def __init__(self, name, doc, design, main, reopen):
         self.name, self.doc, self.design, self.main, self.reopen_fn = name, doc, design, main, reopen
         self.reopens = 0
+        self.blocked = None  # why no feature can be made in this document (an assembly that stays an assembly)
 
     def body(self):
         ci, bi = self.main
@@ -315,8 +356,9 @@ class Run:
         self.md_path = os.path.join(output_dir, "fusion_report.md")
         self.log = L.ProgressLog(os.path.join(output_dir, "fusion_progress.jsonl"))
         started = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
-        self.report = L.new_report(config, config_warnings, app.version, platform.platform(), sys.version.split()[0], input_dir, output_dir, files, started)
+        self.report = L.new_report(config, config_warnings, safe_text(lambda: app.version), system_text(), sys.version.split()[0], input_dir, output_dir, files, started)
         self.progress = None
+        self.first_import_done = False
         self.open_docs = []
         self.unavailable = set()  # kinds of test that the control found unusable ("chamfer", "fillet", "pull")
         self.write_errors = []
@@ -331,6 +373,39 @@ class Run:
                 L.atomic_write(path, render(self.report))
             except Exception as ex:  # a full disk must not stop the tests; the progress file is still being written
                 self.write_errors.append("%s: %s" % (os.path.basename(path), ex))
+
+    def open_progress(self):
+        """Show the progress window. If Fusion refuses it the run goes on without (no Cancel button), and the report says so."""
+        try:
+            dialog = self.ui.createProgressDialog()
+            dialog.isCancelButtonShown = True
+            dialog.show(TITLE, "Controllo dello script riuscito, ora %d modelli. Non toccare Fusion durante la prova: con un modello grande puo' sembrare bloccato per qualche minuto, aspettare." % len(self.files), 0, 1000, 0)
+            self.progress = dialog
+        except Exception as ex:
+            self.progress = None
+            self.report["progress_note"] = L.clip("Finestra di avanzamento non disponibile (%s: %s): niente pulsante Annulla." % (type(ex).__name__, ex))
+
+    def import_without_progress(self, path, model):
+        """The first import of the run failed with the progress window open. Close the window and try once more: if that works
+        the window was the cause, so the rest of the run goes on without it (and the report says it); if not, the model
+        itself is bad and the window comes back."""
+        failed = model["import"]
+        self.log.write("import_retry_without_progress", model=model["file"])
+        try:
+            self.progress.hide()
+        except Exception:
+            pass
+        self.progress = None
+        retry = {}
+        doc, design = self.import_model(path, retry)
+        if doc is None:
+            failed["retry_without_progress_error"] = retry.get("error")
+            self.open_progress()
+            return None, None
+        retry["failed_with_progress_window"] = failed.get("error")
+        model["import"] = retry
+        self.report["progress_note"] = "Finestra di avanzamento disattivata perche' l'import falliva: il primo import e' fallito con la finestra aperta (%s) ed e' riuscito senza. Niente pulsante Annulla per il resto della prova." % L.clip(failed.get("error") or "", 200)
+        return doc, design
 
     def check_cancel(self):
         adsk.doEvents()
@@ -358,10 +433,11 @@ class Run:
             pass
         self.checkpoint()
         try:
-            self.progress = self.ui.createProgressDialog()
-            self.progress.isCancelButtonShown = True
-            self.progress.show(TITLE, "Controllo dello script, poi %d modelli. Non toccare Fusion durante la prova." % len(self.files), 0, 1000, 0)
-            self.control()
+            self.control()  # before the progress window: a document made under a modal window is a risk of its own
+            if self.cfg["show_progress"]:
+                self.open_progress()
+            else:
+                self.report["progress_note"] = "Finestra di avanzamento disattivata da config.json (show_progress): niente pulsante Annulla."
             for index, path in enumerate(self.files):
                 self.check_cancel()
                 self.process_model(index, path)
@@ -475,11 +551,6 @@ class Run:
             self.open_docs.append(doc)
             design = get_design(doc)
             ensure_parametric(design, ctl)
-            try:
-                if INTENT.get(design.designIntent) == "assembly":  # modelling is not allowed in an assembly design
-                    design.designIntent = adsk.fusion.DesignIntentTypes.PartDesignIntentType
-            except Exception:
-                pass
             self.build_block(design)
             ctx = ModelCtx("control", doc, design, (0, 0), None)
             body = ctx.body()
@@ -565,7 +636,10 @@ class Run:
         ctx = doc = None
         try:
             self.log.write("import_start", model=name)
+            first, self.first_import_done = not self.first_import_done, True
             doc, design = self.import_model(path, model["import"])
+            if doc is None and first and self.progress is not None:
+                doc, design = self.import_without_progress(path, model)
             self.log.write("import_end", model=name, ok=model["import"]["ok"], seconds=model["import"]["seconds"])
             if doc is None:
                 model["status"] = "errore_importazione"
@@ -578,9 +652,12 @@ class Run:
                 model["status"], model["partial_reason"] = "parziale", "il documento non contiene corpi"
                 return
             ctx = ModelCtx(name, doc, design, main, lambda: self.reopen(ctx, path))
+            ctx.blocked = model["import"].get("modeling_blocked")
             targets = self.scan_and_sample(ctx, model, deadline)
             if model["status"] == "in_corso":
                 self.run_tests(ctx, model, targets, deadline, index)
+            if model["status"] == "in_corso" and ctx.blocked:
+                model["status"], model["partial_reason"] = "parziale", ctx.blocked
             if model["status"] == "in_corso":
                 model["status"] = "ok"
         except Cancelled:
@@ -930,6 +1007,10 @@ class Run:
         rec = {"ok": False}
         self.log.write("op_start", model=ctx.name, op=op["id"], target=target["label"])
         self.check_cancel()
+        if ctx.blocked:  # said once in clear instead of the same Fusion error on every test
+            rec.update({"error": ctx.blocked, "blocked": True})
+            self.log.write("op_end", model=ctx.name, op=op["id"], ok=False)
+            return rec
         design = ctx.design
         body = ctx.body()
         entity = None

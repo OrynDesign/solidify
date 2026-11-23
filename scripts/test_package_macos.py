@@ -32,7 +32,15 @@ TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin")
 # Stand-ins for the tools of the Mac. A program that `lipo -create` joined starts with FAT.
 STUBS = {
     "uname": 'echo Darwin\n',
-    "cargo": 'echo "cargo stand-in: $*" >&2\n',
+    # `cargo metadata` (which scripts/make_third_party_notices.py runs) answers a project with no
+    # crates, or fails when STAND_IN_NO_METADATA is set.
+    "cargo": """\
+echo "cargo stand-in: $*" >&2
+if [ "$1" = metadata ]; then
+  [ -z "$STAND_IN_NO_METADATA" ] || exit 1
+  echo '{"packages": [], "workspace_members": [], "resolve": {"nodes": []}}'
+fi
+""",
     "codesign": 'echo "codesign stand-in: $*" >&2\n',
     # `shasum -a 256 FILE` (no sha256sum: a Mac has not got it).
     "shasum": '"$STAND_IN_PYTHON" -c \'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() + "  " + sys.argv[1])\' "$3"\n',
@@ -108,12 +116,13 @@ class PackageScript(unittest.TestCase):
                 (release / program).write_text(f"#!/bin/sh\necho {program} {target}\n", encoding="utf-8")
                 (release / program).chmod(0o755)
 
-    def package(self, arch, extra_library=""):
+    def package(self, arch, extra_library="", no_metadata=""):
         env = dict(os.environ)
         env["PATH"] = f"{self.work / 'stubs'}{os.pathsep}{env['PATH']}"
         env["CARGO_TARGET_DIR"] = str(self.target_dir)
         env["STAND_IN_PYTHON"] = os.environ.get("PYTHON", "python3")
         env["STAND_IN_EXTRA_LIBRARY"] = extra_library
+        env["STAND_IN_NO_METADATA"] = no_metadata
         out = self.work / f"out-{arch}"
         done = subprocess.run(
             ["bash", str(SCRIPT), "--no-build", "--arch", arch, "--out", str(out)],
@@ -143,6 +152,7 @@ class PackageScript(unittest.TestCase):
             "bin/solidify",
             "LICENSE",
             "NOTICE",
+            "THIRD-PARTY-NOTICES.txt",
             "README.txt",
         ):
             self.assertIn(f"{name}/{part}", names)
@@ -159,6 +169,24 @@ class PackageScript(unittest.TestCase):
         self.assertIn("WITHOUT ANY WARRANTY", readme)
         self.assertIn(repository, readme)
         self.assertNotIn("Apache", readme)
+        self.assertIn("THIRD-PARTY-NOTICES.txt", readme)
+
+    def test_the_third_party_notices_are_in_the_zip_and_hold_the_licences_of_the_fonts(self):
+        done, out = self.package("arm64")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        with zipfile.ZipFile(out / f"solidify-{self.version()}-macos-arm64.zip") as z:
+            notices = z.read(f"solidify-{self.version()}-macos-arm64/THIRD-PARTY-NOTICES.txt").decode("utf-8")
+        self.assertTrue(notices.startswith("THIRD-PARTY NOTICES OF Solidify"), notices[:80])
+        self.assertIn("SIL OPEN FONT LICENSE", notices.upper())
+
+    def test_no_package_is_made_when_the_notices_cannot_be_written(self):
+        # A package without the licence texts that its binaries need is not one to hand out;
+        # and the next try is not refused for the folder of this one.
+        done, out = self.package("arm64", no_metadata="1")
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn("THIRD-PARTY-NOTICES.txt", done.stdout)
+        self.assertFalse(list(out.glob("*.zip")), "a package was made without the notices")
+        self.assertEqual([p.name for p in out.glob("solidify-*")], [])
 
     def test_the_help_is_the_comment_at_the_top_of_the_script(self):
         done = subprocess.run(

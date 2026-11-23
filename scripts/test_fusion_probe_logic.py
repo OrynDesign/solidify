@@ -41,6 +41,14 @@ class ConfigTests(unittest.TestCase):
         for key, value in config.items():
             self.assertEqual(value, L.DEFAULTS[key], key)
 
+    def test_show_progress_is_a_boolean(self):
+        with tempfile.TemporaryDirectory() as d:
+            config, warnings = L.load_config(write(d, "a.json", json.dumps({"show_progress": False})))
+            self.assertEqual((config["show_progress"], warnings), (False, []))
+            config, warnings = L.load_config(write(d, "b.json", json.dumps({"show_progress": "no"})))
+        self.assertEqual(config["show_progress"], True)
+        self.assertEqual(len(warnings), 1)
+
     def test_overrides_and_warnings(self):
         with tempfile.TemporaryDirectory() as d:
             path = write(d, "config.json", json.dumps({"_note": "x", "time_limit_s": 30, "chamfer_mm": 2, "edges_per_class": 3.5, "pull_mm": [0], "fillet_mm": True, "nope": 1, "min_angle_deg": 91, "input_dir": "~/x"}))

@@ -115,12 +115,10 @@ expect it to open slowly; the point is that it opens and is one solid).
 
 ### Before any release: third-party notices
 
-The macOS zip and the Linux tarball carry `LICENSE`, `NOTICE` and a short `README.txt`, and **no third-party notices**
-(the Windows `.exe` has no packaging script yet). The binaries contain code and fonts under other licences that ask for their
-text to travel with the binary: the SIL Open Font License of the embedded fonts, the notices of the fonts of `egui`, and
-those of the crates linked into the program. `scripts/make_third_party_notices.py` writes `THIRD-PARTY-NOTICES.txt` (461 KB
-for 224 crates, with the inventory in [licensing](licensing.md)); wiring it into the two packaging scripts is not done, and
-no release has been made.
+The macOS zip and the Linux tarball carry `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt` and a short `README.txt` (the two
+packaging scripts write the notices with `scripts/make_third_party_notices.py`, 461 KB for 224 crates, inventory in
+[licensing](licensing.md)); the Windows `.exe` has no packaging script yet, so its release needs the same file by hand, and
+the About card and `NOTICE` do not point to it yet. No release has been made.
 
 ## Open ideas
 
@@ -129,7 +127,8 @@ What reviewers proposed; **nothing here is decided or started**, the maintainer 
 - **Window:** progress and a cancel button for a single conversion; keyboard shortcuts (Ctrl+O, Ctrl+E, Ctrl+W, F for
   Fit); "All supported models" in the Import filter and the model name in the title bar; say when a drop cannot work
   (Wayland); a report saved or copied next to Show in folder; zoom of the whole window and accessibility (AccessKit);
-  remember the size of the window and the last folders; a measuring tool; a system font as a fallback for Chinese and
+  remember the size of the window and the folder of Import (the folder chosen for the results is remembered already); a
+  measuring tool; a system font as a fallback for Chinese and
   Japanese file names; one running instance that takes the files, a Windows file association and "Send to".
 - **macOS and distribution:** a cold start from Finder that is safe (a patch for it is kept on the branch `macos-cold-start-dev`,
   to apply only if a Finder double click fails on the first Mac test); a CI run of `package-macos.sh` on a macOS runner (the

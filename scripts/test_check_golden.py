@@ -5,6 +5,7 @@
 
 """Tests for scripts/check_golden.py, with a fake `solidify` and a fake `verify_step.py` (small Python scripts) so
 that neither a build nor OpenCASCADE is needed. Run: python -m unittest scripts/test_check_golden.py (3.6 or later)."""
+import hashlib
 import json
 import os
 import shutil
@@ -13,6 +14,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 import zipfile
 
@@ -22,10 +24,20 @@ import check_golden as cg  # noqa: E402
 
 FAKE_SOLIDIFY = r'''#!/usr/bin/env python3
 import json, sys
+import os, time
 args = sys.argv[1:]
 step = args[args.index("-o") + 1]
+name = os.path.basename(args[1])
+if name in os.environ.get("FAKE_REFUSE", "").split(","):
+    print("error: not a closed solid\n  - open edges")
+    sys.exit(1)
+if name in os.environ.get("FAKE_HANG", "").split(","):
+    time.sleep(60)
 open(step, "w").write("DATA;\n#20=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.002),#17,'d','d');\n")
 if "--report" not in args:  # --nurbs: no report, the numbers are in what is printed
+    if name in os.environ.get("FAKE_GARBAGE", "").split(","):
+        print("something else")
+        sys.exit(0)
     print("Read x.stl: 100 triangles, closed solid")
     print("Wrote r.step: 1 solid(s), 13 faces (3 planar, 1 B-spline), 40 edges, 20 vertices, 1.0 KB")
     print("Deviation: 1.0e-4 mm at most, 1.0e-5 mm on average (distance from the vertices of the STL to the result).")
@@ -40,7 +52,9 @@ json.dump({"model": {"triangles": 100}, "totals": {"faces": 13, "kinds": kinds},
 '''
 
 FAKE_VERIFY = r'''#!/usr/bin/env python3
-import os, sys
+import os, sys, time
+if os.path.basename(sys.argv[1]) in os.environ.get("FAKE_VERIFY_HANG", "").split(","):
+    time.sleep(60)
 print("%s: 1 solid(s), 13 faces" % sys.argv[2])
 failing = [f for f in os.environ.get("FAKE_VERIFY_FAIL", "").split(",") if f]
 print("  [ok] valid shape: BRepCheck_Analyzer")
@@ -152,6 +166,128 @@ class SelectAndCompare(unittest.TestCase):
         code, out = self.run_gate("--out", now, "--compare", base, "--bin", solidify, "--verify", verify, "--no-clean", model)
         self.assertNotEqual(code, 0)  # a baseline of the nurbs mode is not for a run of the default mode
         self.assertIn("not a baseline of the default mode", out)
+
+
+class Corpus(unittest.TestCase):
+    """The `--corpus` mode, with a list of three models and the fake converter and verifier."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="golden-corpus-test-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.folder = os.path.join(self.dir, "models")
+        os.mkdir(self.folder)
+        models = []
+        for i, kind, half in ((11, "mechanical", "dev"), (22, "organic", "test"), (33, "mechanical", "test"), (44, "organic", "dev")):
+            data = b"model %d" % i
+            with open(os.path.join(self.folder, "%d.stl" % i), "wb") as f:
+                f.write(data)
+            models.append({"id": i, "name": "part %d" % i, "file": "p%d.stl" % i, "author": "a", "license": "CC0", "kind": kind, "set": half, "bytes": len(data),
+                           "triangles": 100, "sha256": hashlib.sha256(data).hexdigest()})
+        self.listing = os.path.join(self.dir, "corpus.json")
+        with open(self.listing, "w") as f:
+            json.dump({"format": "solidify-corpus", "version": 1, "models": models}, f)
+        self.solidify = script(self.dir, "solidify", FAKE_SOLIDIFY)
+        self.verify = script(self.dir, "verify_step.py", FAKE_VERIFY)
+        self.common = ["--corpus", self.folder, "--corpus-list", self.listing, "--set", "all", "--bin", self.solidify, "--verify", self.verify, "--no-clean"]
+
+    def run_gate(self, *args, **env):
+        p = subprocess.run([sys.executable, os.path.join(HERE, "check_golden.py")] + list(args), stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, universal_newlines=True, env=dict(os.environ, **env))
+        return p.returncode, p.stdout
+
+    def rows(self, path):
+        with open(path) as f:
+            data = json.load(f)
+        return data, {r["model"]: r for r in data["models"]}
+
+    def test_measures_every_model_and_compares_with_a_baseline_of_its_own_kind(self):
+        base = os.path.join(self.dir, "base.json")
+        code, out = self.run_gate("--out", base, *self.common)
+        self.assertEqual(code, 0, out)
+        data, rows = self.rows(base)
+        self.assertEqual((data["suite"], data["half"], sorted(rows), rows["22.stl"]["kind"], rows["22.stl"]["set"], rows["22.stl"]["faces"],
+                          rows["22.stl"]["occ"]["verify_ok"]), ("corpus", "all", ["11.stl", "22.stl", "33.stl", "44.stl"], "organic", "test", 13, True))
+        code, out = self.run_gate("--out", os.path.join(self.dir, "now.json"), "--compare", base, *self.common)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.count("ok    "), 4)
+        code, out = self.run_gate("--out", os.path.join(self.dir, "dev.json"), "--compare", base, *self.common, "--set", "dev")  # the half of a whole baseline
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.count("ok    "), 2)
+        code, out = self.run_gate("--out", os.path.join(self.dir, "now.json"), "--compare", base, "--bin", self.solidify, "--verify", self.verify,
+                                  "--no-clean", os.path.join(self.folder, "11.stl"))
+        self.assertNotEqual(code, 0)  # a corpus baseline is not for the seven models, nor the other way round
+        self.assertIn("baseline of the corpus models", out)
+        seven = os.path.join(self.dir, "seven.json")
+        self.assertEqual(self.run_gate("--out", seven, "--bin", self.solidify, "--verify", self.verify, "--no-clean", os.path.join(self.folder, "11.stl"))[0], 0)
+        code, out = self.run_gate("--out", os.path.join(self.dir, "now.json"), "--compare", seven, *self.common)
+        self.assertNotEqual(code, 0)
+        self.assertIn("baseline of the real-world models", out)
+
+    def test_a_model_that_fails_is_a_row_and_the_others_are_measured(self):
+        base, now = os.path.join(self.dir, "base.json"), os.path.join(self.dir, "now.json")
+        self.assertEqual(self.run_gate("--out", base, *self.common)[0], 0)
+        code, out = self.run_gate("--out", now, "--timeout", "3", "--compare", base, *self.common, FAKE_REFUSE="11.stl", FAKE_HANG="22.stl",
+                                  FAKE_VERIFY_HANG="33.stl")
+        self.assertEqual(code, 1, out)
+        _, rows = self.rows(now)
+        self.assertEqual([rows[m]["status"] for m in ("11.stl", "22.stl", "33.stl")], ["refused", "timeout", "ok"])
+        self.assertEqual(rows["11.stl"]["reason"], "not a closed solid open edges")
+        self.assertEqual(rows["33.stl"]["occ"]["failed"], ["timeout"])  # a check that does not end is a failed check, with its numbers kept
+        self.assertEqual(rows["33.stl"]["faces"], 13)
+        self.assertIn("WORSE 11.stl: REFUSED: not a closed solid", out)
+        self.assertIn("WORSE 22.stl: TIMEOUT: no result in 3 s", out)
+        self.assertIn("WORSE 33.stl: occ: timeout", out)
+        self.assertIn("REFUSED not a closed solid", out)  # the table
+
+    def test_an_unreadable_answer_in_the_nurbs_mode_is_an_error_row(self):
+        now = os.path.join(self.dir, "now.json")
+        code, out = self.run_gate("--out", now, "--nurbs", *self.common, FAKE_GARBAGE="22.stl")
+        self.assertEqual(code, 0, out)
+        _, rows = self.rows(now)
+        self.assertEqual([rows[m]["status"] for m in ("11.stl", "22.stl", "33.stl")], ["ok", "error", "ok"])
+        self.assertIn("something else", rows["22.stl"]["reason"])
+        self.assertEqual(rows["11.stl"]["mode"], "nurbs")
+
+    def test_a_missing_or_changed_model_says_to_fetch_it(self):
+        os.remove(os.path.join(self.folder, "22.stl"))
+        code, out = self.run_gate("--out", os.path.join(self.dir, "now.json"), *self.common)
+        self.assertNotEqual(code, 0)
+        self.assertIn("1 of 4 models are not in", out)
+        self.assertIn("fetch_corpus.py", out)
+        with open(os.path.join(self.folder, "22.stl"), "wb") as f:
+            f.write(b"model 99")
+        code, out = self.run_gate("--out", os.path.join(self.dir, "now.json"), *self.common)
+        self.assertIn("not the file of the list: 22.stl", out)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "now.json")))
+
+    def test_only_takes_ids_kinds_and_names(self):
+        names = lambda only, half="all": [os.path.basename(p) for p, _ in cg.corpus_models(self.folder, only, self.listing, half)]  # noqa: E731
+        self.assertEqual(names(None), ["11.stl", "22.stl", "33.stl", "44.stl"])
+        self.assertEqual(names("organic"), ["22.stl", "44.stl"])
+        self.assertEqual(names("part 3, 11"), ["11.stl", "33.stl"])
+        self.assertEqual((names(None, "dev"), names(None, "test"), names("organic", "test")), (["11.stl", "44.stl"], ["22.stl", "33.stl"], ["22.stl"]))
+        with self.assertRaises(SystemExit):
+            names("model C")
+
+    def test_a_half_needs_only_its_own_models(self):
+        os.remove(os.path.join(self.folder, "22.stl"))  # a model of the test half
+        out_dev, out_all = os.path.join(self.dir, "dev.json"), os.path.join(self.dir, "all.json")
+        base = ["--corpus", self.folder, "--corpus-list", self.listing, "--bin", self.solidify, "--verify", self.verify, "--no-clean"]
+        code, out = self.run_gate("--out", out_dev, *base)  # the default half is dev
+        self.assertEqual(code, 0, out)
+        data, rows = self.rows(out_dev)
+        self.assertEqual((data["half"], sorted(rows)), ("dev", ["11.stl", "44.stl"]))
+        self.assertNotEqual(self.run_gate("--out", out_all, "--set", "all", *base)[0], 0)  # the whole corpus needs it
+
+    def test_the_clean_edge_count_is_for_the_models_with_a_curved_face(self):
+        a = types.SimpleNamespace(no_clean=False, corpus=self.folder)
+        curved = {"faces": 4000, "cylinder": 0, "cone": 0, "torus": 1, "sphere": 0}
+        self.assertTrue(cg.wants_clean(a, "11.stl", curved))
+        self.assertFalse(cg.wants_clean(a, "11.stl", dict(curved, torus=0)))
+        self.assertFalse(cg.wants_clean(types.SimpleNamespace(no_clean=True, corpus=self.folder), "11.stl", curved))
+        seven = types.SimpleNamespace(no_clean=False, corpus=None)
+        self.assertTrue(cg.wants_clean(seven, "model-f.stl", dict(curved, torus=0)))
+        self.assertFalse(cg.wants_clean(seven, "model-a.stl", curved))
 
 
 if __name__ == "__main__":

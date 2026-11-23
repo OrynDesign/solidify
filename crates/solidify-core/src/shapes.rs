@@ -21,12 +21,15 @@
 //! to start from: it is looked for beyond the rim of the cylinder it cuts
 //! ([`crate::crossing`]).
 
+use std::collections::HashSet;
+
 use crate::Mesh;
 use crate::bands;
 use crate::crossing;
 use crate::curved::Curved;
 use crate::cylinder::{self, Cylinder, Found, ROUGH};
 use crate::extrusion;
+use crate::fit::MAX_FACET_TRIANGLES;
 use crate::planar::{FREE, Regions};
 use crate::topology::Topology;
 use crate::validate::{cross, dot, norm, sub};
@@ -103,6 +106,177 @@ struct Pass {
     covered: usize,
 }
 
+/// How near the surface of a cylinder the corners of a free unit must lie, in tolerances, for it
+/// to be part of the cylinder: as near as the corners of the facets that make it
+/// ([`cylinder::STRICT`]).
+const ABSORB_CORNERS: f64 = cylinder::STRICT;
+/// How near the normal of a triangle must be to the normal of the cylinder where it is (the
+/// cosine: twenty degrees). A triangle with its corners on a cylinder leans from the surface by
+/// half of the angle it spans, so this also keeps a unit to about forty degrees of the circle: the
+/// flat face beside a bore has corners on its circle and a normal along the axis, and is no part of
+/// it.
+const ABSORB_FACING: f64 = 0.94;
+/// The most that a chord against a loose unit may be off the cylinder, in tolerances, for the unit
+/// that has it to be taken in. The tolerance is the least that the result without fitting declares
+/// (see `Regions::budget`), which `brep` holds the chords of the faces to; the chords of the
+/// model F wall are a fifth to a full tolerance off, those of a flat wall that cuts a pin a
+/// hundred.
+const ABSORB_CHORD: f64 = 4.0;
+/// The most a flat region may span of the circle of the cylinder (radians: thirty degrees, as far
+/// as two facets that touch may turn from one to the next, see [`crate::fit`]). A flat face cut
+/// across a pin has its corners on the cylinder too, and it is a face of its own.
+const ABSORB_SPAN: f64 = std::f64::consts::FRAC_PI_6;
+
+/// Takes into every cylinder of `found` the free units beside it that lie on its surface: loose
+/// triangles and flat regions of any number of triangles (a flat region whose corners are all on a
+/// cylinder is a facet of it: the corners of a plane that are on a cylinder are on two lines of it,
+/// and a facet may be meshed with a vertex at every cut along its two sides) whose corners are on
+/// the cylinder and whose normals are those of the cylinder.
+///
+/// A wall meshed in quads has the thin triangles of a zigzag where another surface runs into it
+/// (the corner of a tab, where the rim fillets of the model F begin), and facets cut into more
+/// triangles than a quad: their corners are on the cylinder to a fraction of a micron, but no search
+/// takes them, because no circle starts them and the strips of facets end where the quads do, and
+/// the candidates of [`crate::fit`] that are made of what lies beside them stand between them and
+/// the face. Left loose they cut the edge of the cylinder with its flat face into sixteen chords. The
+/// units are taken from the edges of the face outwards, one neighbour at a time, so that only what
+/// touches it can join; a unit that is not taken here is left as it was.
+fn absorb_free_units(cx: &cylinder::Context, found: &mut [Found], taken: &mut [bool]) {
+    let planar = cx.regions.planes.len();
+    let limit = ABSORB_CORNERS * cx.tolerance;
+    let unit_of = |t: u32| {
+        let r = cx.regions.region_of[t as usize];
+        if (r as usize) < planar {
+            r as usize
+        } else {
+            planar + t as usize
+        }
+    };
+    for group in found.iter_mut() {
+        let surface = group.surface.clone();
+        let Curved::Cylinder(cylinder) = &surface else {
+            continue;
+        };
+        let (u, v) = cylinder::frame_of(cylinder.axis);
+        let span = |own: &[u32]| {
+            let angles = own
+                .iter()
+                .flat_map(|&t| cx.triangles[t as usize])
+                .map(|c| {
+                    let d = sub(cx.positions[c as usize], cylinder.origin);
+                    dot(d, v).atan2(dot(d, u))
+                })
+                .collect();
+            crate::fit::angular_span(angles)
+        };
+        let on_surface = |t: u32| {
+            let corners = cx.triangles[t as usize].map(|v| cx.positions[v as usize]);
+            if corners.iter().any(|&p| surface.distance(p).abs() > limit) {
+                return false;
+            }
+            let middle: [f64; 3] =
+                std::array::from_fn(|i| (corners[0][i] + corners[1][i] + corners[2][i]) / 3.0);
+            let normal = cx.triangle_normal(t);
+            surface
+                .gradient(middle)
+                .is_some_and(|facing| dot(normal, facing).abs() >= ABSORB_FACING)
+        };
+        let mut queue: Vec<u32> = group
+            .members
+            .iter()
+            .flat_map(|&m| cx.tris_of(m).iter().copied())
+            .chain(group.triangles.iter().copied())
+            .collect();
+        let mut tried: HashSet<usize> = HashSet::new();
+        let mut absorbed: HashSet<u32> = HashSet::new();
+        let mut at = 0;
+        while at < queue.len() {
+            let t = queue[at];
+            at += 1;
+            for side in 0..3 {
+                let e = cx.topology.sides[t as usize][side].0 as usize;
+                let [a, b] = cx.topology.edge_triangles[e];
+                let other = if a == t { b } else { a };
+                let unit = unit_of(other);
+                if taken[unit] || !tried.insert(unit) {
+                    continue;
+                }
+                let own: Vec<u32> = if unit < planar {
+                    cx.tris_of(unit as u32).to_vec()
+                } else {
+                    vec![other]
+                };
+                if !own.iter().all(|&x| on_surface(x)) || span(&own) > ABSORB_SPAN {
+                    continue;
+                }
+                taken[unit] = true;
+                if unit < planar {
+                    group.members.push(unit as u32);
+                } else {
+                    group.triangles.push(other);
+                }
+                absorbed.extend(own.iter().copied());
+                queue.extend(own);
+            }
+        }
+        // The faces that `fit` found are judged by their chords against loose triangles (see
+        // `fit::trim_ends`), and `brep` judges this one by what the search without fitting
+        // declares, which is a tolerance at least: the units whose chord against a loose unit is
+        // farther from the cylinder than that are taken off again, one round after another (a wall
+        // that ends against a rough foot would lose its face as a whole, and the file the fitting).
+        loop {
+            let allowed = ABSORB_CHORD * cx.tolerance;
+            let bad: HashSet<usize> = absorbed
+                .iter()
+                .filter(|&&t| {
+                    (0..3).any(|side| {
+                        let e = cx.topology.sides[t as usize][side].0 as usize;
+                        let [a, b] = cx.topology.edge_triangles[e];
+                        let other = if a == t { b } else { a };
+                        // Only an edge that ends against loose triangles is a chord for sure: against a
+                        // flat face or another surface found `brep` has the circle or the line.
+                        let beside = unit_of(other);
+                        let loose = beside >= planar
+                            || cx.tris_of(beside as u32).len() <= MAX_FACET_TRIANGLES;
+                        if absorbed.contains(&other) || taken[beside] || !loose {
+                            return false;
+                        }
+                        let c = cx.triangles[t as usize];
+                        let (p, q) = (
+                            cx.positions[c[side] as usize],
+                            cx.positions[c[(side + 1) % 3] as usize],
+                        );
+                        let middle: [f64; 3] = std::array::from_fn(|i| (p[i] + q[i]) / 2.0);
+                        surface.distance(middle).abs() > allowed
+                    })
+                })
+                .map(|&t| unit_of(t))
+                .collect();
+            if bad.is_empty() {
+                break;
+            }
+            for &unit in &bad {
+                taken[unit] = false;
+                if unit < planar {
+                    group.members.retain(|&m| m as usize != unit);
+                    absorbed.retain(|&t| unit_of(t) != unit);
+                } else {
+                    group.triangles.retain(|&t| planar + t as usize != unit);
+                    absorbed.retain(|&t| planar + t as usize != unit);
+                }
+            }
+        }
+        if !absorbed.is_empty() {
+            // What was across an edge of the face and is in it now is no neighbour to be found.
+            for ring in &mut group.rings {
+                ring.neighbours.retain(|t| !absorbed.contains(t));
+            }
+            group.sides.retain(|t| !absorbed.contains(t));
+            group.crossed.retain(|t| !absorbed.contains(t));
+        }
+    }
+}
+
 /// The candidates of a search that was not confirmed (`defer`), with what fitting finds in the
 /// units that nothing took (the fillets round a tilted hole, a chamfer cut by another surface: they
 /// have no circle to be marched from, and end against chords, see [`crate::fit`]), confirmed
@@ -119,6 +293,7 @@ fn fit_and_confirm(
     let limit = regions.boundary_tolerance;
     pass.found
         .extend(crate::fit::candidates(&cx, limit, &mut pass.taken));
+    absorb_free_units(&cx, &mut pass.found, &mut pass.taken);
     resolve(&cx, mesh.triangles.len(), &mut pass.found);
     merge_cylinders(&cx, mesh.triangles.len(), &mut pass.found, tolerance);
     pass.found
@@ -341,7 +516,7 @@ mod tests {
     use super::*;
     use crate::MeshBuilder;
     use crate::planar::grow;
-    use crate::testutil::{polygon, prism};
+    use crate::testutil::{Tri, polygon, prism};
 
     #[test]
     fn cylinders_of_one_surface_that_touch_along_any_edge_are_one() {
@@ -401,5 +576,190 @@ mod tests {
         find(&mesh, &topology, &mut regions);
         assert!(regions.curved.is_empty(), "nothing is a surface here");
         assert_eq!(regions.region_of, before);
+    }
+
+    /// A prism over the convex `outline` (counter-clockwise points), `height` tall, whose wall is a
+    /// column of `quads` quads over each side of the outline: the quads of a column lie in one plane,
+    /// so a column is a flat region of `2 * quads` triangles with every corner on the surface the
+    /// outline is a polygon of (a vertex on each of its two sides at every cut). The top and the
+    /// bottom are fans from the middle.
+    fn prism_of_facet_columns(outline: &[[f64; 2]], height: f64, quads: usize) -> Vec<Tri> {
+        let n = outline.len();
+        let middle = [
+            outline.iter().map(|p| p[0]).sum::<f64>() / n as f64,
+            outline.iter().map(|p| p[1]).sum::<f64>() / n as f64,
+        ];
+        let at = |k: usize, z: f64| [outline[k % n][0], outline[k % n][1], z];
+        let centre = |z: f64| [middle[0], middle[1], z];
+        let mut triangles: Vec<[[f64; 3]; 3]> = Vec::new();
+        for k in 0..n {
+            triangles.push([centre(height), at(k, height), at(k + 1, height)]);
+            triangles.push([centre(0.0), at(k + 1, 0.0), at(k, 0.0)]);
+            for layer in 0..quads {
+                let (low, high) = (
+                    height * layer as f64 / quads as f64,
+                    height * (layer + 1) as f64 / quads as f64,
+                );
+                let (a, b, c, d) = (at(k, high), at(k, low), at(k + 1, low), at(k + 1, high));
+                triangles.push([a, b, c]);
+                triangles.push([a, c, d]);
+            }
+        }
+        let inside = centre(height / 2.0);
+        triangles
+            .into_iter()
+            .map(|mut t| {
+                let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+                let from: [f64; 3] =
+                    std::array::from_fn(|i| (t[0][i] + t[1][i] + t[2][i]) / 3.0 - inside[i]);
+                if dot(n, from) < 0.0 {
+                    t.swap(1, 2);
+                }
+                t.map(|p| p.map(|x| x as f32))
+            })
+            .collect()
+    }
+
+    /// `triangles` made `scale` times as big, turned by `angles` and moved by `shift`.
+    fn scaled_and_placed(
+        triangles: &[Tri],
+        scale: f64,
+        angles: [f64; 3],
+        shift: [f64; 3],
+    ) -> Vec<Tri> {
+        let scaled: Vec<Tri> = triangles
+            .iter()
+            .map(|t| t.map(|v| v.map(|x| (f64::from(x) * scale) as f32)))
+            .collect();
+        crate::testutil::turned(&scaled, angles, shift)
+    }
+
+    fn regions_and_context(triangles: &[Tri]) -> (Mesh, Topology, Regions, Vec<[f64; 3]>) {
+        let mut builder = MeshBuilder::new();
+        for t in triangles {
+            builder.push_triangle(*t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let regions = grow(&mesh, &topology);
+        let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+        (mesh, topology, regions, positions)
+    }
+
+    #[test]
+    fn a_cylinder_takes_back_its_facets_whatever_they_are_cut_into_and_wherever_it_is() {
+        use crate::testutil::rounded_square;
+        // A pin and a block with one rounded corner, the facets of the wall columns of 1, 4, 16 and 50
+        // quads (2 to 100 triangles to a facet, as an exporter that cuts finely or coarsely writes
+        // them): the biggest cylinder the search finds has every third of its facets left out, as
+        // the ones at the ends of the wall of an arch are when it goes on in a zigzag, and what
+        // takes back the wall, the whole of it and nothing else, is the same on a tenth of the
+        // size and ten times it, turned and moved. The flat sides of the block, whose corners lie
+        // on the cylinder where they touch it, are taken by none.
+        let pin: Vec<[f64; 2]> = (0..48)
+            .map(|k| {
+                let a = std::f64::consts::TAU * f64::from(k) / 48.0;
+                [5.0 * a.cos(), 5.0 * a.sin()]
+            })
+            .collect();
+        let block: Vec<[f64; 2]> = rounded_square(30.0, 10.0, 12)
+            .iter()
+            .map(|p| p.map(f64::from))
+            .collect();
+        let placed = [
+            ([0.0; 3], [0.0; 3]),
+            ([0.4, -0.7, 1.1], [35.0, -20.0, 15.0]),
+        ];
+        let mut tried = 0;
+        // The facets of the wall that are the cylinder: all of the pin, the arc of the block.
+        for (name, outline, columns) in [("pin", &pin, 48), ("block", &block, 12)] {
+            for quads in [1, 4, 16, 50] {
+                for scale in [0.1, 1.0, 10.0] {
+                    for (angles, shift) in placed {
+                        let part = scaled_and_placed(
+                            &prism_of_facet_columns(outline, 12.0, quads),
+                            scale,
+                            angles,
+                            shift,
+                        );
+                        let what = format!("{name}, {quads} quads, x{scale}, turned {angles:?}");
+                        let (mesh, topology, regions, positions) = regions_and_context(&part);
+                        let cx = cylinder::build_context(
+                            &mesh,
+                            &topology,
+                            &positions,
+                            &regions,
+                            regions.tolerance,
+                        );
+                        let covered = |group: &Found| -> usize {
+                            group.triangles.len()
+                                + group
+                                    .members
+                                    .iter()
+                                    .map(|&m| cx.tris_of(m).len())
+                                    .sum::<usize>()
+                        };
+                        let mut found = cylinder::candidates(&cx, mesh.vertices.len());
+                        found.sort_by_key(|g| std::cmp::Reverse(covered(g)));
+                        found.truncate(1);
+                        let Some(group) = found.first_mut() else {
+                            // The search of `cylinder.rs` is not what this tests.
+                            continue;
+                        };
+                        tried += 1;
+                        group.members.sort_unstable();
+                        let mut at = 0;
+                        group.members.retain(|_| {
+                            at += 1;
+                            at % 3 != 0
+                        });
+                        let mut taken = vec![false; regions.planes.len() + mesh.triangles.len()];
+                        for &m in &group.members {
+                            taken[m as usize] = true;
+                        }
+                        absorb_free_units(&cx, &mut found, &mut taken);
+                        assert_eq!(
+                            covered(&found[0]),
+                            columns * 2 * quads,
+                            "{what}: the wall is whole again"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            tried >= 28,
+            "the search finds a cylinder in most: {tried} of 48"
+        );
+    }
+
+    #[test]
+    fn a_cylinder_takes_nothing_of_the_dome_or_the_torus_beside_it() {
+        use crate::testutil::{arc, revolution};
+        use std::f64::consts::FRAC_PI_2;
+        // A pin with a dome and a pin with a rounded rim, their profiles in 24 facets and in
+        // three: the first row of the dome has its corners on the circle of the wall and nowhere
+        // else.
+        for steps in [24, 3] {
+            let mut dome = vec![(0.0, 0.0), (6.0, 0.0)];
+            dome.extend(arc((0.0, 14.0), 6.0, 0.0, FRAC_PI_2, steps));
+            let mut rim = vec![(0.0, 0.0), (5.0, 0.0)];
+            rim.extend(arc((3.5, 10.5), 1.5, 0.0, FRAC_PI_2, steps));
+            rim.push((0.0, 12.0));
+            for profile in [dome, rim] {
+                let (mesh, topology, mut regions, _) =
+                    regions_and_context(&revolution(&profile, 48));
+                find(&mesh, &topology, &mut regions);
+                let planar = regions.planes.len() as u32;
+                let wall = regions
+                    .curved
+                    .iter()
+                    .position(|c| matches!(c, Curved::Cylinder(_)))
+                    .map(|k| planar + k as u32)
+                    .expect("the wall is a cylinder");
+                let triangles = regions.region_of.iter().filter(|&&r| r == wall).count();
+                assert_eq!(triangles, 96, "the 48 quads of the wall and nothing more");
+            }
+        }
     }
 }

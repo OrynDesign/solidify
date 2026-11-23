@@ -534,7 +534,7 @@ impl App {
             return;
         };
         let mut dialog = rfd::FileDialog::new().set_title(self.lang.t(Msg::QueueFolderDialogTitle));
-        if let Some(folder) = queue.destination_hint().filter(|d| d.is_dir()) {
+        if let Some(folder) = self.results_dialog_start(queue.destination_hint()) {
             dialog = dialog.set_directory(folder);
         }
         self.begin_dialog(ctx, Kind::Destination, Job::Folder(dialog));
@@ -545,7 +545,8 @@ impl App {
         if let Some(queue) = &mut self.queue
             && queue.is_ready()
         {
-            queue.destination = Some(folder);
+            queue.destination = Some(folder.clone());
+            self.remember_save_dir(Some(&folder));
         }
     }
 }
@@ -1044,6 +1045,50 @@ mod tests {
         );
         let counts = queue.counts();
         assert_eq!((counts.ended, counts.refused), (2, 2));
+    }
+
+    #[test]
+    fn the_folder_chosen_for_the_results_is_where_the_next_queue_starts_too() {
+        use crate::dialogs::Outcome;
+        let dir = Dir::new();
+        let a = dir.file("a/a.stl", &stl_cube());
+        let b = dir.file("b/b.stl", &stl_cube());
+        let (out, other) = (dir.at("out"), dir.at("other"));
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let file = dir.at("config/settings.txt");
+        let ctx = egui::Context::default();
+        let mut app = App {
+            queue: Some(Queue::new(rows(&[a]))),
+            settings_path: Some(file.clone()),
+            ..App::default()
+        };
+        // Where the dialog of the folder starts, as `pick_destination` asks for it.
+        let start = |app: &App| app.results_dialog_start(app.queue.as_ref()?.destination_hint());
+        let saved = || crate::settings::Settings::load_from(&file).last_save_dir;
+
+        // Nothing chosen yet: the folder of the first model.
+        assert_eq!(start(&app), Some(dir.at("a")));
+        // A cancelled dialog changes nothing; a folder chosen is remembered, on disk too.
+        app.dialog_done(&ctx, Kind::Destination, Outcome::Path(None));
+        assert_eq!((start(&app), saved()), (Some(dir.at("a")), None));
+        app.dialog_done(&ctx, Kind::Destination, Outcome::Path(Some(out.clone())));
+        assert_eq!(
+            (start(&app), saved()),
+            (Some(out.clone()), Some(out.clone()))
+        );
+        // A new queue, with models from elsewhere, starts there and not in their folder; so does
+        // the queue after its own choice was cleared (back to the results beside the models).
+        app.queue = Some(Queue::new(rows(&[b])));
+        assert!(app.queue.as_ref().unwrap().destination.is_none());
+        assert_eq!(start(&app), Some(out.clone()));
+        // The folder cannot be changed while the batch runs, and then nothing is remembered.
+        app.queue
+            .as_mut()
+            .unwrap()
+            .force(Force::Running { cancelling: false });
+        app.dialog_done(&ctx, Kind::Destination, Outcome::Path(Some(other)));
+        assert_eq!((start(&app), saved()), (Some(out.clone()), Some(out)));
     }
 
     #[test]

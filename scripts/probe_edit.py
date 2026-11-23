@@ -198,7 +198,11 @@ def load(path):
     if reader.ReadFile(path) != IFSelect_RetDone:
         raise SystemExit("OpenCASCADE cannot read %s" % path)
     reader.TransferRoots()
-    shape = reader.OneShape()
+    return index(reader.OneShape())
+
+
+def index(shape):
+    """What `load` returns for a shape that is already in memory."""
     edge_map, face_map = sub_shapes(shape, TopAbs_EDGE), sub_shapes(shape, TopAbs_FACE)
     faces_of = {}
     for i in range(1, face_map.Extent() + 1):

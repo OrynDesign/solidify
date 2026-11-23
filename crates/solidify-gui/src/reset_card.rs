@@ -341,6 +341,7 @@ mod tests {
             rig.app.set_language(&rig.ctx, Lang::Italian);
             rig.app.set_surfaces(Surfaces::Triangles);
             rig.app.model_colour = Some(Rgb::new(61, 108, 240));
+            rig.app.last_save_dir = Some(PathBuf::from("/models/results"));
             rig.app.recent = vec![PathBuf::from("/models/a.stl")];
             rig.app.save_settings();
             rig
@@ -358,6 +359,7 @@ mod tests {
                 && self.app.lang == Lang::Italian
                 && self.app.surfaces == Surfaces::Triangles
                 && self.app.model_colour == Some(Rgb::new(61, 108, 240))
+                && self.app.last_save_dir == Some(PathBuf::from("/models/results"))
                 && self.app.recent == [PathBuf::from("/models/a.stl")]
         }
 
@@ -369,6 +371,7 @@ mod tests {
                 && self.app.lang == Lang::English
                 && self.app.surfaces == Surfaces::Aligned
                 && self.app.model_colour.is_none()
+                && self.app.last_save_dir.is_none()
                 && self.app.recent.is_empty()
         }
     }

@@ -164,12 +164,11 @@ texts with the program, and whether the Ubuntu and Bitstream Vera licences allow
 ### The notices that must travel with the program
 
 Almost every licence above asks for its text and the copyright line of its authors to travel
-with a binary. Nothing of this is in the archives yet (`LICENSE` and `NOTICE` are). The proposal,
-not decided: `scripts/make_third_party_notices.py` writes `THIRD-PARTY-NOTICES.txt` from the
-licence files in the sources of the crates (the registry that a build has already downloaded)
-and the OFL texts of the fonts, each text once with the list of the crates that carry it; the
-two packaging scripts would run it and put the file in the archive next to `NOTICE`, and the
-About card and `NOTICE` would point to it. On the 224 crates it writes **461 KB** (47 KB
+with a binary. The Linux tarball and the macOS zip carry them now, next to `NOTICE`: `scripts/make_third_party_notices.py`
+writes `THIRD-PARTY-NOTICES.txt` from the licence files in the sources of the crates (the registry, which the packaging
+script fills with `cargo fetch`) and the OFL texts of the fonts, each text once with the list of the crates that carry it,
+and the two packaging scripts run it. Not done: the Windows `.exe` (no packaging script), and the About card and `NOTICE`
+pointing to the file. On the 224 crates it writes **461 KB** (47 KB
 compressed), 136 different texts; 32 crates ship no licence file at all (`egui`, `eframe`, the
 `objc2` family...): the file lists them with the licence their `Cargo.toml` names and their authors,
 and what the MIT licence asks of them (the copyright line) is only as good as that. The file does not

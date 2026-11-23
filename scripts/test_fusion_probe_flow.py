@@ -385,6 +385,123 @@ class RobustnessTests(FlowCase):
         self.assertClean()
 
 
+class HardeningTests(FlowCase):
+    """The first-run risks: the progress window, the system data, the design intent of an imported document. What the fake
+    cannot show: whether Fusion really refuses an import under the window, or an intent change (it only raises on request)."""
+
+    def markdown(self):
+        with open(os.path.join(self.out, "fusion_report.md"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_a_first_import_that_fails_with_the_window_open_is_tried_again_without_it(self):
+        self.add_models("a.step", "b.step")
+        fake.STATE["import_fails_with_progress"] = True
+        self.go()
+        r = self.report()
+        self.assertEqual([m["status"] for m in r["models"]], ["ok", "ok"])
+        self.assertEqual(r["status"], "completo")
+        self.assertIn("disattivata perche' l'import falliva", r["progress_note"])
+        self.assertIn("progress window blocks", r["models"][0]["import"]["failed_with_progress_window"])
+        self.assertIn(r["progress_note"], self.markdown())
+        self.assertEqual((fake.STATE["progress_shows"], fake.STATE["progress_open"]), (1, False))  # not shown again for the rest
+        self.assertIn("import_retry_without_progress", [ln["event"] for ln in self.progress()])
+        self.assertClean()
+
+    def test_the_control_is_made_and_its_document_closed_before_the_window_is_shown(self):
+        self.add_models("a.step")
+        self.go()
+        trace = fake.STATE["trace"]
+        self.assertEqual(trace[:3], ["documents.add", "document.close", "progress.show"])  # the control block, then the window, then the models
+        self.assertEqual(trace.count("progress.show"), 1)
+        fake.x_reset(folder=self.steps, scenarios={})
+        fake.STATE["control_scenario"] = fake.Scenario(fail=lambda kind, size, curve, length: "boom" if kind == "chamfer" else None)
+        self.go()
+        self.assertEqual(self.report()["status"], "errore_script")
+        self.assertNotIn("progress.show", fake.STATE["trace"])  # a control that fails never gets as far as the window
+
+    def test_the_window_comes_back_if_the_model_itself_is_the_cause(self):
+        self.add_models("a.step", "b.step")
+        fake.STATE["scenarios"] = {"a.step": fake.Scenario(import_error="Impossibile leggere il file")}
+        self.go()
+        r = self.report()
+        self.assertEqual([m["status"] for m in r["models"]], ["errore_importazione", "ok"])
+        self.assertEqual(r["progress_note"], "")
+        self.assertIn("Impossibile leggere", r["models"][0]["import"]["retry_without_progress_error"])
+        self.assertEqual(fake.STATE["progress_shows"], 2)  # before the first model, then again after the retry
+        self.assertClean()
+
+    def test_the_window_can_be_switched_off_and_a_window_that_cannot_show_does_not_stop_the_run(self):
+        self.add_models("a.step")
+        self.go(show_progress=False)
+        r = self.report()
+        self.assertEqual((r["status"], fake.STATE.get("progress_shows", 0)), ("completo", 0))
+        self.assertIn("show_progress", r["progress_note"])
+        fake.x_reset(folder=self.steps, scenarios={})
+        fake.STATE["progress_show_fails"] = True
+        self.go(show_progress=True)
+        r = self.report()
+        self.assertEqual(r["status"], "completo")
+        self.assertIn("non disponibile", r["progress_note"])
+        self.assertClean()
+
+    def test_system_data_that_cannot_be_read_is_not_available_and_does_not_stop_the_run(self):
+        self.add_models("a.step")
+        with mock.patch.object(self.probe.platform, "release", side_effect=OSError("wmi")), mock.patch.object(self.probe.platform, "machine", side_effect=OSError("wmi")):
+            self.go()
+        r = self.report()
+        self.assertEqual(r["status"], "completo")
+        self.assertEqual(r["os"], sys.platform + " non disponibile non disponibile")
+        fake.x_reset(folder=self.steps, scenarios={})
+        self.go()
+        self.assertTrue(self.report()["os"].startswith(sys.platform))
+        self.assertNotIn("non disponibile", self.report()["os"])
+
+    def test_an_assembly_is_made_a_part_and_the_tests_run(self):
+        self.add_models("asm.step")
+        fake.STATE["scenarios"] = {"asm.step": fake.Scenario(intent=fake.DesignIntentTypes.AssemblyDesignIntentType)}
+        self.go()
+        m = self.report()["models"][0]
+        self.assertEqual((m["import"]["design_intent_before"], m["import"]["design_intent_after"]), ("assembly", "part"))
+        self.assertNotIn("modeling_blocked", m["import"])
+        self.assertEqual(m["status"], "ok")
+        self.assertGreater(m["summary"]["ok"], 0)
+
+    def test_an_assembly_that_stays_one_says_so_instead_of_failing_test_by_test(self):
+        self.add_models("asm.step")
+        fake.STATE["scenarios"] = {"asm.step": fake.Scenario(intent=fake.DesignIntentTypes.AssemblyDesignIntentType, intent_fixable=False)}
+        self.go()
+        r = self.report()
+        m = r["models"][0]
+        self.assertEqual((m["import"]["design_intent_before"], m["import"]["design_intent_after"]), ("assembly", "assembly"))
+        self.assertIn("cannot be changed", m["import"]["intent_error"])
+        self.assertTrue(m["import"]["modeling_blocked"].startswith("intento non modificabile"))
+        self.assertEqual((m["status"], r["status"]), ("parziale", "parziale"))
+        self.assertTrue(m["partial_reason"].startswith("intento non modificabile"))
+        tests = [t for rec in m["sample"]["edges"] + m["sample"]["faces"] for t in rec["tests"].values()]
+        self.assertTrue(tests)
+        self.assertTrue(all(t["blocked"] and not t["ok"] and t["error"] == m["import"]["modeling_blocked"] for t in tests))
+        self.assertEqual(m["summary"]["top_errors"], [{"text": m["import"]["modeling_blocked"], "count": len(tests)}])
+        self.assertEqual(len(fake.STATE["feature_calls"]), 4)  # only the control touched Fusion's features
+        self.assertClean()
+
+    def test_the_intent_is_also_corrected_when_the_switch_to_parametric_fails(self):
+        self.add_models("hyb.step")
+        fake.STATE["scenarios"] = {"hyb.step": fake.Scenario(intent=fake.DesignIntentTypes.HybridDesignIntentType, parametric_error=True)}
+        self.go()
+        imp = self.report()["models"][0]["import"]
+        self.assertEqual((imp["design_intent_before"], imp["design_intent_after"]), ("hybrid", "part"))
+        self.assertIn("cannot capture history", imp["design_type_error"])
+        self.assertNotIn("modeling_blocked", imp)
+
+    def test_an_assembly_in_the_control_block_is_corrected_too(self):
+        self.add_models("a.step")
+        fake.STATE["control_scenario"] = fake.Scenario(intent=fake.DesignIntentTypes.AssemblyDesignIntentType)
+        self.go()
+        r = self.report()
+        self.assertTrue(r["control"]["ok"])
+        self.assertEqual(r["control"]["design_intent_after"], "part")
+
+
 # ---------------------------------------------------------------------------------------------- the names of the API
 
 # every member of Fusion's API that SolidifyProbe.py and the fake use: {class: members}; the names marked in NEWER are

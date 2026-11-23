@@ -45,6 +45,7 @@ def mm_to_cm(x):
 DEFAULTS = {
     "input_dir": "",  # empty: ask with a folder dialog
     "output_dir": "",  # empty: ~/SolidifyProbe
+    "show_progress": True,  # false: no progress window (and no Cancel button), for a Fusion that refuses it
     "time_limit_s": 120,  # per model, from the end of the import (the scan counts, the import does not)
     "edges_per_class": 8,
     "faces_per_class": 4,
@@ -64,6 +65,7 @@ DEFAULTS = {
 _SPEC = {
     "input_dir": ("str",),
     "output_dir": ("str",),
+    "show_progress": ("bool",),
     "time_limit_s": ("num", 5, 3600),
     "edges_per_class": ("int", 0, 200),
     "faces_per_class": ("int", 0, 200),
@@ -91,6 +93,10 @@ def _check(key, value):
         if not isinstance(value, str):
             raise ValueError("deve essere un testo")
         return value.strip()
+    if kind == "bool":
+        if not isinstance(value, bool):
+            raise ValueError("deve essere true o false")
+        return value
     if kind in ("num", "int"):
         if not _is_number(value) or (kind == "int" and int(value) != value):
             raise ValueError("deve essere un numero" + (" intero" if kind == "int" else ""))
@@ -430,6 +436,7 @@ def new_report(config, config_warnings, fusion_version, os_name, python_version,
         "config": config,
         "config_warnings": config_warnings,
         "control": None,
+        "progress_note": "",  # why the progress window is off, if it is
         "models": [],
     }
 
@@ -479,6 +486,9 @@ def render_markdown(report):
     w("Fusion %s, %s, %s. Lunghezze in mm. Script %s, schema %d." % (report["fusion_version"], report["os"], report["started"], report["script_version"], report["schema_version"]))
     w("")
     w("**Stato: %s**%s" % (report["status"], (" - " + clip(report["status_note"], 400)) if report["status_note"] else ""))
+    if report.get("progress_note"):
+        w("")
+        w(report["progress_note"])
     ctl = report.get("control")
     if ctl:
         w("")

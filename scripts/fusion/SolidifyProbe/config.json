@@ -2,6 +2,7 @@
     "_note": "Tutte le voci sono facoltative: quelle assenti hanno il valore predefinito. Lunghezze in mm, tempi in secondi.",
     "input_dir": "",
     "output_dir": "",
+    "show_progress": true,
     "time_limit_s": 120,
     "edges_per_class": 8,
     "faces_per_class": 4,

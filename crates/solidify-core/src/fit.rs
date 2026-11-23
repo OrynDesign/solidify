@@ -50,7 +50,7 @@ use crate::validate::{cross, dot, norm, sub};
 
 /// The most triangles a planar region may have and still be taken for a facet of a curved
 /// surface (a quad, a few of them where a fan meets): bigger ones are flat faces.
-const MAX_FACET_TRIANGLES: usize = 6;
+pub(crate) const MAX_FACET_TRIANGLES: usize = 6;
 /// Neighbourhoods tried round a seed, in triangles: a middle one first (a fillet strip is
 /// narrow and long: a few dozen facets are all on it), a smaller one when it is across the end
 /// of the surface, a larger one for a surface that curves so little that a few dozen facets
@@ -302,7 +302,11 @@ fn refine_with(
     if 2 * near < points.len() {
         return Some(fit);
     }
-    lm(points, fit, floor, steps, work)
+    let fit = lm(points, fit, floor, steps, work)?;
+    if fit.family == Family::Cone && !quick {
+        return Some(polish_cone(points, fit, floor, work));
+    }
+    Some(fit)
 }
 
 /// Least squares on the distances of `points` with that cost (Levenberg-Marquardt over weights
@@ -386,6 +390,109 @@ fn lm(
         }
     }
     Some(fit)
+}
+
+/// The most steps of [`polish_cone`].
+const CONE_POLISH_STEPS: usize = 40;
+
+/// A cone fitted through a strip a millimetre wide has its apex millimetres away from the corners,
+/// and the numbers of a [`Surface`] (an axis vector, the apex, the angle) all do nearly the same
+/// to them: [`lm`] gets a tenth of a degree nearer in a dozen steps and a hundredth in two hundred,
+/// and stops where the axis of the chamfer of a bore is a half degree off the axis of the bore. The
+/// same cone described about its corners, by the tilt of its axis, the point of the axis at the
+/// middle height of the corners, the radius there and the angle, converges in a dozen steps. This
+/// is that fit, from `fit`, with the same cost; `fit` is returned when the cost does not come down.
+fn polish_cone(points: &[[f64; 3]], fit: Surface, scale: f64, work: &mut u64) -> Surface {
+    const N: usize = 6;
+    let axis = fit.axis();
+    let (u, v) = frame_of(axis);
+    let apex = [fit.p[3], fit.p[4], fit.p[5]];
+    let angle = fit.p[6];
+    let n = points.len() as f64;
+    let mean: [f64; 3] = std::array::from_fn(|i| points.iter().map(|x| x[i]).sum::<f64>() / n);
+    let height = dot(sub(mean, apex), axis);
+    if !(height > 0.0 && (0.02..=1.48).contains(&angle)) {
+        return fit;
+    }
+    let middle: [f64; 3] = std::array::from_fn(|i| apex[i] + height * axis[i]);
+    let radius = height * angle.tan();
+    // The cone for the changes `t`: the tilt of the axis along `u` and `v`, the shift of its point
+    // at the middle along them, the change of the radius there and of the angle.
+    let build = |t: &[f64; N]| -> Surface {
+        let a = unit(std::array::from_fn(|i| axis[i] + t[0] * u[i] + t[1] * v[i]));
+        let q: [f64; 3] = std::array::from_fn(|i| middle[i] + t[2] * u[i] + t[3] * v[i]);
+        let angle = angle + t[5];
+        let reach = (radius + t[4]) / angle.tan();
+        let mut p = fit.p;
+        p[..3].copy_from_slice(&a);
+        for i in 0..3 {
+            p[3 + i] = q[i] - reach * a[i];
+        }
+        p[6] = angle;
+        Surface {
+            family: Family::Cone,
+            p,
+        }
+    };
+    let mut t = [0.0; N];
+    let mut best = fit;
+    let mut now = cost(&fit, points, scale);
+    let mut lambda = 1e-3;
+    'steps: for _ in 0..CONE_POLISH_STEPS {
+        *work += (points.len() * (N + 2)) as u64;
+        let here = build(&t);
+        let mut a = [[0.0; MAX_PARAMETERS]; MAX_PARAMETERS];
+        let mut g = [0.0; MAX_PARAMETERS];
+        for &x in points {
+            let r = here.distance(x);
+            let w = 1.0 / (1.0 + (r / scale).powi(2));
+            let mut j = [0.0; MAX_PARAMETERS];
+            for (k, slot) in j.iter_mut().enumerate().take(N) {
+                let mut up = t;
+                up[k] += 1e-7;
+                *slot = (build(&up).distance(x) - r) / 1e-7;
+            }
+            for r1 in 0..N {
+                g[r1] += w * j[r1] * r;
+                for c1 in 0..N {
+                    a[r1][c1] += w * j[r1] * j[c1];
+                }
+            }
+        }
+        loop {
+            let mut damped = a;
+            for k in 0..N {
+                damped[k][k] += lambda * a[k][k] + 1e-12;
+            }
+            let mut rhs = [0.0; MAX_PARAMETERS];
+            for k in 0..N {
+                rhs[k] = -g[k];
+            }
+            if let Some(step) = solve(N, damped, rhs) {
+                let mut trial = t;
+                for (value, change) in trial.iter_mut().zip(&step) {
+                    *value += change;
+                }
+                let after = cost(&build(&trial), points, scale);
+                if after.is_finite() && after < now {
+                    let gain = now - after;
+                    t = trial;
+                    best = build(&t);
+                    now = after;
+                    lambda = (lambda * 0.3).max(1e-9);
+                    if gain < 1e-12 * now {
+                        break 'steps;
+                    }
+                    break;
+                }
+            }
+            lambda *= 4.0;
+            if lambda > 1e10 {
+                break 'steps;
+            }
+        }
+    }
+    best
 }
 
 /// What a neighbourhood is made of, for the first guesses.
@@ -828,7 +935,22 @@ fn corners_of(units: &Units, u: u32, out: &mut Vec<u32>) {
     out.dedup();
 }
 
-/// The most rounds of seeds that look again at what `trim_ends` gave up.
+/// A torus or a sphere that took a strip of a chamfer is told by how far its facets lie from it.
+/// The corners of two rings of a cone are on a torus as much as on the cone (a groove whose flanks
+/// slope alike is cyclic in its profile), but a flat facet across a flank is off the torus by the
+/// sag of a chord of its tube, a tenth of a millimetre for a flank a millimetre wide, and off the
+/// cone by the sag of a chord of its ring, a few microns. The cone is the surface when its facets
+/// are off it by at most this share of what they are off the torus or the sphere...
+const CONE_BEATS_ROUND: f64 = 0.25;
+/// ...and by at most this share of the radius where they are (a chord of sixteen degrees of a
+/// ring: a facet that sags more is no facet of a cone that was meshed with any care, and the torus
+/// stays as it was before the cones were looked at).
+const CONE_SAG: f64 = 0.01;
+/// A torus or a sphere is given back when at least this share of its triangles is in pieces that
+/// are cones by these two tests (a torus with a cone beside it is still a torus).
+const CONE_SHARE: f64 = 0.6;
+
+/// The most rounds of seeds that look again at what `trim_ends` or the choice of a family gave up.
 const RETRIES: usize = 2;
 
 impl Family {
@@ -906,7 +1028,7 @@ fn find(cx: &Context, limit: f64, taken: &mut [bool], closed: u8) -> Vec<Found> 
     let mut seeds: Option<Vec<bool>> = None;
     for round in 0..=RETRIES {
         seed_round(&mut search, taken, seeds.as_deref());
-        let freed = trim_ends(
+        let mut freed = trim_ends(
             &units,
             &ok,
             &mut search.done,
@@ -914,6 +1036,13 @@ fn find(cx: &Context, limit: f64, taken: &mut [bool], closed: u8) -> Vec<Found> 
             taken,
             limit,
         );
+        freed.extend(take_apart_cones(
+            &units,
+            &mut search.found,
+            (&mut search.done, taken),
+            limit,
+            &mut search.work,
+        ));
         if freed.is_empty() || round == RETRIES {
             break;
         }
@@ -1308,8 +1437,14 @@ fn fit_family(patch: &Patch, family: Family, limit: f64, work: &mut u64) -> Opti
 /// turn is a twentieth of the radius: a fit that passes through the corners of long facets
 /// and is a dozen radii away from their middles is not the surface they are the facets of.
 fn sag_ok(surface: &Surface, middle: [f64; 3]) -> bool {
+    surface.distance(middle).abs() <= MAX_SAG * sag_radius(surface, middle)
+}
+
+/// The radius that a facet's sag is judged against where `middle` is: the radius of a cylinder or
+/// a sphere, the minor radius of a torus, the distance from the axis along the slant of a cone.
+fn sag_radius(surface: &Surface, middle: [f64; 3]) -> f64 {
     let p = &surface.p;
-    let radius = match surface.family {
+    match surface.family {
         Family::Cylinder => p[6],
         Family::Sphere => p[3],
         Family::Torus => p[7],
@@ -1320,8 +1455,7 @@ fn sag_ok(surface: &Surface, middle: [f64; 3]) -> bool {
             let rho = norm([d[0] - h * a[0], d[1] - h * a[1], d[2] - h * a[2]]);
             rho / p[6].cos().max(0.05)
         }
-    };
-    surface.distance(middle).abs() <= MAX_SAG * radius
+    }
 }
 
 /// Could the surface be one a designer drew? Not a radius smaller than a twentieth of a
@@ -1394,7 +1528,7 @@ fn profile_turn(surface: &Surface, patch: &Patch) -> f64 {
 }
 
 /// The smallest arc of the circle that holds all of the angles.
-fn angular_span(mut angles: Vec<f64>) -> f64 {
+pub(crate) fn angular_span(mut angles: Vec<f64>) -> f64 {
     if angles.len() < 2 {
         return 0.0;
     }
@@ -1404,6 +1538,122 @@ fn angular_span(mut angles: Vec<f64>) -> f64 {
         widest = widest.max(w[1] - w[0]);
     }
     std::f64::consts::TAU - widest
+}
+
+/// The faces found that are a torus or a sphere over strips of cones are taken apart, and their
+/// units are given back with the family of the face, to be seeds of the next round closed to it.
+/// The connected pieces of a face are fitted by cones, and a piece is a cone when every corner of
+/// it is on the cone to the limit, the cone could be drawn (see [`plausible`]) and its facets are
+/// off it by far less than they are off the face (see [`CONE_BEATS_ROUND`], [`CONE_SAG`]); the face
+/// goes when [`CONE_SHARE`] of its triangles are in such pieces.
+fn take_apart_cones(
+    units: &Units,
+    found: &mut Vec<Found>,
+    (done, taken): (&mut [bool], &mut [bool]),
+    limit: f64,
+    work: &mut u64,
+) -> Vec<(u32, Family)> {
+    let planar = units.planar;
+    let mut given_back = Vec::new();
+    let mut k = 0;
+    while k < found.len() {
+        let family = match found[k].surface.kind() {
+            crate::curved::Kind::Torus => Family::Torus,
+            crate::curved::Kind::Sphere => Family::Sphere,
+            _ => {
+                k += 1;
+                continue;
+            }
+        };
+        let members: Vec<u32> = found[k]
+            .members
+            .iter()
+            .copied()
+            .chain(found[k].triangles.iter().map(|&t| planar + t))
+            .collect();
+        let surface = found[k].surface.clone();
+        if !is_cones(units, &members, &|x| surface.distance(x), limit, work) {
+            k += 1;
+            continue;
+        }
+        for &u in &members {
+            done[u as usize] = false;
+            taken[u as usize] = false;
+            given_back.push((u, family));
+        }
+        found.swap_remove(k);
+    }
+    given_back
+}
+
+/// Are the units `members` mostly strips of cones, whose facets are off the surface that `round`
+/// measures from by far more than they are off the cone?
+fn is_cones(
+    units: &Units,
+    members: &[u32],
+    round: &dyn Fn([f64; 3]) -> f64,
+    limit: f64,
+    work: &mut u64,
+) -> bool {
+    let cx = units.cx;
+    let mut cones = 0;
+    for piece in pieces_of(units, members) {
+        let weight = weights_of(units, &piece);
+        if weight < MIN_TRIANGLES {
+            continue;
+        }
+        let patch = patch_of(units, &piece);
+        let Some(cone) = fit_family(&patch, Family::Cone, limit, work) else {
+            continue;
+        };
+        let mut own = Vec::new();
+        let on_it = piece.iter().all(|&u| {
+            corners_of(units, u, &mut own);
+            own.iter()
+                .all(|&v| cone.distance(cx.positions[v as usize]).abs() <= limit)
+        });
+        if !on_it || !plausible(&cone, &patch, cx.tolerance) {
+            continue;
+        }
+        let (mut off_cone, mut off_round, mut sag) = (0.0f64, 0.0f64, 0.0f64);
+        for &u in &piece {
+            corners_of(units, u, &mut own);
+            let middle = middle_of(cx, &own);
+            let off = cone.distance(middle).abs();
+            off_cone = off_cone.max(off);
+            off_round = off_round.max(round(middle).abs());
+            sag = sag.max(off / sag_radius(&cone, middle));
+        }
+        if off_cone <= CONE_BEATS_ROUND * off_round && sag <= CONE_SAG {
+            cones += weight;
+        }
+    }
+    cones as f64 >= CONE_SHARE * weights_of(units, members) as f64
+}
+
+/// The connected pieces of `members`, units that share an edge being connected.
+fn pieces_of(units: &Units, members: &[u32]) -> Vec<Vec<u32>> {
+    let mut left: std::collections::HashSet<u32> = members.iter().copied().collect();
+    let mut pieces = Vec::new();
+    let mut near = Vec::new();
+    for &first in members {
+        if !left.remove(&first) {
+            continue;
+        }
+        let mut piece = vec![first];
+        let mut at = 0;
+        while at < piece.len() {
+            neighbours(units, piece[at], &mut near);
+            at += 1;
+            for &o in &near {
+                if left.remove(&o) {
+                    piece.push(o);
+                }
+            }
+        }
+        pieces.push(piece);
+    }
+    pieces
 }
 
 /// Takes the units round `group` whose corners are on `surface` and that face the way it does,
@@ -2139,7 +2389,7 @@ mod tests {
     /// its own number of points along the arc, so the facets are triangles that zigzag between
     /// rows, and nothing but the two rows of corners on the edges of a flank says what surface it
     /// is.
-    fn groove_sector(angle: f64, columns: usize, flank: f64) -> Vec<Tri> {
+    fn groove_sector(angle: f64, columns: usize, flank: f64, shift: f64) -> Vec<Tri> {
         let rows: [Row; 6] = [
             (6.1, 0.0, columns),
             (6.1, 3.0, columns + 1),
@@ -2182,20 +2432,85 @@ mod tests {
                 triangles.push(facing([quad[0], quad[2], quad[3]], &|_| aside));
             }
         }
-        triangles
+        // Where a part of a few centimetres is in a model of a few hundred: the tolerance of a
+        // model is eight units of the last place of its largest coordinate, and a fit is as near.
+        turned(&triangles, [0.0; 3], [shift, -shift / 2.0, 20.0])
+    }
+
+    #[test]
+    fn the_flanks_of_a_groove_are_cones_and_not_a_torus() {
+        use crate::curved::Kind;
+        // A groove with flanks at 45 degrees has its four rows of corners on one torus, and that
+        // torus took both flanks, with what it grew over, and kept them: a facet across a flank
+        // is off it by a tenth of a millimetre, and off a cone by a few microns.
+        let found = found_in(&groove_sector(2.0, 40, 1.0, 0.0));
+        let kinds: Vec<_> = found.iter().map(|f| f.0).collect();
+        assert!(!kinds.contains(&Kind::Torus), "{kinds:?}");
+        let cones: usize = found
+            .iter()
+            .filter(|f| f.0 == Kind::Cone)
+            .map(|f| f.1)
+            .sum();
+        assert!(cones >= 100, "{cones}: {kinds:?}");
+    }
+
+    #[test]
+    fn a_fillet_of_a_few_facets_across_stays_a_torus() {
+        use crate::curved::Kind;
+        // Six facets across a quarter of a circle: no cone has all seven rows of corners.
+        let found = found_in(&rounded_sector((20.0, FRAC_PI_2, 10.0), 1.0, (36, 6)));
+        let tori = found.iter().filter(|f| f.0 == Kind::Torus).count();
+        assert_eq!(tori, 1, "{found:?}");
+    }
+
+    #[test]
+    fn a_cone_fitted_through_a_strip_comes_to_its_axis_and_its_angle() {
+        // The two rows of corners of a flank a millimetre wide, 500 mm from the origin (the
+        // numbers of an f32), from a cone that is nine tenths of a degree off its axis.
+        let flank = 0.9657f64;
+        let half = 1.0f64.atan2(flank);
+        let centre = [500.0, -250.0, 20.0];
+        let mut points: Vec<[f64; 3]> = Vec::new();
+        for (radius, z, count) in [(6.1, 3.0, 15usize), (7.1, 3.0 + flank, 16)] {
+            for i in 0..count {
+                let theta = 0.7 * i as f64 / (count - 1) as f64;
+                let x = [
+                    centre[0] + radius * theta.cos(),
+                    centre[1] + radius * theta.sin(),
+                    centre[2] + z,
+                ];
+                points.push(x.map(|c| f64::from(c as f32)));
+            }
+        }
+        let tilt = 0.9f64.to_radians();
+        let apex_z = centre[2] + 3.0 - 6.1 / half.tan() - 0.2;
+        let start = surface(
+            Family::Cone,
+            &[
+                tilt.sin(),
+                0.0,
+                tilt.cos(),
+                centre[0],
+                centre[1],
+                apex_z,
+                half - 0.4f64.to_radians(),
+            ],
+        );
+        let fit = refine(&points, start, 5e-4, &mut 0).expect("a fit");
+        let off = fit.axis()[2].abs().acos().to_degrees();
+        assert!(off < 0.05, "the axis is {off} degrees off");
+        let angle = (fit.p[6] - half).to_degrees();
+        assert!(angle.abs() < 0.05, "the angle is {angle} degrees off");
     }
 
     #[test]
     fn a_flank_that_only_a_torus_fits_is_a_cone_when_the_torus_is_closed() {
         use crate::curved::Kind;
         // The corners of the two rows on the edges of a flank (a 46 degree cone between two bores)
-        // are on a torus as much as on the cone, and the seed that is fitted by the torus first
-        // takes the flank: that is the surface it is given. `candidates` takes the units that
-        // `trim_ends` gives back to a round of seeds that the family which gave them up is
-        // closed to: this is that round, on the units of the flank.
-        let triangles = groove_sector(0.7, 14, 0.9657);
-        let open = found_in(&triangles);
-        assert!(open.iter().any(|f| f.0 == Kind::Torus), "{open:?}");
+        // are on a torus as much as on the cone. `candidates` gives the units of a face that it
+        // takes apart to a round of seeds that the family of the face is closed to: this is that
+        // round, on the units of the flank.
+        let triangles = groove_sector(0.7, 14, 0.9657, 500.0);
         let closed = found_closed_to(&triangles, Family::Torus.bit());
         let cones: Vec<_> = closed.iter().filter(|f| f.0 == Kind::Cone).collect();
         assert!(!cones.is_empty(), "{closed:?}");
@@ -2203,8 +2518,8 @@ mod tests {
             let Curved::Cone(c) = surface else {
                 unreachable!()
             };
-            assert!((c.half_angle.to_degrees() - 46.0).abs() < 0.2, "{c:?}");
-            assert!(c.axis[2].abs() > 1.0 - 1e-4, "{c:?}");
+            assert!((c.half_angle.to_degrees() - 46.0).abs() < 0.05, "{c:?}");
+            assert!(c.axis[2].abs() > 0.999_999_6, "{c:?}");
         }
         assert!(closed.iter().all(|f| f.0 != Kind::Torus), "{closed:?}");
     }
