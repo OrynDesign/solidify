@@ -1,0 +1,13 @@
+{
+    "_note": "Tutte le voci sono facoltative: quelle assenti hanno il valore predefinito. Lunghezze in mm, tempi in secondi.",
+    "input_dir": "",
+    "output_dir": "",
+    "time_limit_s": 120,
+    "edges_per_class": 8,
+    "faces_per_class": 4,
+    "chamfer_mm": [1, 0.2, 0.05],
+    "fillet_mm": [1, 0.2],
+    "pull_mm": [0.1, -0.1],
+    "min_edge_mm": 2.0,
+    "min_angle_deg": 20.0
+}

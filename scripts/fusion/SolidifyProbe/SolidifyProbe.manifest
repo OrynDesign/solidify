@@ -1,0 +1,13 @@
+{
+    "autodeskProduct": "Fusion",
+    "type": "script",
+    "id": "06e69c6b-4ff3-4f16-a9ae-f71920792493",
+    "author": "Solidify",
+    "description": {
+        "": "Prova i file STEP di Solidify: importa ogni file di una cartella in un documento nuovo, prova smussi, raccordi e Premi/Tira (annullati subito) e scrive un rapporto. Non salva e non modifica nulla."
+    },
+    "version": "1.0",
+    "runOnStartup": false,
+    "supportedOS": "windows|mac",
+    "editEnabled": true
+}
