@@ -62,6 +62,10 @@ pub struct Checks {
     /// that bends with radius `r`, so a fraction of a tenth means a surface that turns by about
     /// a radian over one facet (a very coarse mesh); more means that the surface wanders.
     pub off_mesh: f64,
+    /// The largest of the distances of the two kinds as a multiple of what is allowed at the point
+    /// (`allowed`, one number for each triangle of the patch, in `check_at_the_knots`): 1 or less
+    /// when none is farther than it may be; 0 when nothing was allowed to be measured against.
+    pub over_allowed: f64,
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -152,6 +156,66 @@ pub(crate) fn check(
     vertex_distances: &[f64],
     samples_per_edge: usize,
 ) -> Checks {
+    check_by(
+        surface,
+        Data {
+            uv,
+            positions,
+            triangles,
+        },
+        vertex_distances,
+        samples_per_edge,
+        false,
+        &[],
+    )
+}
+
+/// [`check`], with at least `samples_per_edge` points to a side and more where the surface has its knots close together
+/// over the triangle ([`BSplineSurface::points_to_a_side`]): a surface with many control points for the data it follows
+/// can have a dip between the points that the mesh alone would put there. `allowed` is how far the surface may be from
+/// each triangle of the patch (see [`Checks::over_allowed`]).
+pub(crate) fn check_at_the_knots(
+    surface: &BSplineSurface,
+    uv: &[[f64; 2]],
+    positions: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    vertex_distances: &[f64],
+    samples_per_edge: usize,
+    allowed: &[f64],
+) -> Checks {
+    check_by(
+        surface,
+        Data {
+            uv,
+            positions,
+            triangles,
+        },
+        vertex_distances,
+        samples_per_edge,
+        true,
+        allowed,
+    )
+}
+
+/// What a check looks at of a patch: the parameters of its vertices, their positions and its triangles.
+struct Data<'a> {
+    uv: &'a [[f64; 2]],
+    positions: &'a [[f64; 3]],
+    triangles: &'a [[u32; 3]],
+}
+
+fn check_by(
+    surface: &BSplineSurface,
+    Data {
+        uv,
+        positions,
+        triangles,
+    }: Data,
+    vertex_distances: &[f64],
+    samples_per_edge: usize,
+    at_the_knots: bool,
+    allowed: &[f64],
+) -> Checks {
     // The triangles round every vertex, to look through for the nearest to a point of the surface.
     let mut start = vec![0u32; positions.len() + 1];
     for t in triangles {
@@ -170,10 +234,13 @@ pub(crate) fn check(
             cursor[c as usize] += 1;
         }
     }
-    let weights = samples(samples_per_edge.max(1));
-    let mut to_surface = Vec::with_capacity(weights.len() * triangles.len());
-    let mut to_mesh = Vec::with_capacity(weights.len() * triangles.len());
+    let least = samples_per_edge.max(1);
+    let mut weights_of: std::collections::BTreeMap<usize, Vec<[f64; 3]>> =
+        std::collections::BTreeMap::new();
+    let mut to_surface = Vec::with_capacity(triangles.len() * samples(least).len());
+    let mut to_mesh = Vec::with_capacity(triangles.len() * samples(least).len());
     let mut off_mesh: f64 = 0.0;
+    let mut over_allowed: f64 = 0.0;
     let mut ring: Vec<u32> = Vec::new();
     for (index, &[a, b, c]) in triangles.iter().enumerate() {
         let corners = [a as usize, b as usize, c as usize];
@@ -194,7 +261,13 @@ pub(crate) fn check(
                 .max(length(at(1), at(2)))
                 .max(length(at(2), at(0)))
         };
-        for w in &weights {
+        let each = if at_the_knots {
+            surface.points_to_a_side(corners.map(|c| uv[c]), least)
+        } else {
+            least
+        };
+        let weights = weights_of.entry(each).or_insert_with(|| samples(each));
+        for w in weights.iter() {
             let mut x = [0.0; 3];
             let mut p = [0.0; 2];
             for (k, &v) in corners.iter().enumerate() {
@@ -208,6 +281,7 @@ pub(crate) fn check(
             to_surface.push(to);
             let s = surface.point(p[0], p[1]);
             let mut best = f64::INFINITY;
+            let mut nearest = index;
             for &other in &ring {
                 let [oa, ob, oc] = triangles[other as usize];
                 let d = point_triangle_distance(
@@ -216,11 +290,20 @@ pub(crate) fn check(
                     positions[ob as usize],
                     positions[oc as usize],
                 );
-                best = best.min(d);
+                if d < best {
+                    (best, nearest) = (d, other as usize);
+                }
             }
             to_mesh.push(best);
             if longest > 0.0 {
                 off_mesh = off_mesh.max(to.max(best) / longest);
+            }
+            // the mesh point against what its own triangle allows, the point of the surface against what the triangle
+            // nearest to it does
+            if let (Some(&own), Some(&near)) = (allowed.get(index), allowed.get(nearest)) {
+                over_allowed = over_allowed
+                    .max(to / own.max(f64::MIN_POSITIVE))
+                    .max(best / near.max(f64::MIN_POSITIVE));
             }
         }
     }
@@ -229,6 +312,7 @@ pub(crate) fn check(
         mesh_to_surface: Distances::of(&to_surface),
         surface_to_mesh: Distances::of(&to_mesh),
         off_mesh,
+        over_allowed,
     }
 }
 

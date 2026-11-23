@@ -218,3 +218,126 @@ pub(crate) fn plate_top(nx: usize, ny: usize) -> (crate::Mesh, usize) {
     });
     (mesh_of(&positions, &triangles), triangles.len())
 }
+
+/// The height of the top of the rippled block over a block of size `(w, h)`: a ripple along each side and a narrow hill,
+/// smooth, with no symmetry and no analytic form (so no recogniser takes it). The ripples add (no term of them has
+/// twist), so that a facet of the grid is off the surface by what the turn of the mesh across its edges says; a surface
+/// that twists is off its facets by up to three times that, and the check of the sag that the writer makes would take
+/// it for a surface that wanders.
+pub(crate) fn ripple(x: f64, y: f64, w: f64, h: f64) -> f64 {
+    let (u, v) = (x / w, y / h);
+    let ridge = 0.6 * (std::f64::consts::TAU * 1.3 * u + 0.4).sin()
+        + 0.4 * (std::f64::consts::TAU * 0.9 * v).cos();
+    let hill = (-((u - 0.3).powi(2) + (v - 0.6).powi(2)) / 0.03).exp();
+    0.25 * w + 0.08 * w * ridge + 0.05 * w * hill
+}
+
+/// A closed block `w` by `h` with a flat bottom, four straight walls and the top `z = ripple(x, y)` over a regular grid
+/// of `nx` by `ny` cells (each cut along its shorter diagonal): a part with a free-form face and nothing else free-form. The
+/// triangles in the form the readers give, with the normals out of the solid.
+pub(crate) fn rippled_block(nx: usize, ny: usize, (w, h): (f64, f64)) -> Vec<[[f32; 3]; 3]> {
+    let top = |i: usize, j: usize| {
+        let (x, y) = (w * i as f64 / nx as f64, h * j as f64 / ny as f64);
+        [x as f32, y as f32, ripple(x, y, w, h) as f32]
+    };
+    let bottom = |i: usize, j: usize| {
+        [
+            (w * i as f64 / nx as f64) as f32,
+            (h * j as f64 / ny as f64) as f32,
+            0.0f32,
+        ]
+    };
+    let sq = |p: [f32; 3], q: [f32; 3]| {
+        (0..3)
+            .map(|k| (f64::from(p[k]) - f64::from(q[k])).powi(2))
+            .sum::<f64>()
+    };
+    let mut all: Vec<[[f32; 3]; 3]> = Vec::new();
+    for (corner, up) in [
+        (&top as &dyn Fn(usize, usize) -> [f32; 3], true),
+        (&bottom, false),
+    ] {
+        for i in 0..nx {
+            for j in 0..ny {
+                let (a, b, c, d) = (
+                    corner(i, j),
+                    corner(i + 1, j),
+                    corner(i + 1, j + 1),
+                    corner(i, j + 1),
+                );
+                let cells = if sq(a, c) <= sq(b, d) {
+                    [[a, b, c], [a, c, d]]
+                } else {
+                    [[a, b, d], [b, c, d]]
+                };
+                for t in cells {
+                    // counter-clockwise seen from above: the top faces up; the bottom is turned over
+                    all.push(if up { t } else { [t[0], t[2], t[1]] });
+                }
+            }
+        }
+    }
+    let tops = all.len();
+    let mut wall = |p: [usize; 2], q: [usize; 2]| {
+        let (a, b) = (top(p[0], p[1]), top(q[0], q[1]));
+        let (c, d) = (bottom(q[0], q[1]), bottom(p[0], p[1]));
+        all.push([a, b, c]);
+        all.push([a, c, d]);
+    };
+    for i in 0..nx {
+        wall([i, 0], [i + 1, 0]);
+        wall([i + 1, ny], [i, ny]);
+    }
+    for j in 0..ny {
+        wall([nx, j], [nx, j + 1]);
+        wall([0, j + 1], [0, j]);
+    }
+    // A wall is flat and square to the axes: turn each so that its normal points away from the middle of the block.
+    let middle = [w as f32 / 2.0, h as f32 / 2.0, 0.0];
+    for t in &mut all[tops..] {
+        let sub = |p: [f32; 3], q: [f32; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+        let (u, v) = (sub(t[1], t[0]), sub(t[2], t[0]));
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let out = sub(t[0], middle);
+        if n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0.0 {
+            t.swap(1, 2);
+        }
+    }
+    all
+}
+
+/// `triangles` scaled by `scale`, turned by `turn` radians about the axis `axis` (through the origin) and moved by
+/// `shift`, in that order, with the corners rounded to `f32` as a reader does.
+pub(crate) fn moved(
+    triangles: &[[[f32; 3]; 3]],
+    scale: f64,
+    (axis, turn): ([f64; 3], f64),
+    shift: [f64; 3],
+) -> Vec<[[f32; 3]; 3]> {
+    let length = axis.iter().map(|a| a * a).sum::<f64>().sqrt();
+    let k = axis.map(|a| a / length);
+    let (sin, cos) = turn.sin_cos();
+    let rotate = |p: [f64; 3]| -> [f64; 3] {
+        // Rodrigues' formula
+        let cross = [
+            k[1] * p[2] - k[2] * p[1],
+            k[2] * p[0] - k[0] * p[2],
+            k[0] * p[1] - k[1] * p[0],
+        ];
+        let dot = k[0] * p[0] + k[1] * p[1] + k[2] * p[2];
+        std::array::from_fn(|i| p[i] * cos + cross[i] * sin + k[i] * dot * (1.0 - cos))
+    };
+    triangles
+        .iter()
+        .map(|t| {
+            t.map(|corner| {
+                let p = rotate(corner.map(|c| f64::from(c) * scale));
+                std::array::from_fn(|i| (p[i] + shift[i]) as f32)
+            })
+        })
+        .collect()
+}

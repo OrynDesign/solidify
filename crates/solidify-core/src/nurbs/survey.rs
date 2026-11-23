@@ -14,7 +14,7 @@
 //! Every patch is then studied by [`study_patch`](super::study_patch).
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
 
 use super::boundary::Plane;
 use super::study::{Outcome, PatchStudy, StudyOptions, study_patch_across};
@@ -168,26 +168,26 @@ fn centroids(mesh: &Mesh) -> Vec<[f64; 3]> {
 }
 
 /// A triangle and its distance from a seed, ordered so that a `BinaryHeap` gives the nearest.
-struct Reach {
+struct Frontier {
     distance: f64,
     node: u32,
 }
 
-impl PartialEq for Reach {
+impl PartialEq for Frontier {
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other) == Ordering::Equal
     }
 }
 
-impl Eq for Reach {}
+impl Eq for Frontier {}
 
-impl PartialOrd for Reach {
+impl PartialOrd for Frontier {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl Ord for Reach {
+impl Ord for Frontier {
     fn cmp(&self, other: &Self) -> Ordering {
         other
             .distance
@@ -196,32 +196,46 @@ impl Ord for Reach {
     }
 }
 
+/// How far a piece may reach from its seed when a region is cut.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Reach {
+    /// In the cost of the cut: crossing a triangle costs one, and bending by a degree costs one.
+    Cost(f64),
+    /// This fraction of the distance from the first seed to the farthest triangle of the region: the region is cut into
+    /// pieces about that much smaller.
+    Fraction(f64),
+}
+
 /// Cuts a smooth region (triangles in ascending order, joined by the edges that
 /// `smooth_neighbours` lists) into pieces by shape; the triangles of every piece, each in
 /// ascending order, the pieces in the order of their seeds.
 fn cut_by_shape(
     region: &[u32],
     neighbours: &[Vec<(u32, f64)>],
-    radius: f64,
+    reach: Reach,
     min_triangles: usize,
 ) -> Vec<Vec<u32>> {
     let n = region.len();
     let mut distance = vec![f64::INFINITY; n];
     let mut label = vec![u32::MAX; n];
     let mut seeds: Vec<u32> = Vec::new();
-    let mut heap: BinaryHeap<Reach> = BinaryHeap::new();
+    let mut heap: BinaryHeap<Frontier> = BinaryHeap::new();
     let limit = (n / min_triangles.max(1)).max(1);
     let mut seed = 0u32;
+    let mut radius = match reach {
+        Reach::Cost(radius) => radius,
+        Reach::Fraction(_) => f64::INFINITY,
+    };
     loop {
         let k = seeds.len() as u32;
         seeds.push(seed);
         distance[seed as usize] = 0.0;
         label[seed as usize] = k;
-        heap.push(Reach {
+        heap.push(Frontier {
             distance: 0.0,
             node: seed,
         });
-        while let Some(Reach { distance: d, node }) = heap.pop() {
+        while let Some(Frontier { distance: d, node }) = heap.pop() {
             if d > distance[node as usize] {
                 continue;
             }
@@ -230,7 +244,7 @@ fn cut_by_shape(
                 if nd < distance[other as usize] {
                     distance[other as usize] = nd;
                     label[other as usize] = k;
-                    heap.push(Reach {
+                    heap.push(Frontier {
                         distance: nd,
                         node: other,
                     });
@@ -244,6 +258,9 @@ fn cut_by_shape(
                 far = i;
                 far_distance = d;
             }
+        }
+        if let (Reach::Fraction(fraction), 1) = (reach, seeds.len()) {
+            radius = fraction * far_distance;
         }
         if far_distance < radius || seeds.len() >= limit {
             break;
@@ -259,6 +276,108 @@ fn cut_by_shape(
     pieces
 }
 
+/// What the cut of a region by shape needs of every triangle of the mesh.
+pub(crate) struct Shape {
+    normals: Vec<[f64; 3]>,
+    centroids: Vec<[f64; 3]>,
+}
+
+impl Shape {
+    /// The unit normals and the centroids of the triangles of `mesh`.
+    pub(crate) fn of(mesh: &Mesh) -> Shape {
+        Shape {
+            normals: unit_normals(mesh),
+            centroids: centroids(mesh),
+        }
+    }
+}
+
+/// Cuts `region` (a smooth region or a piece of one, triangles in ascending order) into pieces by shape, as far as
+/// `reach` says; the triangles of every piece in ascending order.
+pub(crate) fn cut_region(
+    topology: &Topology,
+    shape: &Shape,
+    region: &[u32],
+    options: &StudyOptions,
+    reach: Reach,
+) -> Vec<Vec<u32>> {
+    let cosine = options.crease_degrees.to_radians().cos();
+    let (normals, centroid) = (&shape.normals, &shape.centroids);
+    // The smooth neighbours of every triangle with the cost of crossing to them.
+    let mut lengths: Vec<f64> = Vec::new();
+    let mut raw: Vec<Vec<(u32, f64, f64)>> = vec![Vec::new(); region.len()];
+    for (i, &t) in region.iter().enumerate() {
+        for &(edge, _) in &topology.sides[t as usize] {
+            let [x, y] = topology.edge_triangles[edge as usize];
+            let other = if x == t { y } else { x };
+            let Ok(at) = region.binary_search(&other) else {
+                continue;
+            };
+            if dot(normals[t as usize], normals[other as usize]) < cosine {
+                continue;
+            }
+            let d = norm(sub(centroid[t as usize], centroid[other as usize]));
+            let bend = dot(normals[t as usize], normals[other as usize])
+                .clamp(-1.0, 1.0)
+                .acos()
+                .to_degrees();
+            raw[i].push((at as u32, d, bend));
+            lengths.push(d);
+        }
+    }
+    lengths.sort_by(f64::total_cmp);
+    let unit = lengths
+        .get(lengths.len() / 2)
+        .copied()
+        .unwrap_or(1.0)
+        .max(1e-300);
+    let neighbours: Vec<Vec<(u32, f64)>> = raw
+        .iter()
+        .map(|list| {
+            list.iter()
+                .map(|&(o, d, bend)| (o, d / unit + bend))
+                .collect()
+        })
+        .collect();
+    cut_by_shape(region, &neighbours, reach, options.min_triangles)
+}
+
+/// The pieces of a cut with every flat face of a few triangles (a candidate: the facet of a curved surface) wholly in
+/// one of them, the one that holds most of its triangles: a face of the file can be in one patch only. Empty pieces are
+/// gone.
+pub(crate) fn claim_faces(analysis: &Analysis, pieces: Vec<Vec<u32>>) -> Vec<Vec<u32>> {
+    let mut counts: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (k, piece) in pieces.iter().enumerate() {
+        for &t in piece {
+            if let Owner::Face(i) = analysis.owner(t as usize) {
+                counts.entry(i).or_insert_with(|| vec![0; pieces.len()])[k] += 1;
+            }
+        }
+    }
+    // The first piece on a tie.
+    let owner: BTreeMap<usize, usize> = counts
+        .iter()
+        .map(|(&face, held)| {
+            let most = held.iter().copied().max().unwrap_or(0);
+            (face, held.iter().position(|&n| n == most).unwrap_or(0))
+        })
+        .collect();
+    let mut claimed: Vec<Vec<u32>> = vec![Vec::new(); pieces.len()];
+    for (k, piece) in pieces.iter().enumerate() {
+        for &t in piece {
+            match analysis.owner(t as usize) {
+                Owner::Face(i) => claimed[owner[&i]].push(t),
+                Owner::Patch(_) => claimed[k].push(t),
+            }
+        }
+    }
+    for piece in &mut claimed {
+        piece.sort_unstable();
+    }
+    claimed.retain(|piece| !piece.is_empty());
+    claimed
+}
+
 /// The patches of the free-form regions of `analysis`: the smooth region each belongs to and its triangles
 /// in ascending order, region by region; the number of candidate triangles and of regions.
 pub(crate) fn layout(
@@ -268,12 +387,12 @@ pub(crate) fn layout(
 ) -> (Vec<(usize, Vec<u32>)>, usize, usize) {
     let mesh = analysis.mesh();
     let mask = candidates(analysis, options);
-    let normals = unit_normals(mesh);
+    let shape = Shape::of(mesh);
     let cosine = options.crease_degrees.to_radians().cos();
     let smooth = |a: u32, b: u32| {
         mask[a as usize]
             && mask[b as usize]
-            && dot(normals[a as usize], normals[b as usize]) >= cosine
+            && dot(shape.normals[a as usize], shape.normals[b as usize]) >= cosine
     };
     // Smooth regions: candidates joined across edges that do not bend sharply.
     let mut sets = DisjointSets::new(mesh.triangles.len());
@@ -295,57 +414,15 @@ pub(crate) fn layout(
         }
         regions[region_of_root[root] as usize].push(t);
     }
-    let centroid = centroids(mesh);
-    let mut local = vec![u32::MAX; mesh.triangles.len()];
     let mut patches = Vec::new();
     for (index, region) in regions.iter().enumerate() {
         let pieces: Vec<Vec<u32>> = if region.len() <= options.max_patch_triangles {
             vec![region.clone()]
         } else {
-            for (i, &t) in region.iter().enumerate() {
-                local[t as usize] = i as u32;
-            }
-            // The smooth neighbours of every triangle with the cost of crossing to them.
-            let mut lengths: Vec<f64> = Vec::new();
-            let mut raw: Vec<Vec<(u32, f64, f64)>> = vec![Vec::new(); region.len()];
-            for (i, &t) in region.iter().enumerate() {
-                for &(edge, _) in &topology.sides[t as usize] {
-                    let [x, y] = topology.edge_triangles[edge as usize];
-                    let other = if x == t { y } else { x };
-                    if local[other as usize] == u32::MAX || !smooth(t, other) {
-                        continue;
-                    }
-                    let d = norm(sub(centroid[t as usize], centroid[other as usize]));
-                    let bend = dot(normals[t as usize], normals[other as usize])
-                        .clamp(-1.0, 1.0)
-                        .acos()
-                        .to_degrees();
-                    raw[i].push((local[other as usize], d, bend));
-                    lengths.push(d);
-                }
-            }
-            lengths.sort_by(f64::total_cmp);
-            let unit = lengths
-                .get(lengths.len() / 2)
-                .copied()
-                .unwrap_or(1.0)
-                .max(1e-300);
-            let neighbours: Vec<Vec<(u32, f64)>> = raw
-                .iter()
-                .map(|list| {
-                    list.iter()
-                        .map(|&(o, d, bend)| (o, d / unit + bend))
-                        .collect()
-                })
-                .collect();
-            for &t in region {
-                local[t as usize] = u32::MAX;
-            }
-            cut_by_shape(
-                region,
-                &neighbours,
-                options.layout_radius,
-                options.min_triangles,
+            let reach = Reach::Cost(options.layout_radius);
+            claim_faces(
+                analysis,
+                cut_region(topology, &shape, region, options, reach),
             )
         };
         patches.extend(
@@ -608,6 +685,58 @@ mod tests {
                 .windows(2)
                 .all(|w| w[0].region <= w[1].region)
         );
+    }
+
+    #[test]
+    fn a_region_is_cut_into_pieces_by_a_fraction_of_its_reach() {
+        let analysis = analysis_of(40, 30);
+        let options = StudyOptions::default();
+        let topology = Topology::build(analysis.mesh()).expect("a closed mesh");
+        let shape = Shape::of(analysis.mesh());
+        let (patches, _, _) = layout(&analysis, &topology, &options);
+        let (_, region) = patches
+            .iter()
+            .max_by_key(|(_, p)| p.len())
+            .expect("a patch");
+        let pieces = cut_region(&topology, &shape, region, &options, Reach::Fraction(0.5));
+        assert!(pieces.len() >= 2, "{}", pieces.len());
+        // They share the region out: each in ascending order, none in two.
+        assert!(pieces.iter().all(|p| p.windows(2).all(|w| w[0] < w[1])));
+        let mut all: Vec<u32> = pieces.concat();
+        all.sort_unstable();
+        assert_eq!(&all, region);
+        // A reach longer than the region leaves it whole.
+        let whole = cut_region(&topology, &shape, region, &options, Reach::Fraction(1.5));
+        assert_eq!(whole.len(), 1);
+        assert_eq!(&whole[0], region);
+    }
+
+    #[test]
+    fn a_flat_face_goes_wholly_to_the_piece_that_holds_most_of_it() {
+        let analysis = analysis_of(20, 15);
+        let (face, triangles) = (0..analysis.faces().len())
+            .map(|i| {
+                let t: Vec<u32> = (0..analysis.mesh().triangles.len() as u32)
+                    .filter(|&t| matches!(analysis.owner(t as usize), Owner::Face(f) if f == i))
+                    .collect();
+                (i, t)
+            })
+            .find(|(_, t)| t.len() >= 4)
+            .expect("a face of four triangles");
+        // Two against the rest: the rest hold more of it.
+        let pieces = vec![triangles[..2].to_vec(), triangles[2..].to_vec()];
+        let claimed = claim_faces(&analysis, pieces);
+        assert_eq!(claimed.len(), 1, "{face}");
+        assert_eq!(claimed[0], triangles);
+        // The same number in each: the first piece takes it.
+        let even = &triangles[..triangles.len() / 2 * 2];
+        let tie = vec![
+            even[..even.len() / 2].to_vec(),
+            even[even.len() / 2..].to_vec(),
+        ];
+        let claimed = claim_faces(&analysis, tie);
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0], even);
     }
 
     #[test]

@@ -73,11 +73,11 @@ pub(crate) fn number(x: f64) -> String {
 }
 
 /// The patches of a survey whose outline, curves and chords together, is within ten tolerances of the surface: the ones
-/// that a writer which keeps a patch as triangles beyond that (`MAX_OFFSET` of `nurbs_faces.rs` on `sw-dev`) would write
+/// that a writer which keeps a patch as triangles beyond that (`MAX_OFFSET` of `nurbs_faces.rs`) would write
 /// as faces on their surfaces. Patches and triangles; then the same with the chords that the file has today, which is
 /// what the curves and the chords that follow the surface add.
 fn writable(survey: &Survey) -> [usize; 4] {
-    let limit = 10.0 * StudyOptions::default().tolerance;
+    let limit = super::study::MAX_OFFSET * StudyOptions::default().tolerance;
     let mut count = [0usize; 4];
     for p in &survey.patches {
         if let Outcome::Fitted(f) = &p.study.outcome
