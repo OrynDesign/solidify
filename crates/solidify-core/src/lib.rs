@@ -14,6 +14,8 @@
 
 mod bands;
 pub mod batch;
+mod blend;
+mod blend_surface;
 mod brep;
 mod chords;
 pub mod convert;
