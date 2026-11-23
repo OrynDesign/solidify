@@ -135,7 +135,46 @@ pub(crate) fn span_of(knots: &[f64], count: usize, u: f64) -> usize {
     find_span(knots, count, u)
 }
 
+/// A surface is looked at this many times in every knot span that a triangle covers, in each direction: a cubic has at
+/// most two turning points in a span, and four points find a dip of its depth a quarter of a span wide or more.
+pub(crate) const POINTS_PER_SPAN: usize = 4;
+/// The most points to a side that a triangle is looked at with, however narrow the spans it covers (the cost of a look
+/// goes with their square).
+pub(crate) const MOST_POINTS: usize = 32;
+
+/// The smallest gap between the distinct knots that lies over `[low, high]`.
+fn narrowest_span(knots: &[f64], low: f64, high: f64) -> f64 {
+    let mut narrowest = f64::INFINITY;
+    for w in knots.windows(2) {
+        let width = w[1] - w[0];
+        if width > 0.0 && w[1] > low && w[0] < high {
+            narrowest = narrowest.min(width);
+        }
+    }
+    narrowest
+}
+
 impl BSplineSurface {
+    /// How many points to a side a triangle, whose corners have the parameters `corners`, is to be looked at with so
+    /// that every knot span of the surface that it covers gets [`POINTS_PER_SPAN`] of them in each direction: at least
+    /// `least` and at most [`MOST_POINTS`]. A surface with many control points for the data it follows (the knots close
+    /// together where its error was) can have a dip between the points that the mesh alone would put there.
+    pub(crate) fn points_to_a_side(&self, corners: [[f64; 2]; 3], least: usize) -> usize {
+        let mut needed = least;
+        for (k, knots) in [(0, &self.knots_u), (1, &self.knots_v)] {
+            let low = corners.iter().map(|c| c[k]).fold(f64::INFINITY, f64::min);
+            let high = corners
+                .iter()
+                .map(|c| c[k])
+                .fold(f64::NEG_INFINITY, f64::max);
+            let span = narrowest_span(knots, low, high);
+            if span.is_finite() {
+                needed = needed.max((POINTS_PER_SPAN as f64 * (high - low) / span).ceil() as usize);
+            }
+        }
+        needed.min(MOST_POINTS.max(least))
+    }
+
     /// The surface with these knots and control points (row by row).
     pub(crate) fn new(
         knots_u: Vec<f64>,

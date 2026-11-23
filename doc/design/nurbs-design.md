@@ -17,6 +17,13 @@ found and fitted, what the writer does with them, the limits, and what is left.
   `--no-fit`). Without the option nothing changes in any file. An independent evaluator in `step/testkit.rs`
   (tests only) reads the faces back: the distance of every corner and edge point from the surface, the volume and
   the area; seven negative tests check that a corrupted file is refused for the stated reason.
+- **Cut, choose, guard.** A patch that fails for a reason that smaller pieces may not have (its surface wanders or
+  leaves the facets, its outline is too far from it, it crosses the plane of a flat face) is cut into pieces by a fraction of
+  its reach, every flat facet face going wholly to the piece that holds most of its triangles, three times at most, and the
+  pieces are tried in its place. Of the surfaces that result the ones that take the most faces for what they spend of two
+  budgets (3e-4 of the area of the mesh and 5e-4 of its volume, the fractions of the 1e-3 that the checks of the part allow
+  a curved face) are written first. Whatever is written passes the checks below and, as the last one, that no edge of the
+  file is run along twice the same way (a face that is, stays triangles).
 - **In Fusion** (2706.1.17): the files of the model F with B-spline faces and with B-spline curves for the edges,
   written by Solidify, open as one solid each; chamfer, fillet and Press/Pull work on the B-spline edges and faces;
   no warning; volumes 1,302.0 and 1,296.787 mm3, as predicted (the lower one is the file whose three large patches
@@ -87,7 +94,28 @@ not cut, only against flat faces.
 **The uncertainty the file declares** is four times the largest distance of a corner or edge point from its surface
 (`Brep::nurbs_mismatch`), not the 1e-3 of the fit. A patch whose chords are farther than ten tolerances from the surface
 (`MAX_OFFSET`) stays triangles, so the declared uncertainty is at most 0.04 mm at the default tolerance; the plain
-files declare 7e-5 to 9e-3.
+files declare 7e-5 to 9e-3. The chords against no plane are followed (the surface is fitted again to points of them) from a
+quarter of that distance (`FOLLOW_OFFSET`): waiting until one was ten tolerances off left most parts declaring four times
+that. Limiting every edge to a quarter of it (a declared 0.01) was measured too: it keeps most of the faces of the other
+models and none of the gain on the model D (1,978 faces against 1,399) and the model C (2,488 against 2,242).
+
+**A surface is kept only where it follows the mesh between its vertices.** The declared uncertainty measures the vertices
+and the edges, and a surface can pass through every vertex and leave the mesh between them: the check of 0.2 of the longest
+side of a facet let faces out that were 0.1 to 0.55 mm from a mesh that was within 0.002 of the true part (the CAD part
+meshed finely, `scripts/truth_bench.py`). The writer now measures the final patch as `scripts/check_fidelity.py` does: points
+on the surface (five to a side of every triangle, twelve where that comes within a third of the limit, more where the knots
+are close), the exact distance to the nearest triangle, and the same for points of the mesh to the surface. What is allowed
+at a point is a sum of terms, each a multiple of a size that the data give: twice the largest distance of a vertex of the
+patch from the surface (the surface is fitted to the vertices, it does not go through each), the distance of the edges of
+the patch (a quarter of what the file declares), twice the sag of the triangles (`facet_sags`: a smooth surface through the
+corners of a facet bulges out of it by height times turn over eight across each edge, summed, and along a chain of
+creases that turns, as for a circle of N segments; an edge that turns by more than the survey's crease angle gives none)
+and the noise of the numbers of the mesh. A patch over the limit is cut and tried again, then stays triangles. On the ten
+parts of the bench (coarse and medium meshes) the farthest B-spline face from the true part went from 0.34 and 0.55 mm to
+0.031 and 0.026 (the mesh itself is 0.033 and 0.021 off), and `check_fidelity.py` passes the 16 of 20 outputs that it did not
+fail already in the default mode (the four others fail the volume of the coarse mesh, 1.1e-3, with or without `--nurbs`).
+A surface that twists (two crossing ripples) is off its facets by up to three times the sag that the turns say, and the
+check takes it for a surface that wanders: those patches stay triangles.
 
 **`--nurbs` follows the default search.** The search by fitting finds exact cylinders, cones and tori (the
 model F's 111 cylinders, 20 cones and 20 tori), and a B-spline face is an approximation, so exact first. With the
@@ -100,7 +128,9 @@ and the tab rim: 3,351 mesh faces become 3 faces, with 8 edge curves).
 
 **A patch is replaced only if** it holds every face it touches whole (a flat facet of up to 12 triangles may lie in
 two pieces of a cut), its outline is a closed chain with no vertex visited twice, its loops are one outer loop and
-holes, its faces are in one shell, it passes the check at 12 points and `MAX_OFFSET`. Otherwise it stays triangles
+holes, its faces are in one shell, its outline does not come within a tolerance of itself (two parts of it that far apart
+along it are one place to the file: OpenCASCADE joins the vertices and the face is a loop that crosses itself, which made a
+solid invalid on a model of the corpus), it passes the check of the sag and `MAX_OFFSET`. Otherwise it stays triangles
 and `NurbsReport::kept` counts the reason (`convert` prints it).
 
 ## Blends: the strips that one ball radius explains (`blend.rs`, `blend_surface.rs`)
@@ -153,13 +183,18 @@ where the outline runs along a blended face.
 
 ## Limits and what to remember
 
-- **Large models gain little and `--nurbs` costs time** on them (the model E, the model B, the model A: a few hundred to
-  a few thousand more triangles in B-spline faces, 2.7 to 3.3 times the seconds, for example 10.9 to 29.0 s on the model A). What keeps their
-  patches out is, first, the cuts between two patches of one smooth region (85%, 98% and 73% of the outline edges
-  of the model E, the model B and the model A are such cuts; the outline is farther than ten tolerances from
-  the surface) and, second, the faces that a cut goes through (a flat facet of a few triangles falls in two patches).
-  Other reasons: crumbs under 20 triangles, patches that fold under the map, patches that wander, outlines that touch
-  themselves.
+- **Large models** (faces, seconds, against the `--nurbs` before the cuts, the chords and the guard): the model A 130,595 to
+  38,085 (55 to 82 s), the model E 43,064 to 27,149 (35 to 54 s), the model B 145,987 to 148,300 (120 to about 240 s on a loaded
+  server). The model B is rough at 1e-3 to 3e-3, and the guard keeps most of what the cuts find as triangles; the others gain
+  because the chords of the cuts between two patches are followed and the patches are laid out by face. All three are valid in
+  OpenCASCADE (the model B needs 2.8 GB) and `check_fidelity.py` passes the model E and the model B; the model A fails the box by
+  4 micrometres (3 allowed) at one face of 0.4 mm2. What still keeps patches out: crumbs under 20 triangles, patches that fold
+  under the map, patches that wander, outlines that touch themselves.
+- **The corpus** (28 models of the dev half, against the `--nurbs` before): the faces 168,435 to 153,618 (-9%) and the
+  STEP bytes -8%; the median model is unchanged, 7 models gain more than 5% (corpus-24 -58%, corpus-54 -32%, corpus-26 -30%,
+  corpus-11 -28%) and 5 lose more than 5%: the ones whose earlier B-spline faces failed `check_fidelity.py` (corpus-32 at a ratio of
+  1.04 to what is allowed, corpus-01 at 4.1) and are triangles now. Before the guard the faces were -24%; the difference is
+  what the mesh does not say.
 - On the mechanical models the outlines are mostly against flat faces, which the curves serve; the patches left
   there are few and small (model F: 17 small patches, 5 pass; a band of 1,657 triangles on a tight roundover needs a
   cross-section fitted along a spine, which nothing here covers).
@@ -172,31 +207,30 @@ where the outline runs along a blended face.
   valid for OpenCASCADE, volume and area match; a CAD that dislikes degenerate edges may say something.
 - The independent reader cannot read the torus faces that end in chords with a seam (model F) nor a cylinder with arcs on
   three circles (model D), with or without B-spline faces; those models are judged by OpenCASCADE.
-- OpenCASCADE was not run on the `--nurbs` files of the model E, the model B and the model A (it needs 1.6 to 3.4 GB). The
-  `--nurbs` files of the model D, the model F and the model C pass.
-- The surfaces of the model F that follow the chords are not checked against a truth (there is none): they are
-  within the limit of the facets and of the vertices, and the edges within five tolerances of the chords. The
-  curves were checked against exact surfaces and against the true surface of a synthetic plate in the tests.
+- The `--nurbs` files of the model D, the model F, the model C, the model E and the model B pass `check_fidelity.py`.
+- There is a truth for ten CAD parts (`scripts/truth_bench.py`): the B-spline faces are within 0.03 mm of it at the most,
+  median 0.001 (medium meshes), about as far as the input mesh is. Where a mesh is coarse (a tolerance of 5e-4 of the
+  diagonal) there are few B-spline faces (75 on the ten parts, against 1,221 with the medium mesh): the mesh cannot say
+  more than its facets do, and the surfaces would only round it off.
 - The model B stays 98% triangles.
 
-## What is left: slice C (measured, not built)
+## What is left
 
-1. **Follow the chords of every run that stays chords**, including the cuts between patches and the runs against
-   no plane (`Kept::NoPlane` joined to `Kept::Tangent` and `Kept::NoCut` in `follow_chords`: a one-word change that was
-   measured and is not in the code). Both neighbours then end within five tolerances of the same polyline and the
-   edge stays a polyline. Measured with the writer: the model B from 155,389 faces to 40,279 (51 MB instead of 90 MB), the
-   model E 43,050 to 33,029, the model A 141,096 to 121,455, the model F 1,726 to 1,253. The price is 1.3 to 2.9 times
-   the control points and up to 2.5 times the time (the model B 46 s to 114 s). To be production code it needs the choice
-   of the points of a chord (a chord of 0.3 mm needs one point, not seven), a limit on the control points it may add, a test
-   with two patches cut along a known curve, and OpenCASCADE on the model E and the model A. About a day.
-2. **Lay the patches out by face**: after the cut, give every candidate face wholly to one patch (the one that
-   holds most of its triangles), so that a flat facet is not split. The survey counts up to +88,768 triangles for the model A
-   and +10,765 for the model E. About a day.
-3. Later, if the declared uncertainty matters (0.04 mm): shared curves and corners as exact edges, which needs both surfaces
-   fitted to the same curve. Three to four days; the gain is the uncertainty, not the faces.
+Built since the first version: following the chords of every run that stays chords, the cuts between patches included
+(`Kept::NoPlane` joined to `Tangent` and `NoCut` in `follow_chords`, from a quarter of `MAX_OFFSET`); the layout by face
+(`claim_faces`: every flat facet face goes wholly to one piece of a cut); the cut of a patch that fails; the choice of what
+to write by faces per budget spent; the guard of fidelity.
+
+1. **Shared curves and corners as exact edges**, if the declared uncertainty matters (0.04 mm at most): both surfaces fitted
+   to the same curve. Three to four days; the gain is the uncertainty, not the faces.
+2. **`PCURVE`s** (the 2D curves of the edges in the parameter square, which the fit knows): OpenCASCADE rebuilds them by
+   projecting the 3D curves on the surface and gets it wrong for a thin ribbon and for an outline that comes within the
+   tolerance of itself; those patches stay triangles today.
+3. **A surface that twists** is kept as triangles by the guard (see above); an estimate of the sag that counts the twist of
+   the mesh would let more of them through.
 
 Corners (vertices where three or more patches or faces meet) would be mesh vertices that never move. A patch that
 folds, wanders after every weight or cannot reach the tolerance is written as its triangles, so nothing needs a second pass.
 
-Not verified: Fusion on files with chord-following surfaces (not in the code); Fusion on B-spline edge curves of the
-models other than the model F; OpenCASCADE on the `--nurbs` files of the large models.
+Not verified: Fusion on files with chord-following surfaces; Fusion on B-spline edge curves of the models other than the
+model F.

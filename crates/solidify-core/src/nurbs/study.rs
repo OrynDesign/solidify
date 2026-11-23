@@ -55,6 +55,9 @@ pub struct StudyOptions {
     /// A flat face of at most this many triangles is taken for a facet of a curved surface and
     /// counted with the free-form ones (surveys only).
     pub max_facet_triangles: usize,
+    /// A patch that a writer cannot make a face of, for a reason that smaller pieces may not have, is cut into pieces and
+    /// they are tried instead; a piece that fails is cut again, this many times at most (zero: never).
+    pub max_cuts: usize,
 }
 
 impl Default for StudyOptions {
@@ -69,6 +72,7 @@ impl Default for StudyOptions {
             layout_radius: 45.0,
             crease_degrees: 35.0,
             max_facet_triangles: 12,
+            max_cuts: 3,
         }
     }
 }
@@ -218,6 +222,9 @@ pub struct PatchStudy {
     pub median_edge: f64,
     /// What came of it.
     pub outcome: Outcome,
+    /// The fit and the runs of the outline of a patch with an outline study, for a writer to take as they are (it
+    /// would make them again from the same input).
+    pub(crate) fitted: Option<Box<(PatchFit, Vec<Edge>)>>,
 }
 
 impl PatchStudy {
@@ -361,6 +368,7 @@ impl LocalPatch {
 }
 
 /// A patch fitted: the surface, the parameters of its vertices and the measurements.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PatchFit {
     pub surface: BSplineSurface,
     /// The parameters of the vertices on the surface (a curve of the outline starts from them).
@@ -460,28 +468,33 @@ const CHORD_POINTS: usize = 8;
 const CHORD_REFINEMENTS: usize = 8;
 
 /// The surface of `fit` made again so that it passes near the chords of the runs that stay chords: the plane across is
-/// (nearly) tangent to it, or what lies across is no plane at all (a cut between two patches, a cylinder, a cone, loose
-/// triangles: the neighbour keeps the chords as its own edges, so the surface has to be on them). Such a chord is within
+/// (nearly) tangent to it, or (when `no_plane`) what lies across is no plane at all (a cut between two patches, a
+/// cylinder, a cone, loose triangles: the neighbour keeps the chords as its own edges, so the surface has to be on
+/// them). Such a chord is within
 /// `s * s / (2 r)` of the true surface (`s` the sag of the true rim from the chord, `r` the radius of the fillet across
 /// it: a few thousandths of a millimetre), where a surface controlled at the vertices only is a tenth of a millimetre
 /// off it between two vertices a few millimetres apart. The
 /// points of every such chord that are farther than the tolerance from the surface, at the eighths of its length, join
 /// `points` (the ones of the earlier rounds stay), and the surface is fitted to them as well as to the vertices, refined
 /// from the knots it has until the vertices are within the tolerance and the points within [`CHORD_FACTOR`] times it.
-/// `None` when there is nothing new to follow, or when that cannot be had, or makes the surface leave the facets.
+/// `None` when there is nothing new to follow, or when that cannot be had, or makes the surface leave the facets. The
+/// chords against no plane are followed only when `no_plane` says so.
 fn follow_chords(
     patch: &LocalPatch,
     fit: &PatchFit,
     edges: &[Edge],
     points: &mut Vec<([f64; 3], [f64; 2])>,
     options: &StudyOptions,
+    no_plane: bool,
 ) -> Option<PatchFit> {
     let (n, known) = (patch.positions.len(), points.len());
     for e in edges {
-        if !matches!(
-            e.shape,
-            EdgeShape::Chords(Kept::Tangent(_) | Kept::NoCut | Kept::NoPlane)
-        ) {
+        let follow = match e.shape {
+            EdgeShape::Chords(Kept::Tangent(_) | Kept::NoCut) => true,
+            EdgeShape::Chords(Kept::NoPlane) => no_plane,
+            _ => false,
+        };
+        if !follow {
             continue;
         }
         for w in e.vertices.windows(2) {
@@ -536,8 +549,19 @@ fn follow_chords(
     })
 }
 
+/// How many tolerances a surface may go across the plane of a flat face that its outline runs against, where its mesh does
+/// not, and the farthest that an edge of a patch may be from its surface (the file declares four times that).
+pub(crate) const MAX_OFFSET: f64 = 10.0;
+
+/// The chords against no plane (the cuts between patches, curved faces) are followed only when one of them is farther
+/// from the surface than this many tolerances: a quarter of [`MAX_OFFSET`], because the file declares four times how far
+/// its edges are from their surfaces, so where the refit pulls the chords in it declares at most [`MAX_OFFSET`]
+/// tolerances. Waiting until one was [`MAX_OFFSET`] tolerances off left most of the parts declaring four times that.
+pub(crate) const FOLLOW_OFFSET: f64 = MAX_OFFSET / 4.0;
+
 /// [`fit_local`], and the runs of the outline of the fitted patch ([`outline_edges`]) with the surface made again to
-/// follow the chords that stay (see [`follow_chords`]): the surface and its edges, which belong together.
+/// follow the chords that stay (see [`follow_chords`]): the surface and its edges, which belong together. The chords
+/// against no plane are followed only when one of them is farther from the surface than [`FOLLOW_OFFSET`] tolerances.
 pub(crate) fn fit_with_edges(
     patch: &LocalPatch,
     options: &StudyOptions,
@@ -546,12 +570,22 @@ pub(crate) fn fit_with_edges(
     let mut fit = fit_local(patch, options)?;
     let mut edges = outline_edges(patch, &fit.surface, &fit.uv, across, options.tolerance);
     let mut points = Vec::new();
-    for _ in 0..CHORD_ROUNDS {
-        let Some(better) = follow_chords(patch, &fit, &edges, &mut points, options) else {
-            break;
+    for no_plane in [false, true] {
+        let far = |e: &Edge| {
+            matches!(e.shape, EdgeShape::Chords(Kept::NoPlane))
+                && e.chords > FOLLOW_OFFSET * options.tolerance
         };
-        fit = better;
-        edges = outline_edges(patch, &fit.surface, &fit.uv, across, options.tolerance);
+        if no_plane && !edges.iter().any(far) {
+            break;
+        }
+        for _ in 0..CHORD_ROUNDS {
+            let Some(better) = follow_chords(patch, &fit, &edges, &mut points, options, no_plane)
+            else {
+                break;
+            };
+            fit = better;
+            edges = outline_edges(patch, &fit.surface, &fit.uv, across, options.tolerance);
+        }
     }
     Ok((fit, edges))
 }
@@ -581,15 +615,18 @@ pub(crate) fn study_patch_across(
 ) -> PatchStudy {
     let patch = LocalPatch::new(mesh, triangles);
     let fitted = match across {
-        Some(across) => fit_with_edges(&patch, options, across)
-            .map(|(fit, edges)| (fit, Some(Box::new(BoundaryStudy::of(&edges))))),
+        Some(across) => {
+            fit_with_edges(&patch, options, across).map(|(fit, edges)| (fit, Some(edges)))
+        }
         None => fit_local(&patch, options).map(|fit| (fit, None)),
     };
+    let mut kept = None;
     let outcome = match fitted {
-        Ok((fit, boundary)) => {
+        Ok((fit, edges)) => {
+            let boundary = edges.as_deref().map(|e| Box::new(BoundaryStudy::of(e)));
             let control = (fit.surface.nu * fit.surface.nv) as u64;
             let curves = boundary.as_ref().map_or(0, |b| b.curve_points as u64);
-            Outcome::Fitted(Fit {
+            let outcome = Outcome::Fitted(Fit {
                 control_points: [fit.surface.nu, fit.surface.nv],
                 rounds: fit.rounds,
                 area_spread: fit.area_spread,
@@ -600,7 +637,11 @@ pub(crate) fn study_patch_across(
                     + BYTES_PER_SURFACE,
                 fairness: fit.fairness,
                 boundary,
-            })
+            });
+            if let Some(edges) = edges {
+                kept = Some(Box::new((fit, edges)));
+            }
+            outcome
         }
         Err(skip) => Outcome::Skipped(skip),
     };
@@ -617,6 +658,7 @@ pub(crate) fn study_patch_across(
         longest_edge,
         median_edge,
         outcome,
+        fitted: kept,
     }
 }
 
@@ -972,6 +1014,7 @@ mod tests {
             std::slice::from_ref(&run),
             &mut points,
             &options,
+            true,
         )
         .expect("the chords are on the true surface");
         // Seven points to a chord at most, on the chords, and the surface is within the tolerance of the vertices
@@ -995,10 +1038,18 @@ mod tests {
                 &better,
                 std::slice::from_ref(&run),
                 &mut points,
-                &options
+                &options,
+                true
             )
             .is_none()
         );
+        // The chords against no plane are left alone unless they are asked for.
+        if matches!(kept, Kept::NoPlane) {
+            let mut fresh = Vec::new();
+            let runs = std::slice::from_ref(&run);
+            let alone = follow_chords(&patch, &fit, runs, &mut fresh, &options, false);
+            assert!(alone.is_none() && fresh.is_empty());
+        }
     }
 
     #[test]
@@ -1016,7 +1067,8 @@ mod tests {
                 &fit,
                 std::slice::from_ref(&run),
                 &mut Vec::new(),
-                &options
+                &options,
+                true
             )
             .is_none()
         );
@@ -1055,6 +1107,28 @@ mod tests {
         let (fit, again) = fit_with_edges(&patch, &options, &across).expect("fits");
         assert_eq!(fit.surface.to_bytes(), plain.surface.to_bytes());
         assert_eq!(again, edges);
+    }
+
+    #[test]
+    fn a_study_keeps_the_fit_that_a_writer_would_make_again() {
+        let (mesh, count) = plate_top(30, 22);
+        let (triangles, options) = (all(count), StudyOptions::default());
+        let across = |_: u32, _: u32| -> Option<(usize, Plane)> { None };
+        let study = study_patch_across(&mesh, &triangles, count, &options, Some(&across));
+        let kept = study
+            .fitted
+            .as_deref()
+            .expect("a fitted patch with an outline");
+        let patch = LocalPatch::new(&mesh, &triangles);
+        let (fit, edges) = fit_with_edges(&patch, &options, &across).expect("fits");
+        assert_eq!(kept.0.surface.to_bytes(), fit.surface.to_bytes());
+        assert_eq!(kept.1, edges);
+        // With nothing said about what lies across the outline there are no runs, and nothing is kept.
+        assert!(
+            study_patch(&mesh, &triangles, count, &options)
+                .fitted
+                .is_none()
+        );
     }
 
     #[test]
