@@ -828,20 +828,121 @@ fn corners_of(units: &Units, u: u32, out: &mut Vec<u32>) {
     out.dedup();
 }
 
+/// The most rounds of seeds that look again at what `trim_ends` gave up.
+const RETRIES: usize = 2;
+
+impl Family {
+    /// The bit that stands for the family in what a unit has been refused by.
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
+    fn of_kind(kind: crate::curved::Kind) -> Option<Family> {
+        use crate::curved::Kind;
+        match kind {
+            Kind::Cylinder => Some(Family::Cylinder),
+            Kind::Sphere => Some(Family::Sphere),
+            Kind::Cone => Some(Family::Cone),
+            Kind::Torus => Some(Family::Torus),
+            Kind::Extrusion => None,
+        }
+    }
+}
+
+/// What the rounds of the search share.
+struct Search<'a> {
+    units: &'a Units<'a>,
+    ok: &'a [bool],
+    around: &'a Around,
+    limit: f64,
+    /// What the fits may cost altogether, all the rounds together: distance evaluations, counted
+    /// and not timed, so that the same input is searched as far on every run. A mesh that has no
+    /// surface to find (a free-form hull of a hundred thousand triangles) is given up after this
+    /// much.
+    budget: u64,
+    work: u64,
+    /// The units that a surface of this search has taken.
+    done: Vec<bool>,
+    found: Vec<Found>,
+    /// For every unit, the families that gave it up (see [`find`]), as bits.
+    refused: Vec<u8>,
+}
+
 /// The surfaces that the units not `taken` are made of, found by fitting, with `limit` the
 /// most a corner on the boundary of a surface may be off it. Marks what they take in `taken`.
+///
+/// A surface that `trim_ends` takes apart (its edges against loose triangles were chords that were
+/// too far from it) gives its units back, and they were looked at once: a strip of a chamfer that a
+/// torus took first, a neighbourhood that only a torus fits, is a cone to the seeds that look at it
+/// again. So the units that were given up are seeds in another round, to which the family that
+/// gave them up is closed, a few rounds at most.
 pub(crate) fn candidates(cx: &Context, limit: f64, taken: &mut [bool]) -> Vec<Found> {
+    find(cx, limit, taken, 0)
+}
+
+/// [`candidates`] with the families that are bits of `closed` (see [`Family::bit`]) closed to every
+/// seed from the start.
+fn find(cx: &Context, limit: f64, taken: &mut [bool], closed: u8) -> Vec<Found> {
     let planar = cx.regions.planes.len() as u32;
     let units = Units { cx, planar };
     let count = taken.len();
     let ok = eligible(&units, taken);
-    if ok.iter().filter(|&&k| k).count() > MAX_UNITS {
+    let eligible_units = ok.iter().filter(|&&k| k).count();
+    if eligible_units > MAX_UNITS {
         return Vec::new();
     }
     let around = Around::new(cx);
-    let mut done = vec![false; count];
+    let mut search = Search {
+        units: &units,
+        ok: &ok,
+        around: &around,
+        limit,
+        budget: (WORK_PER_UNIT * eligible_units as u64).clamp(MIN_WORK, MAX_WORK),
+        work: 0,
+        done: vec![false; count],
+        found: Vec::new(),
+        refused: vec![closed; count],
+    };
+    let mut seeds: Option<Vec<bool>> = None;
+    for round in 0..=RETRIES {
+        seed_round(&mut search, taken, seeds.as_deref());
+        let freed = trim_ends(
+            &units,
+            &ok,
+            &mut search.done,
+            &mut search.found,
+            taken,
+            limit,
+        );
+        if freed.is_empty() || round == RETRIES {
+            break;
+        }
+        let mut next = vec![false; count];
+        for (u, family) in freed {
+            next[u as usize] = true;
+            search.refused[u as usize] |= family.bit();
+        }
+        seeds = Some(next);
+    }
+    search.found
+}
+
+/// One round of seeds: every unit that is not taken in the first, only the `seeds` after it.
+fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>) {
+    let units = search.units;
+    let cx = units.cx;
+    let planar = units.planar;
+    let (ok, around, limit, budget) = (search.ok, search.around, search.limit, search.budget);
+    let (done, found, work, refused) = (
+        &mut search.done,
+        &mut search.found,
+        &mut search.work,
+        &search.refused,
+    );
+    let count = ok.len();
+    // What a seed has to look at is what no surface has taken.
+    let live: Vec<bool> = (0..count).map(|u| ok[u] && !done[u]).collect();
     let mut tried = vec![false; count];
-    let mut found: Vec<Found> = Vec::new();
     let mut near: Vec<u32> = Vec::new();
     // Seeds: where the surface turns most first (a fillet turns by several degrees from one
     // facet to the next; a flat wall that is two triangles is not looked at before the fillets
@@ -853,13 +954,13 @@ pub(crate) fn candidates(cx: &Context, limit: f64, taken: &mut [bool]) -> Vec<Fo
     let mut depth = vec![DEPTH; count];
     let mut queue = VecDeque::new();
     for u in 0..count as u32 {
-        if !ok[u as usize] {
+        if !live[u as usize] {
             continue;
         }
-        neighbours(&units, u, &mut near);
+        neighbours(units, u, &mut near);
         if near
             .iter()
-            .any(|&o| !ok[o as usize] || dot(units.normal(u), units.normal(o)) < CREASE)
+            .any(|&o| !live[o as usize] || dot(units.normal(u), units.normal(o)) < CREASE)
         {
             depth[u as usize] = 0;
             queue.push_back(u);
@@ -869,9 +970,9 @@ pub(crate) fn candidates(cx: &Context, limit: f64, taken: &mut [bool]) -> Vec<Fo
         if depth[u as usize] + 1 >= DEPTH {
             continue;
         }
-        neighbours(&units, u, &mut near);
+        neighbours(units, u, &mut near);
         for &o in &near {
-            if ok[o as usize] && depth[o as usize] > depth[u as usize] + 1 {
+            if live[o as usize] && depth[o as usize] > depth[u as usize] + 1 {
                 depth[o as usize] = depth[u as usize] + 1;
                 queue.push_back(o);
             }
@@ -879,42 +980,36 @@ pub(crate) fn candidates(cx: &Context, limit: f64, taken: &mut [bool]) -> Vec<Fo
     }
     let mut order: Vec<(f64, u32)> = Vec::new();
     for u in 0..count as u32 {
-        if !ok[u as usize] {
+        if !live[u as usize] {
             continue;
         }
-        neighbours(&units, u, &mut near);
+        neighbours(units, u, &mut near);
         let turn = near
             .iter()
-            .filter(|&&o| ok[o as usize])
+            .filter(|&&o| live[o as usize])
             .map(|&o| 1.0 - dot(units.normal(u), units.normal(o)))
             .fold(0.0f64, f64::max);
-        if turn >= MIN_SEED_TURN {
+        if turn >= MIN_SEED_TURN && seeds.is_none_or(|s| s[u as usize]) {
             order.push((turn + 10.0 * f64::from(depth[u as usize]), u));
         }
     }
     order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    // What the fits may cost altogether: distance evaluations, counted and not timed, so that the
-    // same input is searched as far on every run. A mesh that has no surface to find (a free-form
-    // hull of a hundred thousand triangles) is given up after this much.
-    let budget =
-        (WORK_PER_UNIT * ok.iter().filter(|&&k| k).count() as u64).clamp(MIN_WORK, MAX_WORK);
-    let mut work = 0u64;
     for &(_, seed) in &order {
         if done[seed as usize] || tried[seed as usize] {
             continue;
         }
-        if work > budget {
+        if *work > budget {
             break;
         }
         let mut best: Option<(Surface, Vec<u32>)> = None;
         let mut last_group: Vec<u32> = Vec::new();
         'sizes: for &size in &SEED_SIZES {
-            let group = neighbourhood(&units, &ok, &done, seed, size);
+            let group = neighbourhood(units, ok, done, seed, size);
             last_group.clone_from(&group);
-            if group.iter().map(|&u| weight(&units, u)).sum::<usize>() < MIN_TRIANGLES.min(size) {
+            if group.iter().map(|&u| weight(units, u)).sum::<usize>() < MIN_TRIANGLES.min(size) {
                 continue;
             }
-            let patch = patch_of(&units, &group);
+            let patch = patch_of(units, &group);
             if flat(&patch, limit) {
                 continue;
             }
@@ -927,10 +1022,10 @@ pub(crate) fn candidates(cx: &Context, limit: f64, taken: &mut [bool]) -> Vec<Fo
                     Family::Sphere => thickness >= 0.005,
                     Family::Torus => true,
                 };
-                if !spread {
+                if !spread || refused[seed as usize] & family.bit() != 0 {
                     continue;
                 }
-                let Some(surface) = fit_family(&patch, family, limit, &mut work) else {
+                let Some(surface) = fit_family(&patch, family, limit, work) else {
                     continue;
                 };
                 // The units of the neighbourhood that are on it start the growth, the rest are
@@ -940,16 +1035,16 @@ pub(crate) fn candidates(cx: &Context, limit: f64, taken: &mut [bool]) -> Vec<Fo
                     .iter()
                     .copied()
                     .filter(|&u| {
-                        corners_of(&units, u, &mut own);
+                        corners_of(units, u, &mut own);
                         own.iter()
                             .all(|&v| surface.distance(cx.positions[v as usize]).abs() <= limit)
                             && sag_ok(&surface, middle_of(cx, &own))
                     })
                     .collect();
-                if weights_of(&units, &inside) < MIN_TRIANGLES.min(size) {
+                if weights_of(units, &inside) < MIN_TRIANGLES.min(size) {
                     continue;
                 }
-                if !plausible(&surface, &patch_of(&units, &inside), cx.tolerance) {
+                if !plausible(&surface, &patch_of(units, &inside), cx.tolerance) {
                     continue;
                 }
                 best = Some((surface, inside));
@@ -966,17 +1061,9 @@ pub(crate) fn candidates(cx: &Context, limit: f64, taken: &mut [bool]) -> Vec<Fo
             }
             continue;
         };
-        let members = grow(&units, &ok, &done, group, surface, limit, &mut work);
+        let members = grow(units, ok, done, group, surface, limit, work);
         let grown = members.clone();
-        match settle(
-            &units,
-            &around,
-            members,
-            surface,
-            limit,
-            cx.tolerance,
-            &mut work,
-        ) {
+        match settle(units, around, members, surface, limit, cx.tolerance, work) {
             Some(group) => {
                 for &u in &group.members {
                     done[u as usize] = true;
@@ -998,8 +1085,6 @@ pub(crate) fn candidates(cx: &Context, limit: f64, taken: &mut [bool]) -> Vec<Fo
             }
         }
     }
-    trim_ends(&units, &ok, &mut done, &mut found, taken, limit);
-    found
 }
 
 /// What the faces found have against loose triangles is a chain of chords, and `brep` gives a face
@@ -1015,8 +1100,10 @@ fn trim_ends(
     found: &mut Vec<Found>,
     taken: &mut [bool],
     limit: f64,
-) {
+) -> Vec<(u32, Family)> {
     let planar = units.planar;
+    // The units that faces gave up, and the family of the surface that did.
+    let mut freed: Vec<(u32, Family)> = Vec::new();
     loop {
         let mut changed = false;
         let mut k = 0;
@@ -1045,10 +1132,12 @@ fn trim_ends(
                 continue;
             }
             changed = true;
+            let family = Family::of_kind(surface.kind());
             for &u in &unit_list {
                 if !kept_set.contains(&u) {
                     done[u as usize] = false;
                     taken[u as usize] = false;
+                    freed.extend(family.map(|f| (u, f)));
                 }
             }
             if kept.is_none() {
@@ -1062,7 +1151,7 @@ fn trim_ends(
             }
         }
         if !changed {
-            return;
+            return freed;
         }
     }
 }
@@ -1792,6 +1881,11 @@ mod tests {
     /// The surfaces that fitting alone finds in the mesh of a rounded sector (a wall along an
     /// arc and a quarter of a torus over it), whichever way the part lies.
     fn found_in(triangles: &[Tri]) -> Vec<(crate::curved::Kind, usize, Curved)> {
+        found_closed_to(triangles, 0)
+    }
+
+    /// As [`found_in`] with the families that are bits of `closed` closed to the seeds.
+    fn found_closed_to(triangles: &[Tri], closed: u8) -> Vec<(crate::curved::Kind, usize, Curved)> {
         let part = part(triangles);
         let regions = grow(&part.mesh, &part.topology);
         let cx = build_context(
@@ -1803,7 +1897,7 @@ mod tests {
         );
         let mut taken = vec![false; regions.planes.len() + part.mesh.triangles.len()];
         let limit = regions.boundary_tolerance;
-        candidates(&cx, limit, &mut taken)
+        find(&cx, limit, &mut taken, closed)
             .into_iter()
             .map(|f| {
                 let count = f
@@ -1984,5 +2078,134 @@ mod tests {
         // A box: six flat faces, nothing curved.
         let found = found_in(&crate::testutil::cube([0.0; 3], 10.0, false));
         assert!(found.is_empty(), "{found:?}");
+    }
+
+    /// A row of points on an arc about the z axis: its radius, its height and how many parts of
+    /// the angle there are between its points.
+    type Row = (f64, f64, usize);
+
+    /// The `i`th point of a row along `angle` radians.
+    fn row_point(angle: f64, (radius, z, parts): Row, i: usize) -> [f32; 3] {
+        let theta = if i == parts {
+            angle
+        } else {
+            angle * i as f64 / parts as f64
+        };
+        [
+            (radius * theta.cos()) as f32,
+            (radius * theta.sin()) as f32,
+            z as f32,
+        ]
+    }
+
+    /// The triangle turned to face the way `towards` says from its middle.
+    fn facing(tri: Tri, towards: &dyn Fn([f64; 3]) -> [f64; 3]) -> Tri {
+        let [p, q, r] = tri.map(|v| v.map(f64::from));
+        let middle: [f64; 3] = std::array::from_fn(|k| (p[k] + q[k] + r[k]) / 3.0);
+        if dot(cross(sub(q, p), sub(r, p)), towards(middle)) < 0.0 {
+            [tri[0], tri[2], tri[1]]
+        } else {
+            tri
+        }
+    }
+
+    /// The triangles between two rows of points that have their own number of parts: they zigzag
+    /// from one row to the other, and no two of them are coplanar.
+    fn zigzag_strip(
+        angle: f64,
+        (a, b): (Row, Row),
+        towards: &dyn Fn([f64; 3]) -> [f64; 3],
+    ) -> Vec<Tri> {
+        let point = |row: Row, i: usize| row_point(angle, row, i);
+        let mut triangles = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        while i < a.2 || j < b.2 {
+            let next_a = j == b.2 || (i < a.2 && (i + 1) * b.2 <= (j + 1) * a.2);
+            let tri = if next_a {
+                i += 1;
+                [point(a, i - 1), point(a, i), point(b, j)]
+            } else {
+                j += 1;
+                [point(a, i), point(b, j), point(b, j - 1)]
+            };
+            triangles.push(facing(tri, towards));
+        }
+        triangles
+    }
+
+    /// A sector of an annulus (inner radius 6.1, outer 10, 10 tall, `angle` radians) with a groove
+    /// in its inner wall (to radius 7.1, 3.6 mm wide at the floor, flanks that rise `flank` mm
+    /// over the 1 mm they go in), the way an exporter writes it: every row of the inner wall has
+    /// its own number of points along the arc, so the facets are triangles that zigzag between
+    /// rows, and nothing but the two rows of corners on the edges of a flank says what surface it
+    /// is.
+    fn groove_sector(angle: f64, columns: usize, flank: f64) -> Vec<Tri> {
+        let rows: [Row; 6] = [
+            (6.1, 0.0, columns),
+            (6.1, 3.0, columns + 1),
+            (7.1, 3.0 + flank, columns),
+            (7.1, 6.6, columns + 1),
+            (6.1, 6.6 + flank, columns),
+            (6.1, 10.0, columns + 1),
+        ];
+        // The outer wall has a row at the height of every row of the inner one, which is what the
+        // ends have corners at.
+        let outer: Vec<Row> = rows.iter().map(|r| (10.0, r.1, columns)).collect();
+        let inward = |m: [f64; 3]| [-m[0], -m[1], 0.0];
+        let outward = |m: [f64; 3]| [m[0], m[1], 0.0];
+        let mut triangles = Vec::new();
+        for pair in rows.windows(2) {
+            triangles.extend(zigzag_strip(angle, (pair[0], pair[1]), &inward));
+        }
+        for pair in outer.windows(2) {
+            triangles.extend(zigzag_strip(angle, (pair[0], pair[1]), &outward));
+        }
+        let floor = zigzag_strip(angle, (rows[0], outer[0]), &|_| [0.0, 0.0, -1.0]);
+        let top = zigzag_strip(angle, (rows[5], outer[5]), &|_| [0.0, 0.0, 1.0]);
+        triangles.extend(floor);
+        triangles.extend(top);
+        // The two ends, in the planes through the axis: the rows of the inner wall joined to the
+        // outer wall by straight lines.
+        for (theta, sign) in [(0.0, -1.0), (angle, 1.0)] {
+            let aside = [-sign * f64::sin(theta), sign * f64::cos(theta), 0.0];
+            let at = |radius: f64, z: f64| row_point(theta, (radius, z, 1), 1);
+            for pair in rows.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                let (lower, upper) = ((a.0, a.1), (b.0, b.1));
+                let quad = [
+                    at(lower.0, lower.1),
+                    at(upper.0, upper.1),
+                    at(10.0, upper.1),
+                    at(10.0, lower.1),
+                ];
+                triangles.push(facing([quad[0], quad[1], quad[2]], &|_| aside));
+                triangles.push(facing([quad[0], quad[2], quad[3]], &|_| aside));
+            }
+        }
+        triangles
+    }
+
+    #[test]
+    fn a_flank_that_only_a_torus_fits_is_a_cone_when_the_torus_is_closed() {
+        use crate::curved::Kind;
+        // The corners of the two rows on the edges of a flank (a 46 degree cone between two bores)
+        // are on a torus as much as on the cone, and the seed that is fitted by the torus first
+        // takes the flank: that is the surface it is given. `candidates` takes the units that
+        // `trim_ends` gives back to a round of seeds that the family which gave them up is
+        // closed to: this is that round, on the units of the flank.
+        let triangles = groove_sector(0.7, 14, 0.9657);
+        let open = found_in(&triangles);
+        assert!(open.iter().any(|f| f.0 == Kind::Torus), "{open:?}");
+        let closed = found_closed_to(&triangles, Family::Torus.bit());
+        let cones: Vec<_> = closed.iter().filter(|f| f.0 == Kind::Cone).collect();
+        assert!(!cones.is_empty(), "{closed:?}");
+        for (_, _, surface) in &cones {
+            let Curved::Cone(c) = surface else {
+                unreachable!()
+            };
+            assert!((c.half_angle.to_degrees() - 46.0).abs() < 0.2, "{c:?}");
+            assert!(c.axis[2].abs() > 1.0 - 1e-4, "{c:?}");
+        }
+        assert!(closed.iter().all(|f| f.0 != Kind::Torus), "{closed:?}");
     }
 }

@@ -608,5 +608,95 @@ class OneSolidEndToEnd(unittest.TestCase):
         self.assertNotIn("[time]", out)
 
 
+@unittest.skipUnless(vs.HAVE_OCC, "OpenCASCADE is not installed (pip install cadquery-ocp)")
+class BoxOfBSplineFaces(unittest.TestCase):
+    """`shape_box`: the faces on B-spline surfaces are measured from a tessellation, not from the UV rectangle of
+    their surface (OpenCASCADE's exact box of such a face, in `solidify convert --nurbs` files, sticks out of the face)."""
+
+    @staticmethod
+    def narrow_oblique_face():
+        """A face on a bicubic surface with a bump (z up to 4 mm), bounded in UV by a narrow parallelogram that runs
+        along the diagonal, and the box of 40,000 points of that parallelogram (the truth, to the noise of sampling)."""
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
+        from OCP.BRepLib import BRepLib
+        from OCP.Geom2d import Geom2d_Line, Geom2d_TrimmedCurve
+        from OCP.GeomAPI import GeomAPI_PointsToBSplineSurface
+        from OCP.gp import gp_Dir2d, gp_Pnt, gp_Pnt2d
+
+        try:
+            from OCP.collections import Array2_gp_Pnt as Grid
+        except ImportError:  # OpenCASCADE 7
+            from OCP.TColgp import TColgp_Array2OfPnt as Grid
+        grid = Grid(1, 9, 1, 9)
+        for i in range(9):
+            for j in range(9):
+                x, y = 10.0 * i / 8, 10.0 * j / 8
+                grid.SetValue(i + 1, j + 1, gp_Pnt(x, y, 4.0 * math.sin(x / 2.0) * math.cos(y / 2.5)))
+        surface = GeomAPI_PointsToBSplineSurface(grid, 3, 3).Surface()
+        corners = [(0.15, 0.1), (0.25, 0.1), (0.95, 0.85), (0.85, 0.85)]
+        wire = BRepBuilderAPI_MakeWire()
+        for k in range(4):
+            (ua, va), (ub, vb) = corners[k], corners[(k + 1) % 4]
+            line = Geom2d_Line(gp_Pnt2d(ua, va), gp_Dir2d(ub - ua, vb - va))
+            wire.Add(BRepBuilderAPI_MakeEdge(Geom2d_TrimmedCurve(line, 0.0, math.hypot(ub - ua, vb - va)), surface).Edge())
+        face = BRepBuilderAPI_MakeFace(surface, wire.Wire(), True).Face()
+        BRepLib.BuildCurves3d_s(face)
+        points = []
+        for s in range(201):
+            ua, va = (corners[0][0] + (corners[3][0] - corners[0][0]) * s / 200.0, corners[0][1] + (corners[3][1] - corners[0][1]) * s / 200.0)
+            ub, vb = (corners[1][0] + (corners[2][0] - corners[1][0]) * s / 200.0, corners[1][1] + (corners[2][1] - corners[1][1]) * s / 200.0)
+            for t in range(200):
+                p = surface.Value(ua + (ub - ua) * t / 199.0, va + (vb - va) * t / 199.0)
+                points.append((p.X(), p.Y(), p.Z()))
+        return face, [min(p[i] for p in points) for i in range(3)] + [max(p[i] for p in points) for i in range(3)]
+
+    def test_a_narrow_oblique_face_is_boxed_to_its_tessellation_and_leaves_none_behind(self):
+        from OCP.BRep import BRep_Tool
+        from OCP.TopLoc import TopLoc_Location
+
+        face, truth = self.narrow_oblique_face()
+        box = vs.shape_box(face, [face], [face])
+        for got, want in zip(box, truth):
+            self.assertLessEqual(abs(got - want), vs.BSPLINE_BOX_DEFLECTION, (box, truth))
+        self.assertIsNone(BRep_Tool.Triangulation_s(face, TopLoc_Location()))  # the volume must not meet it
+
+    def test_a_face_that_cannot_be_tessellated_keeps_the_exact_box(self):
+        from OCP.BRep import BRep_Builder
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakePolygon
+        from OCP.gp import gp_Pnt
+        from OCP.TopoDS import TopoDS_Face
+
+        face, _ = self.narrow_oblique_face()
+        surface = vs.BRep_Tool.Surface_s(face)
+        polygon = BRepBuilderAPI_MakePolygon()  # edges with no PCURVE: nothing to tessellate from
+        for u, v in ((0.15, 0.1), (0.25, 0.1), (0.95, 0.85), (0.85, 0.85)):
+            p = surface.Value(u, v)
+            polygon.Add(gp_Pnt(p.X(), p.Y(), p.Z()))
+        polygon.Close()
+        bare = TopoDS_Face()
+        builder = BRep_Builder()
+        builder.MakeFace(bare, surface, 1e-3)
+        builder.Add(bare, polygon.Wire())
+        box = vs.Bnd_Box()
+        vs.BRepBndLib.AddOptimal_s(bare, box, False, False)
+        low, high = box.CornerMin(), box.CornerMax()
+        self.assertEqual(vs.shape_box(bare, [bare], [bare]), [low.X(), low.Y(), low.Z(), high.X(), high.Y(), high.Z()])
+
+    def test_a_box_with_a_bspline_top_keeps_its_box(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "top.step")
+            with open(path, "w") as f:
+                f.write(box_with_a_flat_spline_top(10.0, 20.0, 30.0))
+            reader = vs.STEPControl_Reader()
+            reader.ReadFile(path)
+            reader.TransferRoots()
+            shape = reader.OneShape()
+        faces = vs.unique(shape, vs.TopAbs_FACE)
+        splines = [f for f in faces if vs.BRepAdaptor_Surface(vs.TopoDS.Face(f), False).GetType() == vs.GeomAbs_BSplineSurface]
+        self.assertEqual(len(splines), 1)
+        for got, want in zip(vs.shape_box(shape, faces, splines), (0.0, 0.0, 0.0, 10.0, 20.0, 30.0)):
+            self.assertAlmostEqual(got, want, delta=1e-6)
+
+
 if __name__ == "__main__":
     unittest.main()

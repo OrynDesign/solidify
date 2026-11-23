@@ -72,12 +72,13 @@ import time
 
 try:
     from OCP.Bnd import Bnd_Box
-    from OCP.BRep import BRep_Builder
+    from OCP.BRep import BRep_Builder, BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
     from OCP.BRepBndLib import BRepBndLib
     from OCP.BRepCheck import BRepCheck_Analyzer
     from OCP.BRepGProp import BRepGProp
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.BRepTools import BRepTools
     from OCP.GeomAbs import (
         GeomAbs_BezierCurve,
         GeomAbs_BSplineCurve,
@@ -93,6 +94,7 @@ try:
     )
     from OCP.GProp import GProp_GProps
     from OCP.IFSelect import IFSelect_RetDone
+    from OCP.TopLoc import TopLoc_Location
     from OCP.STEPControl import STEPControl_Reader
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID, TopAbs_VERTEX, TopAbs_WIRE
     from OCP.TopExp import TopExp, TopExp_Explorer
@@ -344,6 +346,40 @@ def compound_of(shapes):
     for item in shapes:
         builder.Add(compound, item)
     return compound
+
+
+# The tessellation (mm) that measures the box of the faces on B-spline surfaces (`shape_box`).
+BSPLINE_BOX_DEFLECTION = 0.004
+
+
+def shape_box(shape, faces, bsplines, deflection=BSPLINE_BOX_DEFLECTION):
+    """The box of a shape, [xmin, ymin, zmin, xmax, ymax, zmax] in mm. A face on a B-spline surface that has no
+    PCURVE (the way `solidify convert --nurbs` writes them) gets from the kernel's exact box the box of the whole
+    UV rectangle of its surface, which sticks out of the face, by up to a millimetre or more (a false protrusion
+    beyond the STL's box). These faces, `bsplines`, are measured from the nodes of a tessellation instead (they lie
+    on the face, so the box can fall short of the true one by the sagitta of a facet, at most `deflection`, and
+    never goes beyond it); every other face, from `faces` (all the faces of the shape), by the exact box as before.
+    The tessellation is removed again: the volume of the shape must not use it."""
+    box = Bnd_Box()
+    if not bsplines:
+        BRepBndLib.AddOptimal_s(shape, box, False, False)
+    else:
+        skip = {hash(face) for face in bsplines}
+        BRepBndLib.AddOptimal_s(compound_of([face for face in faces if hash(face) not in skip]), box, False, False)
+        patches = compound_of(bsplines)
+        BRepMesh_IncrementalMesh(patches, deflection, False, 0.5, False)  # not in parallel: the server is shared
+        for face in bsplines:
+            location = TopLoc_Location()
+            mesh = BRep_Tool.Triangulation_s(TopoDS.Face(face), location)
+            if mesh is None:  # not tessellated: the exact box of that face, as before
+                BRepBndLib.AddOptimal_s(face, box, False, False)
+                continue
+            transformation = location.Transformation()
+            for i in range(1, mesh.NbNodes() + 1):
+                box.Add(mesh.Node(i).Transformed(transformation))
+        BRepTools.Clean_s(patches)
+    low, high = box.CornerMin(), box.CornerMax()
+    return [low.X(), low.Y(), low.Z(), high.X(), high.Y(), high.Z()]
 
 
 def extrusion_volume(shape, walls, deflection):
@@ -651,10 +687,7 @@ def main():
             check("free-form axes", worst_extrusion < 1e-6, f"{worst_extrusion:.2e}")
     clock.lap("the faces and their directions")
 
-    box = Bnd_Box()
-    BRepBndLib.AddOptimal_s(shape, box, False, False)
-    low, high = box.CornerMin(), box.CornerMax()
-    got = [low.X(), low.Y(), low.Z(), high.X(), high.Y(), high.Z()]
+    got = shape_box(shape, [face_map.FindKey(i) for i in range(1, faces + 1)] if by_kind["bsplines"] else [], by_kind["bsplines"])
     want = [v * scale for v in (*lo, *hi)]
     tolerance = box_tolerance(want, max(scale_of(f) for f in curved) if curved else None, scale)
     worst = max(abs(g - w) for g, w in zip(got, want))

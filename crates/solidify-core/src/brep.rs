@@ -1051,6 +1051,62 @@ fn off_curve(curve: &BSpline, sides: &[Side; 2]) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// How many times points are put halfway between the corners of a crossing curve
+/// ([`crossing_curve`]): each round halves the step, and a cubic through the points is off the
+/// curve by a sixteenth.
+const MIDPOINT_ROUNDS: usize = 3;
+
+/// `through` with a point halfway between every two, taken onto every one of `planes` and
+/// `surfaces` (a halfway point that does not converge is left out).
+fn with_midpoints(
+    through: &[[f64; 3]],
+    planes: &[Plane],
+    surfaces: &[&Curved],
+    tolerance: f64,
+) -> Vec<[f64; 3]> {
+    let mut dense = Vec::with_capacity(2 * through.len());
+    for pair in through.windows(2) {
+        dense.push(pair[0]);
+        let halfway = std::array::from_fn(|i| 0.5 * (pair[0][i] + pair[1][i]));
+        dense.extend(project_onto(halfway, planes, surfaces, tolerance));
+    }
+    dense.extend(through.last());
+    dense
+}
+
+/// The B-spline through `through` (corners that lie on both `sides`) and how far it is from them.
+///
+/// The corners of a coarse mesh are far apart (a fillet in facets of nine degrees: a cubic through
+/// them is 4.6e-5 mm off the mitre it follows, more than the tolerance of the file, and the face
+/// went back to triangles), and the curve between them is what the surfaces say it is. Where the
+/// curve through the corners is farther than `limit`, points on the surfaces halfway between them
+/// are added, up to [`MIDPOINT_ROUNDS`] times; a curve that is within `limit` at once is the one it
+/// always was.
+fn crossing_curve(
+    mut through: Vec<[f64; 3]>,
+    (planes, surfaces): (&[Plane], &[&Curved]),
+    sides: &[Side; 2],
+    (tolerance, limit): (f64, f64),
+) -> Option<(BSpline, f64)> {
+    let miss = |p: [f64; 3]| {
+        sides
+            .iter()
+            .map(|s| s.distance(p).abs())
+            .fold(0.0, f64::max)
+    };
+    for round in 0.. {
+        // Thinned to a quarter of the tolerance: the file declares four times the largest distance
+        // of anything from its surface, and the curves are most of what it has to say.
+        let curve = BSpline::thinned(&through, &miss, tolerance / 4.0)?;
+        let worst = off_curve(&curve, sides);
+        if worst <= limit || round == MIDPOINT_ROUNDS {
+            return Some((curve, worst));
+        }
+        through = with_midpoints(&through, planes, surfaces, tolerance);
+    }
+    None
+}
+
 /// Turns the chain that `chain` holds, which is a closed curve where two surfaces meet and no
 /// circle or line (the rim of a hole drilled across a cylinder, the ellipse where a plane cuts
 /// it), into one edge: a B-spline through its corners taken onto both surfaces.
@@ -1151,19 +1207,11 @@ fn crossing_segment(
         (ring[0], ring.clone())
     };
     through.push(start);
-    // Thinned to a quarter of the tolerance: the file declares four times the largest distance of
-    // anything from its surface, and the curves are most of what it has to say.
-    let miss = |p: [f64; 3]| {
-        sides
-            .iter()
-            .map(|s| s.distance(p).abs())
-            .fold(0.0, f64::max)
-    };
-    let Some(curve) = BSpline::thinned(&through, &miss, tolerance / 4.0) else {
+    let curved = crossing_curve(through, (&planes, &surfaces), &sides, (tolerance, limit));
+    let Some((curve, worst)) = curved else {
         return false;
     };
-    // How far the curve is from the surfaces on its two sides.
-    let worst = off_curve(&curve, &sides);
+    // How far the curve is from the surfaces on its two sides is `worst`.
     if worst > limit {
         return false;
     }
@@ -1211,16 +1259,10 @@ fn open_crossing_segment(
         };
         through.push(p);
     }
-    let miss = |p: [f64; 3]| {
-        sides
-            .iter()
-            .map(|s| s.distance(p).abs())
-            .fold(0.0, f64::max)
-    };
-    let Some(curve) = BSpline::thinned(&through, &miss, tolerance / 4.0) else {
+    let curved = crossing_curve(through, (&planes, &surfaces), &sides, (tolerance, limit));
+    let Some((curve, worst)) = curved else {
         return false;
     };
-    let worst = off_curve(&curve, &sides);
     if worst > limit {
         return false;
     }
@@ -3716,5 +3758,57 @@ mod tests {
             concave: false,
         });
         assert!(project_onto([3.0, 0.0, 5.0], &[], &[&pin, &parallel], tolerance).is_none());
+    }
+
+    #[test]
+    fn a_coarse_mitre_of_two_fillets_is_a_curve_within_the_tolerance() {
+        use crate::cylinder::Cylinder;
+        let round = |axis: [f64; 3], ref_dir: [f64; 3]| {
+            Curved::Cylinder(Cylinder {
+                origin: [0.0; 3],
+                axis,
+                ref_dir,
+                radius: 3.0,
+                concave: false,
+            })
+        };
+        let a = round([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let b = round([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        // Two fillets of one radius meet along the ellipse x = y; a mesh that cuts them in facets
+        // of nine degrees has eleven corners on it, and a cubic through them is not within a
+        // tolerance.
+        let corners: Vec<[f64; 3]> = (0..=10)
+            .map(|k| {
+                let angle = k as f64 * std::f64::consts::FRAC_PI_2 / 10.0;
+                let x = 3.0 * angle.cos();
+                [x, x, 3.0 * angle.sin()]
+            })
+            .collect();
+        let sides = [Side::Curved(&a), Side::Curved(&b)];
+        let surfaces = [&a, &b];
+        let tolerance = 2.86e-5;
+        let miss = |p: [f64; 3]| {
+            sides
+                .iter()
+                .map(|s| s.distance(p).abs())
+                .fold(0.0, f64::max)
+        };
+        let thinned = BSpline::thinned(&corners, &miss, tolerance / 4.0);
+        let plain = thinned.expect("a curve");
+        assert!(
+            off_curve(&plain, &sides) > tolerance,
+            "the corners alone are enough"
+        );
+        let limits = (tolerance, tolerance);
+        let found = crossing_curve(corners.clone(), (&[], &surfaces), &sides, limits);
+        let (curve, worst) = found.expect("a curve");
+        assert!(worst <= tolerance, "{worst:e}");
+        // Its ends are the corners at the ends.
+        assert!(norm(sub(curve.point(0.0), corners[0])) < 1e-9);
+        assert!(norm(sub(curve.point(1.0), corners[10])) < 1e-9);
+        // A curve that is within the limit at once is the one through the corners alone.
+        let at_once = crossing_curve(corners, (&[], &surfaces), &sides, (tolerance, 1.0));
+        let (same, _) = at_once.expect("a curve");
+        assert_eq!(same.points.len(), plain.points.len());
     }
 }

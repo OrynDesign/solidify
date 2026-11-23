@@ -1,7 +1,7 @@
 {
   "_help": "The single source of the Status block of README.md and of doc/status.md: edit the facts here, run `python scripts/make_status.py`, commit the three together (`--check` fails when they are out of date). A level is a key of `scales`, which holds its percentage; `parts` lists the surface kinds of a format.",
 
-  "as_of": "2026-11-19, `sw-dev` 14de8c6: after the maintainer's Fusion tests of 2026-11-17 and 2026-11-18 and his Windows checklist of the window (build 5305661, 2026-11-17); the files of 2026-11-19 are not yet tried",
+  "as_of": "2026-11-22",
 
   "formats": [
     {
@@ -71,8 +71,8 @@
         },
         {
           "name": "Organic surfaces (NURBS)",
-          "level": "occ",
-          "today": "Flat triangles unless you ask: `solidify convert --nurbs` (opt-in, one model) writes the smooth patches that a bicubic B-spline surface follows as faces, with a B-spline curve where a flat face cuts a patch (the declared uncertainty is up to 0.04 mm for such a face). Checked in OpenCASCADE and by an independent reader on a synthetic plate, the model D, the model F and the model C, not on the model E, the model B and the model A (memory). Fusion opened B-spline faces with straight edges (hand-made ones on 2026-11-17, six files written by Solidify on 2026-11-18); a file with B-spline curves for the edges was not opened yet. The model B stays 98% triangles (slice C)."
+          "level": "fusion",
+          "today": "Flat triangles unless you ask: `solidify convert --nurbs` (opt-in, one model) writes the smooth patches that a bicubic B-spline surface follows as faces, with a B-spline curve where a flat face cuts a patch (the declared uncertainty is up to 0.04 mm for such a face). Checked in OpenCASCADE and by an independent reader on a synthetic plate, the model D, the model F and the model C, not on the model E, the model B and the model A (memory). Fusion 2706.1.17 opened the model F files with B-spline faces and B-spline edge curves written by Solidify: one solid each, chamfer, fillet and Press/Pull work on the B-spline edges and faces, no warning, volumes 1,302.0 and 1,296.787 mm3 as expected. Left: most curved faces of the real models are still triangles; the model B stays 98% triangles (slice C)."
         }
       ]
     }
@@ -81,13 +81,13 @@
   "systems": [
     {
       "name": "Windows",
-      "cli": { "level": "tests", "note": "MSVC build on Windows 11: the maintainer has used `solidify.exe` by hand and it worked; the tests passed there when last recorded (M2), and `cargo test --workspace` is the first thing to run on the PC. The batch options and `--report` were never run there; back to 80% once he has tried them." },
-      "window": { "level": "tests", "note": "MSVC build on Windows 11: every function it had when the maintainer tried it worked; the tests passed there when last recorded (M2). Never run there: the queue, the maps with the legend, the faces list with its highlight, the file and folder dialogs for several files, the new start-up failure message, the reset card (which replaces the Windows message box he found out of place) and the lines about voids. Back to 80% once he has tried them (hand tests: roadmap)." }
+      "cli": { "level": "tests", "note": "MSVC build on Windows 11 25H2: the maintainer has used `solidify.exe` by hand and it worked; on 2026-11-22 the numbers of the command line matched the expected ones and a batch run was marked Ok. The tests passed there when last recorded (M2); `cargo test --workspace` was not run there since." },
+      "window": { "level": "tests", "note": "MSVC build on Windows 11 25H2: every function it had when the maintainer tried it worked; on 2026-11-22 the queue, the Deviation and Shapes maps and the scale at 125% and 150% were marked Ok. The tests passed there when last recorded (M2); `cargo test --workspace` was not run there since. The window shows 0.1.0 without the commit code (not explained). Not recorded as tried there: the faces list with its highlight, the file and folder dialogs for several files, the start-up failure message, the reset card and the lines about voids (hand tests: roadmap)." }
     },
     {
       "name": "Linux",
       "cli": { "level": "tests", "note": "Built, run and tested on a server, batch and `--report` included." },
-      "window": { "level": "compiles", "note": "Builds and passes the compiler, the linter and its portable tests (queue and inspection too); both OpenGL programs draw on Mesa with no display. Never run with a display: the hand test is still to do." }
+      "window": { "level": "tests", "note": "Run by the maintainer on 2026-11-22 on Ubuntu 24.04 (remote desktop session): start, drag and drop of files, preview, dialogs, Convert and Show in folder, settings, theme, `install.sh`, the new look, the Deviation and Shapes maps, the queue, a hollow part (Solids: 3. Voids: 1.) and the Help menu all Ok. `cargo test --workspace` on Linux (AlmaLinux 8): 1,198 passed, 0 failed, 28 ignored. Not tried: macOS, other distributions, a real GPU (the session was remote)." }
     },
     {
       "name": "macOS",
@@ -100,7 +100,7 @@
     {
       "name": "Unit tests",
       "state": "done",
-      "how": "`cargo test --workspace`, with an independent STEP reader that reads each file back and integrates the volume: 1,075 passed and 15 ignored on Linux at `ac7335a` (2026-11-16); on Windows 11 they passed when last recorded (M2)."
+      "how": "`cargo test --workspace`, with an independent STEP reader that reads each file back and integrates the volume: 1,198 passed, 0 failed and 28 ignored on Linux (AlmaLinux 8, 2026-11-22); on Windows 11 they passed when last recorded (M2) and were not run there since."
     },
     {
       "name": "Independent STEP readers",
@@ -110,17 +110,17 @@
     {
       "name": "Autodesk Fusion",
       "state": "partly",
-      "how": "Opened by the maintainer: the STEP files of M1 to M5.2 import correctly (M4 and M5 with the models he tried). His answers of 2026-11-17 and 2026-11-18 (changelog of 2026-11-19): yes to a hollow block (one body with the cavity), polyline edges (the default since 2026-11-18), hand-made B-spline faces (with and without `PCURVE`), six files that Solidify wrote with B-spline faces and the model F of 1,692 faces found by fitting, one solid each; no to a zipped file (`.stpZ`: closed, will not be built); the model C opens with two solids and its largest body as a surface body (a test model, not chased). Not yet tried (hand tests in the roadmap): the saddle curves, the walls from outlines, the oval as 4 faces, repaired models, text files with few digits or far from the origin, files read from 3MF, OBJ or PLY, the file with a spindle torus, model G with the reorganised writer, the chords files of the model E and the model A, and the files of 2026-11-19 (the `fit` search as the default; B-spline curves for the edges, `--nurbs`)."
+      "how": "Opened by the maintainer: the STEP files of M1 to M5.2 import correctly (M4 and M5 with the models he tried). Answers of 2026-11-17 and 2026-11-18: yes to a hollow block (one body with the cavity), polyline edges (the default since 2026-11-18), hand-made B-spline faces (with and without `PCURVE`), six files that Solidify wrote with B-spline faces and the model F of 1,692 faces found by fitting, one solid each; no to a zipped file (`.stpZ`: closed, will not be built). Fusion 2706.1.17, 2026-11-22: the model F files with B-spline faces and B-spline edge curves open as one solid each, and chamfer, fillet and Press/Pull work on the B-spline edges and faces, with no warning (volumes 1,302.0 and 1,296.787 mm3 as expected); the `fit` search (the default) gives true cylinders on the model F (Press/Pull changes the diameter) and reproduces model G well (worse with `--no-fit`); the model C opens as 4 bodies (one tiny) with its large body still a surface body, the volumes of its two solids 2,407.829 and 2,407.783 mm3 (it stays the sentinel model). Fails: a 1 mm chamfer on a circular edge of the model F (\"cannot create the fillet/chamfer at the requested size\"), and many fillets and curved faces of the model F and the model D are still many triangle faces: the priority work. Not yet tried (hand tests in the roadmap): the saddle curves, the walls from outlines, the oval as 4 faces, repaired models, text files with few digits or far from the origin, files read from 3MF, OBJ or PLY, the file with a spindle torus, the chords files of the model E and the model A."
     },
     {
       "name": "Window on Windows 11",
       "state": "partly",
-      "how": "Run by the maintainer on his own PC with an MSVC build: all the functions it had then work. Never run there: the queue, the inspection, the dialogs for several files and a folder, the start-up failure handling and closing the window during a conversion (hand tests: roadmap). On 2026-11-14 (build 6330180) he also tried the colour and Help functions and the real models: they worked, and the confirmation of Reset settings... looked like an old Windows message box (a card of the window now: see the reset card check). The tests last recorded on the PC are the 179 of M2."
+      "how": "Run by the maintainer on his own PC with an MSVC build: all the functions it had then work. On 2026-11-22 (Windows 11 25H2) the queue, the Deviation and Shapes maps and the scale at 125% and 150% were marked Ok. On 2026-11-14 he also tried the colour and Help functions and the real models: they worked, and the confirmation of Reset settings... looked like an old Windows message box (a card of the window now: see the reset card check). Not recorded as tried there: the inspection faces list, the dialogs for several files and a folder, the start-up failure handling and closing the window during a conversion (hand tests: roadmap). The window shows 0.1.0 without the commit code (not explained). The tests last recorded on the PC are the 179 of M2; `cargo test` was not run there since."
     },
     {
       "name": "Command line on Windows 11",
       "state": "partly",
-      "how": "Used by the maintainer by hand on his own PC (MSVC build): `solidify.exe` works. The batch options and `--report` were never run there, nor the check of file names (255 UTF-16 units), which only Linux ran."
+      "how": "Used by the maintainer by hand on his own PC (MSVC build, Windows 11 25H2): `solidify.exe` works; on 2026-11-22 the numbers of the command line matched the expected ones and a batch run was marked Ok. Not recorded as run there: `--report` and the check of file names (255 UTF-16 units), which only Linux ran."
     },
     {
       "name": "Command line on Linux",
@@ -150,12 +150,12 @@
     {
       "name": "Real STL models from real projects",
       "state": "partly",
-      "how": "Six STL files of real projects were converted by the maintainer in the window on 2026-11-14 and are kept in `samples/real-world/` with the 3MF. All seven convert now, but the recognition is poor (the share of triangles in a real face is 0.0% for the sculpted model B, 5.5% for the model A, 11.0% for the model E and 95.2% for model G: table in `samples/real-world/README.md`) and a STEP file weighs about 800 bytes per face before the polyline edges. Opened in Fusion so far: the model F, the model D and the model C. Work on the recognition (`fit.rs`, on by default since 2026-11-18) and on lighter files is in progress."
+      "how": "Six STL files of real projects were converted by the maintainer in the window on 2026-11-14 and are kept in `samples/real-world/` with the 3MF. All seven convert now, but the recognition is poor on the most organic ones (the share of triangles in a real face is 0.0% for the sculpted model B, 5.5% for the model A, 11.0% for the model E and 95.2% for model G: table in `samples/real-world/README.md`) and a STEP file weighs about 800 bytes per face before the polyline edges. The `fit` search (on by default since 2026-11-18) was verified in Fusion on the model F and model G: true cylinders (Press/Pull changes the diameter) and model G reproduced well (worse with `--no-fit`). Not enough: on the model F and the model D many fillets and curved faces are still many triangle faces, and a 1 mm chamfer on a circular edge of the model F fails in Fusion (\"cannot create the fillet/chamfer at the requested size\"). This is the priority work."
     },
     {
       "name": "Solids with voids (cavities)",
       "state": "partly",
-      "how": "Tested by OpenCASCADE and by an independent reader: six hollow parts of `scripts/make_parts.py`, the real `model-c.stl` (3 solids and 1 void) and `model-b.3mf` (4 solids and 1 void) are valid with the right numbers of solids and voids. The independent reader fails a void written the wrong way round, which OpenCASCADE cannot judge; a cavity that touches, crosses or overlaps another shell is refused with the reason. In Fusion a hollow block opens as one body with the cavity, the model C (a cavity 0.0105 mm thick) with its largest body as a surface body. The window was never seen showing the voids (result card, queue, Help report)."
+      "how": "Tested by OpenCASCADE and by an independent reader: six hollow parts of `scripts/make_parts.py`, the real `model-c.stl` (3 solids and 1 void) and `model-b.3mf` (4 solids and 1 void) are valid with the right numbers of solids and voids. The independent reader fails a void written the wrong way round, which OpenCASCADE cannot judge; a cavity that touches, crosses or overlaps another shell is refused with the reason. In Fusion a hollow block opens as one body with the cavity; the model C (a cavity 0.0105 mm thick) opens as 4 bodies (one tiny) with its large body still a surface body, the volumes of its two solids 2,407.829 and 2,407.783 mm3 (it stays the sentinel model). On Linux the window shows a hollow part as Solids: 3. Voids: 1. (2026-11-22); the voids in the Help report were not recorded as tried."
     },
     {
       "name": "Text files with few digits from real programs",
@@ -175,37 +175,37 @@
     {
       "name": "Batch conversion in the command line",
       "state": "partly",
-      "how": "`scripts/make_batch.py` converts a mixed folder of about twenty models in four formats with OpenCASCADE as the judge: every result valid, in the right unit and the same as converting the model alone; 74 end-to-end tests of the executable (`tests/cli.rs`); file names of 250 and 243 characters convert, 251 and 244 are refused. On Linux only: patterns typed in `cmd.exe` and PowerShell, names that differ only in case on a case-insensitive disk and the hidden attribute of Windows were never run."
+      "how": "`scripts/make_batch.py` converts a mixed folder of about twenty models in four formats with OpenCASCADE as the judge: every result valid, in the right unit and the same as converting the model alone; 74 end-to-end tests of the executable (`tests/cli.rs`); file names of 250 and 243 characters convert, 251 and 244 are refused. A batch run on Windows 11 was marked Ok by the maintainer on 2026-11-22. Not run: patterns typed in `cmd.exe` and PowerShell, names that differ only in case on a case-insensitive disk and the hidden attribute of Windows."
     },
     {
       "name": "Inspection and queue in the window",
-      "state": "not-yet",
-      "how": "The analysis behind the maps and the faces list is the one the converter writes (counts and deviation equal the export for eleven parts in four modes), and the queue is tested with real files and laid out in memory in 17 languages. Never seen on a screen on any system: the colours, the legend, the highlight of a face (a second OpenGL shader), the faces list, the queue and the file dialogs for several files."
+      "state": "partly",
+      "how": "The analysis behind the maps and the faces list is the one the converter writes (counts and deviation equal the export for eleven parts in four modes), and the queue is tested with real files and laid out in memory in 17 languages. On 2026-11-22 the maintainer marked the queue and the Deviation and Shapes maps Ok on Windows 11 and on Linux (Ubuntu 24.04). The highlight of a face from the faces list (a second OpenGL shader) worked on Linux. Not tried: a real GPU and a Mac."
     },
     {
       "name": "Model colour in the window",
       "state": "partly",
-      "how": "Settings > Model colour is tested without a display, and the plain OpenGL program draws each colour on Mesa (`scripts/check_shaders.py`, 80 checks). Tried by the maintainer on Windows on 2026-11-14: choosing a colour works perfectly, it is remembered (`model_colour` in `settings.txt`) and the reset puts the default back. Never seen on Linux or macOS; the three new texts are machine-made."
+      "how": "Settings > Model colour is tested without a display, and the plain OpenGL program draws each colour on Mesa (`scripts/check_shaders.py`, 80 checks). Tried by the maintainer on Windows on 2026-11-14: choosing a colour works perfectly, it is remembered (`model_colour` in `settings.txt`) and the reset puts the default back. Marked Ok by the maintainer on Linux on 2026-11-22. Never seen on macOS; the three new texts are machine-made."
     },
     {
       "name": "Reset card in the window",
-      "state": "not-yet",
-      "how": "Settings > Reset settings... asks in a card of the window, no longer in a native message box, which the maintainer found out of place on Windows on 2026-11-14 and which needed `zenity` on Linux. Tested without a display (13 tests); never seen on a screen on any system, so the look of the card and the keys (Cancel and Escape change nothing, the keyboard starts on Cancel) are for the maintainer to try again by hand."
+      "state": "done",
+      "how": "Settings > Reset settings... asks in a card of the window, no longer in a native message box, which the maintainer found out of place on Windows on 2026-11-14 and which needed `zenity` on Linux. Tested without a display (13 tests). The maintainer tried it on Linux on 2026-11-22 (Ubuntu 24.04): the card, Cancel and Escape, the keyboard starting on Cancel and the defaults after the confirmation all Ok; it was also marked Ok in his Windows checklist of 2026-11-17. Not tried on a Mac."
     },
     {
       "name": "Help menu: reporting a problem and feedback",
       "state": "partly",
-      "how": "Help > Report a problem... and Send a request or feedback... open a card that writes a report, opens the project's GitHub new-issue page with the text in the address (no networking in the program) and saves a zip with the model and the result when ticked. Tested without a display (the zip against Python and unzip, the collector with 37 tests). Tried by the maintainer on Windows on 2026-11-14: the card works and redirects to the issue page (a 404 for everybody but him while the repository is private). Never seen on Linux or macOS; no model or result was attached on GitHub; the lookups of the system line (registry, `cmd`, `sw_vers`, `sysctl`) and `build.rs` never ran on Windows or macOS; the 61 new texts are machine-made."
+      "how": "Help > Report a problem... and Send a request or feedback... open a card that writes a report, opens the project's GitHub new-issue page with the text in the address (no networking in the program) and saves a zip with the model and the result when ticked. Tested without a display (the zip against Python and unzip, the collector with 37 tests). Tried by the maintainer on Windows on 2026-11-14 (the card works and redirects to the issue page, a 404 for everybody but him while the repository is private) and on Linux (Ubuntu 24.04) on 2026-11-22 (the Help menu works). Never seen on macOS; no model or result was attached on GitHub; the lookups of the system line (registry, `cmd`, `sw_vers`, `sysctl`) and `build.rs` never ran on Windows or macOS; the 61 new texts are machine-made."
     },
     {
       "name": "Window on Linux and macOS",
-      "state": "not-yet",
-      "how": "On Linux the window is compiled, linted and tested through its portable parts (no display); for both Mac targets it is compiled and linted. Both OpenGL programs compile, link and draw on Mesa's software renderer (`scripts/check_shaders.py`, 52 checks), which says nothing of a real GPU or of Apple's compiler. Never run with a display or on a Mac (hand tests: `doc/design/linux-port-study.md`, `doc/design/macos-port-study.md`)."
+      "state": "partly",
+      "how": "On Linux the maintainer ran the window on 2026-11-22 on Ubuntu 24.04 (remote desktop session) and every function he tried worked (see the OS table); the tests pass (1,198 on AlmaLinux 8). Not tried: a real GPU (the session was remote), other distributions, and macOS, where the window is compiled and linted for both targets and never run. Both OpenGL programs compile, link and draw on Mesa's software renderer (`scripts/check_shaders.py`, 52 checks), which says nothing of Apple's compiler (hand tests for the Mac: `doc/design/macos-port-study.md`)."
     },
     {
       "name": "Packages for Linux and macOS",
-      "state": "not-yet",
-      "how": "`scripts/package-linux.sh` and `scripts/package-macos.sh` were checked in part (syntax, help, refusals, a stand-in program; for Linux also 16 checks on dummy files). `package-macos.sh` was run from its first line to its last on Linux with stand-ins for the Apple tools, which found a stop of its default universal build, now fixed. Neither script was run with the real tools of its system and no package was made."
+      "state": "partly",
+      "how": "`scripts/package-linux.sh` built the Linux tarball on glibc 2.28 (its checks passed) and the maintainer started it from the extracted folder on Ubuntu 24.04: `install.sh` created the menu entry with the icon. Not tried on other distributions. `scripts/package-macos.sh` was run from its first line to its last on Linux with stand-ins for the Apple tools, which found a stop of its default universal build, now fixed; no macOS package was made."
     },
     {
       "name": "Window texts",

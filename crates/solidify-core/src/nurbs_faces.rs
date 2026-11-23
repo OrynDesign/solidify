@@ -13,7 +13,8 @@
 //! curve where the plane cuts the surface, `nurbs::EdgeShape::Curve`), in the loop of the new face and in the
 //! loop of the flat face, which is the one change to a face that stays. The chords that stay (the surface touches
 //! the plane tangentially, or a curved face or another patch lies across) are not on the surface where the mesh
-//! is coarse (a surface through the vertices is off the facets between them by their sagitta): a patch whose
+//! is coarse (a surface through the vertices is off the facets between them by their sagitta), so the fit follows
+//! them (`nurbs::fit_with_edges`): a patch whose
 //! edges are farther from its surface than [`MAX_OFFSET`] times the tolerance stays as it was, and the file
 //! declares the distance of those that are not (see `Brep::nurbs_mismatch`). The edges between the faces of a
 //! patch, and the vertices that only they used, are gone.
@@ -21,7 +22,10 @@
 //! The patches are fitted again here (`fit_with_edges` gives the same surface and the same runs as the survey:
 //! nothing in it depends on anything but its input), since a survey keeps its numbers and not its surfaces.
 //! A patch whose surface leaves the facets between the vertices (the check in both directions with
-//! [`DENSE_SAMPLES`] points to a side of every triangle, not the survey's three) stays as it was.
+//! [`DENSE_SAMPLES`] points to a side of every triangle, not the survey's three) stays as it was, and so
+//! does one whose surface goes more than [`MAX_OVERSHOOT`] tolerances beyond the box of the model, or comes
+//! after the surfaces that used up the budget of area or of volume of the part ([`MAX_AREA_BUDGET`] and
+//! [`MAX_VOLUME_BUDGET`]).
 
 use crate::Analysis;
 use crate::brep::{Brep, Curve, Face, Loop, Oriented, Surface};
@@ -31,7 +35,7 @@ use crate::nurbs::{
 };
 use crate::spline::BSpline;
 use crate::topology::Topology;
-use crate::validate::{cross, dot, norm};
+use crate::validate::{cross, dot, norm, sub};
 
 /// A patch whose boundary has a chord farther than this many tolerances from its surface stays as it
 /// was: the file would declare four times that as its uncertainty.
@@ -41,6 +45,24 @@ const EDGE_POINTS: usize = 8;
 /// The points to a side of every triangle that the surface is checked against the facets at, in both directions
 /// (the survey takes three: a surface that wanders between those is found here).
 const DENSE_SAMPLES: usize = 12;
+/// A patch whose surface, over its own triangles, goes farther than this many tolerances beyond the box of the whole model
+/// stays as it was: a fillet is a little rounder than the facets that a coarse mesh makes of it, but a part that grows by
+/// more than the tolerance of the file in a direction where the mesh ends is not the part that was meshed.
+const MAX_OVERSHOOT: f64 = 16.0;
+/// The surfaces together may have this fraction of the area of the whole mesh more (or less) than the triangles they take
+/// the place of, and no more: the area that a CAD reads off the file is the sum of the faces, a part meant to be the mesh
+/// within a thousandth of its area (what the checks of the tests hold the curved faces to) can give a third of that to
+/// the surfaces being rounder than facets, and the patches after it stay as they were (the budget is spent once the
+/// surfaces have taken all of it, and the patches that come then are not even fitted again).
+const MAX_AREA_BUDGET: f64 = 3e-4;
+/// The same for the volume: the surfaces together enclose this fraction of the volume of the mesh more (or less) than the
+/// triangles they take the place of, and no more (a fillet through the vertices of a coarse mesh is rounder than its
+/// facets, and where the material is on its concave side that is volume that the part loses).
+const MAX_VOLUME_BUDGET: f64 = 5e-4;
+/// Why a patch stays as it was when the surfaces before it have used up a budget, or it would.
+const OVER_BUDGET: &str = "the part would have more surface or volume than the mesh";
+/// The points to a side of every triangle that the box and the area are measured at.
+const SPREAD_SAMPLES: usize = 8;
 
 /// What became of the patches of a survey.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -82,6 +104,9 @@ struct Replacement {
     normal: [f64; 3],
     shell: u32,
     triangles: usize,
+    /// How much more area the surface has than the triangles, and how much more volume it encloses (less when negative).
+    area_gain: f64,
+    volume_gain: f64,
     /// How far its vertices and its boundary are from the surface.
     vertex_distance: f64,
     edge_distance: f64,
@@ -110,6 +135,11 @@ struct World<'a> {
     topology: Topology,
     /// The plane of every flat face that is no facet of a curved surface.
     planes: Vec<Option<Plane>>,
+    /// The lowest and the highest coordinates of the vertices of the mesh, in the frame of the mesh.
+    bounds: [[f64; 3]; 2],
+    /// The area of the mesh and its volume.
+    area: f64,
+    volume: f64,
 }
 
 impl<'a> World<'a> {
@@ -127,14 +157,32 @@ impl<'a> World<'a> {
         for &f in &brep.triangle_face {
             triangles[f as usize] += 1;
         }
+        let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+        for v in &analysis.mesh().vertices {
+            for (k, &x) in v.iter().enumerate() {
+                bounds[0][k] = bounds[0][k].min(f64::from(x));
+                bounds[1][k] = bounds[1][k].max(f64::from(x));
+            }
+        }
+        let mesh = analysis.mesh();
+        let centre = std::array::from_fn(|k| 0.5 * (bounds[0][k] + bounds[1][k]));
+        let (mut area, mut volume) = (0.0, 0.0);
+        for t in &mesh.triangles {
+            let [a, b, c] = t.map(|v| mesh.vertices[v as usize].map(f64::from));
+            area += triangle_area(a, b, c);
+            volume += dot(sub(a, centre), cross(sub(b, centre), sub(c, centre))) / 6.0;
+        }
         World {
             brep,
             analysis,
             options,
             users,
             triangles,
-            topology: Topology::build(analysis.mesh()).expect("the survey was made of it"),
+            topology: Topology::build(mesh).expect("the survey was made of it"),
             planes: plane_faces(analysis, options),
+            bounds,
+            area,
+            volume: volume.abs(),
         }
     }
 
@@ -162,16 +210,32 @@ pub(crate) fn with_nurbs(
         ..NurbsReport::default()
     };
     let mut replacements = Vec::new();
+    // What the surfaces have over their triangles, in area and in volume, and what they may have.
+    let budget = [
+        MAX_AREA_BUDGET * world.area,
+        MAX_VOLUME_BUDGET * world.volume,
+    ];
+    let mut gain = [0.0f64; 2];
     for patch in &survey.patches {
+        let spent = gain.iter().zip(budget).any(|(g, b)| g.abs() >= b);
         let result = match &patch.study.outcome {
             Outcome::Skipped(skip) => Err(skip.name().to_string()),
             Outcome::Fitted(fit) if fit.bytes_after >= fit.bytes_before => {
                 Err("it would not make the file smaller".to_string())
             }
+            Outcome::Fitted(_) if spent => Err(OVER_BUDGET.to_string()),
             Outcome::Fitted(_) => {
                 replacement(&world, &patch.triangles, &patch.study, report.curves)
             }
         };
+        let result = result.and_then(|r| {
+            let next = [gain[0] + r.area_gain, gain[1] + r.volume_gain];
+            if !within_budget(next, budget) {
+                return Err(OVER_BUDGET.to_string());
+            }
+            gain = next;
+            Ok(r)
+        });
         match result {
             Ok(r) => {
                 report.replaced += 1;
@@ -262,6 +326,17 @@ fn replacement(
     if dense.off_mesh > options.max_off_mesh {
         return Err("its surface leaves the facets between the vertices".into());
     }
+    let reach = spread(
+        &fitted.surface,
+        &fitted.uv,
+        &patch.positions,
+        &patch.triangles,
+        &world.bounds,
+    );
+    if reach.beyond > MAX_OVERSHOOT * options.tolerance {
+        return Err("its surface leaves the box of the model".into());
+    }
+    let flat = patch_area(&patch.positions, &patch.triangles);
     let mut vertices: Vec<u32> = triangles
         .iter()
         .flat_map(|&t| mesh.triangles[t as usize])
@@ -345,10 +420,99 @@ fn replacement(
         normal: total.map(|x| x / norm(total)),
         shell,
         triangles: triangles.len(),
+        area_gain: reach.area - flat,
+        volume_gain: reach.volume,
         vertex_distance,
         edge_distance,
         distances,
     })
+}
+
+/// What a surface does over the triangles of a patch.
+struct Spread {
+    /// How far it goes beyond the box of the model: zero when it stays inside.
+    beyond: f64,
+    /// Its area.
+    area: f64,
+    /// The volume between it and the triangles, positive where it is on the outer side of them.
+    volume: f64,
+}
+
+/// Whether the gains of the surfaces over their triangles, in area and in volume (negative for less), are within `budget`.
+fn within_budget(gain: [f64; 2], budget: [f64; 2]) -> bool {
+    gain.iter().zip(budget).all(|(g, b)| g.abs() <= b)
+}
+
+/// The area of the triangle `a`, `b`, `c`.
+fn triangle_area(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
+    0.5 * norm(cross(sub(b, a), sub(c, a)))
+}
+
+/// The area of the triangles, numbered by `positions`.
+fn patch_area(positions: &[[f64; 3]], triangles: &[[u32; 3]]) -> f64 {
+    let mut area = 0.0;
+    for t in triangles {
+        let [a, b, c] = t.map(|v| positions[v as usize]);
+        area += triangle_area(a, b, c);
+    }
+    area
+}
+
+/// `surface` over the triangles (numbered by local vertices, at `positions`, whose parameters are `uv`) as [`Spread`] says, with `bounds` the lowest and
+/// the highest coordinates of the model. Every triangle is cut into [`SPREAD_SAMPLES`] squared small ones in its
+/// parameters, and the points of the surface at their corners are the sample; the parts of the surface outside the
+/// triangles are not the face and are not looked at. The volume is, to the first order, the area of the triangle over
+/// its small ones times how far the corners of these are from the plane of the triangle, on the side it faces.
+fn spread(
+    surface: &BSplineSurface,
+    uv: &[[f64; 2]],
+    positions: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    bounds: &[[f64; 3]; 2],
+) -> Spread {
+    let n = SPREAD_SAMPLES;
+    let (mut beyond, mut area, mut volume) = (0.0f64, 0.0f64, 0.0f64);
+    let mut grid = vec![[0.0; 3]; (n + 1) * (n + 1)];
+    let mut off = vec![0.0; (n + 1) * (n + 1)];
+    for t in triangles {
+        let [a, b, c] = t.map(|v| positions[v as usize]);
+        let normal = cross(sub(b, a), sub(c, a));
+        let facing = normal.map(|x| x / norm(normal).max(f64::MIN_POSITIVE));
+        for i in 0..=n {
+            for j in 0..=n - i {
+                let w = [i, j, n - i - j].map(|x| x as f64 / n as f64);
+                let (mut u, mut v) = (0.0, 0.0);
+                for (&weight, &corner) in w.iter().zip(t) {
+                    let [p, q] = uv[corner as usize];
+                    (u, v) = (u + weight * p, v + weight * q);
+                }
+                let p = surface.point(u, v);
+                for (k, &x) in p.iter().enumerate() {
+                    beyond = beyond.max(bounds[0][k] - x).max(x - bounds[1][k]);
+                }
+                grid[i * (n + 1) + j] = p;
+                off[i * (n + 1) + j] = dot(sub(p, a), facing);
+            }
+        }
+        let at = |a: usize, b: usize| grid[a * (n + 1) + b];
+        let over = |a: usize, b: usize| off[a * (n + 1) + b];
+        let small = triangle_area(a, b, c) / (n * n) as f64;
+        for i in 0..n {
+            for j in 0..n - i {
+                area += triangle_area(at(i, j), at(i + 1, j), at(i, j + 1));
+                volume += small * (over(i, j) + over(i + 1, j) + over(i, j + 1)) / 3.0;
+                if i + j + 1 < n {
+                    area += triangle_area(at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+                    volume += small * (over(i + 1, j) + over(i + 1, j + 1) + over(i, j + 1)) / 3.0;
+                }
+            }
+        }
+    }
+    Spread {
+        beyond,
+        area,
+        volume,
+    }
 }
 
 /// The run `run` of the outline of the patch as a curve of the B-rep, when it is one: it joins two corners, the chain of
@@ -748,6 +912,64 @@ mod tests {
     use crate::step::testkit::{StepFile, verify};
     use crate::testutil::{TempFile, Tri, model_of, unit_cube};
     use crate::{ExportOptions, FaceMode, analyse, analyse_with_fit};
+
+    #[test]
+    fn a_surface_is_measured_over_its_triangles_for_box_area_and_volume() {
+        // A bicubic Bezier patch over the unit square, flat but for its four middle control points lifted by `lift`: it
+        // rises to 9/16 of that in the middle, which is a point that the samples of the two triangles reach.
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let patch = |lift: f64| {
+            let points = (0..16)
+                .map(|k| {
+                    let (i, j) = (k / 4, k % 4);
+                    let middle = (1..3).contains(&i) && (1..3).contains(&j);
+                    [
+                        i as f64 / 3.0,
+                        j as f64 / 3.0,
+                        if middle { lift } else { 0.0 },
+                    ]
+                })
+                .collect();
+            BSplineSurface::new(knots.clone(), knots.clone(), 4, 4, points)
+        };
+        let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let triangles = [[0, 1, 2], [0, 2, 3]];
+        let unit = |top: f64| [[0.0, 0.0, 0.0], [1.0, 1.0, top]];
+        let bump = spread(&patch(1.0), &uv, &corners, &triangles, &unit(0.1));
+        assert!((bump.beyond - 0.4625).abs() < 1e-12, "{}", bump.beyond);
+        assert!(bump.area > 1.2, "{}", bump.area);
+        // It encloses 9 / 36 over the square, the integral of 9 u (1 - u) v (1 - v), and as much below it when lifted
+        // the other way.
+        assert!((bump.volume - 0.25).abs() < 0.01, "{}", bump.volume);
+        let dent = spread(&patch(-1.0), &uv, &corners, &triangles, &unit(1.0));
+        assert!((dent.volume + bump.volume).abs() < 1e-12, "{}", dent.volume);
+        assert_eq!(
+            spread(&patch(1.0), &uv, &corners, &triangles, &unit(1.0)).beyond,
+            0.0
+        );
+        // Below the box counts too, and a flat surface is as big as its triangles and holds no volume over them.
+        let raised = [[0.0, 0.0, 0.7], [1.0, 1.0, 1.0]];
+        let flat = spread(&patch(0.0), &uv, &corners, &triangles, &raised);
+        assert!((flat.beyond - 0.7).abs() < 1e-12, "{}", flat.beyond);
+        assert!((flat.area - 1.0).abs() < 1e-12, "{}", flat.area);
+        assert!(flat.volume.abs() < 1e-12, "{}", flat.volume);
+        assert_eq!(patch_area(&corners, &triangles), 1.0);
+    }
+
+    #[test]
+    fn the_surfaces_together_have_a_budget_of_area_and_of_volume() {
+        // Budgets of 0.3 mm2 and 0.5 mm3, more or less, in all.
+        let budget = [0.3, 0.5];
+        assert!(within_budget([0.2, -0.4], budget));
+        assert!(!within_budget([0.4, 0.0], budget));
+        assert!(!within_budget([0.0, -0.6], budget));
+    }
 
     /// The file that `export_nurbs` writes for `triangles`, what the reader says of it, and the reports.
     fn nurbs_file(

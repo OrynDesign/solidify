@@ -1,6 +1,6 @@
 # Visual identity
 
-The logo and the colours of Solidify: where they come from, what the program does with them, how every picture is made again, and how the contrast of the window is measured. Written on 2026-11-19 with the new identity; **nobody has seen the window on a screen** (see [What was not verified](#what-was-not-verified)).
+The logo and the colours of Solidify: where they come from, what the program does with them, how every picture is made again, and how the contrast of the window is measured.
 
 ## Sources
 
@@ -19,7 +19,7 @@ The logo and the colours of Solidify: where they come from, what the program doe
 | Light neutrals | `#FFFFFF` top and `#E1F7FF` bottom; text `#0A0A09`, `#34373D`, `#565B63`; border `#19BBFA` at 22 % | the same, on light | the light stage, the three tones of text, the borders |
 
 - The rules of the brand that the code follows: **never Ocean Cyan for thin lines or small text on white** (2.1 : 1: use Deep Cyan or Ocean Ink, or a solid cyan surface with Ink text); **the logo is never recoloured or redrawn**; the Ocean colours appear only inside the S and its mesh (the tile and its rim are one flat grey).
-- The type of the brand is Inter (SIL OFL). The window keeps Open Sans: see [the font study](#the-brand-type-in-the-window-a-study).
+- The type of the brand is Inter (SIL OFL). The window keeps Open Sans: see [the brand type](#the-brand-type-in-the-window).
 
 ## The palette
 
@@ -101,9 +101,7 @@ What keeps it so:
 
 ## The logo in the window
 
-`crates/solidify-gui/src/logo.rs` paints the mark with the painter: no image, no SVG library. The numbers are the SVG's (the tile outline of 93 points, 64 vertices and 113 triangles of the mesh, the colour stops, widths and opacities) and the S is a line with a width (two bars and three bends of radius 110, width 100, flat ends) whose outline is the file's within 0.3 units. The file clips the mesh to the second S; the painter cannot clip to a shape, so the wires are cut once, by bisection. `detailed` (from about 64 points) draws the mesh; below that the second S is a wash with a heavier outline, the drawing of `solidify-small.svg`. `icons::logo` is the entry point (the top bar, the file card, the drop card, the About card).
-
-How it was checked, without a screen: tests read `brand/solidify-mark.svg` and compare every number and colour (the tile, the 113 triangles, the stops, the S, the group shift) and the pixels that the software rasteriser makes of the painted shapes at 256 points (the first S at five places against its gradient, the sheen, the rim, the wash, a grid past the flat ends); ten mutations of the numbers are each caught. Painted at 256 points and compared with `rsvg-convert` of the SVG, the mean absolute difference on the mark is 1.3 of 255 (2.4 at 100 points; 8.9 and 10.8 at 36 and 30 points, where the painted one is the simple drawing with a minimum outline and the picture has no anti-aliasing).
+`crates/solidify-gui/src/logo.rs` paints the mark with the painter: no image, no SVG library. The numbers are the SVG's (the tile outline of 93 points, 64 vertices and 113 triangles of the mesh, the colour stops, widths and opacities) and the S is a line with a width whose outline is the file's within 0.3 units. The file clips the mesh to the second S; the painter cannot clip to a shape, so the wires are cut once, by bisection. `detailed` (from about 64 points) draws the mesh; below that the second S is a wash with a heavier outline, the drawing of `solidify-small.svg`. `icons::logo` is the entry point. Tests read `brand/solidify-mark.svg` and compare every number and colour and the pixels the software rasteriser makes of the painted shapes (against `rsvg-convert` the mean difference at 256 points is 1.3 of 255).
 
 ## Icons and pictures
 
@@ -133,11 +131,9 @@ Checks that need no renderer: `python scripts/make_icons.py --check`, `python sc
 
 ## What was not verified
 
-- **The window on a screen, in any look.** Everything above is numbers and software pictures: `render_previews` is a CPU raster of egui's triangles (the 3D view is a placeholder, so the colour of the model, the deviation ramp, the colours of the kinds of face and the back faces were not seen; there is no OS title bar, no multisampling (the mesh edges of the S are stair-stepped in it, the window asks for 4x), no hinting, no high-DPI scale, and a dotted diagonal across any veil: two triangles of one rectangle covered twice).
-- The icons in Explorer, the taskbar, the title bar, the Dock and a Linux desktop; the icons were rendered by `rsvg-convert` 2.42.7, not by Edge or Chrome; the lockups on GitHub in both of its themes.
-- The painted mark at 100 points and below on a real screen (anti-aliasing of the S, the 0.75 point wires).
-- The colour pairs over the 3D view when a panel is dragged over a model on a real GPU.
-- A screen reader, forced colours and colour-blindness were not tried; the semantic colours differ in lightness and in the shape of their icon, but a person who confuses orange and red sees the same icon for a warning and an error.
+- **The window on a screen.** The new look was seen by the maintainer on Linux (Ubuntu 24.04, remote desktop, 2026-11-22: Ok). Not seen: a Mac, a real GPU, the colour of the model, the deviation ramp and the back faces under a real driver (`render_previews` is a CPU raster of egui's triangles: no OpenGL, no multisampling, no hinting, no high-DPI scale).
+- The icons in Explorer, the taskbar, the Dock and a Linux desktop (they were rendered by `rsvg-convert` 2.42.7, not by Edge or Chrome); the lockups on GitHub in both of its themes.
+- A screen reader, forced colours and colour-blindness: the semantic colours differ in lightness and in the shape of their icon, but a person who confuses orange and red sees the same icon for a warning and an error.
 
 ## Decisions to know
 
@@ -145,18 +141,6 @@ Checks that need no renderer: `python scripts/make_icons.py --check`, `python sc
 - **The default colour of the model** is unchanged on purpose. A cyan-tinted grey would sit a little better with the new greys: `[0.73, 0.79, 0.82]` dark, `[0.43, 0.53, 0.58]` light, as legible; it is a decision for the maintainer, not a side effect of the palette.
 - **Colours that are not in the palette, on purpose:** the colours of the maps of the result (`inspect.rs`: the kinds of face, the deviation ramp), the hues and the cursor of the colour card (data of a picker), the black veils behind a card and the orange of the back faces (`viewer.rs`). Everything else, the Help card and the queue included, takes its colours from `Palette`.
 
-## The brand type in the window: a study
+## The brand type in the window
 
-The brand type is Inter; the window uses Open Sans (Regular and SemiBold, subsets of 26.8 KiB each, built by `scripts/make_latin_fonts.py` from the variable font; Noto Sans SC and JP subsets for the two CJK languages). Nothing was changed. Measured with the public variable font `Inter[opsz,wght].ttf` of Google Fonts (SIL OFL), fixed at `opsz` 14 and weights 400 and 600 and cut down like the Open Sans ones, nothing of it committed:
-
-| | Open Sans (now) | Inter |
-|---|---|---|
-| characters of the 17 languages without Chinese and Japanese (353) | all | all but the soft hyphen U+00AD |
-| the two subsets | 26.8 + 26.8 KiB | 46.5 + 46.7 KiB: **+40 KiB in the program** |
-| line height (`hhea`) | 1.362 em | 1.210 em: rows **11 % shorter** |
-| x-height, capital height | 0.535, 0.714 em | 0.546, 0.728 em: **2 % larger** at the same size |
-| width of the real texts (all 15 tables of the languages that use Latin, Greek or Cyrillic) | 1 | **1.02 on average** (1.015 to 1.035 by language), single strings up to 1.19 |
-
-What changing the font would cost: the script (`make_latin_fonts.py` knows Open Sans's axes and names: Inter has `opsz` and `wght` and no `wdth`); the licence text of Inter next to `OFL-OpenSans.txt`; a new `check_fonts.py` run for all 17 languages; and above all the **layout**: every width in the window was tuned to Open Sans (the drop card 460, the inspector 312, the menus, the cards that must fit the smallest window of every language without scrolling), the text is 2 % wider and the rows are 11 % shorter, so the sizes of the type scale and several paddings would have to be tuned again and every card looked at in 17 languages and three window sizes, which the tests check for overflow but nobody here can judge by eye. An estimate: one day with a screen and the maintainer's eye, none of it urgent.
-
-**Recommendation: keep Open Sans in the window** (the maintainer likes the proportions and the type as they are; the brand's Inter is already in the wordmark of the lockups as outlines, which is where it matters), and reconsider only when the window is next tuned as a whole. If it is ever done, do it in one change with the layout pass, never as a side effect of a palette.
+The brand type is Inter; the window uses Open Sans (Regular and SemiBold, subsets of 26.8 KiB each; Noto Sans SC and JP for the two CJK languages). **Decision: keep Open Sans** (the maintainer likes the proportions; the brand's Inter is already in the wordmark of the lockups as outlines, which is where it matters). Measured with the pure-Rust font libraries of egui: Inter would add 40 KiB to the program, make rows 11% shorter (line height 1.210 em against 1.362) and the text 2% wider (1.015 to 1.035 by language, single strings up to 1.19), and `make_latin_fonts.py` knows Open Sans's axes and names (Inter has `opsz` and `wght` and no `wdth`). Every width in the window was tuned to Open Sans (the drop card 460, the inspector 312, the cards that must fit the smallest window of every language without scrolling), so changing the font means tuning the layout again and looking at every card in 17 languages and three window sizes: about a day with a screen and the maintainer's eye. If it is ever done, do it in one change with the layout pass, never as a side effect of a palette.

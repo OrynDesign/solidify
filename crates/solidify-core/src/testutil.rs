@@ -441,6 +441,68 @@ pub fn rounded_box((width, depth, height): (f64, f64, f64), radius: f64, steps: 
     triangles
 }
 
+/// A block `width` x `depth` x `height` standing on the origin with its four top edges rounded by
+/// `radius`, each in `steps` facets: where two fillets meet at a corner there is a mitre, an
+/// ellipse that the mesh has as a chain of `steps + 1` corners. Every face is a quad of two
+/// triangles.
+pub fn mitre_block((width, depth, height): (f64, f64, f64), radius: f64, steps: usize) -> Vec<Tri> {
+    use std::f64::consts::FRAC_PI_2;
+    // Row `k` of the fillets: inset from the walls, at height `z`.
+    let rows: Vec<(f64, f64)> = (0..=steps)
+        .map(|k| {
+            let angle = FRAC_PI_2 * k as f64 / steps as f64;
+            let inset = radius * (1.0 - angle.sin());
+            let z = height - radius * (1.0 - angle.cos());
+            (inset, z)
+        })
+        .collect();
+    // Corner `c` of row `k`, going round the block: the corners of the mitres.
+    let corner = |k: usize, c: usize| -> [f64; 3] {
+        let (inset, z) = rows[k];
+        let x = if c == 1 || c == 2 {
+            width - inset
+        } else {
+            inset
+        };
+        let y = if c >= 2 { depth - inset } else { inset };
+        [x, y, z]
+    };
+    let mut quads: Vec<[[f64; 3]; 4]> = Vec::new();
+    for k in 0..steps {
+        for c in 0..4 {
+            let next = (c + 1) % 4;
+            let (a, b) = (corner(k, c), corner(k, next));
+            let (e, f) = (corner(k + 1, next), corner(k + 1, c));
+            quads.push([a, b, e, f]);
+        }
+    }
+    quads.push([corner(0, 0), corner(0, 1), corner(0, 2), corner(0, 3)]);
+    for c in 0..4 {
+        let (a, b) = (corner(steps, c), corner(steps, (c + 1) % 4));
+        quads.push([a, b, [b[0], b[1], 0.0], [a[0], a[1], 0.0]]);
+    }
+    quads.push([
+        [0.0, 0.0, 0.0],
+        [width, 0.0, 0.0],
+        [width, depth, 0.0],
+        [0.0, depth, 0.0],
+    ]);
+    let centre = [width / 2.0, depth / 2.0, height / 2.0];
+    let mut triangles = Vec::new();
+    for mut q in quads {
+        let (a, b, c) = (q[0], q[1], q[2]);
+        let n = cross(sub(b, a), sub(c, a));
+        let middle: [f64; 3] = std::array::from_fn(|i| (q[0][i] + q[2][i]) / 2.0 - centre[i]);
+        if dot(n, middle) < 0.0 {
+            q.reverse();
+        }
+        let at = |p: [f64; 3]| p.map(|x| x as f32);
+        triangles.push([at(q[0]), at(q[1]), at(q[2])]);
+        triangles.push([at(q[0]), at(q[2]), at(q[3])]);
+    }
+    triangles
+}
+
 /// `n` points of an ellipse with half-axes `a` (along x) and `b` about `centre`, counter-clockwise
 /// from the angle `phase`: equal steps of the parameter, so the facets are short where it bends.
 pub fn ellipse(n: usize, a: f64, b: f64, centre: [f64; 2], phase: f64) -> Vec<[f32; 2]> {

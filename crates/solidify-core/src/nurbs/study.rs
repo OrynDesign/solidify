@@ -459,10 +459,12 @@ const CHORD_POINTS: usize = 8;
 /// Refinement rounds that a surface made again to follow the chords may take.
 const CHORD_REFINEMENTS: usize = 8;
 
-/// The surface of `fit` made again so that it passes near the chords of the runs that stay chords because the plane
-/// across is (nearly) tangent to it. Such a chord is within `s * s / (2 r)` of the true surface (`s` the sag of the true
-/// rim from the chord, `r` the radius of the fillet across it: a few thousandths of a millimetre), where a surface
-/// controlled at the vertices only is a tenth of a millimetre off it between two vertices a few millimetres apart. The
+/// The surface of `fit` made again so that it passes near the chords of the runs that stay chords: the plane across is
+/// (nearly) tangent to it, or what lies across is no plane at all (a cut between two patches, a cylinder, a cone, loose
+/// triangles: the neighbour keeps the chords as its own edges, so the surface has to be on them). Such a chord is within
+/// `s * s / (2 r)` of the true surface (`s` the sag of the true rim from the chord, `r` the radius of the fillet across
+/// it: a few thousandths of a millimetre), where a surface controlled at the vertices only is a tenth of a millimetre
+/// off it between two vertices a few millimetres apart. The
 /// points of every such chord that are farther than the tolerance from the surface, at the eighths of its length, join
 /// `points` (the ones of the earlier rounds stay), and the surface is fitted to them as well as to the vertices, refined
 /// from the knots it has until the vertices are within the tolerance and the points within [`CHORD_FACTOR`] times it.
@@ -476,7 +478,10 @@ fn follow_chords(
 ) -> Option<PatchFit> {
     let (n, known) = (patch.positions.len(), points.len());
     for e in edges {
-        if !matches!(e.shape, EdgeShape::Chords(Kept::Tangent(_) | Kept::NoCut)) {
+        if !matches!(
+            e.shape,
+            EdgeShape::Chords(Kept::Tangent(_) | Kept::NoCut | Kept::NoPlane)
+        ) {
             continue;
         }
         for w in e.vertices.windows(2) {
@@ -942,8 +947,16 @@ mod tests {
     }
 
     #[test]
-    fn a_surface_that_leaves_a_chord_of_a_tangent_run_is_made_to_follow_it() {
-        let (patch, run) = strip(|_| 0.0, 20);
+    fn a_surface_that_leaves_a_chord_that_stays_is_made_to_follow_it() {
+        // Whatever keeps the run as chords: a tangent plane, no cut found, or nothing flat across (another patch).
+        for kept in [Kept::Tangent(1.0), Kept::NoCut, Kept::NoPlane] {
+            made_to_follow(kept);
+        }
+    }
+
+    fn made_to_follow(kept: Kept) {
+        let (patch, mut run) = strip(|_| 0.0, 20);
+        run.shape = EdgeShape::Chords(kept);
         let options = StudyOptions::default();
         let mut fit = fit_local(&patch, &options).expect("fits");
         // Pushed off the plane in the middle, as a surface fitted through sparse vertices wanders between them.

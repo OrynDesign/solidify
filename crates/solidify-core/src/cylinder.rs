@@ -54,6 +54,22 @@ const MIN_FACETS_ARC: usize = 3;
 /// Where an end of an arc is cut by several flat faces (planes that meet in a crease), each has at
 /// least this many edges of the chain.
 const MIN_CUT_EDGES: usize = 3;
+/// Where several flat faces across the end of an arc have fewer edges of the chain than that, they
+/// are not planes that cut the arc but the facets of another surface (the fillet that meets the
+/// arc at a mitre) if they turn away from one another along the chain by at least 60 degrees
+/// (`MIN_ACROSS_TURN_COS`), as the facets of a quarter round do, and crease away from the arc by at
+/// least 50 degrees (`MITRE_CREASE_COS`) somewhere on the chain. At the corner of a block whose top
+/// edges are rounded the facets across a mitre crease by 88 to 90 degrees at the far end; across
+/// the end of a torus or a dome they crease by one facet (12 degrees on the model C). Two cases are
+/// left to triangles: a strip that goes on into the next one at a tangent (the arcs of the
+/// model F: creases under 5 degrees), where taking every chain across 8 flat faces or more took
+/// the strips of a dome and of a torus too (four tests of the repository, 63 more cylinders and 51
+/// more faces on the model E); and the mitre at a corner that turns by 45 degrees (the slots of the
+/// model D: 44 degrees), which `brep` takes back (the edge of the mitre has no length where
+/// three surfaces meet) after the arcs have moved the corners by a micron.
+const MIN_ACROSS_TURN_COS: f64 = 0.5;
+/// The cosine of 50 degrees: see [`MIN_ACROSS_TURN_COS`].
+const MITRE_CREASE_COS: f64 = 0.642_787_609_686_539_4;
 /// How far from parallel to the axis the edge between two facets may be (radians).
 pub(crate) const AXIS_ANGLE: f64 = 5e-3;
 /// How far from perpendicular or parallel to the axis an end plane may be (radians).
@@ -1342,6 +1358,47 @@ pub(crate) fn analyse_cuts(
     Some(loops)
 }
 
+/// The smallest cosine of the angle between a triangle across a cut of `chain` and the triangle of
+/// the group on the other side of the same edge: 1 where the two surfaces are smooth, the cosine
+/// of the crease where they are not.
+fn crease_along(cx: &Context, cuts: &[Cut], chain: &[usize]) -> f64 {
+    let mut least = 1.0f64;
+    for &k in chain {
+        let Cut { across, ends, .. } = cuts[k];
+        let key = [ends[0].min(ends[1]), ends[0].max(ends[1])];
+        let edge = cx.topology.sides[across as usize]
+            .iter()
+            .map(|side| side.0 as usize)
+            .find(|&e| cx.topology.edges[e] == key);
+        if let Some(e) = edge {
+            let [x, y] = cx.topology.edge_triangles[e];
+            let own = if x == across { y } else { x };
+            let (a, b) = (cx.triangle_normal(across), cx.triangle_normal(own));
+            least = least.min(dot(a, b));
+        }
+    }
+    least
+}
+
+/// Are the flat regions across the end of an arc (`regions`, each with how many edges of `chain`
+/// it has) the facets of another surface that meets the arc at a mitre? See
+/// [`MIN_ACROSS_TURN_COS`].
+fn is_another_surface_across(
+    cx: &Context,
+    cuts: &[Cut],
+    chain: &[usize],
+    regions: &[(u32, usize)],
+) -> bool {
+    let normals: Vec<[f64; 3]> = regions
+        .iter()
+        .map(|&(r, _)| cx.regions.planes[r as usize].normal)
+        .collect();
+    let turn = normals
+        .iter()
+        .any(|&a| normals.iter().any(|&b| dot(a, b) < MIN_ACROSS_TURN_COS));
+    turn && crease_along(cx, cuts, chain) < MITRE_CREASE_COS
+}
+
 /// What the cuts of an ARC make: the ends where it is cut by a surface that does not meet it in a
 /// circle, an arc of an ellipse where a tilted plane cuts it, the curve where another surface does.
 ///
@@ -1358,7 +1415,9 @@ pub(crate) fn analyse_cuts(
 /// where several meet, a closed loop (a hole in the arc: an arc is refused with one), and an end
 /// whose neighbours are several flat faces or flat faces and other triangles. The facets of a
 /// sphere beside one of its strips are flat regions of their own, one beside another: a strip of
-/// them is no cylinder, and what lies across its ends says so.
+/// them is no cylinder, and what lies across its ends says so. Flat regions that turn away from one
+/// another and crease away from the arc, as the facets of the next fillet do at a mitre, are
+/// `chain_sides` all the same (see [`MIN_ACROSS_TURN_COS`]).
 pub(crate) fn analyse_arc_cuts(
     cx: &Context,
     cuts: &[Cut],
@@ -1442,23 +1501,29 @@ pub(crate) fn analyse_arc_cuts(
                 let mut regions: Vec<u32> =
                     flats.iter().map(|&t| flat(t)).collect::<Option<_>>()?;
                 regions.sort_unstable();
-                let mut cuts: Vec<(u32, usize)> = Vec::new();
+                let mut runs: Vec<(u32, usize)> = Vec::new();
                 for &region in &regions {
-                    match cuts.last_mut() {
+                    match runs.last_mut() {
                         Some((r, n)) if *r == region => *n += 1,
-                        _ => cuts.push((region, 1)),
+                        _ => runs.push((region, 1)),
                     }
                 }
-                if cuts.len() > 1 && cuts.iter().any(|&(_, n)| n < MIN_CUT_EDGES) {
-                    return None;
+                if runs.len() > 1 && runs.iter().any(|&(_, n)| n < MIN_CUT_EDGES) {
+                    // Unless they are the facets of another surface that meets the arc here (the
+                    // mitre of two fillets), which is found as a surface of its own.
+                    if !is_another_surface_across(cx, cuts, &chain, &runs) {
+                        return None;
+                    }
+                    loops.chain_sides.extend(across);
+                    continue;
                 }
-                for &(region, _) in &cuts {
+                for &(region, _) in &runs {
                     let along = dot(cx.regions.planes[region as usize].normal, axis).abs();
                     // A plane along the axis is a line, never the end of a chain. One across it
                     // is a ring and stays one (`boundary`), except as a stretch of a chain that
                     // goes on into a tilted plane (a chamfer that ends half way along the arc: a
                     // circle and an ellipse that meet at a node).
-                    if along <= parallel || (along >= perpendicular && cuts.len() == 1) {
+                    if along <= parallel || (along >= perpendicular && runs.len() == 1) {
                         return None;
                     }
                 }
@@ -1975,6 +2040,44 @@ mod tests {
     fn a_sphere_has_no_cylinder() {
         // Its bands are flat quads in rings, but they end against tilted planes.
         assert!(regions_of(&uv_sphere(24, 36, 10.0)).curved.is_empty());
+    }
+
+    /// How many of the surfaces found are cylinders.
+    fn cylinders_in(regions: &Regions) -> usize {
+        let is_cylinder = |c: &&Curved| matches!(c, Curved::Cylinder(_));
+        regions.curved.iter().filter(is_cylinder).count()
+    }
+
+    #[test]
+    fn the_fillets_of_a_block_meet_at_mitres_that_end_the_arcs_even_when_the_facets_are_coarse() {
+        use crate::testutil::mitre_block;
+        // The flat regions across the end of an arc are the facets of the next fillet, one or two
+        // edges of the chain each, and the facets turn away from the arc by up to ninety degrees.
+        for steps in [4, 5, 8, 12] {
+            let regions = regions_of(&mitre_block((50.0, 60.0, 10.0), 3.0, steps));
+            assert_eq!(cylinders_in(&regions), 4, "{steps} facets to a fillet");
+        }
+    }
+
+    #[test]
+    fn the_coarse_facets_of_a_dome_or_a_torus_beside_a_strip_are_no_mitre() {
+        use crate::testutil::{arc, revolution};
+        use std::f64::consts::FRAC_PI_2;
+        // A pin with a dome on it, and a pin with a rounded rim, their profiles in three facets
+        // (the model C has such tori): the facets across the end of a strip crease by one facet.
+        let mut dome = vec![(0.0, 0.0), (6.0, 0.0)];
+        dome.extend(arc((0.0, 14.0), 6.0, 0.0, FRAC_PI_2, 3));
+        let mut rim = vec![(0.0, 0.0), (5.0, 0.0)];
+        rim.extend(arc((3.5, 10.5), 1.5, 0.0, FRAC_PI_2, 3));
+        rim.push((0.0, 12.0));
+        for profile in [dome, rim] {
+            let regions = regions_of(&revolution(&profile, 48));
+            assert_eq!(
+                cylinders_in(&regions),
+                1,
+                "the wall of the pin and nothing else"
+            );
+        }
     }
 
     #[test]

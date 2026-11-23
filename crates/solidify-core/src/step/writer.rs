@@ -1217,6 +1217,75 @@ mod tests {
     }
 
     #[test]
+    fn a_block_with_four_rounded_top_edges_is_four_cylinders_with_curved_mitres() {
+        use crate::testutil::mitre_block;
+        // Fillets cut in facets of 7.5 degrees: the mitre at a corner has thirteen corners, and a
+        // curve through them alone is farther from the cylinders than a tolerance (54 flat faces).
+        let (w, d, h, r) = (50.0, 60.0, 10.0, 3.0);
+        let (text, stats) = write(&mitre_block((w, d, h), r, 12), &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.faces, found.cylinders, found.solids), (10, 4, 1));
+        assert_eq!(stats.cylindrical_faces, 4);
+        assert_eq!(found.splines, 4, "one mitre at each corner");
+        // The block less what the fillets take: a strip along each side that is a quarter of a
+        // square of side r less a quarter disc, where the strips overlap at the corners.
+        let removed =
+            2.0 * (w + d) * (1.0 - PI / 4.0) * r * r - 8.0 * r.powi(3) * (5.0 / 6.0 - PI / 4.0);
+        let exact = w * d * h - removed;
+        assert!(
+            (found.volume - exact).abs() < 1e-3 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn a_block_with_coarse_mitred_fillets_is_four_cylinders_and_the_volume_of_the_true_round() {
+        use crate::testutil::mitre_block;
+        use crate::validate::{cross, dot};
+        // Fillets of radius 8 in four facets of 22.5 degrees: ten faces, and the volume of the
+        // true rounds. The mesh holds less, by the chord error of its facets (a fillet bulges
+        // beyond its chords): the block less the section that the polygon takes off, `g(u)` the
+        // depth taken at the inset `u` from the walls, over the lines of length 2 (w + d) - 8 u.
+        let (w, d, h, r, steps) = (50.0, 60.0, 10.0, 8.0, 4);
+        let triangles = mitre_block((w, d, h), r, steps);
+        let (text, _) = write(&triangles, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.faces, found.cylinders, found.solids), (10, 4, 1));
+        let rows: Vec<(f64, f64)> = (0..=steps)
+            .map(|k| {
+                let angle = FRAC_PI_2 * k as f64 / steps as f64;
+                (r * (1.0 - angle.sin()), r * (1.0 - angle.cos()))
+            })
+            .collect();
+        let length = |u: f64| 2.0 * (w + d) - 8.0 * u;
+        let mut polygon = 0.0;
+        for pair in rows.windows(2) {
+            let ((u1, g1), (u0, g0)) = (pair[0], pair[1]);
+            let (b0, da, db) = (length(u0), g1 - g0, length(u1) - length(u0));
+            polygon += (u1 - u0) * (g0 * b0 + (g0 * db + b0 * da) / 2.0 + da * db / 3.0);
+        }
+        let mesh: f64 = triangles
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|p| p.map(f64::from));
+                dot(a, cross(b, c)) / 6.0
+            })
+            .sum();
+        assert!((mesh - (w * d * h - polygon)).abs() < 1e-6 * mesh, "{mesh}");
+        let removed =
+            2.0 * (w + d) * (1.0 - PI / 4.0) * r * r - 8.0 * r.powi(3) * (5.0 / 6.0 - PI / 4.0);
+        let exact = w * d * h - removed;
+        assert!(
+            (found.volume - exact).abs() < 1e-3 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+        // The chord error is 0.94% of the mesh's volume: what `verify_step.py` says of the file.
+        assert!((exact - mesh) / mesh > 9e-3, "{}", (exact - mesh) / mesh);
+    }
+
+    #[test]
     fn a_wall_of_zigzag_triangles_is_a_cylinder_with_the_volume_of_a_sector() {
         use crate::testutil::sector;
         let (r, a, h) = (10.0, 2.0 * PI / 3.0, 6.0);
