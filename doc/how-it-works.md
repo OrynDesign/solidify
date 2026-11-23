@@ -47,6 +47,13 @@ The steps, in the order the code makes them:
    inwards at an odd one, so a hollow part with every normal reversed is turned whole and is the hollow part. A piece that faces
    inwards and pokes out of a solid it is partly in is a cavity open to the outside: it is not turned, and the export refuses it.
    Nothing changes where no piece was turned: a solid inside a solid that both face outwards stays two solids, on purpose.
+9. **A pole spread over a line of corners** (second try). Some meshers write the pole of a sphere or the tip of a cone as a line
+   of corners a few millionths of the diagonal apart, and close the hole between them with triangles with no area whose sides are
+   also sides of the surface around: an edge is then shared by four triangles, which no step above can mend. When steps 1 to 8
+   leave a mesh that the export still refuses, they are done again with a first step that merges the corners joined by the
+   triangles that are small (all three sides within eight times the tolerance), as long as the corners of such a group are all
+   within four times the tolerance of the one nearest to their middle, which they become; no corner moves. The second result is
+   kept only if the export accepts it: otherwise the first stands, and the model is refused with the same reasons as before.
 
 The **tolerance** is relative to the model: the larger of `1e-5` of the diagonal of its bounding box and `1e-6` of its largest
 coordinate (the `f32` coordinates of a model far from the origin are coarser). The repair is deterministic.

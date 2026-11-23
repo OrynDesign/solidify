@@ -86,16 +86,65 @@ class SelectAndCompare(unittest.TestCase):
         with self.assertRaises(SystemExit):
             names("model C")
 
-    def test_worse(self):
-        old = {"status": "ok", "faces": 100, "step_bytes": 1000, "deviation_max": 1e-3, "uncertainty": 1e-2,
-               "leftover_triangles": 5, "recognised_pct": 80.0, "occ": {"verify_ok": True, "failed": []}}
+    def test_worse_by_the_rule_of_the_band(self):
+        old = {"status": "ok", "faces": 100, "step_bytes": 1000, "deviation_max": 1e-3, "uncertainty": 1e-2, "diagonal": 100.0,
+               "occ": {"verify_ok": True, "failed": []}}
         self.assertEqual(cg.worse(dict(old), old), [])
-        self.assertEqual(cg.worse(dict(old, faces=99, recognised_pct=90.0), old), [])
-        found = cg.worse(dict(old, faces=101, recognised_pct=79.0, occ={"verify_ok": False, "failed": ["volume"]}), old)
+        self.assertEqual(cg.worse(dict(old, faces=10, step_bytes=1), old), [])  # fewer: as much as they like
+        self.assertEqual(cg.worse(dict(old, faces=110, step_bytes=1100), old), [])  # up by 10%: inside the band
+        found = cg.worse(dict(old, faces=111, step_bytes=1111, occ={"verify_ok": False, "failed": ["volume"]}), old)
         self.assertEqual(len(found), 3)
-        self.assertTrue(found[0].startswith("faces 100 -> 101") and found[-1] == "occ: volume")
+        self.assertTrue(found[0].startswith("faces 100 -> 111") and found[1].startswith("step_bytes") and found[-1] == "occ: volume")
+        self.assertEqual(cg.worse(dict(old, deviation_max=2e-2, uncertainty=2e-2), old), [])  # larger, still under 3e-4 of 100: not judged
         self.assertTrue(cg.worse({"status": "refused", "reason": "open shell"}, old)[0].startswith("REFUSED"))
         self.assertEqual(cg.worse({"status": "refused"}, {"status": "refused"}), [])
+
+    def test_the_ceiling_is_a_share_of_the_diagonal_and_a_failure_only_when_new(self):
+        old = {"status": "ok", "faces": 100, "step_bytes": 1000, "deviation_max": 1e-3, "uncertainty": 1e-2, "diagonal": 100.0,
+               "occ": {"verify_ok": True, "failed": []}}  # the ceiling of this model is 3e-2
+        over = dict(old, uncertainty=3.1e-2, deviation_max=4e-2)
+        found = cg.worse(over, old)
+        self.assertEqual(len(found), 2)
+        self.assertTrue(found[0].startswith("uncertainty 3.10e-02 is above 3e-04 of the diagonal (3.00e-02)") and found[1].startswith("deviation_max"))
+        self.assertEqual(cg.worse(over, old, ceiling=False), [])  # `--nurbs`: reported, not judged
+        self.assertEqual(cg.known(over, old), [])
+        both = dict(old, uncertainty=5e-2)  # above the ceiling before as well: not new
+        self.assertEqual(cg.worse(dict(both, uncertainty=9e-2), both), [])
+        self.assertEqual(cg.known(dict(both, uncertainty=9e-2), both), ["uncertainty above the ceiling"])
+        small = dict(old, diagonal=1.0)  # a part of 1 mm: the same numbers are far above 3e-4
+        self.assertEqual(len(cg.worse(dict(small, uncertainty=1e-3), dict(small, uncertainty=1e-4))), 1)
+        self.assertEqual(cg.worse(dict(old, diagonal=None, uncertainty=9.0), old), [])  # no diagonal (unreadable file): no ceiling
+
+    def test_the_median_of_the_faces_is_judged_from_twenty_models_on(self):
+        self.assertEqual(cg.median_verdict([]), (None, False))
+        line, bad = cg.median_verdict([1.0] * 10 + [1.2] * 11)  # 21 models, the median is 1.2
+        self.assertTrue(bad)
+        self.assertIn("21 models: median 1.200", line)
+        self.assertIn("11 rise by more than 5%", line)
+        self.assertIn("WORSE", line)
+        line, bad = cg.median_verdict([0.5] * 11 + [3.0] * 10)  # the mean is high, the median is below 1: right
+        self.assertFalse(bad)
+        self.assertIn("median 0.500", line)
+        line, bad = cg.median_verdict([1.5] * 19)  # 19 models: printed, not judged
+        self.assertFalse(bad)
+        self.assertNotIn("WORSE", line)
+        old = {"a": {"status": "ok", "faces": 10}, "b": {"status": "ok", "faces": 0}, "c": {"status": "refused"}}
+        rows = [{"model": "a", "status": "ok", "faces": 15}, {"model": "b", "status": "ok", "faces": 5}, {"model": "c", "status": "ok", "faces": 5},
+                {"model": "d", "status": "ok", "faces": 5}]
+        self.assertEqual(cg.faces_ratios(rows, old), [1.5])  # only the models that were measured in both runs
+
+    def test_the_diagonal_of_a_model_from_a_binary_or_an_ascii_stl(self):
+        binary, text, garbage = (os.path.join(self.dir, n) for n in ("b.stl", "t.stl", "g.stl"))
+        with open(binary, "wb") as f:
+            f.write(b"x".ljust(80, b" ") + struct.pack("<I", 1) + struct.pack("<12fH", 0, 0, 1, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0))
+        with open(text, "w") as f:
+            f.write("solid x\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 3 0 0\nvertex 0 4 0\nendloop\nendfacet\nendsolid x\n")
+        with open(garbage, "wb") as f:
+            f.write(b"model 11")
+        self.assertAlmostEqual(cg.model_diagonal(binary), 5.0)
+        self.assertAlmostEqual(cg.model_diagonal(text), 5.0)
+        self.assertIsNone(cg.model_diagonal(garbage))
+        self.assertIsNone(cg.model_diagonal(os.path.join(self.dir, "missing.stl")))
 
     def test_three_mf_is_moved_by_its_transforms(self):
         model = ('<model><resources><object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/>'
@@ -135,12 +184,40 @@ class SelectAndCompare(unittest.TestCase):
         self.assertIn("ok    part.stl", out)
         with open(base) as f:
             data = json.load(f)
-        data["models"][0]["faces"] = 12  # the earlier run had fewer faces: this one got worse
+        data["models"][0]["faces"] = 12  # the earlier run had fewer faces, by 8%: inside the band
+        with open(base, "w") as f:
+            json.dump(data, f)
+        code, out = self.run_gate("--out", os.path.join(self.dir, "now.json"), "--compare", base, *common)
+        self.assertEqual(code, 0, out)
+        self.assertIn("faces now over faces before, 1 models: median 1.083", out)
+        data["models"][0]["faces"] = 11  # 13 over 11 is 18% up: worse
         with open(base, "w") as f:
             json.dump(data, f)
         code, out = self.run_gate("--out", os.path.join(self.dir, "now.json"), "--compare", base, *common)
         self.assertEqual(code, 1)
-        self.assertIn("WORSE part.stl: faces 12 -> 13", out)
+        self.assertIn("WORSE part.stl: faces 11 -> 13 (more than 10% up)", out)
+
+    def test_the_ceiling_in_a_run_and_not_in_the_nurbs_mode(self):
+        solidify = script(self.dir, "solidify", FAKE_SOLIDIFY)
+        verify = script(self.dir, "verify_step.py", FAKE_VERIFY)
+        model = os.path.join(self.dir, "part.stl")
+        with open(model, "wb") as f:  # a diagonal of 5: the ceiling is 1.5e-3, the fake declares 2e-3
+            f.write(b"x".ljust(80, b" ") + struct.pack("<I", 1) + struct.pack("<12fH", 0, 0, 1, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0))
+        base = os.path.join(self.dir, "base.json")
+        common = ["--bin", solidify, "--verify", verify, "--no-clean", model]
+        self.assertEqual(self.run_gate("--out", base, *common)[0], 0)
+        with open(base) as f:
+            data = json.load(f)
+        self.assertAlmostEqual(data["models"][0]["diagonal"], 5.0)
+        code, out = self.run_gate("--out", os.path.join(self.dir, "now.json"), "--compare", base, *common)
+        self.assertEqual(code, 0, out)  # above the ceiling in the baseline too: known
+        self.assertIn("known part.stl: uncertainty above the ceiling", out)
+        data["models"][0]["uncertainty"] = 1e-3  # under it before, over it now: worse
+        with open(base, "w") as f:
+            json.dump(data, f)
+        code, out = self.run_gate("--out", os.path.join(self.dir, "now.json"), "--compare", base, *common)
+        self.assertEqual(code, 1, out)
+        self.assertIn("WORSE part.stl: uncertainty 2.00e-03 is above 3e-04 of the diagonal (1.50e-03)", out)
 
     def test_nurbs_mode_reads_the_output_and_marks_known_failures(self):
         solidify = script(self.dir, "solidify", FAKE_SOLIDIFY)

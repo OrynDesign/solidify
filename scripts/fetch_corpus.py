@@ -9,9 +9,9 @@ of the repository: the list holds only the id, the name, the author, the license
 
 Usage (the stdlib only, Python 3.6 or later):
 
-    python3 scripts/fetch_corpus.py [--dir FOLDER] [--max-mb 80]
+    python3 scripts/fetch_corpus.py --dir FOLDER [--max-mb 80]
 
-The default folder is `/tmp/solidify-work/models/corpus/`; the model `<id>` is the file `<id>.stl` there. A model that
+FOLDER is where the models go (outside the repository, it is never guessed); the model `<id>` is the file `<id>.stl` there. A model that
 is there and has the right hash is left alone (so a second run downloads nothing); a missing one is fetched, one at
 a time, from `huggingface.co` (its redirects may lead only to `huggingface.co` and `hf.co`, the CDN of the same
 site) with the generic `User-Agent: solidify-corpus-fetch`. A file with another hash is refused: a download is read
@@ -32,7 +32,6 @@ import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_DIR = "/tmp/solidify-work/models/corpus"
 BASE_URL = "https://huggingface.co/datasets/public-mesh/public-mesh/resolve/main/raw_meshes/"
 USER_AGENT = "solidify-corpus-fetch"
 KEYS = ("id", "name", "author", "license", "kind", "set", "bytes", "triangles", "sha256")
@@ -137,7 +136,7 @@ def fetch(models, folder, max_bytes, base=BASE_URL, say=print):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--dir", default=DEFAULT_DIR, help="the folder of the models (default %s)" % DEFAULT_DIR)
+    ap.add_argument("--dir", required=True, help="the folder of the models, outside the repository")
     ap.add_argument("--list", default=os.path.join(HERE, "corpus.json"), help="the corpus list (default scripts/corpus.json)")
     ap.add_argument("--max-mb", type=float, default=80.0, help="most MB the folder may hold (default 80)")
     ap.add_argument("--base-url", default=BASE_URL, help="the server, for tests (default Hugging Face)")

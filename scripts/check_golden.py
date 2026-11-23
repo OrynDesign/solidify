@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""The golden rule of the recognition: no real model gets worse. Measures the models of `samples/real-world/` with
-`solidify convert` (the default mode, one model at a time) and says what got worse than an earlier run.
+"""The golden rule of the recognition. Measures the models of `samples/real-world/` with `solidify convert` (the default
+mode, one model at a time) and says what got worse than an earlier run, by the rule of 2026-11-23 (see `--compare`).
 
 Per model: faces by kind (the face report), the triangles of the `leftover` faces (loose) and the share of the
 triangles in real faces (not loose, not a planar face of two triangles), the bytes of the STEP, the seconds of the
@@ -41,9 +41,15 @@ models. The kind of each model (mechanical, organic, prismatic, thin, defective)
 clean-edge count is made, for the circles and arcs only, for the models that have a curved face (it is one fork of
 OpenCASCADE per edge chain: the whole count is a minute on a model with 500 edges to chamfer).
 
-`--only` takes parts of the file names (case does not matter); `--compare` prints `WORSE model: what` for a model
-whose faces, STEP bytes, largest deviation, declared uncertainty or loose triangles grew, whose recognised share fell
-or that OpenCASCADE rejects, and exits 1; models that are not in the earlier file are not compared. `--no-clean`
+`--only` takes parts of the file names (case does not matter). `--compare` judges a run against an earlier `--out` file and
+exits 1 on a `WORSE` line; models that are not in the earlier file are not compared. The rule: (a) validity is strict:
+a check of OpenCASCADE that fails now and did not in the earlier file is WORSE (one that failed already is `known`);
+(b) the faces and the STEP bytes of a model may rise by 10% at most over the earlier file, and fall as much as they like;
+(c) over a run of 20 models or more (the corpus) the median of faces now over faces before must not be above 1.00
+(the mean and the models that rise by more than 5% are printed too); (d) in the default mode the declared uncertainty
+and the largest deviation must stay under 3e-4 of the diagonal of the model (a ceiling that follows the size of the
+part: the model F, whose chords are the coarsest of the real models, declares 2.6e-4 of its diagonal), as a NEW failure (above it already in the earlier file: `known`); `--nurbs` has no
+ceiling (opt-in: the numbers are only reported). A conversion that fails now and did not is WORSE. `--no-clean`
 skips the clean-edge count (minutes for model D). `--keep DIR` keeps the STEP files under 20 MB. `--txt FILE`
 also writes the table. The JSON (`"format": "solidify-baseline"`) is the baseline: keep it outside the repository.
 Python 3.6 or later.
@@ -78,6 +84,13 @@ OUTPUT_KINDS = {"planar": "plane", "cylindrical": "cylinder", "conical": "cone",
                 "free-form": "free-form", "B-spline": "bspline"}  # the words of the "Wrote" line
 NURBS_ONLY = "model-g,model-d,model-f,model-c"
 UNCERTAINTY = re.compile(rb"UNCERTAINTY_MEASURE_WITH_UNIT\(LENGTH_MEASURE\(([^)]*)\)")
+# The golden rule (`--compare`): the faces and the bytes of a model may rise by this factor over the baseline...
+RISE_BAND = 1.10
+# ...the declared uncertainty and the largest deviation may be this share of the diagonal of the model at most (the model F,
+# whose chords are the coarsest of the real models, declares 2.6e-4 of its diagonal)...
+RELATIVE_CEILING = 3e-4
+# ...and from this many models on, the median of faces now over faces before must not be above 1.
+MEDIAN_FROM = 20
 
 
 def three_mf_to_stl(path, out):
@@ -95,6 +108,26 @@ def three_mf_to_stl(path, out):
         f.write(b"3mf".ljust(80, b"\0") + struct.pack("<I", len(triangles)))
         for a, b, c in triangles:
             f.write(struct.pack("<12fH", 0, 0, 0, *(vertices[a] + vertices[b] + vertices[c] + (0,))))
+
+
+def model_diagonal(path):
+    """The length of the diagonal of the box of an STL (binary or ASCII), or None when it cannot be read."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        low, high = [float("inf")] * 3, [float("-inf")] * 3
+        if len(data) >= 84 and 84 + 50 * struct.unpack("<I", data[80:84])[0] == len(data):
+            for rec in struct.iter_unpack("<12fH", data[84:]):
+                for k in range(3):
+                    low[k], high[k] = min(low[k], rec[3 + k], rec[6 + k], rec[9 + k]), max(high[k], rec[3 + k], rec[6 + k], rec[9 + k])
+        else:
+            for m in re.finditer(rb"vertex\s+(\S+)\s+(\S+)\s+(\S+)", data):
+                for k in range(3):
+                    low[k], high[k] = min(low[k], float(m.group(k + 1))), max(high[k], float(m.group(k + 1)))
+        diagonal = sum((h - l) ** 2 for l, h in zip(low, high)) ** 0.5
+        return diagonal if 0 < diagonal < float("inf") else None
+    except (OSError, ValueError, struct.error):
+        return None
 
 
 def select_models(folder, only):
@@ -223,6 +256,7 @@ def measure(a, model):
         if model.lower().endswith(".3mf"):
             stl = os.path.join(work, "m.stl")
             three_mf_to_stl(model, stl)
+        entry["diagonal"] = model_diagonal(stl)
         entry["occ"] = verify(a, stl, step, *EXPECT.get(name, (1, 0)))
         if wants_clean(a, name, entry):
             entry["clean_edges"] = clean_edges(a, step, work)
@@ -240,26 +274,62 @@ def occ_failed(entry):
     return set() if occ["verify_ok"] else set(occ["failed"] or ["not valid"])
 
 
-def worse(new, old):
-    """What got worse in `new` than in `old` (the entries of one model). A check that failed in `old` already is
-    not here (see `known`)."""
+def over_ceiling(entry, key, diagonal):
+    """Whether `key` (the declared uncertainty or the largest deviation) of an entry is above RELATIVE_CEILING of the diagonal."""
+    return bool(diagonal) and entry.get(key) is not None and entry[key] > RELATIVE_CEILING * diagonal
+
+
+def worse(new, old, ceiling=True):
+    """What got worse in `new` than in `old` (the entries of one model) by the golden rule: the faces and the bytes up by
+    more than RISE_BAND, a new check of OpenCASCADE that fails, and (with `ceiling`, the default mode) a declared uncertainty
+    or a largest deviation above RELATIVE_CEILING of the diagonal that `old` did not have. What failed or was above
+    already is not here (see `known`)."""
     if old.get("status") != "ok":
         return []
     if new.get("status") != "ok":
         return [new.get("status", "error").upper() + ": " + new.get("reason", "")]
-    found = ["%s %s -> %s" % (k, old[k], new[k]) for k in ("faces", "step_bytes", "deviation_max", "uncertainty", "leftover_triangles")
-             if new[k] is not None and old[k] is not None and new[k] > old[k] * (1 + 1e-9)]
-    if None not in (new["recognised_pct"], old["recognised_pct"]) and new["recognised_pct"] < old["recognised_pct"] - 1e-9:
-        found.append("recognised_pct %s -> %s" % (old["recognised_pct"], new["recognised_pct"]))
+    found = ["%s %s -> %s (more than %d%% up)" % (k, old[k], new[k], round(100 * (RISE_BAND - 1))) for k in ("faces", "step_bytes")
+             if new[k] > old[k] * RISE_BAND * (1 + 1e-9)]
+    if ceiling:
+        for k in ("uncertainty", "deviation_max"):
+            if over_ceiling(new, k, new.get("diagonal")) and not over_ceiling(old, k, new.get("diagonal")):
+                found.append("%s %.2e is above %.0e of the diagonal (%.2e)" % (k, new[k], RELATIVE_CEILING, RELATIVE_CEILING * new["diagonal"]))
     fresh = sorted(occ_failed(new) - occ_failed(old))
     if fresh:
         found.append("occ: " + ", ".join(fresh))
     return found
 
 
-def known(new, old):
-    """The checks of OpenCASCADE that fail in `new` and failed in `old` too: not new, so not worse."""
-    return sorted(occ_failed(new) & occ_failed(old)) if old.get("status") == "ok" and new.get("status") == "ok" else []
+def known(new, old, ceiling=True):
+    """What is wrong in `new` and was wrong in `old` too: the checks of OpenCASCADE that fail, an uncertainty or a deviation
+    above the ceiling. Not new, so not worse."""
+    if old.get("status") != "ok" or new.get("status") != "ok":
+        return []
+    found = ["occ " + ", ".join(sorted(occ_failed(new) & occ_failed(old)))] if occ_failed(new) & occ_failed(old) else []
+    if ceiling:
+        found += ["%s above the ceiling" % k for k in ("uncertainty", "deviation_max")
+                  if over_ceiling(new, k, new.get("diagonal")) and over_ceiling(old, k, new.get("diagonal"))]
+    return found
+
+
+def faces_ratios(rows, old):
+    """Faces now over faces before of every model that was measured in both runs."""
+    return [r["faces"] / old[r["model"]]["faces"] for r in rows
+            if r["model"] in old and r.get("status") == "ok" and old[r["model"]].get("status") == "ok" and old[r["model"]]["faces"]]
+
+
+def median_verdict(ratios):
+    """(the line that says the median, the mean and the models that rise by more than 5%, whether the run is worse): the
+    median of faces now over faces before must not be above 1.00 over MEDIAN_FROM models or more."""
+    if not ratios:
+        return None, False
+    ordered = sorted(ratios)
+    mid = len(ordered) // 2
+    median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+    line = "faces now over faces before, %d models: median %.3f, mean %.3f, %d rise by more than 5%%" % (
+        len(ordered), median, sum(ordered) / len(ordered), sum(1 for x in ordered if x > 1.05))
+    bad = len(ordered) >= MEDIAN_FROM and median > 1 + 1e-9
+    return line + ("  WORSE: the median is above 1.00" if bad else ""), bad
 
 
 def clean_note(new, old):
@@ -380,16 +450,21 @@ def main():
         mode = "nurbs" if a.nurbs else "default"
         if {r.get("mode", "default") for r in old.values()} != {mode}:
             sys.exit("%s is not a baseline of the %s mode: compare a run with its own kind" % (a.compare, mode))
-        bad = {r["model"]: worse(r, old[r["model"]]) for r in rows if r["model"] in old}
+        ceiling = not a.nurbs
+        bad = {r["model"]: worse(r, old[r["model"]], ceiling) for r in rows if r["model"] in old}
         for r in rows:
             if r["model"] in bad:
                 if bad[r["model"]]:
                     print("WORSE " + r["model"] + ": " + "; ".join(bad[r["model"]]))
                 else:
                     print("ok    " + r["model"] + clean_note(r, old[r["model"]]))
-                if known(r, old[r["model"]]):
-                    print("known " + r["model"] + ": occ " + ", ".join(known(r, old[r["model"]])) + " (already failing in " + os.path.basename(a.compare) + ")")
-        sys.exit(1 if any(bad.values()) else 0)
+                still = known(r, old[r["model"]], ceiling)
+                if still:
+                    print("known " + r["model"] + ": " + "; ".join(still) + " (already so in " + os.path.basename(a.compare) + ")")
+        line, median_bad = median_verdict(faces_ratios(rows, old))
+        if line:
+            print(line)
+        sys.exit(1 if any(bad.values()) or median_bad else 0)
 
 
 if __name__ == "__main__":

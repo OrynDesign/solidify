@@ -436,7 +436,7 @@ mod tests {
     /// blend the arc of the ball between the two touching points. `radius` says how the radius changes along the way (1
     /// for a constant one). The mesh is `across` steps over the arc and `along` over the sweep; `scale`, a rotation and a
     /// shift are applied to everything. Returns the two faces, the vertices, which are inside, and the facets.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn fillet(
         tilt: f64,
         boss: f64,
@@ -475,7 +475,7 @@ mod tests {
             let rr = r * radius(i as f64 / along as f64);
             let radial: [f64; 3] = std::array::from_fn(|k| psi.cos() * e1[k] + psi.sin() * e2[k]);
             // the centre: on the cylinder moved out by rr and at height rr over the plate
-            let h = (rr + 5.0 + (boss + rr) * radial[2] * -1.0) / axis[2];
+            let h = (rr + 5.0 - (boss + rr) * radial[2]) / axis[2];
             let c: [f64; 3] = std::array::from_fn(|k| {
                 (boss + rr) * radial[k] + h * axis[k] + if k == 2 { -5.0 } else { 0.0 }
             });

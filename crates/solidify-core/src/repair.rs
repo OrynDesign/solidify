@@ -32,10 +32,14 @@
 //!    a solid) stays as it is: the export writes it as a void. The rule is the one
 //!    of the export (see `nesting.rs`).
 //!
-//! A mesh that is already a valid solid is never touched, and what cannot be
-//! repaired (edges shared by more than two triangles, caps whose neighbour is not
-//! one triangle of its own, needle triangles whose short side was not merged, very
-//! large holes) is left for the checks of [`crate::solid`] to report.
+//! A mesh that is already a valid solid is never touched. When the steps above leave a
+//! mesh that the export still refuses, they are done again with a first step that makes one
+//! corner of the corners a pole or an apex was spread over (see [`collapse_poles`]), and
+//! that second result is kept only if the export takes it.
+//!
+//! What cannot be repaired (edges shared by more than two triangles, caps whose neighbour is
+//! not one triangle of its own, needle triangles whose short side was not merged, very large
+//! holes) is left for the checks of [`crate::solid`] to report.
 
 use std::collections::{HashMap, HashSet};
 
@@ -55,6 +59,9 @@ const MAX_HOLE: usize = 256;
 const SLIVER_ROUNDS: usize = 8;
 /// Rounds of cutting caps: a strip of caps side by side is cut from its end, one in each.
 const CAP_ROUNDS: usize = 64;
+/// How many times the weld distance a pole (or an apex) may be spread over a line of corners
+/// that its triangles with no area join: a few steps of the numbers of a mesher, no more.
+const POLE_REACH: f64 = 4.0;
 /// A shell whose volume is below this fraction of the cube of its size is flat.
 const FLAT_VOLUME: f64 = 1e-9;
 /// Smallest area, as a fraction of the squared size of a hole, for a triangle
@@ -127,29 +134,50 @@ pub fn repair(model: &LoadedModel) -> Option<Repaired> {
     if blockers(model).is_empty() {
         return None;
     }
-    let (mesh, repairs) = repair_mesh(&model.mesh);
-    if repairs.is_empty() {
-        return None;
+    let attempt = |poles: bool| {
+        let (mesh, repairs) = repair_mesh_with(&model.mesh, poles);
+        if repairs.is_empty() {
+            return None;
+        }
+        let report = analyze(&mesh);
+        let mut warnings = model.warnings.clone();
+        warnings.extend(repairs.warnings());
+        Some(Repaired {
+            model: LoadedModel {
+                path: model.path.clone(),
+                format: model.format,
+                stl_kind: model.stl_kind,
+                declared_unit: model.declared_unit,
+                mesh,
+                report,
+                warnings,
+            },
+            repairs,
+        })
+    };
+    let first = attempt(false);
+    if first
+        .as_ref()
+        .is_some_and(|done| blockers(&done.model).is_empty())
+    {
+        return first;
     }
-    let report = analyze(&mesh);
-    let mut warnings = model.warnings.clone();
-    warnings.extend(repairs.warnings());
-    Some(Repaired {
-        model: LoadedModel {
-            path: model.path.clone(),
-            format: model.format,
-            stl_kind: model.stl_kind,
-            declared_unit: model.declared_unit,
-            mesh,
-            report,
-            warnings,
-        },
-        repairs,
-    })
+    // The second try, which makes one corner of a pole spread over several, is kept only if the
+    // export takes what it makes: what the first makes of a model that it cannot repair, and
+    // what it repairs, stays as it is.
+    attempt(true)
+        .filter(|done| blockers(&done.model).is_empty())
+        .or(first)
 }
 
 /// Repairs `mesh`, whatever its state, and says what was done.
 pub fn repair_mesh(mesh: &Mesh) -> (Mesh, Repairs) {
+    repair_mesh_with(mesh, false)
+}
+
+/// [`repair_mesh`], and with `poles` the corners that a pole or an apex was spread over
+/// are made one first (see [`collapse_poles`]).
+fn repair_mesh_with(mesh: &Mesh, poles: bool) -> (Mesh, Repairs) {
     let vertices = &mesh.vertices;
     let mut repairs = Repairs::default();
     let mut tris: Vec<Tri> = mesh
@@ -164,6 +192,9 @@ pub fn repair_mesh(mesh: &Mesh) -> (Mesh, Repairs) {
 
     let tolerance = tolerance(vertices);
     drop_repeated_corners(&mut tris, &mut repairs);
+    if poles {
+        collapse_poles(vertices, &mut tris, tolerance, &mut repairs);
+    }
     collapse_short_sides(vertices, &mut tris, tolerance, &mut repairs);
     weld_cracks(vertices, &mut tris, tolerance, &mut repairs);
     // A repeated triangle across from a cap is not "one triangle across", and cutting a
@@ -390,6 +421,73 @@ fn weld_cracks(vertices: &[[f32; 3]], tris: &mut Vec<Tri>, tol: f64, repairs: &m
         let keep = members.iter().copied().min().unwrap_or(0);
         for &v in members.iter().filter(|&&v| v != keep) {
             remap.insert(v, keep);
+        }
+    }
+    if remap.is_empty() {
+        return;
+    }
+    repairs.welded_vertices += remap.len();
+    for tri in tris.iter_mut() {
+        for corner in &mut tri.corners {
+            if let Some(&keep) = remap.get(corner) {
+                *corner = keep;
+            }
+        }
+    }
+    drop_repeated_corners(tris, repairs);
+}
+
+/// Makes one corner of the corners that a pole or an apex was spread over. Some meshers write
+/// the pole of a sphere or the tip of a cone as a line of corners a hair apart and close the
+/// hole between them with triangles of no area: the corners on a line, the triangles on a
+/// line too. Merging two of them at a time cannot work (each merge would pinch the surface
+/// until the last one is made), and the triangles with no area cannot be cut, as the
+/// diagonals they close with are sides of the surface around. The corners that the
+/// triangles that are all of a few weld distances join (the noise of the numbers keeps them
+/// from being exactly on a line, whichever way the part lies), as long as they are all within
+/// [`POLE_REACH`] times `tol` of one of them (the one nearest to their middle), become that
+/// one; what has two equal corners then goes. No corner is moved and none is added, and a
+/// model that is still not a surface after it is not kept (see [`repair`]).
+fn collapse_poles(vertices: &[[f32; 3]], tris: &mut Vec<Tri>, tol: f64, repairs: &mut Repairs) {
+    let reach = POLE_REACH * tol;
+    let within = |i: u32, j: u32, limit: f64| {
+        let d = sub(point(vertices, i), point(vertices, j));
+        dot(d, d) <= limit * limit
+    };
+    let mut sets = DisjointSets::new(vertices.len());
+    let mut small: Vec<u32> = Vec::new();
+    for [a, b, c] in tris.iter().map(|t| t.corners) {
+        if within(a, b, 2.0 * reach) && within(b, c, 2.0 * reach) && within(c, a, 2.0 * reach) {
+            sets.union(a, b);
+            sets.union(a, c);
+            small.extend([a, b, c]);
+        }
+    }
+    small.sort_unstable();
+    small.dedup();
+    let mut clusters: HashMap<u32, Vec<u32>> = HashMap::new();
+    for corner in small {
+        clusters.entry(sets.find(corner)).or_default().push(corner);
+    }
+    let mut remap: HashMap<u32, u32> = HashMap::new();
+    for members in clusters.values().filter(|m| m.len() > 1) {
+        let middle = members.iter().fold([0.0; 3], |sum, &v| {
+            let p = point(vertices, v);
+            std::array::from_fn(|k| sum[k] + p[k] / members.len() as f64)
+        });
+        let distance2 = |v: u32| {
+            let d = sub(point(vertices, v), middle);
+            dot(d, d)
+        };
+        // the members are in order of index: `min_by` keeps the first of two at the same distance
+        let Some(&keep) = members
+            .iter()
+            .min_by(|&&x, &&y| distance2(x).total_cmp(&distance2(y)))
+        else {
+            continue;
+        };
+        if members.iter().all(|&v| within(v, keep, reach)) {
+            remap.extend(members.iter().filter(|&&v| v != keep).map(|&v| (v, keep)));
         }
     }
     if remap.is_empty() {
@@ -1108,7 +1206,8 @@ mod tests {
     use super::*;
     use crate::solid::{Blocker, prepare};
     use crate::testutil::{
-        Tri as Triangle, cube, model_of, polygon, prism, unit_cube, uv_sphere, voxels,
+        Tri as Triangle, cube, model_of, polygon, prism, revolution, turned, unit_cube, uv_sphere,
+        voxels,
     };
 
     fn volume_of(model: &LoadedModel) -> f64 {
@@ -1129,6 +1228,257 @@ mod tests {
             blockers(&done.model)
         );
         done
+    }
+
+    /// The diagonal of the box that holds `triangles`.
+    fn size_of(triangles: &[Triangle]) -> f64 {
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for corner in triangles.iter().flatten() {
+            for axis in 0..3 {
+                min[axis] = min[axis].min(f64::from(corner[axis]));
+                max[axis] = max[axis].max(f64::from(corner[axis]));
+            }
+        }
+        norm(sub(max, min))
+    }
+
+    /// `triangles` with the corner `pole`, where a fan of triangles meets, spread over `count`
+    /// corners `step` apart on a line along z, as a mesher writes the pole of a sphere or the tip
+    /// of a cone: each triangle of the fan keeps one of the corners (the first ones one, the
+    /// next ones the next), a triangle between two of them is added where the corner of the
+    /// ring that the two share is, and the hole that the line of corners makes is closed with
+    /// triangles of no area.
+    fn with_spread_pole(
+        triangles: &[Triangle],
+        pole: [f32; 3],
+        step: f64,
+        count: usize,
+    ) -> Vec<Triangle> {
+        let (fan, mut out): (Vec<Triangle>, Vec<Triangle>) =
+            triangles.iter().partition(|t| t.contains(&pole));
+        let spokes: Vec<[[f32; 3]; 2]> = fan
+            .iter()
+            .map(|t| {
+                let k = t.iter().position(|c| *c == pole).unwrap();
+                [t[(k + 1) % 3], t[(k + 2) % 3]]
+            })
+            .collect();
+        // the spokes in the order they go round the pole
+        let mut ring = vec![spokes[0]];
+        while ring.len() < spokes.len() {
+            let last = ring[ring.len() - 1][1];
+            ring.push(*spokes.iter().find(|s| s[0] == last).unwrap());
+        }
+        let m = ring.len();
+        assert!(m >= count, "a corner for each of the spokes at most");
+        let corner = |k: usize| {
+            [
+                pole[0],
+                pole[1],
+                (f64::from(pole[2]) + k as f64 * step) as f32,
+            ]
+        };
+        let group = |j: usize| j * count / m;
+        for (j, &[a, b]) in ring.iter().enumerate() {
+            out.push([corner(group(j)), a, b]);
+            let before = group((j + m - 1) % m);
+            if before != group(j) {
+                out.push([corner(before), a, corner(group(j))]);
+            }
+        }
+        for k in 1..count - 1 {
+            out.push([corner(0), corner(k), corner(k + 1)]);
+        }
+        out
+    }
+
+    /// Two shapes that touch at `at`, a pole of each, which are spread over the same line of
+    /// corners: seven for `low`, `step` apart, and three for `high`, in the same places.
+    fn poles_that_touch(
+        low: &[Triangle],
+        high: &[Triangle],
+        at: [f32; 3],
+        step: f64,
+    ) -> Vec<Triangle> {
+        let mut triangles = with_spread_pole(low, at, step, 7);
+        triangles.extend(with_spread_pole(high, at, 3.0 * step, 3));
+        triangles
+    }
+
+    /// What the repair that does not look for poles leaves in the way of the export.
+    fn left_by_the_first_try(model: &LoadedModel) -> Vec<Blocker> {
+        let (mesh, _) = repair_mesh(&model.mesh);
+        let report = analyze(&mesh);
+        blockers(&LoadedModel {
+            path: model.path.clone(),
+            format: model.format,
+            stl_kind: model.stl_kind,
+            declared_unit: model.declared_unit,
+            mesh,
+            report,
+            warnings: Vec::new(),
+        })
+    }
+
+    /// The shapes with a spread pole, the corners a quarter of the weld distance apart times
+    /// `spread`: a sphere, a cone and a cylinder (the centres of the fans that close it), and two
+    /// spheres and two cones that touch at their poles, spread over the same line of corners
+    /// (the triangles that close them are then on the same sides).
+    fn shapes_with_spread_poles(size: f64, spread: f64) -> Vec<(&'static str, Vec<Triangle>)> {
+        let r = size as f32;
+        let step = |shape: &[Triangle]| 0.25 * spread * WELD_RATIO * size_of(shape);
+        let sphere = uv_sphere(8, 12, r);
+        let cone = revolution(&[(0.0, 0.0), (size, 0.0), (0.0, 1.5 * size)], 12);
+        let cylinder = revolution(
+            &[
+                (0.0, 0.0),
+                (size, 0.0),
+                (size, 2.0 * size),
+                (0.0, 2.0 * size),
+            ],
+            12,
+        );
+        let mut shapes = Vec::new();
+
+        let pole = [0.0, 0.0, r];
+        shapes.push((
+            "a sphere",
+            with_spread_pole(&sphere, pole, step(&sphere), 7),
+        ));
+        let apex = [0.0, 0.0, (1.5 * size) as f32];
+        shapes.push(("a cone", with_spread_pole(&cone, apex, step(&cone), 7)));
+        let mut cylinder_ends = with_spread_pole(&cylinder, [0.0, 0.0, 0.0], step(&cylinder), 7);
+        cylinder_ends = with_spread_pole(
+            &cylinder_ends,
+            [0.0, 0.0, (2.0 * size) as f32],
+            step(&cylinder),
+            7,
+        );
+        shapes.push(("a cylinder", cylinder_ends));
+
+        let upper: Vec<Triangle> = sphere
+            .iter()
+            .map(|t| t.map(|[x, y, z]| [x, y, z + 2.0 * r]))
+            .collect();
+        let both: Vec<Triangle> = sphere.iter().chain(&upper).copied().collect();
+        let h = (1.5 * size) as f32;
+        let mirrored: Vec<Triangle> = cone
+            .iter()
+            .map(|&[a, b, c]| [a, c, b].map(|[x, y, z]| [x, y, 2.0 * h - z]))
+            .collect();
+        let hourglass: Vec<Triangle> = cone.iter().chain(&mirrored).copied().collect();
+        let (spheres, cones) = (
+            poles_that_touch(&sphere, &upper, pole, step(&both)),
+            poles_that_touch(&cone, &mirrored, apex, step(&hourglass)),
+        );
+        shapes.push(("two spheres", spheres));
+        shapes.push(("two cones", cones));
+        shapes
+    }
+
+    /// What `triangles` come to when the repair is done, if they need it: the triangles, and
+    /// whether the export would take them.
+    fn repaired_or_as_they_are(triangles: &[Triangle]) -> (usize, bool) {
+        let model = model_of(triangles);
+        match repair(&model) {
+            Some(done) => (
+                done.model.mesh.triangle_count(),
+                blockers(&done.model).is_empty(),
+            ),
+            None => (model.mesh.triangle_count(), blockers(&model).is_empty()),
+        }
+    }
+
+    #[test]
+    fn a_pole_spread_over_a_line_of_corners_is_made_one_corner_whatever_the_size_and_the_turn() {
+        let angles = [0.3, 0.5, 0.7];
+        let mut counts: HashMap<&str, Vec<usize>> = HashMap::new();
+        for scale in [0.1, 1.0, 10.0] {
+            for turn in [false, true] {
+                for (name, triangles) in shapes_with_spread_poles(scale, 1.0) {
+                    let triangles = if turn {
+                        turned(
+                            &triangles,
+                            angles,
+                            [0.1 * scale, -0.2 * scale, 0.05 * scale],
+                        )
+                    } else {
+                        triangles
+                    };
+                    let (count, exportable) = repaired_or_as_they_are(&triangles);
+                    assert!(exportable, "{name} x{scale} turned {turn}: not exportable");
+                    // a shape that touches another one is not a surface until the pole is
+                    // one corner, whichever way it lies: the others need the repair only
+                    // while the triangles with no area are exactly on a line
+                    if name.starts_with("two") || !turn {
+                        counts.entry(name).or_default().push(count);
+                    }
+                }
+            }
+        }
+        for (name, counts) in counts {
+            assert!(
+                counts.windows(2).all(|w| w[0] == w[1]),
+                "{name}: the triangles that are left depend on the size or on the turn: {counts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_poles_that_touch_are_no_surface_for_the_repair_that_leaves_the_corners_as_they_are() {
+        for (name, triangles) in shapes_with_spread_poles(1.0, 1.0)
+            .into_iter()
+            .filter(|(name, _)| name.starts_with("two"))
+        {
+            let left = left_by_the_first_try(&model_of(&triangles));
+            assert!(
+                left.iter()
+                    .any(|b| matches!(b, Blocker::NonManifoldEdges(_))),
+                "{name}: {left:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_spread_wider_than_a_few_weld_distances_is_not_made_one_corner() {
+        for (name, triangles) in shapes_with_spread_poles(1.0, 40.0)
+            .into_iter()
+            .filter(|(name, _)| name.starts_with("two"))
+        {
+            let (_, exportable) = repaired_or_as_they_are(&triangles);
+            assert!(
+                !exportable,
+                "{name}: the corners are not a pole, they are apart"
+            );
+        }
+    }
+
+    #[test]
+    fn a_real_opening_next_to_poles_that_touch_is_still_refused() {
+        // a band of the first sphere is missing: two openings of 300 corners, more than
+        // the repair closes
+        let sphere = uv_sphere(8, 300, 1.0);
+        let upper: Vec<Triangle> = sphere
+            .iter()
+            .map(|t| t.map(|[x, y, z]| [x, y, z + 2.0]))
+            .collect();
+        let with_a_band_missing: Vec<Triangle> = sphere
+            .iter()
+            .filter(|t| {
+                let z = (t[0][2] + t[1][2] + t[2][2]) / 3.0;
+                !(z > 0.0 && z < 0.38)
+            })
+            .copied()
+            .collect();
+        let step = 0.25 * WELD_RATIO * size_of(&upper);
+        let triangles = poles_that_touch(&with_a_band_missing, &upper, [0.0, 0.0, 1.0], step);
+        let model = model_of(&triangles);
+        let left = repair(&model).map_or_else(|| blockers(&model), |d| blockers(&d.model));
+        assert!(
+            left.iter().any(|b| matches!(b, Blocker::BoundaryEdges(_))),
+            "{left:?}"
+        );
     }
 
     #[test]
