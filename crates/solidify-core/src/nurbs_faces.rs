@@ -27,7 +27,11 @@
 //! after the surfaces that used up the budget of area or of volume of the part ([`MAX_AREA_BUDGET`] and
 //! [`MAX_VOLUME_BUDGET`]).
 
+use std::collections::HashMap;
+
 use crate::Analysis;
+use crate::blend::{self, Field, MAX_NEIGHBOURS, Strip};
+use crate::blend_surface;
 use crate::brep::{Brep, Curve, Face, Loop, Oriented, Surface};
 use crate::nurbs::{
     BSplineSurface, Edge, EdgeShape, LocalPatch, Outcome, PatchStudy, Plane, StudyOptions, Survey,
@@ -80,6 +84,9 @@ pub struct NurbsReport {
     /// The runs of the outline of those patches that are one curve in the file, where the plane of a flat face cuts
     /// the surface, instead of the chords of the mesh.
     pub curves: usize,
+    /// The radii of the faces that are the blend of a ball between two faces rather than a fit to the vertices (see
+    /// [`crate::blend`]), one for each, in the unit of the model.
+    pub blends: Vec<f64>,
     /// The largest distance of a vertex of the mesh from the surface it is on, in the unit of the model.
     pub vertex_distance: f64,
     /// The largest distance of a point of a boundary edge from the surface it bounds.
@@ -236,6 +243,39 @@ pub(crate) fn with_nurbs(
             gain = next;
             Ok(r)
         });
+        // The strips of a ball rolling between two faces, where the patch is not one face already (or all of it is such
+        // strips): faces on the surface of their tubes, whose edges against the faces they blend are the contact curves.
+        // (a tube never raises what the file declares: the outline of a face stays as near its surface as the faces of the model are
+        // to theirs, the deviation, and as the patches fitted so far are)
+        let floor = brep.deviation.max(report.edge_distance);
+        let blended = blend_replacements(&world, &patch.triangles, (report.curves, floor));
+        let all_faces = {
+            let mut f: Vec<u32> = patch
+                .triangles
+                .iter()
+                .map(|&t| brep.triangle_face[t as usize])
+                .collect();
+            f.sort_unstable();
+            f.dedup();
+            f.len()
+        };
+        if !blended.is_empty()
+            && (result.is_err()
+                || blended.iter().map(|b| b.0.faces.len()).sum::<usize>() == all_faces)
+        {
+            for (b, radius) in blended {
+                report.replaced += 1;
+                report.triangles += b.triangles;
+                report.faces += b.faces.len();
+                report.control_points += b.surface.nu * b.surface.nv;
+                report.curves += b.curves.len();
+                report.vertex_distance = report.vertex_distance.max(b.vertex_distance);
+                report.edge_distance = report.edge_distance.max(b.edge_distance);
+                report.blends.push(radius);
+                replacements.push(b);
+            }
+            continue;
+        }
         match result {
             Ok(r) => {
                 report.replaced += 1;
@@ -426,6 +466,440 @@ fn replacement(
         edge_distance,
         distances,
     })
+}
+
+/// The blends of one radius that explain some facets of the patch made of `triangles` (see [`crate::blend`]): each as a
+/// face on the surface of its tube, with the radius, whose outline is, as for a patch fitted to its vertices, the chain of
+/// mesh edges the faces it replaces ran along. The neighbours that fix a surface are the faces across the outline that
+/// have a distance field: curved ones, and flat ones of more triangles than a facet has (the survey's own limit).
+fn blend_replacements(
+    world: &World,
+    triangles: &[u32],
+    (curves, floor): (usize, f64),
+) -> Vec<(Replacement, f64)> {
+    let (brep, mesh, options) = (world.brep, world.analysis.mesh(), world.options);
+    let mut of_triangle: Vec<u32> = triangles
+        .iter()
+        .map(|&t| brep.triangle_face[t as usize])
+        .collect();
+    of_triangle.sort_unstable();
+    let mut faces: Vec<u32> = Vec::new();
+    for run in of_triangle.chunk_by(|a, b| a == b) {
+        if run.len() as u32 != world.triangles[run[0] as usize] {
+            return Vec::new();
+        }
+        faces.push(run[0]);
+    }
+    // the corners of the faces (the starts of the uses of their loops), the lengths of their edges, the faces across
+    // and the corners that those touch
+    let mut local: HashMap<u32, usize> = HashMap::new();
+    let mut vertices: Vec<[f64; 3]> = Vec::new();
+    let mut touched: Vec<bool> = Vec::new();
+    let mut units: Vec<Vec<usize>> = Vec::with_capacity(faces.len());
+    let mut lengths: Vec<f64> = Vec::new();
+    let mut across: HashMap<u32, usize> = HashMap::new();
+    let mut corner = |v: u32, vertices: &mut Vec<[f64; 3]>, touched: &mut Vec<bool>| -> usize {
+        *local.entry(v).or_insert_with(|| {
+            vertices.push(brep.points[v as usize]);
+            touched.push(false);
+            vertices.len() - 1
+        })
+    };
+    for &f in &faces {
+        let face = &brep.faces[f as usize];
+        if face.loop_count != 1 {
+            return Vec::new();
+        }
+        let mut corners = Vec::new();
+        for &o in brep.edges_of(&brep.loops_of(face)[0]) {
+            let [x, y] = world.users[o.edge as usize];
+            if x == y {
+                return Vec::new();
+            }
+            let (from, to) = ends(brep, o);
+            let (i, j) = (
+                corner(from, &mut vertices, &mut touched),
+                corner(to, &mut vertices, &mut touched),
+            );
+            corners.push(i);
+            lengths.push(norm(sub(vertices[i], vertices[j])));
+            let other = world.across(o, f);
+            if faces.binary_search(&other).is_err() {
+                *across.entry(other).or_insert(0) += 1;
+                touched[i] = true;
+                touched[j] = true;
+            }
+        }
+        units.push(corners);
+    }
+    // the faces across that have a distance field, the biggest first
+    let mut outside: Vec<(u32, usize)> = across.into_iter().collect();
+    outside.sort_by_key(|&(g, shared)| {
+        (
+            std::cmp::Reverse(world.triangles[g as usize]),
+            std::cmp::Reverse(shared),
+            g,
+        )
+    });
+    let across_fields: Vec<(u32, Field)> = outside
+        .iter()
+        .filter_map(|&(g, _)| {
+            let face = &brep.faces[g as usize];
+            let field = match face.surface {
+                Surface::Plane
+                    if world.triangles[g as usize] as usize > options.max_facet_triangles =>
+                {
+                    Some(Field::Plane {
+                        point: brep.points[face.origin as usize],
+                        normal: face.normal,
+                    })
+                }
+                Surface::Curved(k) => Field::of(&brep.curved[k as usize]),
+                _ => None,
+            };
+            field.map(|f| (g, f))
+        })
+        .take(MAX_NEIGHBOURS)
+        .collect();
+    let neighbours: Vec<Field> = across_fields.iter().map(|&(_, f)| f).collect();
+    if neighbours.len() < 2 || lengths.is_empty() {
+        return Vec::new();
+    }
+    // the radii a blend can have: from the median edge of the mesh (a smaller ball is not seen) to what the strip can hold
+    // (the arc of a blend that turns by the least angle is as long as the strip is wide)
+    lengths.sort_by(f64::total_cmp);
+    let smallest = lengths[lengths.len() / 5];
+    let mut extent: Vec<f64> = (0..3)
+        .map(|k| {
+            let (low, high) = vertices
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| {
+                    (l.min(v[k]), h.max(v[k]))
+                });
+            high - low
+        })
+        .collect();
+    extent.sort_by(|a, b| b.total_cmp(a));
+    let widest = extent[1] / blend::GRAZING_SINE;
+    if widest <= 4.0 * smallest {
+        return Vec::new();
+    }
+    let strip = Strip {
+        inner: touched.iter().map(|&t| !t).collect(),
+        vertices,
+        units,
+        neighbours,
+        radii: (smallest, widest),
+    };
+    let tolerance = crate::planar::tolerance(mesh);
+    let diagonal = norm(sub(world.bounds[1], world.bounds[0]));
+    let boundary = crate::precision::boundary_limit(tolerance, diagonal, mesh.resolution);
+    let mut out = Vec::new();
+    for segment in blend::find(&strip, tolerance, boundary) {
+        let (a, b) = (
+            &strip.neighbours[segment.faces[0]],
+            &strip.neighbours[segment.faces[1]],
+        );
+        for piece in pieces_of(world, &faces, &segment.units) {
+            let mut corners: Vec<usize> = piece
+                .iter()
+                .flat_map(|&u| strip.units[u].iter().copied())
+                .collect();
+            corners.sort_unstable();
+            corners.dedup();
+            let positions: Vec<[f64; 3]> = corners.iter().map(|&c| strip.vertices[c]).collect();
+            let Some((surface, _)) = blend_surface::tube(
+                a,
+                b,
+                segment.sign,
+                segment.radius,
+                &positions,
+                smallest,
+                tolerance,
+            ) else {
+                continue;
+            };
+            let mut piece_faces: Vec<u32> = piece.iter().map(|&u| faces[u]).collect();
+            piece_faces.sort_unstable();
+            let ids = [
+                across_fields[segment.faces[0]].0,
+                across_fields[segment.faces[1]].0,
+            ];
+            let made = curves
+                + out
+                    .iter()
+                    .map(|(r, _): &(Replacement, f64)| r.curves.len())
+                    .sum::<usize>();
+            if let Some(r) = tube_replacement(
+                world,
+                (triangles, &piece_faces),
+                surface,
+                (a, b, segment.sign, segment.radius),
+                (ids, made, tolerance, floor),
+            ) {
+                out.push((r, segment.radius));
+            }
+        }
+    }
+    out
+}
+
+/// The facets `units` (numbers among `faces`) in pieces that are joined by shared edges.
+fn pieces_of(world: &World, faces: &[u32], units: &[usize]) -> Vec<Vec<usize>> {
+    let mut group: Vec<usize> = (0..units.len()).collect();
+    fn root(group: &mut [usize], mut i: usize) -> usize {
+        while group[i] != i {
+            group[i] = group[group[i]];
+            i = group[i];
+        }
+        i
+    }
+    let mut first_use: HashMap<u32, usize> = HashMap::new();
+    for (k, &u) in units.iter().enumerate() {
+        let face = &world.brep.faces[faces[u] as usize];
+        for &o in world.brep.edges_of(&world.brep.loops_of(face)[0]) {
+            match first_use.get(&o.edge) {
+                Some(&other) => {
+                    let (a, b) = (root(&mut group, k), root(&mut group, other));
+                    group[a] = b;
+                }
+                None => {
+                    first_use.insert(o.edge, k);
+                }
+            }
+        }
+    }
+    let mut pieces: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (k, &u) in units.iter().enumerate() {
+        pieces.entry(root(&mut group, k)).or_default().push(u);
+    }
+    let mut out: Vec<Vec<usize>> = pieces.into_values().collect();
+    out.sort();
+    out
+}
+
+/// The faces `piece_faces` of the B-rep as one face on the `surface` of a tube (`a`, `b`, the side and the radius say which),
+/// or none when their outline is no closed outline with holes or is not near the surface.
+fn tube_replacement(
+    world: &World,
+    (triangles, piece_faces): (&[u32], &[u32]),
+    surface: BSplineSurface,
+    (a, b, side, radius): (&Field, &Field, f64, f64),
+    (ids, made, tolerance, floor): ([u32; 2], usize, f64, f64),
+) -> Option<Replacement> {
+    let (brep, mesh, options) = (world.brep, world.analysis.mesh(), world.options);
+    let shell = brep.faces[piece_faces[0] as usize].shell;
+    if piece_faces
+        .iter()
+        .any(|&f| brep.faces[f as usize].shell != shell)
+    {
+        return None;
+    }
+    let mut boundary: Vec<Oriented> = Vec::new();
+    for &f in piece_faces {
+        for l in brep.loops_of(&brep.faces[f as usize]) {
+            for &o in brep.edges_of(l) {
+                if piece_faces.binary_search(&world.across(o, f)).is_err() {
+                    boundary.push(o);
+                }
+            }
+        }
+    }
+    let mut loops = chain(brep, &boundary).ok()?;
+    if loops.is_empty() {
+        return None;
+    }
+    // which loop is the outer one, and which way the surface faces (as for a patch fitted to its vertices)
+    let areas: Vec<[f64; 3]> = loops.iter().map(|l| area_vector(brep, l)).collect();
+    let outer = (0..areas.len()).max_by(|&i, &j| norm(areas[i]).total_cmp(&norm(areas[j])))?;
+    if (0..areas.len()).any(|i| i != outer && dot(areas[i], areas[outer]) >= 0.0) {
+        return None;
+    }
+    let total = areas
+        .iter()
+        .fold([0.0; 3], |sum, v| std::array::from_fn(|k| sum[k] + v[k]));
+    let (_, su, sv) = surface.derivatives(0.5, 0.5);
+    let normal = cross(su, sv);
+    let facing = dot(normal, total) / (norm(normal) * norm(total));
+    if !facing.is_finite() || facing.abs() < 0.1 {
+        return None;
+    }
+    loops.swap(0, outer);
+    // the mesh vertices of the faces and how far they are from the tube
+    let mut vertices: Vec<u32> = triangles
+        .iter()
+        .filter(|&&t| {
+            piece_faces
+                .binary_search(&brep.triangle_face[t as usize])
+                .is_ok()
+        })
+        .flat_map(|&t| mesh.triangles[t as usize])
+        .collect();
+    vertices.sort_unstable();
+    vertices.dedup();
+    let (mut vertex_distance, mut distances) = (0.0f64, Vec::with_capacity(vertices.len()));
+    for &v in &vertices {
+        let at: [f64; 3] =
+            std::array::from_fn(|k| f64::from(mesh.vertices[v as usize][k]) + mesh.offset[k]);
+        let (e, _) = blend::residual(a, b, at, radius, side)?;
+        vertex_distance = vertex_distance.max(e.abs());
+        distances.push((v, e.abs() as f32));
+    }
+    // where the outline runs along one of the two faces it is the contact curve of the ball, which is known: one edge for
+    // the chain of chords, in this face and in the face it is against
+    let curved = contact_curves(
+        world,
+        piece_faces,
+        &loops,
+        ids,
+        (a, b, side, radius),
+        tolerance,
+    );
+    let first_new = (brep.edges.len() + made) as u32;
+    let chords = chord_table(curved.iter());
+    for l in &mut loops {
+        if let Some(uses) = rewrite(l, &chords, first_new) {
+            *l = uses;
+        }
+    }
+    let old = loops
+        .iter()
+        .flatten()
+        .filter(|o| (o.edge as usize) < brep.edges.len());
+    let edge_distance = curved
+        .iter()
+        .map(|c| Brep::offset_of_curve(&surface, &c.curve))
+        .fold(brep.offset_from(&surface, old.copied()), f64::max);
+    if edge_distance > floor.min(MAX_OFFSET * options.tolerance) {
+        return None;
+    }
+    Some(Replacement {
+        faces: piece_faces.to_vec(),
+        loops,
+        curves: curved,
+        surface,
+        same_sense: facing > 0.0,
+        normal: total.map(|x| x / norm(total)),
+        shell,
+        triangles: triangles
+            .iter()
+            .filter(|&&t| {
+                piece_faces
+                    .binary_search(&brep.triangle_face[t as usize])
+                    .is_ok()
+            })
+            .count(),
+        // a tube is the surface the mesh was made from: it holds no more area or volume than the facets by the sag of their chords
+        area_gain: 0.0,
+        volume_gain: 0.0,
+        vertex_distance,
+        edge_distance,
+        distances,
+    })
+}
+
+/// The runs of the `loops` of a tube that lie against one of the two faces it blends (`ids`), as curves: the contact curve
+/// of the ball, a curve on that face and on the tube, instead of the chords of the mesh between the corners. The corners
+/// of a run are taken onto the contact, a cubic goes through them (as few as keep it within a quarter of the tolerance of
+/// the face) and its ends are the corners the run starts and ends at. A run that is not a chain the face has in a row, or
+/// whose ends would move by more than the tolerance of the study, stays chords.
+fn contact_curves(
+    world: &World,
+    piece_faces: &[u32],
+    loops: &[Vec<Oriented>],
+    ids: [u32; 2],
+    (a, b, side, radius): (&Field, &Field, f64, f64),
+    tolerance: f64,
+) -> Vec<Curved> {
+    let (brep, options) = (world.brep, world.options);
+    let against = |o: &Oriented| {
+        let [x, y] = world.users[o.edge as usize];
+        let other = if piece_faces.binary_search(&x).is_err() {
+            x
+        } else {
+            y
+        };
+        ids.iter().position(|&f| f == other)
+    };
+    let mut out = Vec::new();
+    for uses in loops {
+        let n = uses.len();
+        let faces: Vec<Option<usize>> = uses.iter().map(against).collect();
+        // a run starts where the face it is against changes (a loop all against one face is no run)
+        let Some(start) = (0..n).find(|&i| faces[i] != faces[(i + n - 1) % n]) else {
+            continue;
+        };
+        let mut i = 0;
+        while i < n {
+            let Some(which) = faces[(start + i) % n] else {
+                i += 1;
+                continue;
+            };
+            let mut j = i;
+            while j + 1 < n && faces[(start + j + 1) % n] == Some(which) {
+                j += 1;
+            }
+            let chords: Vec<Oriented> = (i..=j).map(|k| uses[(start + k) % n]).collect();
+            i = j + 1;
+            let nodes = [
+                ends(brep, chords[0]).0,
+                ends(brep, chords[chords.len() - 1]).1,
+            ];
+            let corners: Vec<u32> = std::iter::once(nodes[0])
+                .chain(chords.iter().map(|&o| ends(brep, o).1))
+                .collect();
+            let own = if which == 0 { a } else { b };
+            let through: Option<Vec<[f64; 3]>> = corners
+                .iter()
+                .map(|&v| {
+                    let c = blend::centre(a, b, brep.points[v as usize], radius, side)?;
+                    let (_, g) = own.at(c)?;
+                    Some(std::array::from_fn(|k| c[k] - side * radius * g[k]))
+                })
+                .collect();
+            let Some(through) = through else {
+                continue;
+            };
+            let miss = |p: [f64; 3]| own.at(p).map_or(f64::INFINITY, |(d, _)| d.abs());
+            let Some(mut curve) = BSpline::thinned(&through, &miss, tolerance / 4.0) else {
+                continue;
+            };
+            curve.set_ends(
+                brep.points[nodes[0] as usize],
+                brep.points[nodes[1] as usize],
+            );
+            // the face has the chain backwards in a row in a loop of its own, or the edges could not be told apart
+            let back: Vec<Oriented> = chords
+                .iter()
+                .rev()
+                .map(|o| Oriented {
+                    edge: o.edge,
+                    forward: !o.forward,
+                })
+                .collect();
+            let face = &brep.faces[ids[which] as usize];
+            // the ends of the curve are the corners of the mesh, which lie within the noise of the face and a little to the side of
+            // the contact curve (the ball touches along a line, so a corner may be off it by far more than it is off the face): the
+            // curve stays within the limit of the outlines of the face it is on, as the tube is judged by `edge_distance` after
+            let on_face = (0..=EDGE_POINTS).all(|k| {
+                own.at(curve.point(k as f64 / EDGE_POINTS as f64))
+                    .is_some_and(|(d, _)| d.abs() <= MAX_OFFSET * options.tolerance)
+            });
+            if on_face
+                && brep
+                    .loops_of(face)
+                    .iter()
+                    .any(|l| has_in_a_row(brep.edges_of(l), &back))
+            {
+                out.push(Curved {
+                    chords,
+                    nodes,
+                    curve,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// What a surface does over the triangles of a patch.

@@ -679,6 +679,14 @@ fn run_single(convert: Convert) -> Result<(), String> {
             format_distance(patches.vertex_distance),
             format_distance(patches.edge_distance),
         );
+        if !patches.blends.is_empty() {
+            let radii: Vec<String> = patches.blends.iter().map(|r| format_distance(*r)).collect();
+            outln!(
+                "{} of them are the blend of a ball of one radius between two faces (radius {unit}: {}), not a fit to the vertices.",
+                patches.blends.len(),
+                radii.join(", "),
+            );
+        }
         if patches.fitted > patches.replaced || !patches.kept.is_empty() {
             let kept: Vec<String> = patches
                 .kept

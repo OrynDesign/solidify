@@ -103,6 +103,54 @@ two pieces of a cut), its outline is a closed chain with no vertex visited twice
 holes, its faces are in one shell, it passes the check at 12 points and `MAX_OFFSET`. Otherwise it stays triangles
 and `NurbsReport::kept` counts the reason (`convert` prints it).
 
+## Blends: the strips that one ball radius explains (`blend.rs`, `blend_surface.rs`)
+
+A fillet or a round in a CAD is two faces and one radius: the ball of that radius that touches both. Where the loose
+facets of a survey patch are such a strip between two recognised faces, `--nurbs` makes them one face on the tube of the
+ball, a B-spline surface that is that tube and no fit to the vertices, with the contact curve of the ball as the edge
+where the outline runs along a blended face.
+
+- **Detection** (`blend::find`). The spine is where the two faces, moved by the radius towards the side of the ball, meet;
+  a vertex `v` is on the blend when the nearest point `c` of the spine is a radius away. `c` solves `d_A(c) = s r`,
+  `d_B(c) = s r` and `(v - c) . t(c) = 0` (Newton with `solve3`, `t` the cross product of the normals), and `|v - c| - r`
+  is the distance of `v` from the blend. With `|c - v| = r` in place of the last equation every radius below the true one
+  has a solution for every vertex (87% of the vertices of an OpenCASCADE fillet at 0.8 of its radius): no minimum. The radius
+  is the one free number: for every pair of faces across the patch (16 at most, the biggest first) and both sides, the
+  radius that puts most vertices on the blend (a soft count, from a scale of 30 limits down to 1), then the facets all of
+  whose corners are on it are one strip, and strips are taken one after the other.
+- **Thresholds, all derived.** On the blend is within twice the limit the program holds a corner to (the tolerance inside
+  a face, the boundary limit on an edge). A strip needs four vertices inside it that agree (the radius is one free number:
+  three more than it can fix) and two corners on each face to the limit; the faces turn by ten degrees at least
+  (`GRAZING_SINE`, as in `brep.rs`) and by less than a fold back. The radii run from the shorter edges of the mesh of the patch
+  (a smaller ball is not seen) to its second extent over the sine of ten degrees (the arc of a blend that turns by the least
+  angle is as long as the strip is wide). A flat facet joins a strip when its corners are on the tube; the faces across are the
+  curved ones and the flat ones of more triangles than a facet (`max_facet_triangles`).
+- **The tube** (`blend_surface::tube`). The spine is marched from one end of the strip to the other (a step along the tangent,
+  then back onto both moved faces, the spine turning by six degrees a step at most); the section at every station is the arc
+  of the ball between its two touching points, in cubic arcs of a quarter of a right angle at most (a cubic Bezier is within
+  4.3e-6 of the radius at 45 degrees, 2.7e-4 at 90 and 1.5e-3 at 120: no rational form is needed); the rows of control points are
+  interpolated along the spine by one cubic B-spline, and the surface is checked against the tube between the stations
+  (within the tolerance, or the stations are closed up, three times).
+- **Where it replaces.** In `with_nurbs`, a patch that is not one fitted face already, or that the tubes cover whole, gets its
+  tubes (`blend_replacements`); nothing changes without `--nurbs`. The outline of a tube is the chain of mesh edges, as for a
+  fitted patch, but a run along one of the two blended faces is one B-spline edge, the contact curve of the ball, in the loop of
+  the tube and of the face across it, when the curve stays within ten tolerances of that face.
+- **Results.** The model F with `--nurbs`: 775 faces to 485 with 9 tubes (radius 0.298 once and 0.600 eight times, the arch),
+  valid in OpenCASCADE, the deviation and the declared uncertainty as before, 13% fewer bytes. The model D, the model C, model G,
+  the model E and the dev half of the corpus give the files they gave: a tube is taken only where its outline is no farther from
+  it than the file already declares (`floor` in `with_nurbs`), and theirs would have raised it (the model C's two, radius 1.0,
+  would have taken it from 3.7e-3 to 3.4e-2). A prototype (not in the repository) found that on the model F one radius
+  explains 65% of the triangles of its strips at the limits of the program and 73% at twice the boundary limit, with the radius
+  constant along every strip; the rest are corners where three faces meet, strips with fewer than four vertices inside, and
+  strips whose faces are fragments of the same fillet.
+- **Limits.** A strip whose spine turns by half a turn or more, or closes on itself (a ring), is not built (its ends are the
+  centres farthest apart); a corner where three faces meet stays triangles. The strip of the model F of radius 1.2 (38 facets
+  on a cylinder of radius 10 and one of radius 3) is refused for one chord, 12 micrometres off the tube against a fragment of
+  the same fillet: the contact curve cannot end at a corner that far from it, and letting go of the facets at that corner leaves
+  an outline that touches itself. The wall of a hole that a fillet cuts (the part-04) is not found, the other face of the
+  fillet being that wall, which is loose. The loose region of the model E is no blends: 11% of its loose triangles touch a
+  recognised face and 32% are within two facets of one, and no tube of one radius fits its windows.
+
 ## Limits and what to remember
 
 - **Large models gain little and `--nurbs` costs time** on them (the model E, the model B, the model A: a few hundred to

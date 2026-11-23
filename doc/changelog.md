@@ -3,6 +3,15 @@
 One short entry per result, newest first: what is new for whoever uses the program. How well each part is verified is
 in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadmap).
 
+## 2026-11-23
+
+- **Fillets and rounds as tubes with `--nurbs`.** Where the loose facets between two recognised faces are the fillet or round of a ball
+  of one radius, `convert --nurbs` writes one face on the tube of the ball (a B-spline surface) instead of a fit to the vertices,
+  and the contact curve of the ball as the edge where it can. The model F goes from 775 to 485 faces with nine tubes (radius 0.3
+  and 0.6), valid in OpenCASCADE, the declared uncertainty as before; the other models are as they were (a tube is not taken
+  where it would raise the declared uncertainty). Without `--nurbs` the files are the same. Corners where three faces meet, rings
+  and strips whose other face is itself loose stay triangles. See [the design note](design/nurbs-design.md).
+
 ## 2026-11-22
 
 - **The window runs on Linux.** The maintainer ran it on Ubuntu 24.04 (remote desktop session): start, drag and drop,
