@@ -111,6 +111,7 @@ launched as `venv/bin/python scripts/NAME.py`.
 | `real_world_report.py` | Measure the recognition on the seven real models of `samples/real-world/` ([README](../samples/real-world/README.md)): faces by kind, loose triangles, the share of triangles in a real face, STEP size, time and memory. `--step` converts as well, `--json FILE` keeps the numbers, `--compare FILE` shows what changed, `--bin FILE` names the program. Run it after any change to the recognition or the writer | standard library, a built `solidify` |
 | `check_golden.py` | The golden rule: measures the real models (`--only` for a few) and says what got worse than an earlier `--out` file (`--compare`): faces, STEP bytes, largest deviation, declared uncertainty, loose triangles, the verdict of `verify_step.py`; for model G, model D and model F also the share of edges one would chamfer that are clean (short chain, no triangle). `--nurbs` measures the opt-in path against a baseline of its own (the faces are read from the converter's output, which has no face report); a check that already failed in the file given to `--compare` is `known`, not worse | `cadquery-ocp`, `numpy`, a built `solidify` |
 | `probe_edit.py` | Chamfers and fillets of 1 and 0.2 mm on the edges of a STEP file, one at a time, in OpenCASCADE: which work and why not (the tangent chain, the faces, how a circle sits on its face); `--clean` counts the clean edges | `cadquery-ocp` |
+| `fusion/SolidifyProbe/` | A script of Autodesk Fusion, not of Python: tries chamfer, fillet and Press/Pull on the STEP files of a folder and writes a report ([below](#fusion-probe)). Its tests, `test_fusion_probe_logic.py` and `test_fusion_probe_flow.py` (against a fake `adsk`), run anywhere | Fusion; Python 3 for the tests |
 | `check_distance.py` | The distance of the STL vertices from the faces of the STEP, measured again by OpenCASCADE and compared with the `Deviation:` line of the converter (sampled on big models) | `cadquery-ocp`, `numpy` |
 | `step_stats.py` | Where the bytes of a STEP file go (entities and bytes by type, what the bytes are made of, how many entities repeat another). A 150 MB file takes about two minutes | standard library |
 | `make_3mf.py`, `make_obj.py`, `make_ply.py` | Write an STL as a 3MF, an OBJ or a PLY in many variants, to try the readers | Python 3, `numpy` |
@@ -119,6 +120,18 @@ launched as `venv/bin/python scripts/NAME.py`.
 | `make_icons.py`, `make_latin_fonts.py`, `make_cjk_fonts.py`, `check_fonts.py`, `make_lockups.py`, `contrast_table.py` | The icons, fonts, lockups and contrast table ([visual-identity.md](visual-identity.md#regenerating-every-asset)) | Pillow, `fonttools`, a browser or `rsvg-convert` |
 | `collect_feedback.py` | Sum up the Help-menu reports that come in as GitHub issues (below) | standard library; no token |
 | `license_headers.py`, `make_third_party_notices.py` | Check or add the licence headers of the source files; write `THIRD-PARTY-NOTICES.txt` ([licensing](licensing.md)) | standard library |
+
+## Fusion probe
+
+`scripts/fusion/SolidifyProbe/` does what the maintainer did by hand in Fusion. Install it with **Utilities > Scripts and Add-Ins >
+Scripts > + > add existing** (the folder `SolidifyProbe`), run it and choose the folder with the STEP files. It first builds a block
+with a hole and chamfers it (if that fails the script is wrong, not the models, and it says so); then, for each `*.step` and
+`*.stp`, it imports the file into a new document that is never saved, counts faces by surface type and tangent chains, and tries
+chamfer (1, 0.2, 0.05 mm), fillet (1, 0.2 mm) and Press/Pull (+-0.1 mm) on the same fixed sample of edges and faces every time,
+undoing each. Nothing is saved or sent. The reports end in `~/SolidifyProbe/`: `fusion_report.md` to read, `fusion_report.json` to
+send, `fusion_progress.jsonl` with a line before each operation (the last line says where Fusion hung). Folders, the limit of
+120 s per model and the sample size are in `config.json` beside the script. **It has never run in Fusion**: the names were checked
+against the API reference and the flow against a stand-in for `adsk`.
 
 ## Collecting the reports (feedback)
 

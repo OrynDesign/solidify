@@ -1,0 +1,755 @@
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
+
+"""A minimal stand-in for Autodesk Fusion's `adsk` module, only for scripts/test_fusion_probe_flow.py.
+
+It is NOT Fusion and proves nothing about Fusion: it exists to run SolidifyProbe.py from its first line to its last
+on a machine without Fusion, so that a misspelt name, a forgotten variable or a wrong flow (a document left open, a
+report not written) shows up in a test instead of in the maintainer's afternoon. The names and the way of calling
+(centimetres, (ok, value) tuples, RuntimeError for a failure) follow the official API reference; the test
+`test_names_exist_in_the_official_stubs` compares every name here with the stubs of Fusion's own `adsk` package.
+
+Members whose name starts with `x_` belong to the fake, not to the API. A body is a block 20 x 20 x 10 mm with a hole
+(7 faces, 14 edges), the tests change the rules through `Scenario`.
+"""
+import math
+import os
+import sys
+import types
+
+CLOCK = {"now": 0.0, "per_feature": 0.0}  # the fake clock, and the seconds that adding a feature takes on it
+STATE = {}
+
+
+def x_reset(**kw):
+    STATE.clear()
+    STATE.update({"folder": None, "cancel_after": None, "cancel_reads": 0, "events": 0, "messages": [], "saved": 0, "last_error": (0, ""), "documents": [], "active": None, "scenarios": {}, "feature_calls": []})
+    STATE.update(kw)
+    CLOCK.update({"now": 0.0, "per_feature": 0.0})
+
+
+class Scenario:
+    """How a model behaves: `fail(kind, size_mm, curve, length_mm)` gives the error text of a chamfer or fillet that cannot
+    be made (or None); `pull_untracked`: Press/Pull changes the body and leaves no feature (the undo cannot work);
+    `import_error`: the import raises; `extra_edges`: more degree-1 NURBS edges between planar faces; `attribute_error`:
+    the chamfer code raises AttributeError (a mistake of the script, not Fusion's verdict); `error_type`: the class of the
+    exception a failing chamfer or fillet raises."""
+
+    def __init__(self, fail=None, pull_untracked=False, import_error=None, extra_edges=0, attribute_error=False, health=None, error_type=RuntimeError):
+        self.fail, self.pull_untracked, self.import_error = fail, pull_untracked, import_error
+        self.extra_edges, self.attribute_error, self.health, self.error_type = extra_edges, attribute_error, health, error_type
+
+
+# ---------------------------------------------------------------------------------------------- the model's geometry (cm)
+
+
+def _block_with_hole(extra_edges=0):
+    faces = [
+        {"s": "plane", "n": (0, 0, 1), "o": (0, 0, 1), "area": 4 - math.pi * 0.09, "pt": (0.2, 0.2, 1), "ne": 5},
+        {"s": "plane", "n": (0, 0, -1), "o": (0, 0, 0), "area": 4 - math.pi * 0.09, "pt": (0.2, 0.2, 0), "ne": 5},
+        {"s": "plane", "n": (0, -1, 0), "o": (0, 0, 0), "area": 2, "pt": (1, 0, 0.5), "ne": 4},
+        {"s": "plane", "n": (1, 0, 0), "o": (2, 0, 0), "area": 2, "pt": (2, 1, 0.5), "ne": 4},
+        {"s": "plane", "n": (0, 1, 0), "o": (0, 2, 0), "area": 2, "pt": (1, 2, 0.5), "ne": 4},
+        {"s": "plane", "n": (-1, 0, 0), "o": (0, 0, 0), "area": 2, "pt": (0, 1, 0.5), "ne": 4},
+        {"s": "cylinder", "o": (1, 1, 0), "axis": (0, 0, 1), "r": 0.3, "area": 2 * math.pi * 0.3, "pt": (1.3, 1, 0.5), "ne": 2},
+    ]
+    edges = []
+
+    def line(a, b, f):
+        edges.append({"c": "line", "a": a, "b": b, "len": math.dist(a, b), "pt": tuple((p + q) / 2 for p, q in zip(a, b)), "f": f})
+
+    corners = [(0, 0), (2, 0), (2, 2), (0, 2)]
+    for i in range(4):  # top rim: top face with each side; bottom rim; vertical edges
+        (x0, y0), (x1, y1) = corners[i], corners[(i + 1) % 4]
+        line((x0, y0, 1), (x1, y1, 1), (0, 2 + i))
+    for i in range(4):
+        (x0, y0), (x1, y1) = corners[i], corners[(i + 1) % 4]
+        line((x0, y0, 0), (x1, y1, 0), (1, 2 + i))
+    for i in range(4):
+        x, y = corners[i]
+        line((x, y, 0), (x, y, 1), (2 + i, 2 + (i - 1) % 4))
+    for z, f in ((1, (0, 6)), (0, (1, 6))):
+        edges.append({"c": "circle", "center": (1, 1, z), "r": 0.3, "len": 2 * math.pi * 0.3, "pt": (1.3, 1, z), "f": f})
+    for k in range(extra_edges):
+        edges.append({"c": "nurbs", "deg": 1, "len": 1.0 + k * 0.001, "pt": (0.5 + k * 0.001, 0.0, 0.5), "f": (0, 2)})
+    return {"faces": faces, "edges": edges, "volume": 4 - math.pi * 0.09, "area": 2 * (4 - math.pi * 0.09) + 8 + 2 * math.pi * 0.3}
+
+
+# ---------------------------------------------------------------------------------------------- enums and values
+
+
+class Base:
+    isValid = True
+
+    @classmethod
+    def cast(cls, arg):
+        return arg if isinstance(arg, cls) else None
+
+
+class SurfaceTypes:
+    PlaneSurfaceType, CylinderSurfaceType, ConeSurfaceType, SphereSurfaceType, TorusSurfaceType, EllipticalCylinderSurfaceType, EllipticalConeSurfaceType, NurbsSurfaceType = range(8)
+
+
+class Curve3DTypes:
+    Line3DCurveType, Arc3DCurveType, Circle3DCurveType, Ellipse3DCurveType, EllipticalArc3DCurveType, InfiniteLine3DCurveType, NurbsCurve3DCurveType, Polyline3DCurveType = range(8)
+
+
+class DocumentTypes:
+    FusionDesignDocumentType = 0
+
+
+class DialogResults:
+    DialogError, DialogOK, DialogCancel = -1, 0, 1
+
+
+class MessageBoxButtonTypes:
+    OKButtonType = 0
+
+
+class MessageBoxIconTypes:
+    InformationIconType, WarningIconType = 2, 3
+
+
+class FeatureHealthStates:
+    HealthyFeatureHealthState, WarningFeatureHealthState, ErrorFeatureHealthState, SuppressedFeatureHealthState, RolledBackFeatureHealthState, UnknownFeatureHealthState = range(6)
+
+
+class DesignTypes:
+    DirectDesignType, ParametricDesignType = 0, 1
+
+
+class DesignIntentTypes:
+    PartDesignIntentType, AssemblyDesignIntentType, HybridDesignIntentType = 0, 1, 2
+
+
+class FeatureOperations:
+    JoinFeatureOperation, CutFeatureOperation, IntersectFeatureOperation, NewBodyFeatureOperation, NewComponentFeatureOperation = range(5)
+
+
+class Point3D(Base):
+    def __init__(self, x, y, z):
+        self.x, self.y, self.z = x, y, z
+
+    @staticmethod
+    def create(x, y, z):
+        return Point3D(x, y, z)
+
+    def distanceTo(self, point):
+        return math.dist((self.x, self.y, self.z), (point.x, point.y, point.z))
+
+
+class Vector3D(Base):
+    def __init__(self, x, y, z):
+        self.x, self.y, self.z = x, y, z
+
+    @staticmethod
+    def create(x, y, z):
+        return Vector3D(x, y, z)
+
+
+class ValueInput(Base):
+    @staticmethod
+    def createByReal(value):
+        v = ValueInput()
+        v.realValue = value
+        return v
+
+
+class ObjectCollection(Base):
+    def __init__(self):
+        self.items = []
+
+    @staticmethod
+    def create():
+        return ObjectCollection()
+
+    def add(self, item):
+        self.items.append(item)
+        return True
+
+    @property
+    def count(self):
+        return len(self.items)
+
+    def item(self, index):
+        return self.items[index]
+
+
+class BoundingBox3D(Base):
+    def __init__(self, lo, hi):
+        self.minPoint, self.maxPoint = Point3D(*lo), Point3D(*hi)
+
+
+# ---------------------------------------------------------------------------------------------- curves and surfaces
+
+
+class Curve3D(Base):
+    @property
+    def evaluator(self):
+        return CurveEvaluator3D(self)
+
+
+class Circle3D(Curve3D):
+    def __init__(self, spec):
+        self.curveType, self.center, self.normal, self.radius, self.x_spec = Curve3DTypes.Circle3DCurveType, Point3D(*spec["center"]), Vector3D(0, 0, 1), spec["r"], spec
+
+
+class Arc3D(Circle3D):
+    pass
+
+
+class Line3D(Curve3D):
+    def __init__(self, spec):
+        self.curveType, self.startPoint, self.endPoint, self.x_spec = Curve3DTypes.Line3DCurveType, Point3D(*spec["a"]), Point3D(*spec["b"]), spec
+
+
+class NurbsCurve3D(Curve3D):
+    def __init__(self, spec):
+        self.curveType, self.degree, self.x_spec = Curve3DTypes.NurbsCurve3DCurveType, spec["deg"], spec
+
+
+class CurveEvaluator3D(Base):
+    def __init__(self, curve):
+        self.x_spec = curve.x_spec
+
+    def getParameterExtents(self):
+        return True, 0.0, 1.0
+
+    def getPointAtParameter(self, parameter):
+        s = self.x_spec
+        if s["c"] == "line":
+            return True, Point3D(*(a + parameter * (b - a) for a, b in zip(s["a"], s["b"])))
+        if s["c"] == "circle":
+            cx, cy, cz = s["center"]
+            return True, Point3D(cx + s["r"] * math.cos(2 * math.pi * parameter), cy + s["r"] * math.sin(2 * math.pi * parameter), cz)
+        return True, Point3D(*s["pt"])
+
+    def getEndPoints(self):
+        s = self.x_spec
+        if s["c"] == "line":
+            return True, Point3D(*s["a"]), Point3D(*s["b"])
+        return True, Point3D(*s["pt"]), Point3D(*s["pt"])
+
+
+class Surface(Base):
+    @property
+    def evaluator(self):
+        return SurfaceEvaluator(self)
+
+
+class Plane(Surface):
+    def __init__(self, spec):
+        self.surfaceType, self.origin, self.normal = SurfaceTypes.PlaneSurfaceType, Point3D(*spec["o"]), Vector3D(*spec["n"])
+
+
+class Cylinder(Surface):
+    def __init__(self, spec):
+        self.surfaceType, self.origin, self.axis, self.radius = SurfaceTypes.CylinderSurfaceType, Point3D(*spec["o"]), Vector3D(*spec["axis"]), spec["r"]
+
+
+class Cone(Surface):
+    pass
+
+
+class Sphere(Surface):
+    pass
+
+
+class Torus(Surface):
+    pass
+
+
+class SurfaceEvaluator(Base):
+    def __init__(self, surface):
+        self.x_surface = surface
+
+    def getNormalAtPoint(self, point):
+        s = self.x_surface
+        if isinstance(s, Plane):
+            return True, Vector3D(s.normal.x, s.normal.y, s.normal.z)
+        return True, Vector3D(point.x - s.origin.x, point.y - s.origin.y, 0.0)
+
+
+# ---------------------------------------------------------------------------------------------- the document
+
+
+class BRepFace(Base):
+    def __init__(self, body, index):
+        self.x_body, self.x_index, self.x_spec = body, index, body.x_data["faces"][index]
+        self.tempId = index + 1
+        self.area = self.x_spec["area"]
+        self.pointOnFace = Point3D(*self.x_spec["pt"])
+
+    @property
+    def geometry(self):
+        return Plane(self.x_spec) if self.x_spec["s"] == "plane" else Cylinder(self.x_spec)
+
+    @property
+    def edges(self):
+        return _Count(self.x_spec["ne"])
+
+
+class _Count:
+    def __init__(self, n):
+        self.count = n
+
+
+class BRepEdge(Base):
+    def __init__(self, body, index):
+        self.x_body, self.x_index, self.x_spec = body, index, body.x_data["edges"][index]
+        self.tempId = index + 1
+        self.length = self.x_spec["len"]
+        self.pointOnEdge = Point3D(*self.x_spec["pt"])
+        self.isTolerant, self.tolerance = False, 0.0
+
+    @property
+    def geometry(self):
+        c = self.x_spec["c"]
+        return {"line": Line3D, "circle": Circle3D, "nurbs": NurbsCurve3D}[c](self.x_spec)
+
+    @property
+    def evaluator(self):
+        return CurveEvaluator3D(self.geometry)
+
+    @property
+    def faces(self):
+        return _List([BRepFace(self.x_body, i) for i in self.x_spec["f"]])
+
+    @property
+    def tangentiallyConnectedEdges(self):
+        c = ObjectCollection()
+        c.add(self)
+        return c
+
+
+class _List:
+    def __init__(self, items):
+        self.items = items
+
+    @property
+    def count(self):
+        return len(self.items)
+
+    def item(self, i):
+        return self.items[i]
+
+
+class BRepFaces(_List):
+    def __init__(self, body):
+        self.x_body = body
+
+    @property
+    def count(self):
+        return len(self.x_body.x_data["faces"]) + self.x_body.x_doc.x_delta("faces")
+
+    def item(self, i):
+        return BRepFace(self.x_body, min(i, len(self.x_body.x_data["faces"]) - 1))
+
+
+class BRepEdges(BRepFaces):
+    @property
+    def count(self):
+        return len(self.x_body.x_data["edges"]) + self.x_body.x_doc.x_delta("edges")
+
+    def item(self, i):
+        return BRepEdge(self.x_body, min(i, len(self.x_body.x_data["edges"]) - 1))
+
+
+class BRepBody(Base):
+    def __init__(self, doc, component, data):
+        self.x_doc, self.x_data, self.parentComponent, self.name, self.isSolid = doc, data, component, "Body1", True
+
+    @property
+    def volume(self):
+        return self.x_data["volume"] + self.x_doc.x_delta("volume")
+
+    @property
+    def area(self):
+        return self.x_data["area"]
+
+    @property
+    def faces(self):
+        return BRepFaces(self)
+
+    @property
+    def edges(self):
+        return BRepEdges(self)
+
+    @property
+    def preciseBoundingBox(self):
+        return BoundingBox3D((0, 0, 0), (2, 2, 1))
+
+
+class BRepBodies(_List):
+    def __init__(self, component):
+        self.x_component = component
+
+    @property
+    def count(self):
+        return len(self.x_component.x_doc.x_bodies)
+
+    def item(self, i):
+        return BRepBody(self.x_component.x_doc, self.x_component, self.x_component.x_doc.x_bodies[i])
+
+
+class Feature(Base):
+    def __init__(self, doc, kind, dvol, dfaces, dedges, health, message):
+        self.x_doc, self.x_kind, self.x_delta = doc, kind, {"volume": dvol, "faces": dfaces, "edges": dedges}
+        self.name, self.healthState, self.errorOrWarningMessage = kind + "1", health, message
+
+    def deleteMe(self):
+        if self in self.x_doc.x_features:
+            self.x_doc.x_features.remove(self)
+        return True
+
+
+class _FeatureCollection(Base):
+    def __init__(self, component, kind):
+        self.x_component, self.x_kind = component, kind
+
+    def x_apply(self, scenario, volume_cm3, dfaces, dedges, curve="", length_mm=0.0, size_mm=0.0, entity=None):
+        doc = self.x_component.x_doc
+        STATE["feature_calls"].append((self.x_kind, size_mm))
+        CLOCK["now"] += CLOCK["per_feature"]
+        if scenario.attribute_error and self.x_kind == "chamfer":
+            raise AttributeError("'NoneType' object has no attribute 'chamferEdgeSets'")
+        message = scenario.fail(self.x_kind, size_mm, curve, length_mm) if scenario.fail and self.x_kind != "pull" else None
+        if message:
+            STATE["last_error"] = (3, message)
+            raise scenario.error_type("3 : " + message)
+        feature = Feature(doc, self.x_kind, volume_cm3, dfaces, dedges, scenario.health if scenario.health is not None else FeatureHealthStates.HealthyFeatureHealthState, "")
+        if self.x_kind == "pull" and scenario.pull_untracked:
+            doc.x_untracked.append(feature)  # changes the body, and nothing in the timeline can take it back
+            return None
+        doc.x_features.append(feature)
+        return feature
+
+
+class _EdgeInput(Base):
+    def __init__(self):
+        self.edges, self.size_cm = None, 0.0
+
+    @property
+    def chamferEdgeSets(self):
+        return self
+
+    @property
+    def edgeSetInputs(self):
+        return self
+
+    def addEqualDistanceChamferEdgeSet(self, edges, distance, isTangentChain):
+        self.edges, self.size_cm = edges, distance.realValue
+        return True
+
+    def addConstantRadiusEdgeSet(self, entities, radius, isTangentChain):
+        self.edges, self.size_cm = entities, radius.realValue
+        return self
+
+
+class ChamferFeatures(_FeatureCollection):
+    def createInput2(self):
+        return _EdgeInput()
+
+    def add(self, feature_input):
+        edge = feature_input.edges.item(0)
+        mm = feature_input.size_cm * 10
+        return self.x_apply(self.x_component.x_doc.x_scenario, -0.5 * feature_input.size_cm**2 * edge.length, 1, 2, edge.x_spec["c"], edge.length * 10, mm)
+
+
+class FilletFeatures(_FeatureCollection):
+    def createInput(self):
+        return _EdgeInput()
+
+    def add(self, feature_input):
+        edge = feature_input.edges.item(0)
+        mm = feature_input.size_cm * 10
+        return self.x_apply(self.x_component.x_doc.x_scenario, -(1 - math.pi / 4) * feature_input.size_cm**2 * edge.length, 1, 2, edge.x_spec["c"], edge.length * 10, mm)
+
+
+class OffsetFacesFeatures(_FeatureCollection):
+    def createInput(self, faces, distance):
+        i = _EdgeInput()
+        i.edges, i.size_cm = _List(list(faces)), distance.realValue
+        return i
+
+    def add(self, feature_input):
+        face = feature_input.edges.item(0)
+        return self.x_apply(self.x_component.x_doc.x_scenario, face.area * feature_input.size_cm, 0, 0, size_mm=feature_input.size_cm * 10)
+
+
+class ExtrudeFeatures(Base):
+    def __init__(self, component):
+        self.x_component = component
+
+    def addSimple(self, profile, distance, operation):
+        doc = self.x_component.x_doc
+        if operation == FeatureOperations.NewBodyFeatureOperation:
+            doc.x_bodies = [{"faces": [], "edges": [], "volume": 4.0, "area": 16.0}]
+        else:
+            doc.x_bodies = [_block_with_hole()]
+        return Feature(doc, "extrude", 0.0, 0, 0, FeatureHealthStates.HealthyFeatureHealthState, "")
+
+
+class Features(Base):
+    def __init__(self, component):
+        self.chamferFeatures = ChamferFeatures(component, "chamfer")
+        self.filletFeatures = FilletFeatures(component, "fillet")
+        self.offsetFacesFeatures = OffsetFacesFeatures(component, "pull")
+        self.extrudeFeatures = ExtrudeFeatures(component)
+
+
+class _Profiles:
+    def item(self, i):
+        return object()
+
+
+class _SketchCurves:
+    def __init__(self):
+        self.sketchLines = self.sketchCircles = self
+
+    def addTwoPointRectangle(self, a, b):
+        return None
+
+    def addByCenterRadius(self, center, radius):
+        return None
+
+
+class Sketch(Base):
+    def __init__(self):
+        self.sketchCurves, self.profiles = _SketchCurves(), _Profiles()
+
+
+class Sketches(Base):
+    def add(self, plane, occurrenceForCreation=None):
+        return Sketch()
+
+
+class Component(Base):
+    def __init__(self, doc):
+        self.x_doc, self.entityToken, self.features, self.sketches, self.xYConstructionPlane = doc, "root", Features(self), Sketches(), object()
+
+    @property
+    def bRepBodies(self):
+        return BRepBodies(self)
+
+
+class Components(_List):
+    def __init__(self, doc):
+        self.x_doc = doc
+
+    @property
+    def count(self):
+        return 1  # Fusion may or may not list the root here: the script must not count its bodies twice
+
+    def item(self, i):
+        return self.x_doc.x_root
+
+
+class TimelineObject(Base):
+    def __init__(self, feature):
+        self.name, self.healthState, self.errorOrWarningMessage = feature.name, feature.healthState, feature.errorOrWarningMessage
+
+
+class Timeline(Base):
+    def __init__(self, doc):
+        self.x_doc = doc
+
+    @property
+    def count(self):
+        return len(self.x_doc.x_features)
+
+    @property
+    def markerPosition(self):
+        return self.x_marker
+
+    @markerPosition.setter
+    def markerPosition(self, value):
+        self.x_marker = value
+
+    def item(self, i):
+        return TimelineObject(self.x_doc.x_features[i])
+
+    def deleteAllAfterMarker(self):
+        del self.x_doc.x_features[self.x_marker :]
+        return True
+
+
+class _Units:
+    defaultLengthUnits = "mm"
+
+
+class Design(Base):
+    def __init__(self, doc):
+        self.x_doc = doc
+        self.designType, self.designIntent, self.unitsManager = DesignTypes.DirectDesignType, DesignIntentTypes.PartDesignIntentType, _Units()
+        self.rootComponent, self.allComponents = doc.x_root, Components(doc)
+
+    @property
+    def timeline(self):
+        if self.designType != DesignTypes.ParametricDesignType:
+            raise RuntimeError("no timeline in a direct design")
+        return doc_timeline(self.x_doc)
+
+
+def doc_timeline(doc):
+    if not hasattr(doc, "x_timeline"):
+        doc.x_timeline = Timeline(doc)
+    return doc.x_timeline
+
+
+class _Products:
+    def __init__(self, design):
+        self.x_design = design
+
+    def itemByProductType(self, name):
+        return self.x_design if name == "DesignProductType" else None
+
+
+class Document(Base):
+    def __init__(self, name, scenario, data):
+        self.name, self.x_scenario, self.x_features, self.x_untracked, self.x_closed = name, scenario, [], [], False
+        self.x_bodies = [data] if data else []
+        self.x_root = Component(self)
+        self.x_design = Design(self)
+        self.products = _Products(self.x_design)
+        self.isModified = False
+
+    def x_delta(self, key):
+        return sum(f.x_delta[key] for f in self.x_features + self.x_untracked)
+
+    def close(self, saveChanges):
+        if saveChanges:
+            STATE["saved"] += 1
+        self.x_closed = True
+        STATE["documents"].remove(self)
+        STATE["active"] = STATE["documents"][-1] if STATE["documents"] else None
+        return True
+
+    def activate(self):
+        STATE["active"] = self
+        return True
+
+    def save(self, description):
+        STATE["saved"] += 1  # the script must never get here
+
+    def saveAs(self, *args):
+        STATE["saved"] += 1
+
+
+class Documents(Base):
+    @property
+    def count(self):
+        return len(STATE["documents"])
+
+    def item(self, i):
+        return STATE["documents"][i]
+
+    def add(self, documentType, visible=True, options=None):
+        doc = Document("Untitled", STATE.get("control_scenario") or Scenario(), None)
+        STATE["documents"].append(doc)
+        STATE["active"] = doc
+        return doc
+
+
+class STEPImportOptions(Base):
+    def __init__(self, filename):
+        self.filename, self.isViewFit = filename, True
+
+
+class ImportManager(Base):
+    def createSTEPImportOptions(self, filename):
+        return STEPImportOptions(filename)
+
+    def importToNewDocument(self, importOptions):
+        name = os.path.basename(importOptions.filename)
+        scenario = STATE["scenarios"].get(name, Scenario())
+        if scenario.import_error:
+            STATE["last_error"] = (3, scenario.import_error)
+            raise RuntimeError("3 : " + scenario.import_error)
+        doc = Document(name, scenario, _block_with_hole(scenario.extra_edges))
+        STATE["documents"].append(doc)
+        STATE["active"] = doc
+        return doc
+
+
+class FolderDialog(Base):
+    title = initialDirectory = ""
+
+    def showDialog(self):
+        self.folder = STATE["folder"] or ""
+        return DialogResults.DialogOK if STATE["folder"] else DialogResults.DialogCancel
+
+
+class ProgressDialog(Base):
+    isCancelButtonShown = False
+
+    def show(self, title, message, minimumValue, maximumValue, delay):
+        return True
+
+    def hide(self):
+        return True
+
+    @property
+    def wasCancelled(self):
+        STATE["cancel_reads"] += 1
+        return STATE["cancel_after"] is not None and STATE["cancel_reads"] > STATE["cancel_after"]
+
+
+class UserInterface(Base):
+    def messageBox(self, text, title="", buttons=0, icon=0):
+        STATE["messages"].append(text)
+        return DialogResults.DialogOK
+
+    def createFolderDialog(self):
+        return FolderDialog()
+
+    def createProgressDialog(self):
+        return ProgressDialog()
+
+
+class Application(Base):
+    version = "2706.1.17-fake"
+    x_instance = None
+
+    def __init__(self):
+        self.userInterface, self.importManager, self.documents = UserInterface(), ImportManager(), Documents()
+
+    @staticmethod
+    def get():
+        if Application.x_instance is None:
+            Application.x_instance = Application()
+        return Application.x_instance
+
+    @property
+    def activeDocument(self):
+        return STATE["active"]
+
+    def getLastError(self):
+        return STATE["last_error"]
+
+
+# ---------------------------------------------------------------------------------------------- the module
+
+
+def install():
+    """Put fake `adsk`, `adsk.core` and `adsk.fusion` in sys.modules; returns the three."""
+    adsk = types.ModuleType("adsk")
+    core, fusion = types.ModuleType("adsk.core"), types.ModuleType("adsk.fusion")
+    here = sys.modules[__name__]
+    for name in ("Application", "SurfaceTypes", "Curve3DTypes", "DocumentTypes", "DialogResults", "MessageBoxButtonTypes", "MessageBoxIconTypes", "Point3D", "Vector3D", "ValueInput", "ObjectCollection", "BoundingBox3D", "Circle3D", "Arc3D", "Line3D", "NurbsCurve3D", "Plane", "Cylinder", "Cone", "Sphere", "Torus", "CurveEvaluator3D", "SurfaceEvaluator", "UserInterface", "FolderDialog", "ProgressDialog", "ImportManager", "STEPImportOptions", "Documents", "Document", "Curve3D", "Surface", "Base"):
+        setattr(core, name, getattr(here, name))
+    for name in ("FeatureHealthStates", "DesignTypes", "DesignIntentTypes", "FeatureOperations", "Design", "Component", "Components", "BRepBody", "BRepBodies", "BRepFace", "BRepFaces", "BRepEdge", "BRepEdges", "Feature", "Features", "ChamferFeatures", "FilletFeatures", "OffsetFacesFeatures", "ExtrudeFeatures", "Timeline", "TimelineObject", "Sketch", "Sketches"):
+        setattr(fusion, name, getattr(here, name))
+    adsk.core, adsk.fusion = core, fusion
+    adsk.doEvents = lambda: STATE.__setitem__("events", STATE["events"] + 1)
+    adsk.autoTerminate = lambda value=None: True
+    adsk.terminate = lambda: None
+    sys.modules.update({"adsk": adsk, "adsk.core": core, "adsk.fusion": fusion})
+    return adsk, core, fusion
+
+
+def uninstall():
+    for name in ("adsk", "adsk.core", "adsk.fusion"):
+        sys.modules.pop(name, None)
+    Application.x_instance = None
