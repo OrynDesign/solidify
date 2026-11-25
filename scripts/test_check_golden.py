@@ -81,7 +81,8 @@ if os.environ.get("FAKE_EXACTNESS_CRASH"):
     sys.exit(2)  # no file written
 off = float(os.environ.get("FAKE_EXACTNESS_OFF", "0.01"))
 json.dump({"format": "solidify-exactness", "version": 1, "corners": 100, "off_share": off, "off_max": 3e-6, "joints": 12,
-           "joints_over": 2 if off > 0.5 else 0, "joint_max": 0.3 if off > 0.5 else 1e-5}, open(sys.argv[sys.argv.index("--json") + 1], "w"))
+           "joints_over": 2 if off > 0.5 else 0, "joint_max": 0.3 if off > 0.5 else 1e-5, "tangent": 20,
+           "tangent_over": 7 if off > 0.5 else 0}, open(sys.argv[sys.argv.index("--json") + 1], "w"))
 '''
 
 
@@ -287,7 +288,7 @@ class SelectAndCompare(unittest.TestCase):
         code, out = self.run_gate("--out", clean, *common)
         self.assertEqual(code, 0, out)
         self.assertIn("off%/joint", out)
-        self.assertIn("1.0/1e-05", out)  # 1% of the corners off, the largest joint 1e-5 degrees
+        self.assertIn("1.0/1e-05/0", out)  # 1% of the corners off, the largest joint 1e-5 degrees, no tangent faces apart
         with open(clean) as f:
             row = json.load(f)["models"][0]
         self.assertEqual((row["exactness"]["off_share"], row["exactness"]["joints_over"]), (0.01, 0))
@@ -296,7 +297,7 @@ class SelectAndCompare(unittest.TestCase):
         code, out = self.run_gate("--out", now, "--compare", clean, *common, FAKE_EXACTNESS_OFF="0.9")
         self.assertEqual(code, 0, out)
         self.assertNotIn("WORSE", out)
-        self.assertIn("90.0/3e-01", out)
+        self.assertIn("90.0/3e-01/7", out)
         # a run that did not measure it, or whose script crashed, has none, and is no worse for that
         code, out = self.run_gate("--out", now, "--compare", clean, *common, FAKE_EXACTNESS_CRASH="1")
         self.assertEqual(code, 0, out)

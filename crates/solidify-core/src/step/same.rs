@@ -31,6 +31,9 @@ pub(crate) struct Tolerance {
     pub position: f64,
     /// Components of a `DIRECTION`.
     pub direction: f64,
+    /// Coordinates of the `CARTESIAN_POINT` that a `PLANE` is placed at: the new writer places a flat face beside a curved one at
+    /// its vertex taken onto the plane, with every digit, and the vertex was placed that far off it.
+    pub plane: f64,
 }
 
 /// The uncertainty a file declares, in its unit.
@@ -194,6 +197,8 @@ struct Walk<'a> {
     old: &'a StepFile,
     new: &'a StepFile,
     tolerance: Tolerance,
+    /// Are the arguments being compared those of a `PLANE`?
+    in_plane: bool,
     paired: HashSet<(u64, u64)>,
     reached_old: HashSet<u64>,
     reached_new: HashSet<u64>,
@@ -228,12 +233,18 @@ impl Walk<'_> {
                 .map_err(|why| format!("old #{o} {} vs new #{n}: {why}", a.name));
         }
         let allowed = match a.name.as_str() {
+            "CARTESIAN_POINT" if self.in_plane => self.tolerance.plane,
             "CARTESIAN_POINT" => self.tolerance.position,
             "DIRECTION" => self.tolerance.direction,
             _ => 0.0,
         };
-        self.args(&args_a, &args_b, allowed)
-            .map_err(|why| format!("old #{o} {} vs new #{n}: {why}", a.name))
+        let was = self.in_plane;
+        self.in_plane = a.name == "PLANE" || (was && a.name == "AXIS2_PLACEMENT_3D");
+        let result = self
+            .args(&args_a, &args_b, allowed)
+            .map_err(|why| format!("old #{o} {} vs new #{n}: {why}", a.name));
+        self.in_plane = was;
+        result
     }
 
     /// The uncertainty of the new file may be larger than that of the old one (the writer now
@@ -292,6 +303,7 @@ pub(crate) fn same_solid(
         old,
         new,
         tolerance,
+        in_plane: false,
         paired: HashSet::new(),
         reached_old: HashSet::new(),
         reached_new: HashSet::new(),
@@ -470,10 +482,14 @@ mod tests {
                 let (old, new) = both(&triangles, &options);
                 let (a, b) = (StepFile::parse(&old), StepFile::parse(&new));
                 // The new file writes a computed position to a thousandth of the uncertainty it
-                // declares (which is that of the old file or more) and nothing else differs.
+                // declares (which is that of the old file or more), the normal of a flat face beside a
+                // curved one and the axis of a curved one with every digit where the old file wrote twelve
+                // decimals, places that flat face at a point of its plane (a vertex is off it by what the
+                // file declares at most), and nothing else differs.
                 let tolerance = Tolerance {
                     position: 1e-3 * uncertainty(&b),
-                    direction: 0.0,
+                    direction: 1e-12,
+                    plane: 0.25 * uncertainty(&b),
                 };
                 if let Err(why) = same_solid(&a, &b, tolerance) {
                     panic!("{name}: {why}");
@@ -629,7 +645,7 @@ mod tests {
         assert!(why.contains("CARTESIAN_POINT"), "{why}");
         let loose = Tolerance {
             position: 1e-6,
-            direction: 0.0,
+            ..Tolerance::default()
         };
         same_solid(&file, &other, loose).unwrap();
         // a direction is judged by its own tolerance, not by that of the positions
@@ -638,8 +654,8 @@ mod tests {
                 &file,
                 &other,
                 Tolerance {
-                    position: 0.0,
-                    direction: 1e-6
+                    direction: 1e-6,
+                    ..Tolerance::default()
                 }
             )
             .is_err()
@@ -744,6 +760,7 @@ mod tests {
                 } else {
                     direction
                 },
+                plane: 0.25 * uncertainty(&y),
             };
             let result = same_solid(&x, &y, tolerance);
             println!(
@@ -801,7 +818,8 @@ mod tests {
             );
             let tolerance = Tolerance {
                 position: 1e-3 * uncertainty(&b),
-                direction: 0.0,
+                direction: 1e-12,
+                plane: 0.25 * uncertainty(&b),
             };
             let result = same_solid(&a, &b, tolerance);
             println!(

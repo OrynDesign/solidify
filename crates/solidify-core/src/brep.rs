@@ -65,6 +65,9 @@ const MAX_MOVE: f64 = 8.0;
 const MIN_EDGE: f64 = 0.01;
 /// How far from perpendicular or parallel to a cylinder's axis a plane may be (radians).
 const PLANE_ANGLE: f64 = 5e-3;
+/// A flat face and a curved one are tangent along their edge where the cosine of the angle between their normals is above
+/// this (two degrees: the surfaces that were fitted on their own are a tenth of a degree off tangent at worst).
+const TANGENT_COSINE: f64 = 0.9994;
 
 /// One use of an edge by a loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +119,9 @@ pub(crate) enum Surface {
 pub(crate) struct Face {
     /// Unit normal of a plane, pointing out of the solid (unused by a cylinder).
     pub normal: [f64; 3],
+    /// The plane is `normal . x = offset` (zero for a face on a curved surface): what the writer places a flat face by, as
+    /// a vertex of the face is off its surfaces by what it was placed off them by.
+    pub offset: f64,
     /// A vertex of the outer loop (a point on the plane).
     pub origin: u32,
     /// Shell the face belongs to.
@@ -204,6 +210,41 @@ impl Brep {
     /// The loops of a face, outer loop first.
     pub(crate) fn loops_of(&self, face: &Face) -> &[Loop] {
         &self.loops[face.first_loop as usize..(face.first_loop + face.loop_count) as usize]
+    }
+
+    /// For every face, is it a flat face that a curved face is tangent to? It lies along an edge with a curved face and
+    /// the normals of the two are within a few degrees of one another at the middle of the edge (a fillet that runs into a
+    /// wall, a cone into a chamfer; a hole through a plate crosses it at a right angle). The flat faces that a curved
+    /// face is tangent to need the exact numbers of a plane.
+    pub(crate) fn tangent_to_curved(&self) -> Vec<bool> {
+        let mut faces_of: Vec<Vec<usize>> = vec![Vec::new(); self.edges.len()];
+        for (f, face) in self.faces.iter().enumerate() {
+            for o in self.loops_of(face).iter().flat_map(|l| self.edges_of(l)) {
+                faces_of[o.edge as usize].push(f);
+            }
+        }
+        let mut tangent = vec![false; self.faces.len()];
+        for (e, faces) in faces_of.iter().enumerate() {
+            let (Some(&flat), Some(&round)) = (
+                faces
+                    .iter()
+                    .find(|&&f| self.faces[f].surface == Surface::Plane),
+                faces
+                    .iter()
+                    .find(|&&f| matches!(self.faces[f].surface, Surface::Curved(_))),
+            ) else {
+                continue;
+            };
+            let Surface::Curved(k) = self.faces[round].surface else {
+                continue;
+            };
+            let middle = self.edge_points(e, 2)[1];
+            if let Some(gradient) = self.curved[k as usize].gradient(middle) {
+                // (a degree is 0.017 radian: the cosine is above 0.9995 within a degree and a half)
+                tangent[flat] |= dot(self.faces[flat].normal, gradient).abs() > TANGENT_COSINE;
+            }
+        }
+        tangent
     }
 
     /// The edges of a loop in order.
@@ -312,6 +353,13 @@ impl Brep {
                 *centre = add(*centre);
             }
         }
+        for face in self
+            .faces
+            .iter_mut()
+            .filter(|f| f.surface == Surface::Plane)
+        {
+            face.offset += dot(face.normal, by);
+        }
         for surface in &mut self.curved {
             match surface {
                 Curved::Cylinder(c) => c.origin = add(c.origin),
@@ -373,6 +421,8 @@ struct Context<'a> {
     mesh: &'a Mesh,
     topology: &'a Topology,
     positions: Vec<[f64; 3]>,
+    /// Surfaces that touch are made to touch exactly, and the rings and corners follow (see `contact`).
+    exact: bool,
 }
 
 enum Attempt {
@@ -396,18 +446,63 @@ enum Attempt {
 }
 
 /// Builds the faces of a closed mesh from its planar regions.
-pub(crate) fn build(
+pub(crate) fn build(mesh: &Mesh, topology: &Topology, regions: Regions) -> Result<Brep, String> {
+    build_with(mesh, topology, regions, false, false)
+}
+
+/// `plain`, the faces that [`build`] made of `regions`, made again with the surfaces that touch made to touch exactly
+/// where the numbers of the mesh say where they touch (see `contact`), and kept unless that has more faces or raises the
+/// uncertainty that the file declares (the largest distance of a vertex from its surfaces or its curves): the corners that
+/// could not be put on the surfaces that they lie off by more than a few tolerances stay where the mesh has them, and a
+/// surface or a ring that was made exact leaves them farther off. It is made once the faces that it is made of are chosen:
+/// what fitting may add is judged by what the search without it declares, and a result that is more exact declares less.
+pub(crate) fn made_exact(mesh: &Mesh, topology: &Topology, regions: Regions, plain: Brep) -> Brep {
+    if !crate::contact::resolved(&regions) {
+        return plain;
+    }
+    let uncertainty = |b: &Brep| b.deviation.max(crate::step::edge_mismatch(b));
+    let noise = regions.noise;
+    // With the cones fitted to the corners of their lines of contact, and where that has more faces or declares more,
+    // without: what makes the surfaces touch is kept where fitting the corners as well is not.
+    for with_corners in [true, false] {
+        match build_with(mesh, topology, regions.clone(), true, with_corners) {
+            // (A hundredth is rounding: the same surfaces found at another tolerance differ by that. So is what is under
+            // the rounding of the numbers of the mesh: a part whose faces are all exact declares a picometre, no more.)
+            Ok(exact)
+                if exact.faces.len() <= plain.faces.len()
+                    && uncertainty(&exact) <= (1.01 * uncertainty(&plain)).max(noise) =>
+            {
+                return exact;
+            }
+            _ => {}
+        }
+    }
+    plain
+}
+
+/// [`build`], with the surfaces that touch made to touch exactly or not.
+fn build_with(
     mesh: &Mesh,
     topology: &Topology,
     mut regions: Regions,
+    exact: bool,
+    with_corners: bool,
 ) -> Result<Brep, String> {
     // The flat faces first: `tangent_cylinders` keeps two circles a hairline apart whatever has moved them.
+    if exact {
+        crate::contact::snap_sizes(&mut regions);
+    }
     tangent_planes(topology, &mut regions);
     tangent_cylinders(topology, &mut regions);
+    if exact {
+        crate::contact::make_tangent(mesh, topology, &mut regions, with_corners);
+        crate::contact::snap_sizes(&mut regions);
+    }
     let cx = Context {
         mesh,
         topology,
         positions: mesh.vertices.iter().map(|v| v.map(f64::from)).collect(),
+        exact,
     };
     let original = regions.clone();
     // The directions whose circles have been started somewhere else already.
@@ -899,7 +994,7 @@ fn same_line(a: &Curved, b: &Curved, limit: f64) -> bool {
 }
 
 /// What lies across a ring.
-enum Across<'a> {
+pub(crate) enum Across<'a> {
     Plane(&'a Plane),
     Curved(&'a Curved),
 }
@@ -964,6 +1059,7 @@ fn circle_segment(
             return false;
         }
     }
+    let corners = (height, radius);
     match across {
         Across::Plane(plane) if dot(plane.normal, axis).abs() > 0.5 => {
             height = (plane.offset - dot(plane.normal, origin)) / dot(plane.normal, axis);
@@ -981,6 +1077,13 @@ fn circle_segment(
         (_, Across::Curved(Curved::Cylinder(c))) => c.radius,
         _ => design(radius, eps),
     };
+    // Where the ring is where two surfaces meet it is on both of them exactly: its height and radius follow from the
+    // surfaces, and the corners only say which of two places it is.
+    if cx.exact
+        && let Some(exact) = crate::contact::ring(surface, &across, corners, tolerance)
+    {
+        (height, radius) = exact;
+    }
     let centre: [f64; 3] = std::array::from_fn(|i| origin[i] + axis[i] * height);
 
     // How far the circle is from the surfaces on its two sides: at the corners of the chain and
@@ -1757,6 +1860,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     let (mesh, topology) = (cx.mesh, cx.topology);
     let region = &regions.region_of;
     let tolerance = regions.tolerance;
+    let exact = cx.exact;
     let triangles = mesh.triangles.len();
     let vertices = mesh.vertices.len();
     let edge_count = topology.edges.len();
@@ -2122,6 +2226,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                 &planes,
                 &curved,
                 tolerance.min(regions.reach / MAX_MOVE),
+                exact,
             );
             for plane in &planes {
                 deviation = deviation.max(plane.distance(at).abs());
@@ -2729,8 +2834,10 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                     along == segments.forward[e as usize],
                 )
             });
+            let unit = normal.map(|x| x / length);
             faces.push(Face {
-                normal: normal.map(|x| x / length),
+                normal: unit,
+                offset: dot(unit, pa),
                 origin: brep_id[a as usize],
                 shell: topology.shell_of[t],
                 first_loop: loops.len() as u32,
@@ -2790,6 +2897,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                 }
                 faces.push(Face {
                     normal: [0.0; 3],
+                    offset: 0.0,
                     origin,
                     shell: topology.shell_of[t],
                     first_loop,
@@ -2812,6 +2920,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                 }
                 faces.push(Face {
                     normal: regions.planes[r as usize].normal,
+                    offset: regions.planes[r as usize].offset,
                     origin,
                     shell: topology.shell_of[t],
                     first_loop,
@@ -3118,11 +3227,25 @@ fn place(original: [f64; 3], planes: &[Plane], tolerance: f64) -> [f64; 3] {
 /// `original` that lies on every plane and on every surface, found by
 /// Gauss-Newton steps (a plane is linear, a curved surface nearly so close to the
 /// point).
-fn place_on(original: [f64; 3], planes: &[Plane], curved: &[Curved], tolerance: f64) -> [f64; 3] {
+fn place_on(
+    original: [f64; 3],
+    planes: &[Plane],
+    curved: &[Curved],
+    tolerance: f64,
+    exact: bool,
+) -> [f64; 3] {
     if curved.is_empty() {
         return place(original, planes, tolerance);
     }
     let limit = MAX_MOVE * tolerance;
+    // Where surfaces touch exactly along a line the corner is where that line meets the others: the steps below
+    // end anywhere within the double root, or give up when the exact place is beyond the limit.
+    if exact {
+        let on_line = crate::contact::on_contact_line(original, planes, curved);
+        if on_line != original && norm(sub(on_line, original)) <= limit {
+            return on_line;
+        }
+    }
     for damping in [1e-10, 1e-8, 1e-6, 1e-4, 1e-2, 1.0] {
         let mut p = original;
         for _ in 0..8 {
@@ -3318,6 +3441,7 @@ mod tests {
                 mesh: &mesh,
                 topology: &topology,
                 positions: mesh.vertices.iter().map(|v| v.map(f64::from)).collect(),
+                exact: false,
             };
             let widths = curved_widths(&cx, &regions);
             assert_eq!(widths.len(), 1, "the wall is the one curved region");
@@ -3426,6 +3550,7 @@ mod tests {
             mesh: &mesh,
             topology: &topology,
             positions: mesh.vertices.iter().map(|v| v.map(f64::from)).collect(),
+            exact: false,
         };
         let chain = Chain {
             vertices: (0..mesh.vertices.len() as u32).collect(),

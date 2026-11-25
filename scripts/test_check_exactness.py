@@ -32,6 +32,18 @@ class Numbers(unittest.TestCase):
     def test_an_empty_file_says_nothing_and_does_not_divide_by_zero(self):
         s = ce.summary([], [])
         self.assertEqual((s["corners"], s["off_share"], s["off_max"], s["joints"], s["joint_max"]), (0, 0.0, 0.0, 0, 0.0))
+        t = ce.tangent_summary([])
+        self.assertEqual((t["tangent"], t["tangent_over"], t["tangent_max"], t["tangent_kinds"]), (0, 0, 0.0, {}))
+
+    def test_tangent_faces_are_counted_by_the_angle_between_their_normals_and_by_the_kinds_of_their_surfaces(self):
+        angles = [("cyl-pln", 0.0), ("cyl-pln", 2e-6), ("cyl-pln", 7e-3), ("con-pln", 4e-5), ("sph-cyl", 0.9)]
+        t = ce.tangent_summary(angles)
+        self.assertEqual((t["tangent"], t["tangent_over"], t["tangent_max"]), (5, 3, 0.9))
+        self.assertEqual(t["tangent_kinds"]["cyl-pln"], [3, 1, 7e-3])
+        self.assertEqual(t["tangent_kinds"]["con-pln"], [1, 1, 4e-5])
+        # the limit is the user's: nothing is hidden in the unit
+        self.assertEqual(ce.tangent_summary(angles, 1.0)["tangent_over"], 0)
+        self.assertEqual(ce.tangent_summary(angles, 1e-9)["tangent_over"], 4)
 
     def test_a_sample_is_evenly_spaced_and_never_longer_than_asked(self):
         self.assertEqual(ce.spread([1, 2, 3], 5), [1, 2, 3])

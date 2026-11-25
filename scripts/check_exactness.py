@@ -15,7 +15,12 @@ and says
   from the surface of the face, and the largest distance;
 * `joints`: where two edges meet at a corner and go on within half a degree (a chain of tangent edges; the straight edges
   of a mesh that is no surface are left out: a joint needs one curve), how many there are, how many are more than a
-  thousandth of a degree off a straight continuation, and the largest angle.
+  thousandth of a degree off a straight continuation, and the largest angle;
+* `tangent`: the edges whose two faces have normals within a degree of one another (a fillet that runs into a wall, a
+  rounded corner: faces that are tangent in the design; two flat faces are the facets of a free-form surface and are left
+  out), how many there are, how many have normals that differ by more than
+  `--tangent` (1e-5 degrees, the angle at which Fusion's Press/Pull of a face next to them begins to fail) at the worst of
+  three points of the edge, and the largest angle; with the kinds of the two surfaces (`tangent_kinds` in the JSON).
 
 Usage (the interpreter with `cadquery-ocp`, see `doc/building.md`):
 
@@ -31,15 +36,19 @@ import sys
 
 CONTINUES = 0.5  # degrees: two edges that leave a corner this close to opposite directions are the same chain
 JOINT_LIMIT = 1e-3  # degrees: a joint more off than this is counted
+TANGENT_ISH = 1.0  # degrees: two faces whose normals along an edge are this close are tangent in the design
+TANGENT_LIMIT = 1e-5  # degrees: tangent faces whose normals differ by more than this along the edge are counted
+SAMPLES = (0.15, 0.5, 0.85)  # where along an edge the normals of its faces are compared
 MEANS_STRAIGHT = ("line", "polyline")
 
 try:
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
-    from OCP.GeomAbs import GeomAbs_BSplineCurve, GeomAbs_Line, GeomAbs_Plane
+    from OCP.GeomAbs import (GeomAbs_BSplineCurve, GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Plane, GeomAbs_Sphere,
+                             GeomAbs_Torus)
     from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
     from OCP.STEPControl import STEPControl_Reader
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_VERTEX
     from OCP.TopExp import TopExp
     from OCP.TopoDS import TopoDS
     from OCP.gp import gp_Pnt, gp_Vec
@@ -64,6 +73,21 @@ def summary(distances, joints, limit=1e-6):
         "joints": len(joints),
         "joints_over": sum(j > JOINT_LIMIT for j in joints),
         "joint_max": max(joints, default=0.0),
+    }
+
+
+def tangent_summary(angles, limit=TANGENT_LIMIT):
+    """What the numbers say about faces that are tangent in the design: `angles` is `[(kinds, degrees)]`, the worst angle
+    between the normals of the two faces along each edge whose faces are within `TANGENT_ISH` of tangent."""
+    kinds = {}
+    for kind, angle in angles:
+        count, over, largest = kinds.get(kind, (0, 0, 0.0))
+        kinds[kind] = (count + 1, over + (angle > limit), max(largest, angle))
+    return {
+        "tangent": len(angles),
+        "tangent_over": sum(angle > limit for _, angle in angles),
+        "tangent_max": max((angle for _, angle in angles), default=0.0),
+        "tangent_kinds": {kind: list(numbers) for kind, numbers in sorted(kinds.items())},
     }
 
 
@@ -112,7 +136,62 @@ def end_directions(curve):
     return found
 
 
-def measure(path, limit, most):
+def kind_of(adaptor):
+    return {GeomAbs_Plane: "pln", GeomAbs_Cylinder: "cyl", GeomAbs_Cone: "con", GeomAbs_Sphere: "sph", GeomAbs_Torus: "tor"}.get(
+        adaptor.GetType(), "oth")
+
+
+def outward_normal(face, adaptor, point):
+    """The unit normal of the face at `point` (a point of its surface), pointing out of the solid; None where there is none."""
+    if adaptor.GetType() == GeomAbs_Plane:
+        d = adaptor.Plane().Axis().Direction()
+        n = (d.X(), d.Y(), d.Z())
+    else:
+        projection = GeomAPI_ProjectPointOnSurf(point, BRep_Tool.Surface_s(face))
+        if not projection.NbPoints():
+            return None
+        u, v = projection.LowerDistanceParameters()
+        at, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
+        adaptor.D1(u, v, at, du, dv)
+        cross = du.Crossed(dv)
+        if cross.Magnitude() < 1e-14:
+            return None
+        cross.Normalize()
+        n = (cross.X(), cross.Y(), cross.Z())
+    return tuple(-x for x in n) if face.Orientation() == TopAbs_REVERSED else n
+
+
+def tangent_angles(shape, most):
+    """`[(kinds, degrees)]` for the edges between two faces that are tangent in the design (see `tangent_summary`)."""
+    faces_of = AncestorMap()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, faces_of)
+    found = []
+    for i in spread(list(range(1, faces_of.Extent() + 1)), most):
+        faces, seen = [], set()
+        for face in faces_of.FindFromIndex(i):
+            if hash(face) not in seen:
+                seen.add(hash(face))
+                faces.append(TopoDS.Face(face))
+        if len(faces) != 2:
+            continue
+        adaptors = [BRepAdaptor_Surface(face) for face in faces]
+        curve = BRepAdaptor_Curve(TopoDS.Edge(faces_of.FindKey(i)))
+        first, last = curve.FirstParameter(), curve.LastParameter()
+        worst = 0.0
+        for t in SAMPLES:
+            point = curve.Value(first + (last - first) * t)
+            n = [outward_normal(face, adaptor, point) for face, adaptor in zip(faces, adaptors)]
+            if None not in n:
+                dot = max(-1.0, min(1.0, sum(a * b for a, b in zip(*n))))
+                worst = max(worst, math.degrees(math.acos(dot)))
+        kinds = "-".join(sorted(kind_of(a) for a in adaptors))
+        # two flat faces a degree apart are facets of a free-form surface, not faces that are tangent in the design
+        if worst < TANGENT_ISH and kinds != "pln-pln":
+            found.append((kinds, worst))
+    return found
+
+
+def measure(path, limit, most, a_limit=TANGENT_LIMIT):
     shape = read(path)
     around = AncestorMap()
     TopExp.MapShapesAndAncestors_s(shape, TopAbs_VERTEX, TopAbs_FACE, around)
@@ -148,6 +227,7 @@ def measure(path, limit, most):
                     if off is not None:
                         joints.append(off)
     result = summary(distances, joints, limit)
+    result.update(tangent_summary(tangent_angles(shape, most), a_limit))
     result.update(vertices=around.Extent(), looked_at=len(corners))
     return result
 
@@ -156,18 +236,21 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("step", help="the STEP file")
     ap.add_argument("--limit", type=float, default=1e-6, help="mm: a corner farther than this from a surface around it is off (default 1e-6)")
-    ap.add_argument("--most", type=int, default=20000, help="the most corners looked at (default 20000)")
+    ap.add_argument("--tangent", type=float, default=TANGENT_LIMIT, help="degrees: tangent faces whose normals differ by more than this along their edge are counted (default 1e-5)")
+    ap.add_argument("--most", type=int, default=20000, help="the most corners and the most edges looked at (default 20000)")
     ap.add_argument("--json", metavar="FILE", help="also write the numbers here")
     a = ap.parse_args()
     if not HAVE_OCC:
         sys.exit("OpenCASCADE (cadquery-ocp) is needed: see doc/building.md")
-    result = measure(a.step, a.limit, a.most)
-    print("%s: corners %d of %d, off by more than %g mm: %.1f%% (largest %.2e mm); joints %d, %d over %g deg (largest %.2e deg)"
+    result = measure(a.step, a.limit, a.most, a.tangent)
+    print("%s: corners %d of %d, off by more than %g mm: %.1f%% (largest %.2e mm); joints %d, %d over %g deg (largest %.2e deg); "
+          "tangent faces %d, %d over %g deg (largest %.2e deg)"
           % (a.step, result["looked_at"], result["vertices"], a.limit, 100 * result["off_share"], result["off_max"], result["joints"],
-             result["joints_over"], JOINT_LIMIT, result["joint_max"]))
+             result["joints_over"], JOINT_LIMIT, result["joint_max"], result["tangent"], result["tangent_over"], a.tangent,
+             result["tangent_max"]))
     if a.json:
         with open(a.json, "w") as f:
-            json.dump(dict({"format": "solidify-exactness", "version": 1, "limit_mm": a.limit}, **result), f, indent=1)
+            json.dump(dict({"format": "solidify-exactness", "version": 2, "limit_mm": a.limit, "tangent_deg": a.tangent}, **result), f, indent=1)
             f.write("\n")
 
 

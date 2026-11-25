@@ -1865,6 +1865,7 @@ fn rebuild(brep: &Brep, replacements: &[Replacement]) -> Brep {
         nurbs.push(r.surface.clone());
         faces.push(Face {
             normal: r.normal,
+            offset: 0.0,
             origin: start_of(loops[0][0]),
             shell: r.shell,
             first_loop: first.expect("a patch has a loop"),

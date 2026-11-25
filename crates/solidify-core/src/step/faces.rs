@@ -34,6 +34,10 @@ pub(super) struct Faces<'a> {
     oriented: Vec<Id>,
     bounds: Vec<Id>,
     style: Style,
+    /// Is the face a flat face that a curved face is tangent to ([`Brep::tangent_to_curved`])? The faces are written in order.
+    /// (A triangle has the plane of its corners, whatever lies beside it.)
+    beside: Vec<bool>,
+    written: usize,
 }
 
 impl<'a> Faces<'a> {
@@ -46,12 +50,16 @@ impl<'a> Faces<'a> {
             oriented: Vec::new(),
             bounds: Vec::new(),
             style,
+            beside: brep.tangent_to_curved(),
+            written: 0,
         }
     }
 
     /// Writes the face with its loops and its surface and returns the number of the `ADVANCED_FACE`.
     pub(super) fn write<W: Write>(&mut self, sink: &mut Sink<W>, face: &Face) -> io::Result<Id> {
         let brep = self.brep;
+        let beside = self.beside[self.written] && face.merged;
+        self.written += 1;
         self.bounds.clear();
         for (i, l) in brep.loops_of(face).iter().enumerate() {
             self.oriented.clear();
@@ -83,7 +91,7 @@ impl<'a> Faces<'a> {
             self.bounds.push(bound);
         }
         let surface = match face.surface {
-            Surface::Plane => self.plane(sink, face)?,
+            Surface::Plane => self.plane(sink, face, beside)?,
             Surface::Curved(i) => match self.surfaces[i as usize] {
                 Some(id) if sink.shares() => id,
                 _ => {
@@ -108,10 +116,14 @@ impl<'a> Faces<'a> {
     /// entity is found); that of a face of several triangles is the direction of its first edge with
     /// the part along the normal taken out, since an edge only lies in a fitted plane up to the noise
     /// of the coordinates.
-    fn plane<W: Write>(&self, sink: &mut Sink<W>, face: &Face) -> io::Result<Id> {
+    fn plane<W: Write>(&self, sink: &mut Sink<W>, face: &Face, beside: bool) -> io::Result<Id> {
         let brep = self.brep;
         let first = brep.edges_of(&brep.loops_of(face)[0])[0];
-        let normal = sink.direction(face.normal)?;
+        let normal = if beside {
+            sink.exact_direction(face.normal)?
+        } else {
+            sink.direction(face.normal)?
+        };
         let reference = if self.style.compact.omit_plane_reference {
             None
         } else {
@@ -124,7 +136,20 @@ impl<'a> Faces<'a> {
             };
             Some(sink.direction(reference)?)
         };
-        let placement = sink.axis2(self.points[face.origin as usize], normal, reference)?;
+        // A face of several triangles that a curved face is tangent to is placed at its vertex taken onto the plane, with all
+        // its digits: the plane is then the one the program made tangent to that face, and not the plane through a corner
+        // that was placed a hair off it and rounded (see `contact`). The others keep the digits of their corners.
+        let location = if beside {
+            let at = brep.points[face.origin as usize];
+            let off = dot(face.normal, at) - face.offset;
+            sink.point(
+                std::array::from_fn(|i| at[i] - off * face.normal[i]),
+                Digits::Exact,
+            )?
+        } else {
+            self.points[face.origin as usize]
+        };
+        let placement = sink.axis2(location, normal, reference)?;
         sink.entity("PLANE", |a| {
             a.label();
             a.reference(placement);
@@ -163,8 +188,10 @@ fn write_curved<W: Write>(
         Curved::Sphere(s) => ("SPHERICAL_SURFACE", s.centre, vec![s.radius]),
         Curved::Extrusion(_) => unreachable!("written above"),
     };
-    let location = sink.point(location, positions)?;
-    let axis = sink.direction(surface.axis())?;
+    // Written with every digit: a surface is judged by how exactly it touches the next (see `Sink::exact_direction`), and
+    // the sizes are chosen to be what twelve decimals say (`contact::snap_sizes`).
+    let location = sink.point(location, Digits::Exact)?;
+    let axis = sink.exact_direction(surface.axis())?;
     let reference = sink.direction(surface.ref_dir())?;
     let placement = sink.axis2(location, axis, Some(reference))?;
     sink.shared(name, |a| {
