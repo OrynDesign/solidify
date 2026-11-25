@@ -2645,17 +2645,149 @@ mod tests {
         );
     }
 
-    /// The most decimals of any coordinate of a point in the file.
+    /// The most decimals of any coordinate of a vertex in the file (the planes and the curved surfaces are placed at
+    /// points that keep all their digits).
     fn most_decimals(file: &StepFile) -> usize {
         let decimals = |number: &str| number.split_once('.').map_or(0, |(_, after)| after.len());
         let mut most = 0;
-        for id in file.ids_named("CARTESIAN_POINT") {
+        for vertex in file.ids_named("VERTEX_POINT") {
+            let id = crate::step::testkit::refs(&file.entities[&vertex].args)[0];
             let args = &file.entities[&id].args;
             for number in args[args.rfind('(').unwrap() + 1..args.find("))").unwrap()].split(',') {
                 most = most.max(decimals(number));
             }
         }
         most
+    }
+
+    #[test]
+    fn the_surfaces_are_written_with_every_digit_of_the_numbers_they_were_made_to_touch_with() {
+        use crate::brep::{Face, Surface};
+        use crate::step::testkit::{fields, numbers, refs};
+        use crate::validate::dot;
+        // A box with every edge rounded, in a generic position: flat faces of several triangles, strips of cylinders and
+        // patches of spheres that are tangent to them, the numbers of every one of them computed.
+        let part = turned(
+            &rounded_box((40.0, 30.0, 20.0), 4.0, 12),
+            [0.3, -0.7, 1.1],
+            [100.0, -50.0, 30.0],
+        );
+        let solid = prepare(&model_of(&part)).expect("a valid solid");
+        let brep = solid.brep(true, true, true).expect("a B-rep");
+        let mut out = Vec::new();
+        write_brep(&brep, &fixed_time(), &mut out).unwrap();
+        let file = StepFile::parse(&String::from_utf8(out).unwrap());
+        // The location and the axis of what a surface is placed by.
+        let placement = |surface: u64| {
+            let placement = refs(&file.entities[&surface].args)[0];
+            let parts = refs(&file.entities[&placement].args);
+            let triple = |id: u64| numbers(fields(&file.entities[&id].args)[1]);
+            (triple(parts[0]), triple(parts[1]))
+        };
+        // The flat faces come in the order of the faces: the normal is the normal of the face, and a plane of several
+        // triangles is placed at a point that lies on it to the rounding of the numbers, though the vertices are written
+        // with 8 decimals.
+        let planes = file.ids_named("PLANE");
+        let faces: Vec<&Face> = brep
+            .faces
+            .iter()
+            .filter(|f| f.surface == Surface::Plane)
+            .collect();
+        assert_eq!(planes.len(), faces.len());
+        for (&id, face) in planes.iter().zip(&faces) {
+            let (at, normal) = placement(id);
+            assert_eq!(normal, face.normal.to_vec(), "the normal keeps every digit");
+            if face.merged {
+                let off = dot(face.normal, [at[0], at[1], at[2]]) - face.offset;
+                assert!(off.abs() < 1e-12, "a plane is {off:e} off its face");
+            }
+        }
+        // The cylinders and the spheres come in the order that the faces first use them.
+        let mut order: Vec<usize> = Vec::new();
+        for face in &brep.faces {
+            if let Surface::Curved(k) = face.surface
+                && !order.contains(&(k as usize))
+            {
+                order.push(k as usize);
+            }
+        }
+        let mut surfaces = file.ids_named("CYLINDRICAL_SURFACE");
+        surfaces.extend(file.ids_named("SPHERICAL_SURFACE"));
+        surfaces.sort_unstable();
+        assert_eq!(surfaces.len(), order.len());
+        for (&id, &k) in surfaces.iter().zip(&order) {
+            let (at, axis) = placement(id);
+            let surface = &brep.curved[k];
+            assert_eq!(axis, surface.axis().to_vec(), "the axis keeps every digit");
+            assert_eq!(at, surface.origin().to_vec(), "the place keeps every digit");
+        }
+    }
+
+    #[test]
+    fn the_seam_of_a_thick_torus_is_in_the_plane_of_its_axis_to_a_nanometre() {
+        use crate::step::testkit::{fields, numbers, refs};
+        use crate::testutil::{arc, revolution};
+        use crate::validate::{dot, sub};
+        use std::f64::consts::{FRAC_PI_2, PI};
+        // A bell: a wall round the axis that flares out along a quarter of a circle thirty times as wide as the wall (a
+        // torus that touches the wall at its inner ring, major radius the wall and the tube, and the flat top at its outer
+        // one), closed by a flat top and bottom.
+        // OpenCASCADE closes the boundary of a face in the parameters of its surface to 1e-7 over the sum of the radii of
+        // the torus, and a seam (the plane of a meridian) that is `d` off the axis is off by `d` over the radius of the
+        // inner ring in them: `d` must be under 6e-9 mm for a wall of 3.9 mm, and a centre rounded to the seven decimals of
+        // the corners leaves a few hundredths of a micron. The test asks for 1e-10.
+        for scale in [0.1, 1.0, 10.0] {
+            let (wall, tube) = (3.86 * scale, 30.0 * scale);
+            let mut profile = vec![(0.0, -10.0 * scale), (wall, -10.0 * scale), (wall, 0.0)];
+            profile.extend(
+                arc((wall + tube, 0.0), tube, PI, FRAC_PI_2, 12)
+                    .into_iter()
+                    .skip(1),
+            );
+            let top = profile.last().unwrap().1;
+            profile.push((0.0, top));
+            let part = turned(
+                &revolution(&profile, 48),
+                [0.3, -0.7, 1.1],
+                [100.0 * scale, -50.0 * scale, 30.0 * scale],
+            );
+            let solid = prepare(&model_of(&part)).expect("a valid solid");
+            let mut brep = solid.brep(true, true, true).expect("a B-rep");
+            // A model whose numbers carry the noise of an `f32` declares an uncertainty of a tenth of a micron and has its
+            // corners written to seven decimals; these are exact to the last digit.
+            brep.deviation = 1e-4 * scale;
+            brep.exact_deviation = 1e-5 * scale;
+            let mut out = Vec::new();
+            write_brep(&brep, &fixed_time(), &mut out).unwrap();
+            let file = StepFile::parse(&String::from_utf8(out).unwrap());
+            let tori = file.ids_named("TOROIDAL_SURFACE");
+            assert_eq!(tori.len(), 1, "scale {scale}: one torus");
+            let placement = |id: u64| {
+                let parts = refs(&file.entities[&refs(&file.entities[&id].args)[0]].args);
+                let triple = |id: u64| -> [f64; 3] {
+                    numbers(fields(&file.entities[&id].args)[1])
+                        .try_into()
+                        .unwrap()
+                };
+                (triple(parts[0]), triple(parts[1]))
+            };
+            let number = |args: &str, k: usize| fields(args)[k].trim().parse::<f64>().unwrap();
+            let minor = number(&file.entities[&tori[0]].args, 3);
+            // The circle of the meridian is the one as wide as the tube.
+            let seams: Vec<u64> = file
+                .ids_named("CIRCLE")
+                .into_iter()
+                .filter(|&id| (number(&file.entities[&id].args, 2) - minor).abs() < 1e-9 * minor)
+                .collect();
+            assert_eq!(seams.len(), 1, "scale {scale}: one seam");
+            let (centre, normal) = placement(seams[0]);
+            let (at, _) = placement(tori[0]);
+            let off = dot(normal, sub(at, centre)).abs();
+            assert!(
+                off < 1e-10 * scale,
+                "scale {scale}: the seam is {off:e} off the axis"
+            );
+        }
     }
 
     #[test]

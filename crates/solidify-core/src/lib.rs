@@ -18,6 +18,7 @@ mod blend;
 mod blend_surface;
 mod brep;
 mod chords;
+mod contact;
 pub mod convert;
 mod crossing;
 mod curved;

@@ -29,8 +29,9 @@ is excused when it passes. It costs minutes and gigabytes on a big model (model 
 dev corpus about 25 min more): `--no-fidelity` skips it.
 
 Every row also carries `exactness` (`check_exactness.py`, INFORMATION: the share of the corners more than a micron off the
-surfaces around them and the largest angle at a joint of tangent edges, the column `off%/joint`): it is never in `--compare`
-and never makes a run worse; `--no-exactness` skips it.
+surfaces around them, the largest angle at a joint of tangent edges and how many faces that are tangent in the design have
+normals more than 1e-5 degrees apart along their edge, the column `off%/joint/tan`): it is never in `--compare` and never
+makes a run worse; `--no-exactness` skips it.
 
 `--nurbs` measures the opt-in path (`solidify convert --nurbs`, off by default): the converter takes no `--report`
 with it, so the faces by kind, the loose triangles and the deviation are read from its output ("Wrote ...: N faces
@@ -195,8 +196,8 @@ def fidelity(a, stl, step):
 
 def exactness(a, step):
     """INFORMATION, never a judge: the numbers of check_exactness.py on a STEP file (the share of the corners that are off the
-    surfaces around them by more than a micron, the largest angle at a joint of tangent edges), or None with --no-exactness or
-    when it did not run. A CAD kernel fillets along a chain of tangent edges only where these are small (see the script)."""
+    surfaces around them by more than a micron, the largest angle at a joint of tangent edges, the tangent faces whose normals
+    differ along their edge), or None with --no-exactness or when it did not run. A CAD kernel fillets along a chain of tangent edges only where these are small (see the script)."""
     if a.no_exactness:
         return None
     path = os.path.join(os.path.dirname(step), "exactness.json")
@@ -208,7 +209,8 @@ def exactness(a, step):
         return None
     with open(path) as f:
         data = json.load(f)
-    return {k: data[k] for k in ("corners", "off_share", "off_max", "joints", "joints_over", "joint_max")}
+    keys = ("corners", "off_share", "off_max", "joints", "joints_over", "joint_max", "tangent", "tangent_over", "tangent_max")
+    return {k: data[k] for k in keys if k in data}  # (a file of an older version has no tangent faces)
 
 
 def clean_edges(a, step, work):
@@ -407,7 +409,7 @@ def occ_text(r):
 
 
 def table(rows):
-    head = "model faces plane cyl cone torus sph free bspl left pairs loose% recog% STEPbytes dev_max dev_p99 uncert s occ clean% off%/joint".split()
+    head = "model faces plane cyl cone torus sph free bspl left pairs loose% recog% STEPbytes dev_max dev_p99 uncert s occ clean% off%/joint/tan".split()
     lines, failed = [head], []
     for r in rows:
         if r["status"] != "ok":
@@ -420,7 +422,8 @@ def table(rows):
                       r["step_bytes"], "%.2e" % r["deviation_max"], number("deviation_p99", "%.2e"), "%.2e" % r["uncertainty"],
                       r["seconds"], occ_text(r),
                       "-" if not clean else "%s(%d/%d)" % (clean["pct"], clean["clean"], clean["candidates"]),
-                      "-" if not r.get("exactness") else "%.1f/%.0e" % (100 * r["exactness"]["off_share"], r["exactness"]["joint_max"])])
+                      "-" if not r.get("exactness") else "%.1f/%.0e/%s" % (100 * r["exactness"]["off_share"], r["exactness"]["joint_max"],
+                                                                         r["exactness"].get("tangent_over", "-"))])
     widths = [max(len(str(l[i])) for l in lines if len(l) > i) for i in range(len(head))]
     return "\n".join(["  ".join(str(c).ljust(widths[i]) if i == 0 else str(c).rjust(widths[i]) for i, c in enumerate(l)) for l in lines] + failed)
 

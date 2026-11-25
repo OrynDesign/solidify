@@ -284,20 +284,23 @@ fn build_faces(
             .filter(|fitted| fitted.faces() < plain.faces());
         Looked { plain, fitted }
     };
-    let build = |mut regions: Regions| {
+    let aligned = |mut regions: Regions| {
         if merge_planes && align {
             regular::align(mesh, &mut regions);
         }
-        brep::build(mesh, topology, regions)
+        regions
     };
     // Fitting adds faces and no uncertainty: the faces it finds are kept where they leave fewer faces than
     // the search without it, and each of them where nothing about it is off the surfaces beside it by
-    // more than what that result declares (`Regions::budget`: or a tolerance, which is noise).
+    // more than what that result declares (`Regions::budget`: or a tolerance, which is noise). The regions
+    // that made the faces go with them, to make the faces again, exact, once they are chosen.
     let finish = |looked: Looked| {
-        let plain = build(looked.plain);
-        let (Ok(base), Some(mut fitted)) = (&plain, looked.fitted) else {
-            return plain;
+        let kept = aligned(looked.plain);
+        let plain = brep::build(mesh, topology, kept.clone());
+        let (Ok(base), Some(fitted)) = (&plain, looked.fitted) else {
+            return (plain, kept);
         };
+        let mut fitted = aligned(fitted);
         let size = planar::size_of(mesh);
         let budget = fit_budget(
             base.deviation.max(edge_mismatch(base)),
@@ -308,7 +311,7 @@ fn build_faces(
         (fitted.budget, fitted.reach) = (budget, reach);
         let base_chords: f64 = base.chord_volumes(mesh).iter().sum();
         fitted.chord_budget = base_chords.abs() + FIT_CHORD_SHARE * mesh_volume(mesh).abs();
-        match build(fitted) {
+        match brep::build(mesh, topology, fitted.clone()) {
             Ok(found)
                 if found.faces.len() < base.faces.len()
                     && found.deviation.max(edge_mismatch(&found)) <= budget
@@ -319,13 +322,16 @@ fn build_faces(
                         mesh_volume(mesh),
                     ) =>
             {
-                Ok(found)
+                (Ok(found), fitted)
             }
-            _ => plain,
+            _ => (plain, kept),
         }
     };
+    let exactly = |(made, regions): (std::result::Result<Brep, String>, Regions)| {
+        made.map(|plain| brep::made_exact(mesh, topology, regions, plain))
+    };
     if !merge_planes {
-        return build(Regions::none(mesh.triangles.len()));
+        return brep::build(mesh, topology, Regions::none(mesh.triangles.len()));
     }
     let exact = look(planar::tolerance(mesh));
     // The numbers of a text file written with few digits are not flat to the precision of
@@ -339,23 +345,23 @@ fn build_faces(
                 .then_some((coarse, tolerance))
         });
     let Some((coarse, tolerance)) = rounded else {
-        return finish(exact);
+        return exactly(finish(exact));
     };
     // ...and it is kept only if what is built from it is clearly fewer faces and none
     // of the vertices is farther from them than the tolerance allows: the regions of a
     // fine curved mesh, or of a file rounded more coarsely than the cap, count fewer
     // and still build into more faces, or into faces that are far from the mesh.
-    match (finish(exact), finish(coarse)) {
-        (Ok(exact), Ok(coarse))
+    exactly(match (finish(exact), finish(coarse)) {
+        ((Ok(exact), _), (Ok(coarse), rounded))
             if (coarse.faces.len() as f64) <= planar::MIN_GAIN * exact.faces.len() as f64
                 && coarse.max_distance <= tolerance =>
         {
-            Ok(coarse)
+            (Ok(coarse), rounded)
         }
-        (Ok(exact), _) => Ok(exact),
-        (Err(_), Ok(coarse)) => Ok(coarse),
-        (Err(error), Err(_)) => Err(error),
-    }
+        ((Ok(exact), regions), _) => (Ok(exact), regions),
+        (_, (Ok(coarse), rounded)) => (Ok(coarse), rounded),
+        ((Err(error), regions), (Err(_), _)) => (Err(error), regions),
+    })
 }
 
 /// Is it worth looking again at a mesh with the tolerance of its rounded numbers? Always when the digits

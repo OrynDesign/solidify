@@ -431,6 +431,16 @@ impl<W: Write> Sink<W> {
             .1[0])
     }
 
+    /// `DIRECTION('',(x,y,z))` with every digit of the components: the normal of a flat face and the axis of a curved one.
+    /// Two faces that are tangent are judged by the angle between their normals along the edge, which goes with the
+    /// square root of how far the two surfaces are from touching, and a direction rounded to twelve decimals moves a
+    /// surface by that much over ten millimetres.
+    pub(crate) fn exact_direction(&mut self, d: [f64; 3]) -> io::Result<Id> {
+        Ok(self
+            .triple(Triple::Direction, "DIRECTION", d, Digits::Exact)?
+            .1[0])
+    }
+
     /// `VECTOR('',#direction,1.)` along `d`, the speed along a line being one. The direction is
     /// the one [`Sink::direction`] writes for `d`, and the vector is kept with it.
     pub(crate) fn vector(&mut self, d: [f64; 3]) -> io::Result<Id> {

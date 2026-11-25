@@ -61,7 +61,11 @@ pub(super) fn write_edge<W: Write>(
             ref_dir,
             radius,
         } => {
-            let centre = sink.point(centre, style.positions)?;
+            // With every digit: the plane of a circle that is a seam of a face on a surface of revolution (the meridian of a
+            // torus) is where the face closes its boundary in the parameters of the surface, and a centre rounded to the digits
+            // of the positions leaves it a few hundredths of a micron off the axis, which OpenCASCADE, where nothing else is
+            // off by more than its own 1e-7, takes for a wire that does not close at the inner ring of a thick torus.
+            let centre = sink.point(centre, Digits::Derived)?;
             let axis = sink.direction(axis)?;
             let reference = sink.direction(ref_dir)?;
             let placement = sink.axis2(centre, axis, Some(reference))?;

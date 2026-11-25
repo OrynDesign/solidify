@@ -175,6 +175,36 @@ Decisions and rules to remember:
   265 cylinders of a model of twelve thousand faces went back to triangles). What is left is not in the curve: two splines that meet at a
   corner of surfaces that `align` left a twentieth of a degree off one another (0.04 to 0.12 degrees), and a crossing of two cylinders
   that all but touch (0.03 degrees).
+- **Surfaces that are tangent in the design touch exactly (`contact.rs`, `brep::made_exact`, the writer).** In Fusion, Press/Pull of a face succeeds
+  97% of the time beside a clean joint and 65% beside one where two faces that should be tangent have normals more than 1e-5 degrees apart along their
+  edge, and that angle grows with the square root of how far the two surfaces are from touching (`sqrt(2 g / r)`: a micron on a millimetre of radius is
+  a tenth of a degree). `check_exactness.py` counts those edges: 620 of 999 on the 14 parts were over (cone-plane 252 of 263, cylinder-plane 156 of 483,
+  cylinder-torus 100 of 118, cylinder-sphere 66 of 66, plane-torus 16 of 37, cylinder-cylinder 19 of 21), 3,551 of 5,806 on the truth meshes, and 152 of 1,497
+  on the original files (all free-form). Four causes. The apex of a cone and the centre of a sphere or a torus were a hair off the flat faces and cylinders they
+  touch, and the angle of a cone was not that of its chamfers (`make_tangent`: the least move, the axis and angle that two chamfers a hair off symmetric
+  ask for, the radius or the tube that a cylinder asks for; and a cone that two chamfers touch and a cylinder ends is turned and slid so that its lines of contact
+  go as near as the data allow to the corners where the cylinder meets the chamfers, the chamfers held exact: `fit_corners`, for a corner off its line by more than the
+  rounding of the numbers; all of it kept where the corners of the surface stay as near as they were and within `reach` and the boundary tolerance, and only where the noise
+  of the numbers is at most 0.3 of the tolerance, which an `f32` coordinate meets and a number rounded to a lattice does not). The ring where two surfaces about one axis meet came from the mean of the corners found on it (`ring`: from the surfaces, kept within a tolerance of the
+  corners; a cone against a cylinder crosses it and keeps the corners). A corner where a straight line of contact meets another surface was left anywhere in the
+  double root by the eight Gauss-Newton steps of `place_on` (`on_contact_line`, tried first; two lines that miss one another by more than a hundred times rounding
+  leave it to the steps). And the file: a flat face was placed at a vertex written to 8 decimals and the sizes of a surface to 12, a gap of 1e-8 and 0.02 degrees;
+  now a size is what 12 decimals say (`snap_sizes`) and the normal and place of a flat face that a curved face is tangent to, the place and axis of a curved
+  surface and the centre of a circle keep every digit (OpenCASCADE closes the boundary of a face in the parameters of its surface to 1e-7 over the largest radius of
+  the surface, and a meridian plane that a centre rounded to seven decimals leaves 5e-8 off the axis is off by that over the radius of the inner ring of a thick
+  torus: once the surfaces are exact it no longer widens the tolerance of the edges to cover it, and it refused the torus of one model). `made_exact` makes the faces once more with all of it on, after recognition has chosen them (what fitting may add is judged by what the
+  search without it declares, and a more exact result declares less), and keeps them unless they have more faces or declare more than 1% more uncertainty
+  (or the rounding of the numbers, for a part whose faces are all exact), in which case it tries once more without the fit of the cones to their corners: a corner that cannot be put on its surfaces within the move limit stays where the mesh has
+  it, and an exact surface leaves it farther off. On the 14 parts, over 1e-5 degrees 620 of 999 to 320 of 1,004 (cone-plane 109, cylinder-plane 63, cylinder-torus 68,
+  cylinder-sphere 38, plane-torus 12), joints over a thousandth of a degree 218 to 99, corners off by more than a micron 5.6% to 4.7%, and the feature edges of
+  2 mm and 20 degrees (the ones the Fusion tests take) with an end more than 1e-6 mm off 29.4% to 7.5% (original files: 6.1%), with the same faces (but one part: 1,561 to 1,263) and 0.33% fewer
+  bytes. On the truth meshes (coarse and medium) over 1e-5 degrees 3,551 of 5,806 to 2,386 of 5,811 (cone-plane 1,123 to 599, cylinder-plane 635 to 307, cylinder-torus 269 to 118)
+  and joints over a thousandth of a degree 827 to 483, with no mesh worse than before by more than two tangent edges; of 137 meshes none has more
+  faces (1,047,119 to 1,046,821), bytes are +0.16% (two parts of about a hundred faces +10.5% and +11.2%: a flat face now has its own point and direction), five declare up to 0.5% more
+  uncertainty (under the 3e-4 of the diagonal, as before), and none that OpenCASCADE accepted is refused. Tests: `contact.rs` (a cone, a sphere and a torus made tangent at
+  three sizes and a turned axis; a cone fitted to its chamfers and corners; the ring of every pair; the line and the corner; the sizes of twelve decimals) and two parts that are none of the models (a box with
+  every edge rounded, a slab with its top edge rounded and chamfered; three sizes, turned, five meshes), where the worst angle falls from 5e-3 degrees (cylinder-plane),
+  1e-3 (cone-plane) and 2e-4 (cylinder-sphere) to 3e-5, 1e-6 and 1e-6; `writer.rs` (every digit of the normal, the place and the axis; the seam of a thick torus: a bell whose torus touches its wall and its top, three sizes, turned).
 - **The search is limited by its work and by no count of triangles.** The fits cost at most 30 million distance evaluations
   (about four seconds), counted and not timed, so the result is deterministic; a search that is out of work before it has
   been through half of its seeds is dropped whole. It was a skip above 20,000 units that nothing took. Why: the work a part
@@ -296,6 +326,17 @@ meshes at the medium mesh have 1.5% more faces: small cylinders (radius 0.25 and
   then finds no ring (a 153-degree arc that goes on into slanted cuts is taken away). It needs the cone equivalent of
   `analyse_arc_cuts`, and the lower end of the ring lies against arch-wall quads that are no cylinder yet: the two have to be found
   together.
+- **Tangent faces that are still not exact** (109 of 263 cone-plane, 68 of 120 cylinder-torus, 38 of 66 cylinder-sphere, 19 of 21 cylinder-cylinder, 63 of 485
+  cylinder-plane on the 14 parts). A cone that two chamfers touch and a cylinder ends: the data of the cone, the chamfers and the cylinder disagree at its two corners by
+  some 3e-5 mm in opposite senses (the cylinder is a hair off the plane of symmetry of the chamfers), and no cone goes through both, so `fit_corners` goes between them
+  and each line of contact misses its corner by half. The cylinder would have to
+  slide along its flat face too (a seventh unknown, shared by every cone that ends on it). Putting the corner on the line of one pair only made cone-plane 143 to 22 and
+  cylinder-plane 63 to 154 and the joints worse, and making the cone coaxial with the cylinder with its apex on the axis leaves the apex and the chamfers 3e-5 mm apart and
+  the corners 1e-4 off. Two cylinders are left a hairline apart on purpose (`tangent_cylinders`); a torus and a cylinder with square axes end in chords where the edge is not a
+  ring (40 chords of a tenth of a millimetre at 0.03 degrees in one part); the 768 pairs of one part are torus against torus. Rounding the half angle and the size of a cone
+  to twelve decimals flips a marginal region in a few meshes (one adds 34 faces, one rescaled by ten 143), and then the whole exact result is refused and the faces stay as
+  they were. The corners of faceted free-form surfaces, four flat faces of a few triangles each, are on no exact surface (the original has a B-spline there), and the same
+  faces that are a degree apart are not tangent faces: `check_exactness.py` leaves plane against plane out.
 - **Fragments of one fillet may come out as several cylinders** (a merge pass for adjacent fragments of one family, or leaving them
   to the B-spline patches).
 - **The independent reader cannot judge the model F and the model D**, with or without fitting (a cylinder with arcs on three
