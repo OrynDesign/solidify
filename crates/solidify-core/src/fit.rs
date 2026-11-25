@@ -53,9 +53,18 @@ use crate::validate::{cross, dot, norm, sub};
 pub(crate) const MAX_FACET_TRIANGLES: usize = 6;
 /// Neighbourhoods tried round a seed, in triangles: a middle one first (a fillet strip is
 /// narrow and long: a few dozen facets are all on it), a smaller one when it is across the end
-/// of the surface, a larger one for a surface that curves so little that a few dozen facets
-/// cannot tell what it is.
+/// of the surface. A unit is a seed if it turns from a neighbour at all: how much a neighbourhood
+/// bends is for [`flat`] to say, by the tolerance of the model, because the angle between two
+/// facets goes with the mesh (ten times finer, a tenth at each facet) and no angle sees a fillet
+/// in both.
 const SEED_SIZES: [usize; 2] = [24, 12];
+/// A middle neighbourhood that is flat as far as the tolerance can tell, or that only a surface too short to turn
+/// by [`MIN_TURN`] fits, is made this many times as big, up to [`MAX_SEED_SIZE`] triangles: a surface that curves so
+/// little that a few dozen facets cannot tell what it is (a finer mesh of the same fillet has smaller facets, not
+/// flatter ones) needs more of them, and the extent that tells is the same whatever the mesh.
+const SEED_GROWTH: usize = 4;
+/// ...and the most triangles of it (three times [`SEED_GROWTH`] over the middle one).
+const MAX_SEED_SIZE: usize = 24 * SEED_GROWTH * SEED_GROWTH * SEED_GROWTH;
 /// The first guess of a fit is dropped when its median distance from the corners is more than
 /// this share of the size of the patch.
 const PRESCREEN: f64 = 0.15;
@@ -67,9 +76,6 @@ const MIN_TRIANGLES: usize = 8;
 /// four cylinders of the model D put its volume and area 4.2e-3 off the STL's at a fourth of
 /// the radius, and 2e-4 and 1e-4 at a twentieth (OpenCASCADE, `verify_step.py`: the limit is 1e-3).
 const MAX_SAG: f64 = 0.05;
-/// A unit is a seed only if it turns from a neighbour by at least this (one minus the cosine of
-/// the angle between the normals: a degree and a half).
-const MIN_SEED_TURN: f64 = 3.4e-4;
 /// A seed surface has at least this share of the corners of its neighbourhood within the limit.
 const MIN_SHARE: f64 = 0.6;
 /// Facets of a neighbourhood do not cross a crease sharper than this (cosine of the angle).
@@ -77,8 +83,12 @@ const CREASE: f64 = 0.707;
 /// The normal of a facet is within this angle of the normal of the surface where it is (cosine):
 /// a facet that spans a good part of a small fillet leans by half of what it turns.
 const FACING: f64 = 0.94;
-/// The smallest radius of anything, in millimetres.
-const MIN_RADIUS: f64 = 0.05;
+/// The smallest radius of anything, as a multiple of the boundary limit of the model
+/// ([`crate::precision::boundary_limit`]: a share of its diagonal, so the radius follows the size of the part and
+/// not a unit). Fifty of them is the twentieth of a millimetre that a designer draws, at the 33 mm of the
+/// model F where the limit is a thousandth; a radius of fewer limits is a ring of chords that the limit
+/// cannot tell from the facets of a plane.
+const MIN_RADIUS_LIMITS: f64 = 50.0;
 /// Up to this many steps of the least squares fit.
 const STEPS: usize = 14;
 /// Steps of the fit at each scale of the cost, on the way down to the final one, and the factor
@@ -111,16 +121,18 @@ const MIN_TURN: f64 = 0.15;
 /// Two neighbouring flat facets of a round surface turn by at most thirty degrees (a cosine).
 const MAX_FACET_COS: f64 = 0.866_025_403_784_438_6;
 
-/// A model with more units than this that nothing took is not searched at all: the model E has 70,000,
-/// the model A 170,000, the model B 155,000, which is a few seconds on a conversion of one, and what is
-/// found in them is fragments of canal fillets and of free-form hulls.
-const MAX_UNITS: usize = 20_000;
-/// Distance evaluations that the fits may cost for every unit that can be taken, at most...
-const WORK_PER_UNIT: u64 = 2_500;
-/// ...and at least this much altogether, so that a small model is searched to the end, and at most
-/// this much, a couple of seconds, however big the model is.
-const MIN_WORK: u64 = 6_000_000;
+/// The most that the fits of one search may cost, in distance evaluations (counted and not timed, so
+/// that the same input is searched as far on every run): about four seconds. It is the only limit of
+/// the search, whatever the number of triangles: a part is searched seed after seed, the likeliest
+/// first, until the work is spent or the seeds are; the same part meshed finer is neither refused nor
+/// given less to look at than it needs (the work of a search goes with the surfaces near what is not
+/// recognised: a mesh of 3.4 times the triangles asked for twice the work, not 3.4 times).
 const MAX_WORK: u64 = 30_000_000;
+/// A search that is out of work before it has been through this share of its seeds is dropped as a
+/// whole: what it found is a sample of the surfaces, the likeliest ones, and a mesh a little finer
+/// would be cut at another place and give another sample (a hull of a hundred thousand triangles, which
+/// needs ten times the work, gave fragments of canal fillets and a shape that OpenCASCADE refused).
+const MIN_SEEDS_TRIED: f64 = 0.5;
 
 /// The kinds of surface that are fitted, in the order they are tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +152,14 @@ const FAMILIES: [Family; 4] = [
 
 /// How many numbers describe a surface at most.
 const MAX_PARAMETERS: usize = 8;
+/// A surface is fitted to at most this many corners of a patch, drawn evenly from it: 512 for each of
+/// the eight numbers, which is more than least squares needs, and what a fine mesh adds to a big face
+/// tells it nothing more (a torus of fifty thousand triangles took thirty million evaluations to be fitted
+/// again as it grew, the whole work of a search, where the same torus meshed ten times coarser took a
+/// hundredth). Every corner of the patch is still judged against the result, which costs one pass. Half
+/// of this was not enough for the noise of a real mesh: a torus of four and a half thousand triangles was
+/// not found, and the faces that came of it were six thousand and not four.
+const MAX_FIT_POINTS: usize = 4_096;
 
 /// A surface as the numbers the fit moves.
 ///
@@ -281,13 +301,22 @@ fn refine_with(
     } else {
         (SCALE_STEPS, SCALE_FACTOR, STEPS)
     };
-    let mut residuals: Vec<f64> = points.iter().map(|&x| start.distance(x).abs()).collect();
+    let drawn: Vec<[f64; 3]>;
+    let fitted: &[[f64; 3]] = if points.len() > MAX_FIT_POINTS {
+        drawn = (0..MAX_FIT_POINTS)
+            .map(|k| points[k * points.len() / MAX_FIT_POINTS])
+            .collect();
+        &drawn
+    } else {
+        points
+    };
+    let mut residuals: Vec<f64> = fitted.iter().map(|&x| start.distance(x).abs()).collect();
     residuals.sort_by(f64::total_cmp);
     let median = *residuals.get(residuals.len() / 2)?;
     let mut scale = (3.0 * median).max(floor);
     let mut fit = start;
     loop {
-        fit = lm(points, fit, scale, scale_steps, work)?;
+        fit = lm(fitted, fit, scale, scale_steps, work)?;
         if scale <= floor {
             break;
         }
@@ -302,9 +331,9 @@ fn refine_with(
     if 2 * near < points.len() {
         return Some(fit);
     }
-    let fit = lm(points, fit, floor, steps, work)?;
+    let fit = lm(fitted, fit, floor, steps, work)?;
     if fit.family == Family::Cone && !quick {
-        return Some(polish_cone(points, fit, floor, work));
+        return Some(polish_cone(fitted, fit, floor, work));
     }
     Some(fit)
 }
@@ -851,9 +880,9 @@ fn smallest_eigenvector_6(mut a: [[f64; 6]; 6]) -> [f64; 6] {
     std::array::from_fn(|k| v[k][smallest])
 }
 
-/// Is there something for fitting to look at, and not more than it may look at ([`MAX_UNITS`])? `regions`
-/// are those of the search without it: what it has left is the triangles that are in no region and the
-/// small flat regions.
+/// Is there something for fitting to look at? `regions` are those of the search without it: what it has
+/// left is the triangles that are in no region and the small flat regions. How much of it there is
+/// does not matter here: the work of the search is limited ([`MAX_WORK`]) and not the size of the mesh.
 pub(crate) fn worth_trying(regions: &Regions) -> bool {
     let planar = regions.planes.len();
     let mut size = vec![0usize; planar];
@@ -869,7 +898,7 @@ pub(crate) fn worth_trying(regions: &Regions) -> bool {
         .iter()
         .filter(|&&n| 0 < n && n <= MAX_FACET_TRIANGLES)
         .count();
-    0 < units && units <= MAX_UNITS
+    0 < units
 }
 
 /// The units that can be part of a fitted surface: loose triangles, and the small flat regions
@@ -988,6 +1017,8 @@ struct Search<'a> {
     found: Vec<Found>,
     /// For every unit, the families that gave it up (see [`find`]), as bits.
     refused: Vec<u8>,
+    /// The work ran out in the first round before [`MIN_SEEDS_TRIED`] of the seeds had been tried.
+    cut_short: bool,
 }
 
 /// The surfaces that the units not `taken` are made of, found by fitting, with `limit` the
@@ -1005,25 +1036,28 @@ pub(crate) fn candidates(cx: &Context, limit: f64, taken: &mut [bool]) -> Vec<Fo
 /// [`candidates`] with the families that are bits of `closed` (see [`Family::bit`]) closed to every
 /// seed from the start.
 fn find(cx: &Context, limit: f64, taken: &mut [bool], closed: u8) -> Vec<Found> {
+    find_with(cx, limit, taken, closed, MAX_WORK)
+}
+
+/// [`find`] with `budget` distance evaluations to spend and not [`MAX_WORK`].
+fn find_with(cx: &Context, limit: f64, taken: &mut [bool], closed: u8, budget: u64) -> Vec<Found> {
+    let before = taken.to_vec();
     let planar = cx.regions.planes.len() as u32;
     let units = Units { cx, planar };
     let count = taken.len();
     let ok = eligible(&units, taken);
-    let eligible_units = ok.iter().filter(|&&k| k).count();
-    if eligible_units > MAX_UNITS {
-        return Vec::new();
-    }
     let around = Around::new(cx);
     let mut search = Search {
         units: &units,
         ok: &ok,
         around: &around,
         limit,
-        budget: (WORK_PER_UNIT * eligible_units as u64).clamp(MIN_WORK, MAX_WORK),
+        budget,
         work: 0,
         done: vec![false; count],
         found: Vec::new(),
         refused: vec![closed; count],
+        cut_short: false,
     };
     let mut seeds: Option<Vec<bool>> = None;
     for round in 0..=RETRIES {
@@ -1053,6 +1087,10 @@ fn find(cx: &Context, limit: f64, taken: &mut [bool], closed: u8) -> Vec<Found> 
         }
         seeds = Some(next);
     }
+    if search.cut_short {
+        taken.copy_from_slice(&before);
+        return Vec::new();
+    }
     search.found
 }
 
@@ -1062,11 +1100,12 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>) {
     let cx = units.cx;
     let planar = units.planar;
     let (ok, around, limit, budget) = (search.ok, search.around, search.limit, search.budget);
-    let (done, found, work, refused) = (
+    let (done, found, work, refused, cut_short) = (
         &mut search.done,
         &mut search.found,
         &mut search.work,
         &search.refused,
+        &mut search.cut_short,
     );
     let count = ok.len();
     // What a seed has to look at is what no surface has taken.
@@ -1118,66 +1157,94 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>) {
             .filter(|&&o| live[o as usize])
             .map(|&o| 1.0 - dot(units.normal(u), units.normal(o)))
             .fold(0.0f64, f64::max);
-        if turn >= MIN_SEED_TURN && seeds.is_none_or(|s| s[u as usize]) {
+        if turn > 0.0 && seeds.is_none_or(|s| s[u as usize]) {
             order.push((turn + 10.0 * f64::from(depth[u as usize]), u));
         }
     }
     order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    for &(_, seed) in &order {
+    for (index, &(_, seed)) in order.iter().enumerate() {
         if done[seed as usize] || tried[seed as usize] {
             continue;
         }
         if *work > budget {
+            // Only the first round, which has every seed, can tell how far the search got.
+            if seeds.is_none() {
+                *cut_short = (index as f64) < MIN_SEEDS_TRIED * order.len() as f64;
+            }
             break;
         }
         let mut best: Option<(Surface, Vec<u32>)> = None;
         let mut last_group: Vec<u32> = Vec::new();
-        'sizes: for &size in &SEED_SIZES {
-            let group = neighbourhood(units, ok, done, seed, size);
-            last_group.clone_from(&group);
-            if group.iter().map(|&u| weight(units, u)).sum::<usize>() < MIN_TRIANGLES.min(size) {
-                continue;
-            }
-            let patch = patch_of(units, &group);
-            if flat(&patch, limit) {
-                continue;
-            }
-            // The normals of a cylinder or a cone turn about one axis; those of a sphere or a
-            // torus spread two ways. What the spread says is not tried against the wrong kind.
-            let thickness = patch.thickness();
-            for family in FAMILIES {
-                let spread = match family {
-                    Family::Cylinder | Family::Cone => thickness <= 0.1,
-                    Family::Sphere => thickness >= 0.005,
-                    Family::Torus => true,
-                };
-                if !spread || refused[seed as usize] & family.bit() != 0 {
+        'sizes: for (round, &first) in SEED_SIZES.iter().enumerate() {
+            // The middle neighbourhood grows while it is flat, or while the surface that fits it is only too
+            // short to turn by what a fillet does (and there is more of it to take).
+            let mut size = first;
+            loop {
+                let group = neighbourhood(units, ok, done, seed, size);
+                last_group.clone_from(&group);
+                let triangles = group.iter().map(|&u| weight(units, u)).sum::<usize>();
+                if triangles < MIN_TRIANGLES.min(size) {
+                    continue 'sizes;
+                }
+                let patch = patch_of(units, &group);
+                *work += patch.points.len() as u64;
+                let can_grow = round == 0 && size < MAX_SEED_SIZE && triangles >= size;
+                if flat(&patch, limit) {
+                    if !can_grow {
+                        continue 'sizes;
+                    }
+                    size *= SEED_GROWTH;
                     continue;
                 }
-                let Some(surface) = fit_family(&patch, family, limit, work) else {
-                    continue;
-                };
-                // The units of the neighbourhood that are on it start the growth, the rest are
-                // across the end of it.
-                let mut own = Vec::new();
-                let inside: Vec<u32> = group
-                    .iter()
-                    .copied()
-                    .filter(|&u| {
-                        corners_of(units, u, &mut own);
-                        own.iter()
-                            .all(|&v| surface.distance(cx.positions[v as usize]).abs() <= limit)
-                            && sag_ok(&surface, middle_of(cx, &own))
-                    })
-                    .collect();
-                if weights_of(units, &inside) < MIN_TRIANGLES.min(size) {
-                    continue;
+                // The normals of a cylinder or a cone turn about one axis; those of a sphere or a
+                // torus spread two ways. What the spread says is not tried against the wrong kind.
+                let thickness = patch.thickness();
+                let mut short = false;
+                for family in FAMILIES {
+                    let spread = match family {
+                        Family::Cylinder | Family::Cone => thickness <= 0.1,
+                        Family::Sphere => thickness >= 0.005,
+                        Family::Torus => true,
+                    };
+                    if !spread || refused[seed as usize] & family.bit() != 0 {
+                        continue;
+                    }
+                    let Some(surface) = fit_family(&patch, family, limit, work) else {
+                        continue;
+                    };
+                    // The units of the neighbourhood that are on it start the growth, the rest are
+                    // across the end of it.
+                    let mut own = Vec::new();
+                    let inside: Vec<u32> = group
+                        .iter()
+                        .copied()
+                        .filter(|&u| {
+                            corners_of(units, u, &mut own);
+                            own.iter()
+                                .all(|&v| surface.distance(cx.positions[v as usize]).abs() <= limit)
+                                && sag_ok(&surface, middle_of(cx, &own))
+                        })
+                        .collect();
+                    if weights_of(units, &inside) < MIN_TRIANGLES.min(size) {
+                        continue;
+                    }
+                    let on_it = patch_of(units, &inside);
+                    if !plausible_with(&surface, &on_it, cx.tolerance, limit, false) {
+                        continue;
+                    }
+                    if !plausible(&surface, &on_it, cx.tolerance, limit) {
+                        // Only a neighbourhood that is all on the surface is too small: one that is across the end
+                        // of it would have the next surface in it, however big.
+                        short |= inside.len() == group.len();
+                        continue;
+                    }
+                    best = Some((surface, inside));
+                    break 'sizes;
                 }
-                if !plausible(&surface, &patch_of(units, &inside), cx.tolerance) {
-                    continue;
+                if !(short && can_grow) {
+                    break;
                 }
-                best = Some((surface, inside));
-                break 'sizes;
+                size *= SEED_GROWTH;
             }
         }
         let Some((surface, group)) = best else {
@@ -1458,10 +1525,23 @@ fn sag_radius(surface: &Surface, middle: [f64; 3]) -> f64 {
     }
 }
 
-/// Could the surface be one a designer drew? Not a radius smaller than a twentieth of a
-/// millimetre, nor a cone that is a cylinder or a plane, nor one that its own corners are
-/// typically far from (see [`TYPICAL`]).
-fn plausible(surface: &Surface, patch: &Patch, tolerance: f64) -> bool {
+/// Could the surface be one a designer drew? Not a radius smaller than [`MIN_RADIUS_LIMITS`] boundary
+/// limits (`limit`), nor a cone that is a cylinder or a plane, nor one that its own corners are
+/// typically far from (see [`TYPICAL`]), nor one that the patch does not turn round by [`MIN_TURN`].
+fn plausible(surface: &Surface, patch: &Patch, tolerance: f64, limit: f64) -> bool {
+    plausible_with(surface, patch, tolerance, limit, true)
+}
+
+/// [`plausible`], and without the turn of the patch when not `turned`: a neighbourhood that is too small to turn
+/// by [`MIN_TURN`] (a finer mesh has smaller facets, and a few dozen of them are a speck of a big fillet) is
+/// made bigger by the seed, and only what is left to judge is the rest.
+fn plausible_with(
+    surface: &Surface,
+    patch: &Patch,
+    tolerance: f64,
+    limit: f64,
+    turned: bool,
+) -> bool {
     let mut off: Vec<f64> = patch
         .points
         .iter()
@@ -1473,17 +1553,20 @@ fn plausible(surface: &Surface, patch: &Patch, tolerance: f64) -> bool {
     }
     let p = &surface.p;
     match surface.family {
-        Family::Cylinder => p[6] >= MIN_RADIUS && turn_about(surface, patch) >= MIN_TURN,
-        Family::Sphere => p[3] >= MIN_RADIUS,
+        Family::Cylinder => {
+            p[6] >= MIN_RADIUS_LIMITS * limit && (!turned || turn_about(surface, patch) >= MIN_TURN)
+        }
+        Family::Sphere => p[3] >= MIN_RADIUS_LIMITS * limit,
         Family::Cone => {
             let half = p[6].abs();
-            (0.026..=1.48).contains(&half) && turn_about(surface, patch) >= MIN_TURN
+            (0.026..=1.48).contains(&half) && (!turned || turn_about(surface, patch) >= MIN_TURN)
         }
         Family::Torus => {
-            p[7] >= MIN_RADIUS
+            p[7] >= MIN_RADIUS_LIMITS * limit
                 && p[6] > 0.0
-                && turn_about(surface, patch) >= MIN_TURN
-                && profile_turn(surface, patch) >= MIN_TURN
+                && (!turned
+                    || (turn_about(surface, patch) >= MIN_TURN
+                        && profile_turn(surface, patch) >= MIN_TURN))
         }
     }
 }
@@ -1612,7 +1695,7 @@ fn is_cones(
             own.iter()
                 .all(|&v| cone.distance(cx.positions[v as usize]).abs() <= limit)
         });
-        if !on_it || !plausible(&cone, &patch, cx.tolerance) {
+        if !on_it || !plausible(&cone, &patch, cx.tolerance, limit) {
             continue;
         }
         let (mut off_cone, mut off_round, mut sag) = (0.0f64, 0.0f64, 0.0f64);
@@ -1753,7 +1836,7 @@ fn settle(
     } else {
         first
     };
-    if worst(&surface) > limit || !plausible(&surface, &patch, tolerance) {
+    if worst(&surface) > limit || !plausible(&surface, &patch, tolerance, limit) {
         return None;
     }
     // The corners inside the group: every triangle round them is in it.
@@ -2202,6 +2285,26 @@ mod tests {
     }
 
     #[test]
+    fn the_least_plausible_radius_follows_the_size_of_the_part() {
+        use crate::curved::Kind;
+        use crate::testutil::rounded_box;
+        // The rounded box of the test above at a hundredth, a tenth, one and ten times its size: its fillets
+        // are 0.04, 0.4, 4 and 40 across, the first under what a millimetre-sized least radius (0.05) allowed.
+        let counts = |scale: f64| {
+            let found = found_in(&rounded_box(
+                (40.0 * scale, 30.0 * scale, 20.0 * scale),
+                4.0 * scale,
+                8,
+            ));
+            let count = |kind: Kind| found.iter().filter(|f| f.0 == kind).count();
+            (count(Kind::Cylinder), count(Kind::Sphere))
+        };
+        for scale in [0.01, 0.1, 1.0, 10.0] {
+            assert_eq!(counts(scale), (12, 8), "at {scale} times the size");
+        }
+    }
+
+    #[test]
     fn the_surfaces_are_found_in_a_part_that_lies_any_way() {
         // Turned about a skew axis and moved: nothing is square to anything.
         let triangles = turned(
@@ -2228,7 +2331,11 @@ mod tests {
     /// loose triangles (the wall found by no other search): the ring where the two meet is then a chain
     /// of chords.
     fn units_left_with_a_loose_wall(columns: usize) -> (usize, Option<usize>) {
-        let triangles = rounded_sector((20.0, FRAC_PI_2, 10.0), 1.0, (columns, 24));
+        let triangles = crate::testutil::on_the_plate(&rounded_sector(
+            (20.0, FRAC_PI_2, 10.0),
+            1.0,
+            (columns, 24),
+        ));
         let part = part(&triangles);
         let regions = grow(&part.mesh, &part.topology);
         let cx = build_context(
@@ -2240,7 +2347,8 @@ mod tests {
         );
         let planar = regions.planes.len() as u32;
         let units = Units { cx: &cx, planar };
-        let torus = |x: [f64; 3]| (x[0].hypot(x[1]) - 19.0).hypot(x[2] - 9.0) - 1.0;
+        let torus =
+            |x: [f64; 3]| ((x[0] - 100.0).hypot(x[1] - 100.0) - 19.0).hypot(x[2] - 109.0) - 1.0;
         let mut group: Vec<u32> = Vec::new();
         for (t, corners) in cx.triangles.iter().enumerate() {
             if corners
@@ -2306,21 +2414,116 @@ mod tests {
             corners: Vec::new(),
         };
         let tolerance = 1e-5;
-        assert!(plausible(&cylinder, &patch(0.0), tolerance));
+        assert!(plausible(
+            &cylinder,
+            &patch(0.0),
+            tolerance,
+            3.0 * tolerance
+        ));
         // The corners on an edge of a face are a few tolerances off its surface...
-        assert!(plausible(&cylinder, &patch(5.0 * tolerance), tolerance));
+        assert!(plausible(
+            &cylinder,
+            &patch(5.0 * tolerance),
+            tolerance,
+            3.0 * tolerance
+        ));
         // ...a hundred is a row of the facets of a sphere that a cone takes in.
-        assert!(!plausible(&cylinder, &patch(100.0 * tolerance), tolerance));
+        assert!(!plausible(
+            &cylinder,
+            &patch(100.0 * tolerance),
+            tolerance,
+            3.0 * tolerance
+        ));
     }
 
     #[test]
-    fn fitting_looks_at_what_is_left_and_not_at_too_much_of_it() {
+    fn fitting_looks_at_what_is_left_whatever_the_number_of_triangles() {
         assert!(!worth_trying(&Regions::none(0)), "nothing is left");
         assert!(worth_trying(&Regions::none(100)));
-        assert!(
-            !worth_trying(&Regions::none(MAX_UNITS + 1)),
-            "a hull, not a part"
+        // The same part meshed ten times finer is searched like the first: only the work counts.
+        assert!(worth_trying(&Regions::none(1_000_000)));
+    }
+
+    /// The torus of a rounded sector (major radius 19, minor 1 times `scale`) at `refine` times the
+    /// tessellation of 12 columns by 8 rows, turned and moved when `placed`: its radii and the number
+    /// of triangles it takes.
+    fn torus_of_a_sector(refine: usize, scale: f64, placed: bool) -> (f64, f64, usize) {
+        let flat = rounded_sector(
+            (20.0 * scale, FRAC_PI_2, 10.0 * scale),
+            scale,
+            (12 * refine, 8 * refine),
         );
+        let triangles = if placed {
+            turned(
+                &flat,
+                [0.4, -0.7, 1.1],
+                [35.0 * scale, -20.0 * scale, 15.0 * scale],
+            )
+        } else {
+            flat
+        };
+        let found = found_in(&triangles);
+        let torus = found
+            .iter()
+            .find(|f| f.0 == crate::curved::Kind::Torus)
+            .unwrap_or_else(|| panic!("a torus at {refine}x, scale {scale}: {found:?}"));
+        let Curved::Torus(t) = &torus.2 else {
+            unreachable!()
+        };
+        (t.major / scale, t.minor / scale, torus.1)
+    }
+
+    #[test]
+    fn a_search_that_is_out_of_work_before_half_its_seeds_is_dropped_whole() {
+        // Twelve strips of a cylinder and eight patches of a sphere: twenty surfaces to start from.
+        let part = part(&crate::testutil::rounded_box((40.0, 30.0, 20.0), 4.0, 8));
+        let regions = grow(&part.mesh, &part.topology);
+        let cx = build_context(
+            &part.mesh,
+            &part.topology,
+            &part.positions,
+            &regions,
+            regions.tolerance,
+        );
+        let units = regions.planes.len() + part.mesh.triangles.len();
+        let limit = regions.boundary_tolerance;
+        // Enough work: all of them are found and taken.
+        let mut taken = vec![false; units];
+        let found = find_with(&cx, limit, &mut taken, 0, MAX_WORK);
+        assert_eq!(found.len(), 20);
+        assert!(taken.iter().any(|&t| t));
+        // A little work, which the first seed spends: nothing is kept and nothing is left taken.
+        let mut taken = vec![false; units];
+        let found = find_with(&cx, limit, &mut taken, 0, 1_000);
+        assert!(found.is_empty(), "{} surfaces", found.len());
+        assert!(taken.iter().all(|&t| !t), "units left taken");
+    }
+
+    #[test]
+    fn a_finer_mesh_of_the_same_fillet_finds_the_same_torus() {
+        // 1x to 8x the tessellation, a tenth of the size, ten times the size, and turned about a skew axis;
+        // and 16x, fifty thousand triangles, more than the search once refused (the extent of a patch
+        // that tells a fillet from a plane, and the turn that a surface must have, do not go with the mesh).
+        let cases = [1, 2, 4, 8]
+            .into_iter()
+            .flat_map(|refine| {
+                [(1.0, false), (0.1, false), (10.0, false), (1.0, true)].map(|c| (refine, c))
+            })
+            .chain([(16, (1.0, false))]);
+        for (refine, (scale, placed)) in cases {
+            let (major, minor, triangles) = torus_of_a_sector(refine, scale, placed);
+            let all = 12 * refine * 8 * refine * 2;
+            assert!(
+                (major - 19.0).abs() < 2e-3 && (minor - 1.0).abs() < 2e-3,
+                "{refine}x, scale {scale}, placed {placed}: {major} {minor}"
+            );
+            // Every unit of the torus but a few at its ends, where the chords against the loose wall are
+            // judged by the limit of the boundary.
+            assert!(
+                triangles <= all && triangles * 100 >= all * 99,
+                "{refine}x, scale {scale}, placed {placed}: {triangles} of {all}"
+            );
+        }
     }
 
     #[test]
@@ -2443,7 +2646,7 @@ mod tests {
         // A groove with flanks at 45 degrees has its four rows of corners on one torus, and that
         // torus took both flanks, with what it grew over, and kept them: a facet across a flank
         // is off it by a tenth of a millimetre, and off a cone by a few microns.
-        let found = found_in(&groove_sector(2.0, 40, 1.0, 0.0));
+        let found = found_in(&groove_sector(2.0, 40, 1.0, 100.0));
         let kinds: Vec<_> = found.iter().map(|f| f.0).collect();
         assert!(!kinds.contains(&Kind::Torus), "{kinds:?}");
         let cones: usize = found
@@ -2451,7 +2654,10 @@ mod tests {
             .filter(|f| f.0 == Kind::Cone)
             .map(|f| f.1)
             .sum();
-        assert!(cones >= 100, "{cones}: {kinds:?}");
+        // The chords at the ends of the flanks are held to twice the boundary limit of a part of 21 mm across (1.3e-3), and
+        // the fit leaves the facets next to them to the searches that follow: the cones have 57 triangles here, and had more
+        // than 100 when the cap was 2e-3 whatever the size.
+        assert!(cones >= 50, "{cones}: {kinds:?}");
     }
 
     #[test]

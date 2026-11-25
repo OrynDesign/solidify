@@ -40,7 +40,7 @@ use std::collections::{HashMap, HashSet};
 use crate::Mesh;
 use crate::brep::solve3;
 use crate::curved::Curved;
-use crate::planar::Regions;
+use crate::planar::{FREE, Regions};
 use crate::topology::Topology;
 use crate::validate::{cross, dot, norm, sub};
 
@@ -1167,6 +1167,9 @@ pub(crate) enum Edges {
     /// to the axis (against a plane parallel to it, or against another wall), whatever the
     /// triangle across leans like.
     Outline,
+    /// As `Cone` for a torus, which with chords may also end against loose triangles along any edge: the wall of a
+    /// hole that cuts it.
+    Torus,
     /// Anything: a patch of a sphere is bounded by arcs of circles that have no
     /// common axis.
     Free,
@@ -1179,6 +1182,9 @@ pub(crate) struct Ends {
     /// The triangle across every other edge that is not a tangent plane's line,
     /// with the middle of that edge.
     pub sides: Vec<(u32, [f64; 3])>,
+    /// The part of `sides` that only a torus may have: the loose triangles across the edges that are not along its
+    /// profile, with the middle of each edge (see [`Edges::Torus`]).
+    pub walls: Vec<(u32, [f64; 3])>,
     /// The edges that are neither a chord of a ring nor anything the kind of group allows
     /// (only when the caller asked for them: see [`boundary`]).
     pub cuts: Vec<Cut>,
@@ -1356,6 +1362,21 @@ pub(crate) fn analyse_cuts(
     loops.sides.sort_unstable();
     loops.sides.dedup();
     Some(loops)
+}
+
+/// The ends of a group that are no ledge: its rings that are not the edge of a flat face square to the axis, and the
+/// loops and chains that go round it or end it.
+fn real_ends(rings: &[Ring], loops: &Loops) -> usize {
+    rings.iter().filter(|r| !r.plane_across).count() + loops.winding + loops.chains
+}
+
+/// Does a wall that has `ends` ends in all have too many or too few of them? A wall has two ends (more where a rib or a
+/// step cuts it: a ring at every height it is cut at, each against a flat face), and at most two that are no ledge. One
+/// that has nothing but flat faces round it is the pieces of two walls that a step separates (a bore through a plate and
+/// the part above it), which are two faces.
+pub(crate) fn wrong_ends(ends: usize, rings: &[Ring], loops: &Loops) -> bool {
+    let real = real_ends(rings, loops);
+    ends < 2 || real > 2 || ends > 2 && real == 0
 }
 
 /// The smallest cosine of the angle between a triangle across a cut of `chain` and the triangle of
@@ -1623,6 +1644,8 @@ fn boundary_with(
     mut slanted: Option<&mut Vec<u32>>,
 ) -> Option<Ends> {
     let (perpendicular, parallel) = (PLANE_ANGLE.cos(), PLANE_ANGLE.sin());
+    // Four times the noise of the numbers: `cx.tolerance` is units in the last place of the largest coordinate (see
+    // `planar::tolerance`), a limit that the data give and no length in millimetres.
     let gap = 4.0 * cx.tolerance;
     let (u, v) = frame_of(axis);
     let rho = |p: [f64; 3]| {
@@ -1637,6 +1660,7 @@ fn boundary_with(
     // (height, distance from the axis, triangle across, is it a plane perpendicular, the ends)
     let mut chords: Vec<(f64, f64, u32, bool, [u32; 2])> = Vec::new();
     let mut sides: Vec<(u32, [f64; 3])> = Vec::new();
+    let mut walls: Vec<(u32, [f64; 3])> = Vec::new();
     let mut cut_list: Vec<Cut> = Vec::new();
     for &t in tris {
         for side in 0..3 {
@@ -1701,16 +1725,20 @@ fn boundary_with(
                         });
                     }
                 }
-                Edges::Band | Edges::Cone | Edges::Strip => {
+                Edges::Band | Edges::Cone | Edges::Torus | Edges::Strip => {
                     // A chord of the profile: both ends at one angle round the axis.
                     let turn = (azimuth(pa) - azimuth(pb)).abs();
                     let turn = turn.min(std::f64::consts::TAU - turn);
                     let along_profile = rho(pa).max(rho(pb)) * turn <= gap;
-                    // A cone may also end against a flat face along any straight edge.
+                    // A cone may also end against a flat face along any straight edge, and a torus against loose
+                    // triangles too.
                     let flat =
                         (cx.regions.region_of[other as usize] as usize) < cx.regions.planes.len();
+                    let loose =
+                        edges == Edges::Torus && cx.regions.region_of[other as usize] == FREE;
                     let beside_a_wall = edges == Edges::Strip && flat && c <= parallel;
-                    if !(along_profile || edges == Edges::Cone && flat || beside_a_wall) {
+                    let on_a_face = matches!(edges, Edges::Cone | Edges::Torus) && flat;
+                    if !(along_profile || on_a_face || loose || beside_a_wall) {
                         if cuts {
                             cut_list.push(Cut {
                                 across: other,
@@ -1729,6 +1757,9 @@ fn boundary_with(
                         });
                     }
                     sides.push((other, middle));
+                    if loose && !along_profile {
+                        walls.push((other, middle));
+                    }
                 }
                 Edges::Outline => {
                     let turn = (azimuth(pa) - azimuth(pb)).abs();
@@ -1835,6 +1866,7 @@ fn boundary_with(
     Some(Ends {
         rings,
         sides,
+        walls,
         cuts: cut_list,
     })
 }
@@ -1880,6 +1912,33 @@ mod tests {
     use crate::testutil::{
         Tri, holed_prism, polygon, prism, rounded_square, square_with_round_hole, uv_sphere,
     };
+
+    #[test]
+    fn a_wall_has_two_ends_and_a_ledge_for_every_flat_face_that_cuts_it() {
+        let ring = |height: f64, flat: bool| Ring {
+            height,
+            rho: 1.0,
+            neighbours: Vec::new(),
+            plane_across: flat,
+        };
+        let loops = Loops::default();
+        // The wall of a bore between two flat faces has two ends...
+        assert!(!wrong_ends(2, &[ring(0.0, true), ring(9.0, true)], &loops));
+        // ...a wall with a fillet at its foot and a flat face at its top has them too, and a rib across
+        // the foot is a third one at its own height against a flat face (the top of the rib)...
+        let foot = [ring(0.0, false), ring(4.0, true), ring(9.0, true)];
+        assert!(!wrong_ends(3, &foot, &loops));
+        // ...but a wall with nothing round it but flat faces at three heights is two walls that a step
+        // separates, and one with more than two ends that are no ledge is the fragments of several.
+        assert!(wrong_ends(
+            3,
+            &[ring(0.0, true), ring(3.0, true), ring(9.0, true)],
+            &loops
+        ));
+        let fragments = [ring(0.0, false), ring(4.0, false), ring(9.0, false)];
+        assert!(wrong_ends(3, &fragments, &loops));
+        assert!(wrong_ends(1, &[ring(0.0, true)], &loops));
+    }
 
     /// The `k`-th curved surface, which the test knows is a cylinder.
     fn cylinder_at(regions: &Regions, k: usize) -> Cylinder {

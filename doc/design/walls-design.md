@@ -23,7 +23,7 @@ saddle curves (`crossing::complete`), then `resolve`, then `merge_cylinders`; `b
   found but not confirmed is dropped silently and its triangles go back to being facets.
 - **Two tolerances.** `Regions::tolerance` is that of the interior of a surface (four units in the last place of the largest
   coordinate, so it grows with the position); `Regions::boundary_tolerance` is the wider one of a corner on the edge where two
-  surfaces meet (`max(tolerance, min(1e-3, 3e-5 * diagonal), 2 * resolution)`, the same wherever the part sits;
+  surfaces meet (`max(tolerance, min(3.3e-5 * size, 14 * tolerance), 2 * resolution)`, `size` the diameter of the part;
   [tolerance-design.md](tolerance-design.md)). `STRICT` is 1.5 tolerances and `ROUGH` 3. The vertices of such an edge are 1.3e-4
   to 6e-4 off both surfaces in model G, because the exporter puts them on its own approximation of the curve.
 - **An arc of a cylinder ends** in rings (chords at one height, perpendicular to the axis), in lines along the axis against a flat

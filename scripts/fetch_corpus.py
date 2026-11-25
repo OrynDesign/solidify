@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""Downloads the models of the test corpus (`scripts/corpus.json`, about 40 real models of the public mesh data set) into
+"""Downloads the models of the test corpus (`scripts/corpus.json`, real models of the public mesh data set) into
 one folder that can be deleted, and checks each of them against the SHA-256 of the list. The models are never part
 of the repository: the list holds only the id, the name, the author, the license, the size, the triangles and the hash.
 

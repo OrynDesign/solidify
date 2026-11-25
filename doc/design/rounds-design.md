@@ -29,10 +29,11 @@ along a curve that `brep` cannot write. The mesh has that curve as a chain of st
 surfaces (as the mitres of two chamfers have always been written), so such a face now ends along **chords**
 (`chords.rs`, `brep.rs`, `shapes.rs`, `bands.rs`; `Boundary::Chords`). The rules, each a number somebody may want to change:
 
-1. **A corner** that cannot be put on its surface within `Regions::boundary_tolerance` (1e-3 mm at most, 3e-5 of the diagonal)
+1. **A corner** that cannot be put on its surface within `Regions::boundary_tolerance` (3.3e-5 of the size of the part, at most 14 tolerances: about 1e-3 mm for the real models)
    sends its face back to triangles: the one rule of the boundary of the whole recognition.
 2. **A chord** may be off the surfaces it bounds, at its middle, by `chords::chord_limit`: 1.5 times the sag of the facets of
-   those faces, never less than the boundary limit, at most 2e-3 mm. The tab rims of the model F (r 0.3 fillets of R 2) sag
+   those faces, never less than the boundary limit, at most twice the boundary limit (`CHORD_CAP_OVER_BOUNDARY`, about 2e-3 mm for the real models;
+   for the faces that `brep` builds the cap follows `precision::chord_base`, [below](#the-cap-of-a-chord-follows-the-size-of-the-part-not-where-it-lies)). The tab rims of the model F (r 0.3 fillets of R 2) sag
    by 1.1 to 1.6e-3: a limit of 6.7e-4 would have kept all of them as triangles. A chord beyond the limit sends its face back
    to triangles; raising the cap raises the declared uncertainty of every file.
 3. **The deviation is declared**: the largest chord deviation is part of `Brep::deviation`, so the file declares four times it
@@ -45,6 +46,28 @@ surfaces (as the mitres of two chamfers have always been written), so such a fac
    had a torus of major radius 9e-5 and minor 0.3, a spindle that OpenCASCADE finds self-intersecting.
 6. A torus that is part of a ring may end against a flat face along any straight edge (`Edges::Cone` in `bands.rs`); a band
    that is only part of a ring is not killed by a neighbour that is no surface found (`resolve` is a greatest fixed point).
+7. A ring may end against loose triangles and the facets of a tessellated fillet (flat regions of at most
+   `MAX_FACET_TRIANGLES`): `shapes::alive_of` used to kill a cylinder, cone or torus found from a circle unless every face
+   across its rings was another surface that was kept, so that the wall of a bore whose mouth is a free-form cap, or a
+   chamfer beside a fillet that no surface fits, stayed triangles. The ring is now a chain of chords like those of the fitted
+   faces and `brep` holds it to the same limit (`chord_limit`): a ring of N facets of radius r lies inside its circle by
+   r (1 - cos(pi / N)), so the same bore is a face with 256 facets and triangles with 48, at every size and turn. A ring
+   against a flat region of more than `MAX_FACET_TRIANGLES` that is not square to the axis is an ellipse, which the sag of a
+   chord cannot judge, and still needs a face across: without that rule `part-05` went from 409 faces and valid to 102 and
+   invalid in OpenCASCADE (a cone whose ring ran against a tilted plane, 58 B-spline edges). More faces alive means more
+   regions to give up, one round of `brep::build` after another (a loop that touches itself takes the next one with it), and
+   `MAX_ROUNDS` is 16 and no longer 6: with 6 the fitted search of `part-35` at the fine mesh ran out of rounds
+   and the file came from the search without fitting (7,664 faces against 5,672; 6,496 with 16); the 16 change nothing
+   without this (no part of the 46 changes on its own). Measured on the 46 parts of `scripts/truth_bench.py` (45 at the fine
+   mesh) against the build before: medium 12 parts change, 72,318 faces to 69,389 (-4.1%, a bracket 1,035 to 315, another
+   393 to 103), none has more; fine 21 change, 448,591 to 435,511 (-2.9%), one has more (`part-35`, 5,672 to
+   6,496: planar facets beside the new faces whose outline touches itself go back to triangles); coarse 5 change, -3.4%.
+   Every changed file is valid in OpenCASCADE but `part-26` at the fine mesh (its box, volume and area, as before),
+   and so are `part-35` at the fine mesh and `part-23` moved ten diagonals from the origin, which an
+   earlier version of this made invalid (a horn torus; a cone strip 0.02 mm wide) and the fixes of `brep.rs` for outlines
+   that touch themselves cured; the declared deviation is the same (largest change 6.8e-5 to 9.7e-5 mm). The tangent chains come nearer the original's: of 480 edges of the original CAD files of eight of the changed
+   parts, 169 have the same chain (the contour of a chamfer) in the build before and 214 in this one, and of the 287 on chains
+   of four edges or more, 47 and 90.
 
 **The rule to keep: anything that raises the declared uncertainty, or changes how positions are rounded, must re-run the
 model E in OpenCASCADE** (and the model F, the model A, model G, model D and the model C, with `--solids 3 --voids 1`). It is the
@@ -52,6 +75,51 @@ only check that sees a thin face made invalid by rounding: the first version of 
 and made the model E and the model A invalid. Also: Cargo shares one target folder between trees and judges a path dependency
 fresh from the times of the files alone, so a binary built in another tree can be the one that is run for the tree under test
 (it happened); touch the sources before every release build whose numbers you will quote.
+
+### The cap of a chord follows the size of the part, not where it lies
+
+The boundary limit is capped at 14 tolerances, and the tolerance follows the largest coordinate of the part ([tolerance-design.md](tolerance-design.md)):
+a part within 20 mm of its origin has a limit 10 to 15 times tighter than the share of its size (3.3e-5), while the sag of a chord is the
+deflection of the mesh, which follows the size. On the 46 parts of `scripts/truth_bench.py` (their frames are those of their CAD) the cap
+bound in 40, and at the medium mesh `brep` gave back at the gate of the chords 741 curved faces that the searches had found (about 40,000
+triangles, and 437 more beside them). The thermistor holder lost six of its seven: three cones, two cylinders of radius 4 and a bore, with
+chords off by 1.8 to 2.7e-3 mm against a limit of 2.4e-4.
+
+`brep::attempt` now caps the chords of the faces it builds by twice `Regions::chord_base`, the larger of the boundary limit and 3.3e-5 of the
+diameter (`precision::chord_base`): the same at every position, and the file declares at most 2.64e-4 of the size as before. Two guards, each
+found by a corpus model that broke without it:
+
+- `fit::peel` and the march of `bands.rs` keep the narrow cap, because it is also what tells a wrong surface that fits a patch (its chords
+  leave it at once): with the wide cap in `peel`, `corpus-54` went from 3,989 faces to 4,532 and from 210 cylinders to 93 (a torus of R 1.9
+  took the units of the torus of R 8.9); with the narrow one it is 3,273 and 211.
+- A file whose wide cap leaves a curved face narrower than `chords::THIN_DEVIATIONS` = 64 deviations (sixteen of the uncertainties it
+  declares, four deviations each) is built again with the narrow cap, all of it. A thin strip is what a smooth surface makes of its rows of
+  facets, which a cone or a cylinder fits to the sag of a chord: the rows of a dome of `corpus-44` are seven cones 0.17 mm wide and an invalid
+  solid; in `corpus-25` a strip 0.28 mm wide, the same face as before, sticks out of the box of the mesh by more than a facet may once the file
+  declares 0.048 mm (it was 0.011).
+
+Tests: `chords::a_part_on_the_origin_has_the_chords_of_its_size_as_on_the_plate`,
+`chords::a_curved_face_too_thin_for_the_uncertainty_keeps_the_file_to_the_narrow_cap`. The 46 parts of the truth bench, default mode, true
+faces found against sw-dev before the change (parts that change, none recovers fewer): coarse 12, 66.8% to 68.7% (tori 16.4 to 35.7), faces in the files
+83,279 to 81,421; medium 18, 74.1% to 75.6% (cylinders 60.5 to 62.8, cones 76.2 to 82.8, tori 52.8 to 56.6), 253,126 to 234,884 faces, edges
+that are one edge 90.2 to 91.7%; fine 9, 74.2% to 75.7% (cylinders 59.1 to 62.1, tori 46.9 to 53.1), 771,421 to 730,820 faces (45 parts). The other parts are the same file. The largest declared uncertainty of a changed file is 2.6e-4 of the diagonal at the coarse mesh
+(it was 1.9e-4), 2.3e-4 at the medium and 1.3e-4 at the fine, the last two as before (sw-dev declares 9.6e-2 for one fine file, `part-26`, here too). The changed files are valid in
+OpenCASCADE and pass `check_fidelity.py` but for what sw-dev fails too (the surface, the area and, for the second, the volume of part-45 and
+part-39; four volumes of coarse parts at 1.0 to 1.5e-3) and two cases that are new: the volume of part-45 at the medium mesh, by a hair (1.006e-3 against a limit of 1e-3), and,
+at the fine mesh, one strip of a bore wall of a part (0.16 mm wide, 11 mm long, 185 deviations across) whose samples the check puts 1.1e-3
+below the plane of the base: it evaluates them on the surface midway between the nodes of its own tessellation, which for a face this thin
+are outside its edges (tessellated finer, none of the nodes is outside the box), and the box has no allowance for the sag of the tessellation,
+as the surface has. The guard of thin faces cannot tell it from the files that pass: more than a dozen changed files that pass have a curved face that
+reaches the box and is 70 to 190 deviations across. The thermistor holder scaled by 0.1 and 10 and turned is 4,144, 4,109,
+4,145 and 4,009 faces with the uncertainty in proportion (before 4,530, and an uncertainty that went from 8.9e-6 to 6.1e-5 as it turned).
+
+**What is left at the medium mesh:** of 2,663 curved true faces 783 were not found with the wide cap everywhere. About 540 (15,000 mm2) are
+found by no search, nearly all beside free-form faces: the seeds of `fit::seed_round` are skipped because a failed seed marks its whole
+neighbourhood as tried (taking only the seed gave 5% more faces on `part-13`); the first guess of a torus from the axis of the normals
+is ill-conditioned on a strip of a few facets (a fillet round the foot of a wall, 2,454 triangles, never found); the wall of a bore whose rims are
+meshed with other nodes and are cut is no strip and no march. About 180 are found and given back, 80 of them by the cap. The part-15 of the
+truth bench has no analytic face left: it keeps as triangles one free-form face of 44 mm2 (2,876 triangles at the medium mesh) and six extruded
+walls of free-form profile, which only `--nurbs` writes.
 
 ## The search by fitting (`fit.rs`, on by default; `--no-fit` turns it off)
 
@@ -73,10 +141,71 @@ Decisions and rules to remember:
   beside it, and no corner is moved farther than `reach` (the largest distance of a vertex from the result of the search without
   fitting). `--no-fit` is byte for byte the old file. The maintainer's rule: on none of the seven models more faces, more bytes or a
   larger declared deviation than before.
-- **Skipped above 20,000 units that nothing took** (the model E, the model A, the model B), and the work is counted in distance
-  evaluations and capped, so the result is deterministic. Without the cap the model E and the model A gain about 5% fewer faces at
-  3 s each, but a fifth of what is found is fragments of canal fillets and hundreds of small cylinders of radius 0.1 to 0.3 mm
-  on a free-form hull; the cap is a rule.
+  The budget has a floor (`fit_budget` in `solid.rs`): the largest of what the search without fitting declares, the tolerance and
+  one share of the size of the part (`precision::BOUNDARY_RELATIVE` of `planar::size_of`, never a sum). A clean mesh declares
+  millionths of its size and the faces that fitting finds there end in chords that sag by a thousandth of a millimetre; on nine CAD
+  parts at three meshes a third of a share takes back 13 of the 27 cylinders that the budget refused, one share 24, a budget a thousand
+  times larger 27. The floor has no cap of 14 tolerances like the limit of the boundary (`precision::boundary_limit`); measuring it
+  with one is open.
+  The curved faces of the search with fitting may also move the volume of the part off its facets (a true surface is not the volume of
+  the facets inscribed in it, and the check of the project allows 1e-3) by 5e-4 of it more than the search without fitting did
+  (`Brep::chord_volumes`, estimated from the middle of every triangle: within a few per cent on cylinders, a fifth too much on free-form
+  walls). The surfaces that add the most go back to triangles first, and a result that is still over is left to the search without
+  fitting (corpus-08.stl: 374 faces; 44, invalid, with a volume 1.1e-3 over, before; 66 and valid now).
+  Two cylinders about parallel axes that touch and are tangent to within a tolerance (`tangent_cylinders` in `brep.rs`) are left a
+  hairline (0.05 tolerance) from the tangent place: circles whose centres were rounded to the digits of the design cross by a micron
+  and OpenCASCADE finds the wire of the face crossing itself.
+  A cylinder and the flat faces that touch it along a line (the fillet between two walls, the end of a slot) are made exactly
+  tangent (`tangent_planes`, run before `tangent_cylinders`, which still leaves two circles a hairline apart: the axis moves across
+  itself by what the walls ask, two tolerances at most), and a corner where they meet is put on the line of contact
+  (`on_tangent_line`). Why: fitted on their own they were a few microns off tangent, and tangent surfaces a micron apart cross at a
+  tenth of a degree. In Fusion the 1 mm fillet along a tangent chain of 54 edges of `part-28` failed 6 times in 6 on our file and
+  worked 5 in 5 on the original, with the same 92 faces; the original has every corner on its surfaces to 1e-10 mm and every tangent
+  pair to 1e-14, ours had corners up to 7e-5 mm off (a tolerant edge in Fusion, with that very tolerance). On 351 sampled edges of 14
+  parts a 1 mm fillet works on 85% of the chains whose corners are within 1e-6 mm of their surfaces and on 43% of those above 1e-5 mm
+  (88% and 62% in the original files). Measured with `scripts/fusion_compare.py` and OpenCASCADE (the distance of every corner from the
+  surfaces around it, the angle of the curves and of the faces at the joints).
+  The B-spline where two surfaces cross (two cylinders, a cylinder and a cone, a plane that cuts a cone) left its ends 0.03 to 0.3
+  degrees off the edge it goes on with: three points tie a cubic down at its end, and the corner is placed after the curve is made. Its
+  ends now go along the cross of the two normals at the corner (`meeting_ends`, from `crossing_curve` and `intersection_curve`, and
+  `BSpline::set_ends` moves the control point next to an end with it and turns it to that direction): on the 14 parts the joints of a
+  spline with a line or an arc that were over a thousandth of a degree are 0 where they were 12 (`part-28`), 8 (`part-41`),
+  40 (`part-33`) and 20 (`part-09`). The surfaces must cross at more than ten degrees (`GRAZING_SINE`): the normals of
+  fitted surfaces are a twentieth of a degree off, which at a shallower crossing is no direction (at a hundredth of a sine 194 of the
+  265 cylinders of a model of twelve thousand faces went back to triangles). What is left is not in the curve: two splines that meet at a
+  corner of surfaces that `align` left a twentieth of a degree off one another (0.04 to 0.12 degrees), and a crossing of two cylinders
+  that all but touch (0.03 degrees).
+- **The search is limited by its work and by no count of triangles.** The fits cost at most 30 million distance evaluations
+  (about four seconds), counted and not timed, so the result is deterministic; a search that is out of work before it has
+  been through half of its seeds is dropped whole. It was a skip above 20,000 units that nothing took. Why: the work a part
+  asks for goes with its surfaces, not with its triangles (part-18 at 3.4 times the triangles asks for twice the work), so a
+  count of units refused the same part meshed finer (the search never ran in 131 of 270 cases of a cylinder with a curved
+  edge, in nine parts of the public CAD repositories), while a hull that needs ten times the work gives fragments and, on the
+  model E, a shape that OpenCASCADE refuses: with the drop, the model E, the model A and the model B come out as before, three
+  to four seconds later. A part that needs more than the limit is dropped too (part-18 at 2e-5 of its diagonal needs 81
+  million): the limit, not the mesh, is what is left to raise.
+- **Seeds, neighbourhoods and fits go with the surface and not with the mesh.** A unit is a seed if it turns from a neighbour
+  at all (it was 1.5 degrees: the same fillet meshed ten times finer had no seed); a neighbourhood that is flat within the
+  limit, or that a surface fits and is only too short to turn by the 8.6 degrees that `plausible` asks for, grows fourfold up to
+  three times while all of it is on the surface (24 triangles of a fine mesh are a speck of the fillet; across the end of a
+  surface a bigger one would only have the next surface in it). A surface is fitted to at most 4,096 corners of its patch,
+  drawn evenly (a torus of fifty thousand triangles took 30 million evaluations to be fitted again as it grew), and judged
+  by every corner.
+- **A face that fitting finds is a face OpenCASCADE accepts, or it is triangles.** The search now runs on big meshes, and what it finds
+  there has ends of the B-rep that the search without fitting never met. Five rules, each told by a shape and by no size, each a unit
+  test on a shape that is none of the models, and the sweep of the 138 truth meshes (46 parts at three qualities, `OpenCASCADE` and
+  `check_fidelity` on every one that changes) is the check that a change to the recognition has to pass before it is merged:
+  (1) where a plane is all but tangent to a cone, the points of the conic between two corners slide along it when they are moved onto
+  it, change places, and the spline through them doubles back on itself: when a point slides along the chord by more than a quarter of
+  the way to the next, the edge stays the chord (`intersection_curve`); (2) a conic that bows away from its chord by more than half the
+  width of the facet that the plane is (a flat region of two triangles, the quad of a tessellated fillet) comes out through its far
+  side: the edge stays the chord; (3) a cone or a torus whose only loop is a ring of chords round its axis is a polygon about a point
+  that is no regular one (the apex, the tip of a tube that crosses its own axis) and that no seam reaches: only a cap bounded by one
+  circle is a face, the rest goes back to triangles (a sphere keeps its corners of a rounded box); (4) a loop whose chords touch,
+  cross or fold back on one another within the tolerance is no outline (a needle cut into a cylinder that comes back along its own
+  wall): its face goes back to triangles. A major radius under the minor one is no reason to refuse a torus: real fillets of small
+  bosses have it (a sweep with that rule gave a quarter more faces on one truth part and a tenth more on another); (5) a surface is fitted to at most 4,096 corners of its
+  patch: half of it lost a torus of four and a half thousand triangles to the noise of a real mesh.
 - **`plausible` asks for a median corner within `TYPICAL` = 9 tolerances of the surface**: a strip one facet wide has only
   corners on its edges and none inside to judge, and the boundary limit let it be a piece of anything smooth (a fine sphere
   gave 38 cones and cylinders out of single rows of facets). Measured on 238 fits of the real models: 5.4 tolerances at most.
@@ -105,6 +234,47 @@ models it changes (a few tenths of a second). The test `real_fitting_is_never_wo
 
 In Fusion (2706.1.17) the default search was verified on the model F and model G: real cylinders (Press/Pull changes the diameter),
 Model G reproduced well, worse with `--no-fit`.
+
+## A torus cut by a hole or a rib
+
+A fillet at the foot of a pin that a hole, a rib or a slot cuts was nothing but triangles at every mesh (a pin on a plate with a
+foot fillet and a hole across it: 1,065, 4,398 and 17,735 faces at the coarse, medium and fine mesh, no torus). The traces of
+the march and of `brep`, on shapes that are none of the reference models, gave these causes:
+
+1. **The march took the wall of the hole and gave the whole band up.** The long triangles that close the cut are chords between
+   two rims that lie on the torus, so their corners pass and their middle is 5 mm from it. A cylinder already left such units
+   out (`MAX_SAG`); a torus refused the band at the first of them. A torus now leaves out the units whose middle is farther from it
+   than `MAX_CHORD_SAG` of their length (0.125: neighbouring facets turn by 30 degrees at most, a chord of that turn sags 0.066 of
+   its length, twice that is the limit; `is_chord_across`) and the units that face the other way than most of it (a plane that
+   cuts it has its corners on it). **Only a torus**: for a cone or a sphere the same rule took the flat quads of another surface
+   for chords and made nine cones of the rounding of a corner (a part of 220 mm: 1,890 faces and 4e-5 mm declared became 1,818
+   and 0.15 mm).
+2. **A torus could not end against loose triangles** (`Edges::Torus`), only against flat regions. It may now, where the triangles
+   are the wall of a hole (the same test of the middle) and the chords of that edge are within `chords::chord_limit`: a torus
+   whose chords `brep` would give up is not taken, so that what else is in its units is still found (without this the model F
+   went from 1,366 to 2,630 faces).
+3. **A wall that a rib or a step cuts has more than two ends**: the pin of the rib has three heights (its foot, the top of the
+   rib, its top). Rings against flat faces square to the axis are ledges and no longer count (`wrong_ends`): two other ends at
+   most and one at least, or the wall is two walls that a step separates (a bore through a plate and the part above it: one
+   corpus model went from 66 to 44 faces and a volume 1.1e-3 over the STL's).
+
+Measured on a pin with a foot fillet (the same faces at 0.1 and 10 times the size and turned about a skew axis, except where
+said), **fine mesh**: a rib across the fillet 501 faces to 13 (turned: 11,981 to 13; valid in OpenCASCADE), a pin with two ribs
+521 to 28 (not turned: 11,939 stay); a hole across, tilted and parallel through the fillet 17,733, 17,944 and 18,023 to 915, 300
+and 326 (the hole across, turned: no gain); a hole across a pin without fillet 406 and 151 to 10 at the medium and fine mesh. The
+seven real models: model F, model G, model D, the model A and the model B byte for byte; the model C 2,529 to 2,256 faces and the
+model E 74,647 to 74,601, valid and faithful, the declared uncertainty as before. Tests: `is_chord_across` and `wrong_ends`
+(a fixture of the rib at the fine mesh weighs 1.3 MB and was left out).
+
+**Not solved.** (a) The foot fillet cut by a hole at the coarse and medium mesh, and when the part is turned: the chords against the
+wall of the hole are past `chord_limit` (it follows the largest coordinate of the part), and only an exact edge would keep the
+torus: the wall as a cylinder, which `crossing.rs` finds but whose boundary mixes arcs against flat faces, the torus and the pin
+that `analyse_cuts` refuses. (b) The edge of a tilted plane across a torus as the B-spline through the corners on both surfaces
+(`Boundary::Crossing`, as for a cylinder) takes the rib to 13 faces at the coarse and medium mesh too (929 and 3,067), and was
+left out: on one truth mesh (a part of 76 mm at the medium mesh) it declared 1.7 mm of uncertainty, and neither the crossing curve,
+the straight edges of the cones nor the chords are where it comes from (not found). (c) A torus cut by a slot whose floor is above its
+foot has three rings and is refused: a torus of many rings is the fragments of several fillets in the real models. (d) Two truth
+meshes at the medium mesh have 1.5% more faces: small cylinders (radius 0.25 and 1) go to a group that `brep` gives back as triangles.
 
 ## Limits and what is not solved
 

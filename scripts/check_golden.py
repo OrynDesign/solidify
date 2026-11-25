@@ -11,7 +11,7 @@ triangles in real faces (not loose, not a planar face of two triangles), the byt
 conversion (noise on a shared machine, never judged), the deviation of the vertices (largest, 99th percentile), the
 uncertainty that the STEP declares (mm), and the verdict of OpenCASCADE: `verify_step.py` (a valid shape with the
 volume, area and box of the STL; the model C must be 3 solids and 1 void, the model B 4 and 1; the 3MF is turned into an
-STL here). For model G, model D and model F also the count of clean edges of `probe_edit.py --clean` (information:
+STL here) and `check_fidelity.py` (the STEP against the mesh between the vertices too, naming the face to blame). For model G, model D and model F also the count of clean edges of `probe_edit.py --clean` (information:
 how many of the edges one would chamfer have a short chain and no triangle along it; it never makes a run worse).
 
 Usage (the stdlib only, but run it with the interpreter that has `cadquery-ocp`, see `doc/building.md`; the big
@@ -22,6 +22,16 @@ models are slow, so on a shared machine put the team's `heavy` wrapper in front)
     venv/bin/python scripts/check_golden.py --nurbs --out nurbs.json                              # the opt-in path
     venv/bin/python scripts/check_golden.py FILE.stl ...                                          # other models
 
+`check_fidelity.py` is one more check of a row: in the default mode a failure that the earlier file did not have is WORSE (one
+it had: `known`; a file made without it has none, so it fails as new there); with `--nurbs` it only informs (the table says the
+worst ratio: it is not yet a judge of B-spline faces) and, only there, a failure of `verify_step.py` in the bounding box alone
+is excused when it passes. It costs minutes and gigabytes on a big model (model E 6 min and 5 GB, model A 15 min and 11 GB, the
+dev corpus about 25 min more): `--no-fidelity` skips it.
+
+Every row also carries `exactness` (`check_exactness.py`, INFORMATION: the share of the corners more than a micron off the
+surfaces around them and the largest angle at a joint of tangent edges, the column `off%/joint`): it is never in `--compare`
+and never makes a run worse; `--no-exactness` skips it.
+
 `--nurbs` measures the opt-in path (`solidify convert --nurbs`, off by default): the converter takes no `--report`
 with it, so the faces by kind, the loose triangles and the deviation are read from its output ("Wrote ...: N faces
 (...)", "Deviation: ..."); the share of recognised triangles and the planar pairs are not known then. It writes and
@@ -29,7 +39,7 @@ compares a file of its own (a baseline of `--nurbs`, never the default one: the 
 `--only` and no model, runs model G, model D, model F and model C. A check that OpenCASCADE already failed in the file given to
 `--compare` is printed as `known` and does not make the run worse; a new failure does.
 
-`--corpus FOLDER` measures the real models of `scripts/corpus.json` (about 60 STL files of the public mesh data set, which
+`--corpus FOLDER` measures the real models of `scripts/corpus.json` (STL files of the public mesh data set, which
 `scripts/fetch_corpus.py` puts in a folder outside the repository; `--corpus-list FILE` reads another list) in the
 default mode or, with `--nurbs`, in that one, with a baseline of its own (a corpus file is not compared with one of
 the real-world models). Every model of the list is in one half, `dev` or `test`, and `--set dev|test|all` (default
@@ -165,6 +175,42 @@ def verify(a, stl, step, solids, voids):
             "checks": {m.group(2): m.group(1) + ": " + m.group(3) for m in re.finditer(r"^  \[(ok|FAIL)\] ([^:]+): (.*)$", out, re.M)}}
 
 
+def fidelity(a, stl, step):
+    """The verdict of check_fidelity.py on a STEP file, as {"ok": bool, "failed": [names of its checks], "worst_ratio": the
+    largest ratio of a face or None when it did not run}, or None with --no-fidelity. It looks between the corners of the mesh, where verify_step.py and the deviation of the vertices cannot."""
+    if a.no_fidelity:
+        return None
+    path = os.path.join(os.path.dirname(step), "fidelity.json")
+    try:
+        execute([a.python, a.fidelity, stl, step, "--json", path], a.timeout or 3600)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "failed": ["timeout"], "worst_ratio": None}
+    if not os.path.exists(path):
+        return {"ok": False, "failed": ["not run"], "worst_ratio": None}
+    with open(path) as f:
+        data = json.load(f)
+    worst = max((x["ratio"] for x in data["faces"]), default=0.0)
+    return {"ok": data["verdict"] == "PASS", "failed": data["failed"], "worst_ratio": round(worst, 3)}
+
+
+def exactness(a, step):
+    """INFORMATION, never a judge: the numbers of check_exactness.py on a STEP file (the share of the corners that are off the
+    surfaces around them by more than a micron, the largest angle at a joint of tangent edges), or None with --no-exactness or
+    when it did not run. A CAD kernel fillets along a chain of tangent edges only where these are small (see the script)."""
+    if a.no_exactness:
+        return None
+    path = os.path.join(os.path.dirname(step), "exactness.json")
+    try:
+        execute([a.python, a.exactness, step, "--json", path], a.timeout or 3600)
+    except subprocess.TimeoutExpired:
+        return None
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        data = json.load(f)
+    return {k: data[k] for k in ("corners", "off_share", "off_max", "joints", "joints_over", "joint_max")}
+
+
 def clean_edges(a, step, work):
     """The summary of `probe_edit.py --clean` of a STEP file (without the list of the edges); the corpus counts circles only."""
     path = os.path.join(work, "clean.json")
@@ -258,6 +304,8 @@ def measure(a, model):
             three_mf_to_stl(model, stl)
         entry["diagonal"] = model_diagonal(stl)
         entry["occ"] = verify(a, stl, step, *EXPECT.get(name, (1, 0)))
+        entry["fidelity"] = fidelity(a, stl, step)
+        entry["exactness"] = exactness(a, step)
         if wants_clean(a, name, entry):
             entry["clean_edges"] = clean_edges(a, step, work)
         if a.keep and entry["step_bytes"] < 20 << 20:
@@ -268,10 +316,20 @@ def measure(a, model):
     return entry
 
 
+def box_excused(entry):
+    """Whether a result of `--nurbs` fails verify_step.py only in the bounding box and check_fidelity.py passes it: a face on a
+    B-spline surface leaves the box of the mesh by the sagitta of the facets it follows (which verify_step.py grants only to
+    the analytic faces), and check_fidelity.py has judged every face, the box included, by the distance of its points from the mesh."""
+    fid = entry.get("fidelity")
+    return bool(entry.get("mode") == "nurbs" and not entry["occ"]["verify_ok"] and entry["occ"]["failed"] == ["bounding box"] and fid and fid["ok"])
+
+
 def occ_failed(entry):
-    """The checks of verify_step.py that failed in an entry (empty when it passed)."""
-    occ = entry["occ"]
-    return set() if occ["verify_ok"] else set(occ["failed"] or ["not valid"])
+    """The checks that failed in an entry, those of verify_step.py and `fidelity` (empty when it passed)."""
+    occ, fid = entry["occ"], entry.get("fidelity")
+    failed = set() if occ["verify_ok"] or box_excused(entry) else set(occ["failed"] or ["not valid"])
+    # the arbiter of the default mode; for the B-spline faces of `--nurbs` it is information until it is calibrated against true surfaces
+    return failed | ({"fidelity"} if fid and not fid["ok"] and entry.get("mode", "default") == "default" else set())
 
 
 def over_ceiling(entry, key, diagonal):
@@ -338,8 +396,18 @@ def clean_note(new, old):
     return "" if not a or not b else "  (clean edges %s%% of %s -> %s%% of %s)" % (a["pct"], a["candidates"], b["pct"], b["candidates"])
 
 
+def occ_text(r):
+    """The cell of the table for the checks: PASS, PASS with a note when check_fidelity.py excused the box, or FAIL and the names;
+    with `--nurbs` also what check_fidelity.py found, which does not decide there."""
+    failed, fid = sorted(occ_failed(r)), r.get("fidelity")
+    note = ""
+    if r.get("mode") == "nurbs" and fid and not fid["ok"]:
+        note = " (fidelity, information: %s)" % ("worst ratio %s" % fid["worst_ratio"] if fid["worst_ratio"] is not None else ",".join(fid["failed"]))
+    return "FAIL " + ",".join(failed) + note if failed else ("PASS (box by fidelity)" if box_excused(r) else "PASS") + note
+
+
 def table(rows):
-    head = "model faces plane cyl cone torus sph free bspl left pairs loose% recog% STEPbytes dev_max dev_p99 uncert s occ clean%".split()
+    head = "model faces plane cyl cone torus sph free bspl left pairs loose% recog% STEPbytes dev_max dev_p99 uncert s occ clean% off%/joint".split()
     lines, failed = [head], []
     for r in rows:
         if r["status"] != "ok":
@@ -350,8 +418,9 @@ def table(rows):
         lines.append([r["model"], r["faces"], r["plane"], r["cylinder"], r["cone"], r["torus"], r["sphere"], r["free-form"],
                       number("bspline", "%d"), r["leftover"], number("pairs", "%d"), r["loose_pct"], number("recognised_pct", "%s"),
                       r["step_bytes"], "%.2e" % r["deviation_max"], number("deviation_p99", "%.2e"), "%.2e" % r["uncertainty"],
-                      r["seconds"], "PASS" if r["occ"]["verify_ok"] else "FAIL " + ",".join(r["occ"]["failed"]),
-                      "-" if not clean else "%s(%d/%d)" % (clean["pct"], clean["clean"], clean["candidates"])])
+                      r["seconds"], occ_text(r),
+                      "-" if not clean else "%s(%d/%d)" % (clean["pct"], clean["clean"], clean["candidates"]),
+                      "-" if not r.get("exactness") else "%.1f/%.0e" % (100 * r["exactness"]["off_share"], r["exactness"]["joint_max"])])
     widths = [max(len(str(l[i])) for l in lines if len(l) > i) for i in range(len(head))]
     return "\n".join(["  ".join(str(c).ljust(widths[i]) if i == 0 else str(c).rjust(widths[i]) for i, c in enumerate(l)) for l in lines] + failed)
 
@@ -407,8 +476,12 @@ def main():
     ap.add_argument("--set", choices=("dev", "test", "all"), default="dev", help="with --corpus: the half of the corpus to measure (default dev; test is for the merge)")
     ap.add_argument("--corpus-list", metavar="FILE", default=os.path.join(HERE, "corpus.json"), help="the corpus list (default scripts/corpus.json)")
     ap.add_argument("--timeout", type=int, metavar="SECONDS", help="most seconds of a conversion, of a check and of a clean-edge count (default: %d with --corpus, else 900 and 3600)" % CORPUS_TIMEOUT)
-    ap.add_argument("--python", default=sys.executable, help="the interpreter with cadquery-ocp for verify_step.py and probe_edit.py")
+    ap.add_argument("--python", default=sys.executable, help="the interpreter with cadquery-ocp (and numpy) for verify_step.py, check_fidelity.py and probe_edit.py")
     ap.add_argument("--verify", default=os.path.join(HERE, "verify_step.py"))
+    ap.add_argument("--fidelity", default=os.path.join(HERE, "check_fidelity.py"), help="the check of the result against the mesh between the corners")
+    ap.add_argument("--exactness", default=os.path.join(HERE, "check_exactness.py"), help="the information on how exact the corners and the joints of the result are")
+    ap.add_argument("--no-exactness", action="store_true", help="do not run check_exactness.py (a minute on a big model)")
+    ap.add_argument("--no-fidelity", action="store_true", help="do not run check_fidelity.py (minutes and gigabytes on a big model; about 25 minutes more over the dev corpus)")
     a = ap.parse_args()
     if not os.path.isfile(a.bin):
         sys.exit("no solidify binary at %s: build it or pass --bin" % a.bin)

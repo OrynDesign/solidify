@@ -20,10 +20,14 @@
 //! nearly all on an edge, off by up to 1e-3). `Regions::boundary_tolerance` is how far, and a
 //! chord ([`chord_limit`]) or a corner beyond it sends the face back to its triangles.
 
-/// How far from its surfaces a chord may be, in millimetres, never more than this however
-/// coarse the facets of the surfaces are: a fillet of a tenth of a millimetre made of a few
-/// facets is better left as triangles than declared with an uncertainty of that size.
-const CHORD_CAP: f64 = 2e-3;
+/// How far from its surfaces a chord may be, as a multiple of the boundary limit and never more than this,
+/// however coarse the facets of the surfaces are: a fillet of a few facets is better left as triangles than
+/// declared with an uncertainty that large. 2 is the ratio at which the model F, the coarsest of the real
+/// models, keeps its fillets (the cap at 1 time the limit leaves it 8,332 faces instead of 1,834, at 1.5
+/// times 5,018: its chords are off 2.1 times the limit), and it is the same ratio at every size, so that
+/// the part in another unit gets the same faces (a cap in millimetres let a part of 6 mm have chords
+/// ten times farther off in proportion than one of 60 mm).
+const CHORD_CAP_OVER_BOUNDARY: f64 = 2.0;
 /// A chord is a mesh edge between two corners that lie on the surfaces, and it lies inside them
 /// by the sag of the facets beside it: the edge is as faithful as the facets of the same face
 /// are, up to this many times their sag.
@@ -32,11 +36,29 @@ const CHORD_SAG_SHARE: f64 = 1.5;
 /// How far from its surfaces the middle of a chord may be, given the `boundary` limit and the
 /// `sag` of the facets of the faces it bounds (the farthest a facet is from its surface): the
 /// larger of the two (a chord is not held tighter than the mesh is itself), but never beyond the
-/// cap.
+/// cap ([`CHORD_CAP_OVER_BOUNDARY`] times the boundary limit).
 pub(crate) fn chord_limit(boundary: f64, sag: f64) -> f64 {
+    chord_limit_over(boundary, boundary, sag)
+}
+
+/// A curved face narrower than this many deviations (twice its area over the length of its boundary) is too thin for
+/// the uncertainty its file declares, which is four deviations (sixteen of them across): its two chains of chords, each
+/// off its surface by at most one deviation, take 1/32 of the width of a face of 64 and all of a face of two. Thin
+/// strips are what a smooth surface makes of its rows of facets (a dome of rings of cones a few deviations wide is no
+/// valid solid, and a strip a few tens of deviations wide sticks out of the box of the mesh by more than a facet may):
+/// when the wide cap of the chords ([`chord_limit_over`]) raises the deviation of a file until a curved face of it is
+/// that thin, the file is built with the cap that follows the boundary limit, as it was.
+pub(crate) const THIN_DEVIATIONS: f64 = 64.0;
+
+/// [`chord_limit`] with the cap taken from `base` ([`crate::precision::chord_base`]) and not from the boundary
+/// limit: how far a chord may be off the faces that were found and are being built, whose position
+/// does not matter to the sag of a chord. The units that a search takes in or leaves out are judged by
+/// [`chord_limit`] (a wrong surface that fits a patch is told by chords that leave it at once: with
+/// the wider cap it keeps the units of the right one).
+pub(crate) fn chord_limit_over(boundary: f64, base: f64, sag: f64) -> f64 {
     (CHORD_SAG_SHARE * sag)
         .max(boundary)
-        .min(CHORD_CAP.max(boundary))
+        .min(CHORD_CAP_OVER_BOUNDARY * base.max(boundary))
 }
 
 #[cfg(test)]
@@ -45,26 +67,34 @@ mod tests {
     use crate::solid::prepare;
     use crate::step::testkit::{StepFile, verify};
     use crate::step::{StepOptions, write_step};
-    use crate::testutil::{Tri, model_of, rounded_sector};
+    use crate::testutil::{Tri, model_of, on_the_plate, revolution, rounded_sector, turned};
     use std::f64::consts::{FRAC_PI_2, PI};
 
     #[test]
     fn a_chord_is_as_faithful_as_the_facets_beside_it_up_to_a_cap() {
-        // Facets that sag by a micron allow chords of a micron and a half...
-        assert_eq!(chord_limit(6.7e-4, 1e-3), 1.5e-3);
+        // Facets that sag by a micron allow chords of a micron and a half, up to the cap of twice the limit...
+        assert_eq!(chord_limit(1e-3, 1e-3), 1.5e-3);
+        assert_eq!(chord_limit(6.7e-4, 1e-3), 1.34e-3);
         // ...no tighter than the boundary limit...
         assert_eq!(chord_limit(1e-3, 1e-5), 1e-3);
-        // ...and never past the cap, whatever the facets do.
+        // ...and never past the cap, whatever the facets do...
         assert_eq!(chord_limit(1e-3, 0.5), 2e-3);
-        // A boundary limit above the cap (a file with a coarse lattice) rules.
-        assert_eq!(chord_limit(5e-3, 0.5), 5e-3);
+        // ...which follows the limit, so the same part ten times as big has chords ten times as far.
+        assert_eq!(chord_limit(1e-2, 0.5), 2e-2);
+        assert_eq!(chord_limit(1e-4, 0.5), 2e-4);
+        // The cap of the faces that are built follows the base: a part on the origin, whose boundary limit follows
+        // its coordinates and is a tenth of that of the same part a hundred millimetres away, has the chords of its
+        // size and not of its place, and a base under the limit changes nothing.
+        assert_eq!(chord_limit_over(1e-4, 1e-3, 0.5), 2e-3);
+        assert_eq!(chord_limit_over(1e-3, 1e-4, 0.5), 2e-3);
+        assert_eq!(chord_limit_over(1e-4, 1e-3, 1e-5), 1e-4);
     }
 
     /// A sector of a disc 20 across the arc and 10 tall whose edge along the arc is rounded by 1:
     /// the wall along the arc, a quarter of a torus over it, and flat faces (two of them planes
-    /// through the axis) where the torus ends along its profile.
+    /// through the axis) where the torus ends along its profile, on the plate (see `on_the_plate`).
     fn rounded() -> Vec<Tri> {
-        rounded_sector((20.0, FRAC_PI_2, 10.0), 1.0, (36, 24))
+        on_the_plate(&rounded_sector((20.0, FRAC_PI_2, 10.0), 1.0, (36, 24)))
     }
 
     #[test]
@@ -93,6 +123,161 @@ mod tests {
         let without = solid.brep_chords(true, true, true, false, false).unwrap();
         assert_eq!(without.toroidal_faces, 0);
         assert!(without.faces.len() > 800, "{}", without.faces.len());
+    }
+
+    #[test]
+    fn a_part_on_the_origin_has_the_chords_of_its_size_as_on_the_plate() {
+        // The rounded sector with its corner on the origin, where the numbers are so fine that the tolerance, and the
+        // cap of 14 of them on the boundary limit, are a tenth of what they are a hundred millimetres away, but the
+        // chords of the torus against the flat sides are as far off the surfaces as the mesh leaves them. A tenth
+        // of the size, as it is and ten times it, on the origin and on the plate, turned about a skew axis or not,
+        // meshed coarser and finer than `rounded`: one torus every time, whose uncertainty stays under a share of
+        // the size of the part.
+        for steps in [(24, 16), (36, 24), (54, 36)] {
+            for scale in [0.1, 1.0, 10.0] {
+                for (angles, shift) in [
+                    ([0.0; 3], [0.0; 3]),
+                    ([0.5, -0.9, 1.3], [0.0; 3]),
+                    ([0.0; 3], [100.0 * scale; 3]),
+                ] {
+                    let sector =
+                        rounded_sector((20.0 * scale, FRAC_PI_2, 10.0 * scale), scale, steps);
+                    let solid = prepare(&model_of(&turned(&sector, angles, shift))).unwrap();
+                    let brep = solid.brep_chords(true, true, true, true, false).unwrap();
+                    assert_eq!(
+                        (
+                            brep.planar_faces,
+                            brep.cylindrical_faces,
+                            brep.toroidal_faces
+                        ),
+                        (4, 1, 1),
+                        "{steps:?}, x{scale}, turned {angles:?}, moved {shift:?}: {} faces",
+                        brep.faces.len()
+                    );
+                    let size = crate::precision::diameter(&solid.mesh.vertices);
+                    assert!(brep.deviation < 2.0 * crate::precision::BOUNDARY_RELATIVE * size);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_curved_face_too_thin_for_the_uncertainty_keeps_the_file_to_the_narrow_cap() {
+        // The rounded sector on the origin, whose torus the wide cap finds: with a wall of 0.01 under the rounded edge,
+        // a strip of a cylinder that is a few deviations across, the file would declare an uncertainty that the strip
+        // cannot tell from itself, and it is built with the cap it had (the torus stays triangles, as on the origin it
+        // did). At every size, turned or not.
+        for scale in [0.1, 1.0, 10.0] {
+            for angles in [[0.0; 3], [0.5, -0.9, 1.3]] {
+                let faces = |height: f64| {
+                    let sector =
+                        rounded_sector((20.0 * scale, FRAC_PI_2, height * scale), scale, (36, 24));
+                    let solid = prepare(&model_of(&turned(&sector, angles, [0.0; 3]))).unwrap();
+                    let brep = solid.brep_chords(true, true, true, true, false).unwrap();
+                    (brep.toroidal_faces, brep.cylindrical_faces)
+                };
+                assert_eq!(
+                    faces(10.0),
+                    (1, 1),
+                    "x{scale}, turned {angles:?}: a wall of 9"
+                );
+                assert_eq!(
+                    faces(1.01).0,
+                    0,
+                    "x{scale}, turned {angles:?}: a wall of 0.01"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_same_part_has_the_same_faces_at_any_size_turned_and_moved() {
+        // The rounded sector at a tenth of its size, ten times it, and turned about a skew axis and moved (the
+        // chords of the torus against the flat sides are as far off the surfaces in proportion at every size, and
+        // the numbers of a part in a skew position carry the noise of the turn): six faces every time.
+        let part = rounded();
+        for (scale, angles, shift) in [
+            (1.0, [0.0; 3], [0.0; 3]),
+            (0.1, [0.0; 3], [0.0; 3]),
+            (10.0, [0.0; 3], [0.0; 3]),
+            (1.0, [0.5, -0.9, 1.3], [40.0, -25.0, 10.0]),
+            (0.1, [0.5, -0.9, 1.3], [40.0, -25.0, 10.0]),
+            (10.0, [0.5, -0.9, 1.3], [40.0, -25.0, 10.0]),
+        ] {
+            let scaled: Vec<Tri> = part
+                .iter()
+                .map(|t| t.map(|v| v.map(|c| (f64::from(c) * scale) as f32)))
+                .collect();
+            let moved = crate::testutil::turned(&scaled, angles, shift.map(|c: f64| c * scale));
+            let solid = prepare(&model_of(&moved)).expect("a valid solid");
+            let brep = solid.brep_chords(true, true, true, true, false).unwrap();
+            assert_eq!(
+                (
+                    brep.faces.len(),
+                    brep.planar_faces,
+                    brep.cylindrical_faces,
+                    brep.toroidal_faces
+                ),
+                (6, 4, 1, 1),
+                "x{scale}, turned {angles:?}"
+            );
+        }
+    }
+
+    /// A pin of radius 5 and height 12 on the plate, in `sides` flat facets, whose rim is cut by a chamfer that
+    /// wobbles (its upper ring is off any cone by a twentieth of its radius): the chamfer is no surface, and the
+    /// wall ends against it along a ring of chords.
+    fn pin_with_a_wobbling_chamfer(sides: usize) -> Vec<Tri> {
+        let mut pin = revolution(
+            &[
+                (0.0, 0.0),
+                (5.0, 0.0),
+                (5.0, 11.0),
+                (4.0, 12.0),
+                (0.0, 12.0),
+            ],
+            sides,
+        );
+        for corner in pin.iter_mut().flatten() {
+            if corner[2] == 12.0 && (corner[0] != 0.0 || corner[1] != 0.0) {
+                let wobble =
+                    1.0 + 0.05 * (5.0 * f64::from(corner[1]).atan2(f64::from(corner[0]))).sin();
+                corner[0] = (f64::from(corner[0]) * wobble) as f32;
+                corner[1] = (f64::from(corner[1]) * wobble) as f32;
+            }
+        }
+        on_the_plate(&pin)
+    }
+
+    #[test]
+    fn a_wall_that_ends_against_loose_triangles_is_a_face_where_its_chords_are_fine() {
+        // The chords of a ring of `sides` facets lie inside the circle by a share of its radius that is the
+        // same at every size, so the same pin has the same faces at a tenth of its size, ten times it, and
+        // turned about a skew axis: one cylinder where the ring is fine (the chords are in the limit of the
+        // boundary), none where it is coarse (they sag beyond it, and the face goes back to its triangles).
+        for (scale, angles, shift) in [
+            (1.0, [0.0; 3], [0.0; 3]),
+            (0.1, [0.0; 3], [0.0; 3]),
+            (10.0, [0.0; 3], [0.0; 3]),
+            (1.0, [0.5, -0.9, 1.3], [40.0, -25.0, 10.0]),
+            (0.1, [0.5, -0.9, 1.3], [40.0, -25.0, 10.0]),
+            (10.0, [0.5, -0.9, 1.3], [40.0, -25.0, 10.0]),
+        ] {
+            for (sides, cylinders) in [(256, 1), (48, 0)] {
+                let part: Vec<Tri> = pin_with_a_wobbling_chamfer(sides)
+                    .iter()
+                    .map(|t| t.map(|v| v.map(|c| (f64::from(c) * scale) as f32)))
+                    .collect();
+                let moved = turned(&part, angles, shift.map(|c: f64| c * scale));
+                let solid = prepare(&model_of(&moved)).expect("a valid solid");
+                let brep = solid.brep_chords(true, true, true, true, false).unwrap();
+                assert_eq!(
+                    brep.cylindrical_faces, cylinders,
+                    "{sides} sides, x{scale}, turned {angles:?}"
+                );
+                assert_eq!(brep.conical_faces, 0, "the chamfer is no cone");
+            }
+        }
     }
 
     #[test]

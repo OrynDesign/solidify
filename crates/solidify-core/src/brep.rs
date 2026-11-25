@@ -54,7 +54,7 @@ use crate::validate::{cross, dot, norm, sub};
 
 const NONE: u32 = u32::MAX;
 /// How many times regions are given up before all of them are.
-const MAX_ROUNDS: usize = 6;
+const MAX_ROUNDS: usize = 16;
 /// A flat region of at most this many triangles that a cylinder ends against is a facet of a fillet.
 const MAX_FACET_TRIANGLES: u32 = 2;
 /// Two surfaces whose normals along a chain make an angle with this sine (ten degrees) or less graze.
@@ -401,19 +401,50 @@ pub(crate) fn build(
     topology: &Topology,
     mut regions: Regions,
 ) -> Result<Brep, String> {
+    // The flat faces first: `tangent_cylinders` keeps two circles a hairline apart whatever has moved them.
+    tangent_planes(topology, &mut regions);
+    tangent_cylinders(topology, &mut regions);
     let cx = Context {
         mesh,
         topology,
         positions: mesh.vertices.iter().map(|v| v.map(f64::from)).collect(),
     };
+    let original = regions.clone();
     // The directions whose circles have been started somewhere else already.
     let mut turned: Vec<[f64; 3]> = Vec::new();
     // The lines whose circles have been started at a vertex of a loop of several edges.
     let mut aligned: Vec<Curved> = Vec::new();
     let mut rounds = 0;
+    let mut chords_checked = false;
     while rounds < MAX_ROUNDS {
         match attempt(&cx, &regions)? {
-            Attempt::Done(brep) => return Ok(*brep),
+            Attempt::Done(brep) => {
+                // The curved faces that move the volume of the part by more than they may go back to
+                // triangles, those that move it the most first, and the faces are built again.
+                let volumes = brep.chord_volumes(mesh);
+                let too_much = chords_over_budget(&volumes, regions.chord_budget);
+                if chords_checked || too_much.is_empty() {
+                    // The wide cap of the chords raises the deviation of the file: where that leaves a curved face
+                    // thinner than the file can tell, the file is built again with the cap that it had.
+                    let thin = chords::THIN_DEVIATIONS * brep.deviation;
+                    if regions.wide_chords && curved_widths(&cx, &regions).iter().any(|&w| w < thin)
+                    {
+                        regions = original.clone();
+                        regions.wide_chords = false;
+                        (turned, aligned) = (Vec::new(), Vec::new());
+                        (rounds, chords_checked) = (0, false);
+                        continue;
+                    }
+                    return Ok(*brep);
+                }
+                let mut bad = vec![false; regions.count()];
+                for k in too_much {
+                    bad[regions.planes.len() + k] = true;
+                }
+                regions.demote(&bad);
+                chords_checked = true;
+                rounds += 1;
+            }
             Attempt::Demote(bad) => {
                 regions.demote(&bad);
                 rounds += 1;
@@ -482,6 +513,199 @@ pub(crate) fn build(
     match attempt(&cx, &regions)? {
         Attempt::Done(brep) => Ok(*brep),
         _ => Err("the faces of the model could not be built".into()),
+    }
+}
+
+/// A facet that is a chord of its surface lies inside it by a parabola across its width: its middle is
+/// the most of it, and its mean is two thirds of that; the middle of a triangle of a strip of facets is
+/// at a third of the width, eight ninths of the most. Of the cylinders, cones and tori of sixteen parts it
+/// is the volume that OpenCASCADE finds to a few per cent; of three free-form walls, a fifth too much.
+const CHORD_MEAN: f64 = 0.75;
+
+impl Brep {
+    /// The volume that every curved surface of the faces adds to the part (and takes away, where the
+    /// material is outside it: a hole, an inside fillet) beyond the facets of `mesh` they were found
+    /// on, by surface (as numbered in [`Brep::curved`]): a recognised face is the exact surface and the
+    /// mesh is flat facets inscribed in it, so the file is not the volume of the mesh by what lies
+    /// between them. Estimated from how far the middle of every triangle of a curved face is from its
+    /// surface.
+    pub(crate) fn chord_volumes(&self, mesh: &Mesh) -> Vec<f64> {
+        let mut volumes = vec![0.0; self.curved.len()];
+        for (t, corners) in mesh.triangles.iter().enumerate() {
+            let Surface::Curved(k) = self.faces[self.triangle_face[t] as usize].surface else {
+                continue;
+            };
+            let surface = &self.curved[k as usize];
+            let [a, b, c] = corners.map(|v| mesh.vertices[v as usize].map(f64::from));
+            let middle = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0);
+            let area = norm(cross(sub(b, a), sub(c, a))) / 2.0;
+            let sign = if surface.concave() { -1.0 } else { 1.0 };
+            volumes[k as usize] -= CHORD_MEAN * sign * surface.distance(middle) * area;
+        }
+        volumes
+    }
+}
+
+/// The surfaces (their numbers in the list of the volumes) to give up so that the rest move the volume
+/// by at most `budget` (their sum, a hole against a pin): those that move it the most the way it is
+/// moved, one after the other.
+fn chords_over_budget(volumes: &[f64], budget: f64) -> Vec<usize> {
+    let mut total: f64 = volumes.iter().sum();
+    if !total.is_finite() {
+        return Vec::new(); // a surface that has no distance to speak of: nothing to judge
+    }
+    let mut order: Vec<usize> = (0..volumes.len()).collect();
+    order.sort_by(|&a, &b| (volumes[b] * total).total_cmp(&(volumes[a] * total)));
+    let mut give_up = Vec::new();
+    for k in order {
+        if total.abs() <= budget || volumes[k] * total <= 0.0 {
+            break;
+        }
+        total -= volumes[k];
+        give_up.push(k);
+    }
+    give_up
+}
+
+/// How far from tangent, in tolerances, the circles of two cylinders about parallel axes that touch may
+/// be and still be made tangent: the corners that put each of them where it is are known to a tolerance,
+/// and a gap of that size between the circles is no feature of the part.
+const TANGENT_TOLERANCES: f64 = 1.0;
+/// ...and left a hairline apart, in tolerances: circles that touch at a point are tangent to the
+/// kernel, and circles that cross by a hair, as rounded numbers leave them half of the time, are not.
+const TANGENT_GAP: f64 = 0.05;
+
+/// Makes exactly tangent the cylinders that touch and are tangent to within [`TANGENT_TOLERANCES`]: two
+/// circles whose centres are a micron nearer than the sum of their radii cross each other a few
+/// microns on either side of the corner where they should meet, and OpenCASCADE finds the wire of the
+/// face they bound crossing itself. The larger cylinder moves, along the line of the centres, by the
+/// difference (a thousandth of what it is off its corners by at most).
+fn tangent_cylinders(topology: &Topology, regions: &mut Regions) {
+    let mut pairs: Vec<(u32, u32)> = Vec::new();
+    for &[t, u] in &topology.edge_triangles {
+        let (a, b) = (regions.region_of[t as usize], regions.region_of[u as usize]);
+        if a != b && regions.is_curved(a) && regions.is_curved(b) {
+            pairs.push((a.min(b), a.max(b)));
+        }
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    let limit = TANGENT_TOLERANCES * regions.tolerance;
+    let margin = TANGENT_GAP * regions.tolerance;
+    for (a, b) in pairs {
+        let (Curved::Cylinder(ca), Curved::Cylinder(cb)) =
+            (regions.curved(a).clone(), regions.curved(b).clone())
+        else {
+            continue;
+        };
+        if norm(cross(ca.axis, cb.axis)) > crate::cylinder::AXIS_ANGLE {
+            continue;
+        }
+        // The centres in the plane across the axis, from the smaller circle to the larger.
+        let (small, large, large_id) = if ca.radius < cb.radius {
+            (ca, cb, b)
+        } else {
+            (cb, ca, a)
+        };
+        let apart = sub(large.origin, small.origin);
+        let along = dot(apart, large.axis);
+        let flat: [f64; 3] = std::array::from_fn(|i| apart[i] - along * large.axis[i]);
+        let distance = norm(flat);
+        if distance == 0.0 {
+            continue;
+        }
+        // One of them a hole and the other not: their centres are on either side of the line where they
+        // touch; else on the same side.
+        let tangent = if small.concave == large.concave {
+            large.radius - small.radius - margin
+        } else {
+            large.radius + small.radius + margin
+        };
+        let shift = tangent - distance;
+        if shift.abs() > limit + margin {
+            continue;
+        }
+        let mut moved = large;
+        moved.origin = std::array::from_fn(|i| large.origin[i] + flat[i] / distance * shift);
+        let index = large_id as usize - regions.planes.len();
+        regions.curved[index] = Curved::Cylinder(moved);
+    }
+}
+
+/// How far from tangent, in tolerances, a flat face and a cylinder that touch along a line may be and still be made
+/// tangent: the plane and the cylinder are each known to a tolerance, and a gap that is the sum of both errors is no
+/// feature of the part.
+const TANGENT_PLANE_TOLERANCES: f64 = 2.0;
+/// A flat face and a cylinder touch along a line when their normal and axis are square to one another
+/// (the dot product of two directions that `regular::align` settled to be perpendicular is far below this).
+const TANGENT_SQUARE: f64 = 1e-9;
+/// A flat face is exactly tangent to a cylinder when its distance from the axis is the radius to this much of it
+/// (what [`tangent_planes`] leaves is rounding of `f64` numbers, ten orders of magnitude below).
+const TANGENT_EXACT: f64 = 1e-9;
+/// The most flat faces that one cylinder is made tangent to together (a fillet has two, the end of a slot three).
+const TANGENT_PLANES: usize = 3;
+
+/// Makes every cylinder exactly tangent to the flat faces that touch it along a line (the fillet between two
+/// walls, the end of a slot) and are tangent to within [`TANGENT_PLANE_TOLERANCES`]: the plane and the cylinder were
+/// fitted on their own, so the axis is a few microns off the radius from the plane, and then the surfaces
+/// either cross at an angle of the square root of that gap over the radius (about a tenth of a degree for a
+/// micron on a 2 mm radius) or fall short of one another; a CAD kernel that works on the edge between them (a
+/// fillet or a chamfer along the chain) takes that for a real corner or a gap. The cylinder moves, across its
+/// axis, as little as the planes ask (the planes carry far more triangles); all the planes of one cylinder are
+/// met together, so that a fillet between two walls is tangent to both and the end of a slot, whose walls are
+/// parallel, ends halfway between them.
+fn tangent_planes(topology: &Topology, regions: &mut Regions) {
+    let first = regions.planes.len();
+    let mut touching: Vec<Vec<u32>> = vec![Vec::new(); regions.curved.len()];
+    for &[t, u] in &topology.edge_triangles {
+        let (a, b) = (regions.region_of[t as usize], regions.region_of[u as usize]);
+        let flat = |r: u32| r != FREE && !regions.is_curved(r);
+        match (flat(a), flat(b)) {
+            (true, false) if regions.is_curved(b) => touching[b as usize - first].push(a),
+            (false, true) if regions.is_curved(a) => touching[a as usize - first].push(b),
+            _ => {}
+        }
+    }
+    let limit = TANGENT_PLANE_TOLERANCES * regions.tolerance;
+    for (k, planes) in touching.iter_mut().enumerate() {
+        planes.sort_unstable();
+        planes.dedup();
+        let Curved::Cylinder(cylinder) = regions.curved[k].clone() else {
+            continue;
+        };
+        // The normal of each plane the axis runs along and that is at a radius from it, and how far the
+        // axis is from where it should be (positive: the plane is farther than the radius).
+        let mut asked: Vec<([f64; 3], f64)> = Vec::new();
+        for &p in planes.iter() {
+            let plane = regions.planes[p as usize];
+            let side = plane.distance(cylinder.origin);
+            if dot(plane.normal, cylinder.axis).abs() <= TANGENT_SQUARE
+                && (side.abs() - cylinder.radius).abs() <= limit
+            {
+                asked.push((plane.normal, side.signum() * (side.abs() - cylinder.radius)));
+            }
+        }
+        if asked.is_empty() || asked.len() > TANGENT_PLANES {
+            continue;
+        }
+        // The least move `sum(y_i n_i)` that puts the axis at a radius from every plane: `(N'N) y = gaps`
+        // (a hair of damping for planes that are parallel, which meet halfway).
+        let mut gram = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mut gaps = [0.0; 3];
+        for (i, &(ni, gi)) in asked.iter().enumerate() {
+            gaps[i] = -gi;
+            for (j, &(nj, _)) in asked.iter().enumerate() {
+                gram[i][j] = dot(ni, nj) + if i == j { 1e-9 } else { 0.0 };
+            }
+        }
+        let Some(y) = solve3(gram, gaps) else {
+            continue;
+        };
+        let mut moved = cylinder;
+        for (i, &(n, _)) in asked.iter().enumerate() {
+            moved.origin = std::array::from_fn(|c| moved.origin[c] + y[i] * n[c]);
+        }
+        regions.curved[k] = Curved::Cylinder(moved);
     }
 }
 
@@ -948,6 +1172,25 @@ impl Side<'_> {
     }
 }
 
+/// Where two surfaces cross at less than this sine (ten degrees: they graze) the direction of the curve between them
+/// is the cross of two normals that are almost parallel, and the normals of fitted surfaces are a twentieth of a degree
+/// off at best, so the direction is no better known than the three points of the curve that give it. (At a hundredth
+/// 194 of the 265 cylinders of a model of twelve thousand faces were taken back to triangles.)
+const MEETING_SINE: f64 = GRAZING_SINE;
+
+/// The directions in which the curve where `sides` meet leaves its first and its last point: the cross of the
+/// two normals there. An edge that goes on from the end of the curve, tangent to it (the line and the arc of a
+/// fillet's chain), has this direction, and the three points that a curve through corners is tied down by at
+/// its end are a tenth of a degree off it. `None` where the surfaces nearly touch at either end.
+fn meeting_ends(sides: &[Side; 2], through: &[[f64; 3]]) -> Option<[[f64; 3]; 2]> {
+    let direction = |at: [f64; 3]| {
+        let t = cross(sides[0].normal(at)?, sides[1].normal(at)?);
+        let length = norm(t);
+        (length >= MEETING_SINE).then(|| t.map(|x| x / length))
+    };
+    Some([direction(*through.first()?)?, direction(*through.last()?)?])
+}
+
 /// Do the two sides graze one another along the chain: the angle between their normals is under ten
 /// degrees at half of its corners or more?
 fn grazes(cx: &Context, chain: &Chain, sides: &[Side; 2]) -> bool {
@@ -1094,10 +1337,13 @@ fn crossing_curve(
             .map(|s| s.distance(p).abs())
             .fold(0.0, f64::max)
     };
+    let ends = (through.first() != through.last())
+        .then(|| meeting_ends(sides, &through))
+        .flatten();
     for round in 0.. {
         // Thinned to a quarter of the tolerance: the file declares four times the largest distance
         // of anything from its surface, and the curves are most of what it has to say.
-        let curve = BSpline::thinned(&through, &miss, tolerance / 4.0)?;
+        let curve = BSpline::thinned(&through, &miss, tolerance / 4.0, ends)?;
         let worst = off_curve(&curve, sides);
         if worst <= limit || round == MIDPOINT_ROUNDS {
             return Some((curve, worst));
@@ -1281,7 +1527,11 @@ fn open_crossing_segment(
 /// B-spline through the corners and points of the curve found along the way: each point
 /// starts on the chord and is moved the least that puts it on both surfaces (Gauss-Newton on
 /// the two distances), so it lands on the nearest point of the curve. `None` where that does
-/// not converge, or the curve is not near its chord.
+/// not converge, or the curve is not near its chord, or a point has slid along the chord by
+/// more than a quarter of the way to the next: where the plane is all but tangent to the surface
+/// the nearest point of the curve to a point that is off both by the noise is far along it, the
+/// points change places and the spline through them doubles back on itself, a wire that
+/// OpenCASCADE finds crossing itself. The chord stays what the edge is.
 fn intersection_curve(
     surface: &Curved,
     plane: &Plane,
@@ -1291,6 +1541,7 @@ fn intersection_curve(
 ) -> Option<BSpline> {
     const STEPS: usize = 8;
     let reach = norm(sub(to, from));
+    let along: [f64; 3] = std::array::from_fn(|i| (to[i] - from[i]) / reach);
     let mut points = vec![from];
     for k in 1..STEPS {
         let t = k as f64 / STEPS as f64;
@@ -1312,13 +1563,18 @@ fn intersection_curve(
             let (l1, l2) = ((c * d1 - b * d2) / det, (a * d2 - b * d1) / det);
             q = std::array::from_fn(|i| q[i] - l1 * g1[i] - l2 * g2[i]);
         }
-        if !converged || norm(sub(q, on_chord)) > 0.25 * reach {
+        let moved = sub(q, on_chord);
+        if !converged
+            || norm(moved) > 0.25 * reach
+            || dot(moved, along).abs() > 0.25 * reach / STEPS as f64
+        {
             return None;
         }
         points.push(q);
     }
     points.push(to);
-    BSpline::interpolate(&points)
+    let ends = meeting_ends(&[Side::Curved(surface), Side::Plane(plane)], &[from, to]);
+    BSpline::interpolate_ending(&points, ends)
 }
 
 /// The seam of a surface that goes all round, between the points where two of its
@@ -1382,6 +1638,121 @@ fn seam_curve(
     }
 }
 
+/// The shortest distance between the segments `ab` and `cd`.
+fn segment_gap(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
+    let (u, v, w) = (sub(b, a), sub(d, c), sub(a, c));
+    let (uu, uv, vv, uw, vw) = (dot(u, u), dot(u, v), dot(v, v), dot(u, w), dot(v, w));
+    let (mut s, mut t) = (0.0, 0.0);
+    if uu > 0.0 && vv > 0.0 {
+        let denominator = uu * vv - uv * uv;
+        if denominator > 1e-12 * uu * vv {
+            s = ((uv * vw - vv * uw) / denominator).clamp(0.0, 1.0);
+        }
+        t = (uv * s + vw) / vv;
+        if t < 0.0 {
+            (t, s) = (0.0, (-uw / uu).clamp(0.0, 1.0));
+        } else if t > 1.0 {
+            (t, s) = (1.0, ((uv - uw) / uu).clamp(0.0, 1.0));
+        }
+    } else if uu > 0.0 {
+        s = (-uw / uu).clamp(0.0, 1.0);
+    } else if vv > 0.0 {
+        t = (vw / vv).clamp(0.0, 1.0);
+    }
+    let p: [f64; 3] = std::array::from_fn(|i| a[i] + s * u[i]);
+    let q: [f64; 3] = std::array::from_fn(|i| c[i] + t * v[i]);
+    norm(sub(p, q))
+}
+
+/// The most nodes of a loop whose chords are compared two by two (the comparison is quadratic).
+const MAX_TOUCH_NODES: usize = 1024;
+
+/// Does a loop whose corners are `nodes` touch or cross itself, or turn back on itself at a corner: two
+/// of its chords that are not neighbours within `tolerance` of one another, a chord that folds back onto
+/// the one before it? Chords that only a few as short as the noise lie between are neighbours, the two
+/// runs of a seam lie one on the other by design, and the chord of an arc or a curve is no edge (`segments`:
+/// for every chord the segment it belongs to, or `None` where the edge is no line). Such a loop is no
+/// outline of a face: OpenCASCADE finds the wire crossing itself.
+fn loop_touches_itself(nodes: &[[f64; 3]], segments: &[Option<u32>], tolerance: f64) -> bool {
+    let n = nodes.len();
+    if !(3..=MAX_TOUCH_NODES).contains(&n) {
+        return false;
+    }
+    let chord = |i: usize| (nodes[i % n], nodes[(i + 1) % n]);
+    let length: Vec<f64> = (0..n)
+        .map(|i| {
+            let (a, b) = chord(i);
+            norm(sub(b, a))
+        })
+        .collect();
+    let total: f64 = length.iter().sum();
+    for i in 0..n {
+        let (a, b) = chord(i);
+        let (_, c) = chord(i + 1);
+        // The next chord runs back along this one, or this one along the next.
+        if segments[i].is_some()
+            && segments[(i + 1) % n].is_some()
+            && segments[i] != segments[(i + 1) % n]
+            && dot(sub(b, a), sub(c, b)) < 0.0
+            && (segment_gap(a, b, c, c) <= tolerance || segment_gap(b, c, a, a) <= tolerance)
+        {
+            return true;
+        }
+        // The chords between chord `i` and chord `j`, and those the other way round.
+        let mut between = 0.0;
+        for j in i + 2..n {
+            between += length[j - 1];
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            let around = total - between - length[i] - length[j];
+            if segments[i].is_none()
+                || segments[j].is_none()
+                || segments[i] == segments[j]
+                || between.min(around) <= 2.0 * tolerance
+            {
+                continue;
+            }
+            let (c, d) = chord(j);
+            if segment_gap(a, b, c, d) <= tolerance {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// How wide every curved region is (by its place in `Regions::curved`): twice its area over the length of its
+/// boundary, so that a strip is as wide as it is across. A surface with no boundary has no width to speak of.
+fn curved_widths(cx: &Context, regions: &Regions) -> Vec<f64> {
+    let planes = regions.planes.len();
+    let mut area = vec![0.0; regions.curved.len()];
+    let mut boundary = vec![0.0; regions.curved.len()];
+    for (t, corners) in cx.mesh.triangles.iter().enumerate() {
+        let r = regions.region_of[t];
+        if regions.is_curved(r) {
+            let [a, b, c] = corners.map(|v| cx.positions[v as usize]);
+            area[r as usize - planes] += norm(cross(sub(b, a), sub(c, a))) / 2.0;
+        }
+    }
+    for (e, &[x, y]) in cx.topology.edge_triangles.iter().enumerate() {
+        let (rx, ry) = (regions.region_of[x as usize], regions.region_of[y as usize]);
+        if rx != ry {
+            let [p, q] = cx.topology.edges[e];
+            let length = norm(sub(cx.positions[p as usize], cx.positions[q as usize]));
+            for r in [rx, ry] {
+                if regions.is_curved(r) {
+                    boundary[r as usize - planes] += length;
+                }
+            }
+        }
+    }
+    area.iter()
+        .zip(&boundary)
+        .map(|(a, p)| if *p > 0.0 { 2.0 * a / p } else { f64::INFINITY })
+        .collect()
+}
+
 fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     let (mesh, topology) = (cx.mesh, cx.topology);
     let region = &regions.region_of;
@@ -1435,6 +1806,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     let mut chain = Chain::default();
     // The flat regions that are no more than two triangles: the quads of a tessellated fillet.
     let mut facets = vec![false; regions.planes.len()];
+    let mut facet_triangles: Vec<Vec<u32>> = vec![Vec::new(); regions.planes.len()];
     if regions.chords {
         let mut count = vec![0u32; regions.planes.len()];
         for &r in region.iter() {
@@ -1444,6 +1816,11 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         }
         for (flag, &n) in facets.iter_mut().zip(&count) {
             *flag = n <= MAX_FACET_TRIANGLES;
+        }
+        for (t, &r) in region.iter().enumerate() {
+            if (r as usize) < facets.len() && facets[r as usize] {
+                facet_triangles[r as usize].push(t as u32);
+            }
         }
     }
     // The straight edges between a cone and a plane: (segment, cone, plane). They are
@@ -1812,7 +2189,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     };
     // An open free-form curve runs from one vertex to the other, where they were placed: the
     // curve was made through the corners of the mesh, which the placing moved by a hair.
-    for segment in 0..segments.ends.len() {
+    for (segment, &[c, o]) in owners.iter().enumerate() {
         let [a, b] = segments.ends[segment];
         let (start, end) = (
             points[brep_id[a as usize] as usize],
@@ -1820,7 +2197,16 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         );
         match segments.curve[segment] {
             Curve::Spline(k) if a != b => {
-                let moved = segments.splines[k as usize].set_ends(start, end);
+                let aim = (c != NONE && o != NONE).then(|| {
+                    let other = if regions.is_curved(o) {
+                        Side::Curved(regions.curved(o))
+                    } else {
+                        Side::Plane(&regions.planes[o as usize])
+                    };
+                    [Side::Curved(regions.curved(c)), other]
+                });
+                let aim = aim.and_then(|sides| meeting_ends(&sides, &[start, end]));
+                let moved = segments.splines[k as usize].set_ends(start, end, aim);
                 give_up(segment, moved);
                 deviation = deviation.max(moved);
             }
@@ -1855,9 +2241,30 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             .distance(middle)
             .abs()
             .max(flat.distance(middle).abs());
-        if off > tolerance
-            && let Some(curve) = intersection_curve(surface, flat, pa, pb, tolerance)
-        {
+        // The curve where the plane cuts the cone, if it is worth it: a conic that bows away from its chord by
+        // more than half the width of the facet that the plane is (a flat region of two triangles: the quad of a
+        // tessellated fillet) when the two all but touch, comes out through the far side of that face, and the
+        // wire of the face crosses itself. The edge stays the chord.
+        let conic = (off > tolerance)
+            .then(|| intersection_curve(surface, flat, pa, pb, tolerance))
+            .flatten()
+            .filter(|curve| {
+                if !(regions.fit && facets[plane as usize]) {
+                    return true;
+                }
+                let (line, length) = (sub(pb, pa), norm(sub(pb, pa)));
+                let away = |q: [f64; 3]| norm(cross(sub(q, pa), line)) / length;
+                let width = facet_triangles[plane as usize]
+                    .iter()
+                    .flat_map(|&t| mesh.triangles[t as usize])
+                    .map(|v| away(cx.positions[v as usize]))
+                    .fold(0.0, f64::max);
+                let bow = (1..16)
+                    .map(|k| away(curve.point(f64::from(k) / 16.0)))
+                    .fold(0.0, f64::max);
+                bow <= 0.5 * width
+            });
+        if let Some(curve) = conic {
             for k in 0..=16 {
                 let at = curve.point(k as f64 / 16.0);
                 segments.deviation = segments
@@ -1909,7 +2316,12 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         if regions.is_curved(across) {
             facets = facets.max(sag[across as usize - regions.planes.len()]);
         }
-        if off > chords::chord_limit(ceiling, facets).min(regions.budget) {
+        let base = if regions.wide_chords {
+            regions.chord_base
+        } else {
+            ceiling
+        };
+        if off > chords::chord_limit_over(ceiling, base, facets).min(regions.budget) {
             bad[c as usize] = true;
             if regions.is_curved(across) {
                 bad[across as usize] = true;
@@ -1984,6 +2396,10 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             segments.curve[segment as usize],
             Curve::Circle { .. } | Curve::Spline(_)
         )
+    };
+    // The segment of an edge that is a straight line, for the loops that must not touch themselves.
+    let straight_of = |&(segment, _): &(u32, bool)| {
+        matches!(segments.curve[segment as usize], Curve::Line).then_some(segment)
     };
     let mut nodes: Vec<usize> = Vec::new();
     // Where the holes in faces that go all round are, and the faces whose seam is across one.
@@ -2087,8 +2503,14 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                     nodes.sort_unstable();
                     ring.len() >= 3 && nodes.windows(2).all(|w| w[0] != w[1])
                 }
-                // a cap: one whole circle, the surface closes at a point
-                ([_], []) => true,
+                // a cap: one whole circle, the surface closes at a point (and so does a corner of a rounded box,
+                // a patch of a sphere between three arcs). A loop of chords that goes round the axis of a cone
+                // or a torus by itself is a polygon about a point of the surface that is no regular one (the
+                // apex of a cone, the tip of a tube that crosses its own axis) and that no seam reaches (the
+                // facets that meet at a vertex, fitted by one of them): the wire crosses itself for OpenCASCADE.
+                ([a], []) => {
+                    closed(*a).is_some() || !matches!(surface.kind(), Kind::Cone | Kind::Torus)
+                }
                 ([a, b], holes) => {
                     let canonical = axis_of(surface.axis()).unwrap_or(surface.axis());
                     let sign = dot(surface.axis(), canonical).signum();
@@ -2175,6 +2597,14 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                 }
                 _ => false,
             };
+            // A loop that touches itself or turns back on itself is no outline, whatever it goes round.
+            let valid = valid
+                && !ids.iter().any(|&i| {
+                    let corners: Vec<[f64; 3]> =
+                        ring(i).iter().map(|e| points[from_of(e)]).collect();
+                    let straight: Vec<Option<u32>> = ring(i).iter().map(&straight_of).collect();
+                    loop_touches_itself(&corners, &straight, tolerance)
+                });
             if valid {
                 ordered.extend(round);
                 ordered.extend(other);
@@ -2203,6 +2633,12 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             }
             let signed = dot(normal, l.area) / 2.0;
             nodes.extend(ring.iter().map(from_of));
+            let corners: Vec<[f64; 3]> = ring.iter().map(|e| points[from_of(e)]).collect();
+            let straight: Vec<Option<u32>> = ring.iter().map(&straight_of).collect();
+            if loop_touches_itself(&corners, &straight, tolerance) {
+                valid = false;
+                break;
+            }
             if signed > tolerance * tolerance {
                 if outer.is_some() {
                     valid = false; // two outer loops: not a disc with holes
@@ -2718,10 +3154,61 @@ fn place_on(original: [f64; 3], planes: &[Plane], curved: &[Curved], tolerance: 
             }
         }
         if norm(sub(p, original)) <= limit {
-            return p;
+            let snapped = on_tangent_line(p, planes, curved);
+            return if norm(sub(snapped, original)) <= limit {
+                snapped
+            } else {
+                p
+            };
         }
     }
     original
+}
+
+/// A corner of a flat face that is exactly tangent to a cylinder (see [`tangent_planes`]) lies on the line where they
+/// touch: the corner is the point of that line that the other flat faces of it ask for. The two surfaces meet in a
+/// double root there (a point a micron to either side of the line is off the cylinder by a millionth of a micron),
+/// so the Gauss-Newton steps of [`place_on`] stop anywhere along the plane within a few microns of it, and the arc
+/// of the cylinder that ends there is then a hair away from the tangent of the straight edge it should continue.
+/// Left as it is when the corner has not exactly one such pair or the flat faces do not fix a place along the line.
+fn on_tangent_line(p: [f64; 3], planes: &[Plane], curved: &[Curved]) -> [f64; 3] {
+    let mut found: Option<([f64; 3], [f64; 3], usize)> = None;
+    for surface in curved {
+        let Curved::Cylinder(cylinder) = surface else {
+            continue;
+        };
+        for (i, plane) in planes.iter().enumerate() {
+            let side = plane.distance(cylinder.origin);
+            if dot(plane.normal, cylinder.axis).abs() <= TANGENT_SQUARE
+                && (side.abs() - cylinder.radius).abs() <= TANGENT_EXACT * cylinder.radius
+            {
+                if found.is_some() {
+                    return p; // two tangent pairs at one corner: no one line
+                }
+                let foot = std::array::from_fn(|c| cylinder.origin[c] - side * plane.normal[c]);
+                found = Some((foot, cylinder.axis, i));
+            }
+        }
+    }
+    let Some((foot, axis, tangent)) = found else {
+        return p;
+    };
+    // Along the line, where the other flat faces that cross it would have the corner.
+    let (mut weight, mut along) = (0.0, 0.0);
+    for (i, plane) in planes.iter().enumerate() {
+        let slope = dot(plane.normal, axis);
+        if i != tangent && slope.abs() > TANGENT_SQUARE.sqrt() {
+            let at = -plane.distance(foot) / slope;
+            weight += slope * slope;
+            along += slope * slope * at;
+        }
+    }
+    let at = if weight > 0.0 {
+        along / weight
+    } else {
+        dot(sub(p, foot), axis)
+    };
+    std::array::from_fn(|c| foot[c] + at * axis[c])
 }
 
 /// Solves a 3x3 linear system by Gaussian elimination with pivoting.
@@ -2760,7 +3247,7 @@ mod tests {
     use crate::planar::grow;
     use crate::testutil::{
         arc, cube, holed_prism, polygon, prism, revolution, rounded_box, rounded_square,
-        slab_with_top_edge, square_with_round_hole, uv_sphere, voxels,
+        slab_with_top_edge, square_with_round_hole, turn_by, uv_sphere, voxels,
     };
 
     fn brep_of(triangles: &[[[f32; 3]; 3]], merge: bool) -> Brep {
@@ -2814,13 +3301,47 @@ mod tests {
     }
 
     #[test]
+    fn a_curved_region_is_as_wide_as_twice_its_area_over_its_boundary() {
+        use crate::testutil::{polygon, prism};
+        // A pin of radius 5, 12 tall: its wall is 12 across (the strip between its two circles), at every size.
+        for scale in [0.1f64, 1.0, 10.0] {
+            let pin = polygon(48, 5.0 * scale, [0.0, 0.0], 0.0);
+            let mut builder = crate::MeshBuilder::new();
+            for t in prism(&pin, 0.0, (12.0 * scale) as f32) {
+                builder.push_triangle(t);
+            }
+            let mesh = builder.finish();
+            let topology = Topology::build(&mesh).unwrap();
+            let mut regions = crate::planar::grow(&mesh, &topology);
+            crate::shapes::find(&mesh, &topology, &mut regions);
+            let cx = Context {
+                mesh: &mesh,
+                topology: &topology,
+                positions: mesh.vertices.iter().map(|v| v.map(f64::from)).collect(),
+            };
+            let widths = curved_widths(&cx, &regions);
+            assert_eq!(widths.len(), 1, "the wall is the one curved region");
+            let expected = 12.0 * scale;
+            assert!(
+                (widths[0] - expected).abs() < 1e-3 * expected,
+                "x{scale}: {}",
+                widths[0]
+            );
+        }
+    }
+
+    #[test]
     fn an_arc_that_ends_against_a_rough_foot_of_loose_triangles_is_one_cylinder() {
-        use crate::testutil::zigzag_corner_with_rough_foot;
+        use crate::testutil::{on_the_plate, zigzag_corner_with_rough_foot};
         // A quarter of a cylinder of radius 6 written as a zigzag of triangles, ending at the foot against
         // triangles that lie in no plane (a rough foot, 0.03 up and down): its ends are a ring against
         // the flat top and a chain of chords against loose triangles, each chord of 2.5 degrees sagging by
         // 6e-4, under what a chord may be off.
-        let part = zigzag_corner_with_rough_foot((12.0, 6.0, 8.0), (36, 36), 0.03);
+        let part = on_the_plate(&zigzag_corner_with_rough_foot(
+            (12.0, 6.0, 8.0),
+            (36, 36),
+            0.03,
+        ));
         let brep = brep_with_cylinders(&part);
         assert_eq!(brep.cylindrical_faces, 1, "{} faces", brep.faces.len());
         assert!(
@@ -2832,10 +3353,11 @@ mod tests {
 
     #[test]
     fn an_arc_that_ends_against_loose_triangles_and_the_quads_of_a_fillet_is_one_cylinder() {
-        use crate::testutil::zigzag_wedge_on_a_skirt;
+        use crate::testutil::{on_the_plate, zigzag_wedge_on_a_skirt};
         // A quarter of a cylinder of radius 6, a zigzag wall, ending at the foot in a skirt of quads (two
-        // coplanar triangles: a flat region of two) and loose triangles, the chain of chords sagging by 9e-4.
-        let part = zigzag_wedge_on_a_skirt(6.0, 8.0, (60, 45), 0.03);
+        // coplanar triangles: a flat region of two) and loose triangles, the chain of chords sagging by 4e-4,
+        // under twice the boundary limit of a part of 11.5 mm across (6.9e-4).
+        let part = on_the_plate(&zigzag_wedge_on_a_skirt(6.0, 8.0, (80, 90), 0.03));
         let brep = brep_with_cylinders(&part);
         assert_eq!(brep.cylindrical_faces, 1, "{} faces", brep.faces.len());
         assert!(
@@ -2969,6 +3491,378 @@ mod tests {
                 concave: false,
             }));
         assert_eq!(cone_plane_border(&regions, planes + 2, 0), None);
+    }
+
+    #[test]
+    fn a_plane_that_grazes_a_cone_leaves_its_edge_a_chord() {
+        // A plane that is all but tangent to a cone (the normals meet at under a degree along this chord, at 7.5
+        // degrees at its end: the pieces of one fillet that fitting found): the points of the chord that are
+        // moved onto the curve slide along it by more than the distance between them and pile up (three of the
+        // seven came to one place). The spline through them doubled back on itself, and OpenCASCADE found the
+        // wire of the face crossing itself: the edge stays the chord. A plane across the cone cuts a circle,
+        // whose points do not slide.
+        let grazing = |scale: f64, angles: [f64; 3]| {
+            let apex = [120.70014958373947, 7.537648190246706, 53.7155696166561];
+            let axis = [0.6397600287901167, -0.02371609662628344, -0.768208729658341];
+            let normal = [
+                0.023308650851460812,
+                0.24629713784858115,
+                0.9689140450437707,
+            ];
+            let (from, to) = (
+                [120.764919, 7.543831, 53.711644],
+                [121.063884, 7.630089, 53.682414],
+            );
+            let side = cross(axis, [0.0, 0.0, 1.0]);
+            let ref_dir = side.map(|x| x / norm(side));
+            let at = |v: [f64; 3]| turn_by(angles, v.map(|x| x * scale));
+            let cone = Curved::Cone(crate::curved::Cone {
+                apex: at(apex),
+                axis: turn_by(angles, axis),
+                ref_dir: turn_by(angles, ref_dir),
+                half_angle: 47.17732878427393f64.to_radians(),
+                base: 0.3 * scale,
+                concave: false,
+            });
+            // turned about the origin the plane keeps its offset, and it grows with the size
+            let plane = Plane {
+                normal: turn_by(angles, normal),
+                offset: 56.71485712123702 * scale,
+            };
+            intersection_curve(&cone, &plane, at(from), at(to), 6.1e-5 * scale).is_none()
+        };
+        let across = |scale: f64, angles: [f64; 3]| {
+            let (alpha, height) = (0.6f64, 2.0 * scale);
+            let axis = turn_by(angles, [0.0, 0.0, 1.0]);
+            let cone = Curved::Cone(crate::curved::Cone {
+                apex: turn_by(angles, [0.0; 3]),
+                axis,
+                ref_dir: turn_by(angles, [1.0, 0.0, 0.0]),
+                half_angle: alpha,
+                base: height,
+                concave: false,
+            });
+            let plane = Plane {
+                normal: axis,
+                offset: height,
+            };
+            let radius = height * alpha.tan();
+            let on_circle =
+                |phi: f64| turn_by(angles, [radius * phi.cos(), radius * phi.sin(), height]);
+            intersection_curve(
+                &cone,
+                &plane,
+                on_circle(0.0),
+                on_circle(1.0),
+                6.1e-5 * scale,
+            )
+            .is_some()
+        };
+        for (scale, angles) in [
+            (1.0, [0.0; 3]),
+            (0.1, [0.0; 3]),
+            (10.0, [0.0; 3]),
+            (1.0, [0.4, -0.7, 1.1]),
+        ] {
+            assert!(
+                grazing(scale, angles),
+                "grazing, x{scale}, turned {angles:?}"
+            );
+            assert!(across(scale, angles), "across, x{scale}, turned {angles:?}");
+        }
+    }
+
+    /// A closed mesh of four triangles, two of which stand beside one another on a cone about the vertical axis
+    /// (apex at the origin, half angle of `alpha`) and on a plane that is `tilt` away from its tangent plane:
+    /// the cone has one triangle with a chord on it, `PQ` between the two azimuths `-delta` and `delta` at one
+    /// height, the plane has the other triangle beyond that chord, `width` across. Sized by `scale` and turned
+    /// by `angles`.
+    fn cone_beside_a_flat_facet(
+        (alpha, tilt, delta, width): (f64, f64, f64, f64),
+        scale: f64,
+        angles: [f64; 3],
+    ) -> Brep {
+        let rho = alpha.tan();
+        let on_cone = |height: f64, azimuth: f64| {
+            [
+                height * rho * azimuth.cos(),
+                height * rho * azimuth.sin(),
+                height,
+            ]
+        };
+        let (p, q, s) = (on_cone(1.0, -delta), on_cone(1.0, delta), on_cone(2.0, 0.0));
+        // The plane holds the chord and leans from the tangent plane of the cone at azimuth 0 by `tilt`.
+        let beta = alpha + tilt;
+        let normal = [beta.cos(), 0.0, -beta.sin()];
+        let across = [beta.sin(), 0.0, beta.cos()];
+        let middle: [f64; 3] = std::array::from_fn(|i| (p[i] + q[i]) / 2.0);
+        let r: [f64; 3] = std::array::from_fn(|i| middle[i] - width * across[i]);
+        let at = |v: [f64; 3]| turn_by(angles, v.map(|x| x * scale));
+        let corners = [p, q, r, s].map(at);
+        let centre: [f64; 3] =
+            std::array::from_fn(|i| corners.iter().map(|c| c[i]).sum::<f64>() / 4.0);
+        let mut builder = MeshBuilder::new();
+        // facets 0 and 1 are the ones of the cone and the plane; the other two close the mesh
+        for face in [[0, 1, 3], [1, 0, 2], [0, 3, 2], [1, 2, 3]] {
+            let [a, b, c] = face.map(|k| corners[k]);
+            let n = cross(sub(b, a), sub(c, a));
+            let from: [f64; 3] = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0 - centre[i]);
+            let ordered = if dot(n, from) < 0.0 {
+                [a, c, b]
+            } else {
+                [a, b, c]
+            };
+            builder.push_triangle(ordered.map(|v| v.map(|x| x as f32)));
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let mut regions = Regions::none(mesh.triangles.len());
+        let plane_normal = turn_by(angles, normal);
+        regions.planes.push(Plane {
+            normal: plane_normal,
+            offset: dot(plane_normal, corners[0]),
+        });
+        regions.curved.push(Curved::Cone(crate::curved::Cone {
+            apex: at([0.0; 3]),
+            axis: turn_by(angles, [0.0, 0.0, 1.0]),
+            ref_dir: turn_by(angles, [1.0, 0.0, 0.0]),
+            half_angle: alpha,
+            base: scale,
+            concave: false,
+        }));
+        regions.original = vec![FREE; mesh.triangles.len()];
+        // which triangle of the mesh is which: by the corners that it has in common with `P`, `Q` and `R`
+        for (t, tri) in mesh.triangles.iter().enumerate() {
+            let has = |c: [f64; 3]| {
+                tri.iter().any(|&v| {
+                    mesh.vertices[v as usize]
+                        .iter()
+                        .zip(c)
+                        .all(|(&x, y)| (f64::from(x) - y).abs() < 1e-5 * scale)
+                })
+            };
+            if has(corners[0]) && has(corners[1]) && has(corners[3]) {
+                regions.region_of[t] = 1;
+            } else if has(corners[0]) && has(corners[1]) && has(corners[2]) {
+                regions.region_of[t] = 0;
+            }
+        }
+        regions.fit = true;
+        regions.tolerance = 1e-6 * scale;
+        regions.boundary_tolerance = 0.03 * scale;
+        build(&mesh, &topology, regions).unwrap()
+    }
+
+    #[test]
+    fn a_conic_that_bows_out_of_the_facet_beside_the_cone_leaves_their_edge_a_chord_in_fitting() {
+        // The edge between a cone and a flat facet is the conic where they meet, a curve that bows away from the
+        // chord. Where the plane all but touches the cone (8 degrees here) the curve runs far from a chord that lies
+        // on both within the limit: farther than the facet is wide, it comes out through its far side and the wire
+        // of the face crosses itself, so the edge stays the chord. A facet that is wide enough, or a plane that
+        // crosses the cone, keep the conic.
+        for (scale, angles) in [
+            (1.0, [0.0; 3]),
+            (0.1, [0.0; 3]),
+            (10.0, [0.0; 3]),
+            (1.0, [0.4, -0.7, 1.1]),
+        ] {
+            let splines = |tilt_degrees: f64, width: f64| {
+                let brep = cone_beside_a_flat_facet(
+                    (60.0f64.to_radians(), tilt_degrees.to_radians(), 0.1, width),
+                    scale,
+                    angles,
+                );
+                assert_eq!(
+                    brep.conical_faces, 1,
+                    "tilt {tilt_degrees}, width {width}, x{scale}, turned {angles:?}"
+                );
+                assert_closed(&brep);
+                brep.curves
+                    .iter()
+                    .filter(|c| matches!(c, Curve::Spline(_)))
+                    .count()
+            };
+            assert_eq!(splines(8.0, 0.4), 1, "wide, x{scale}, turned {angles:?}");
+            assert_eq!(
+                splines(40.0, 0.02),
+                1,
+                "across, x{scale}, turned {angles:?}"
+            );
+            assert_eq!(splines(8.0, 0.02), 0, "narrow, x{scale}, turned {angles:?}");
+        }
+    }
+
+    #[test]
+    fn a_loop_that_touches_crosses_or_folds_back_on_itself_is_no_outline() {
+        // A square with a needle cut into it from the top: the tip of the needle lies a tenth of a tolerance
+        // from the bottom side (a loop that touches itself without sharing a vertex), a bow-tie (two sides that
+        // cross), a corner that folds back along the side before it (a spur), and a clean square with the needle
+        // short of the bottom side. The same at a tenth of the size, ten times the size and turned.
+        let tolerance = 1e-5;
+        let ids = |n: u32| (0..n).map(Some).collect::<Vec<Option<u32>>>();
+        for (scale, angles) in [
+            (1.0, [0.0; 3]),
+            (0.1, [0.0; 3]),
+            (10.0, [0.0; 3]),
+            (1.0, [0.4, -0.7, 1.1]),
+        ] {
+            let loop_of = |points: &[[f64; 2]]| -> Vec<[f64; 3]> {
+                points
+                    .iter()
+                    .map(|p| turn_by(angles, [p[0] * scale, p[1] * scale, 0.0]))
+                    .collect()
+            };
+            let needle = |tip: f64| {
+                loop_of(&[
+                    [0.0, 0.0],
+                    [10.0, 0.0],
+                    [10.0, 10.0],
+                    [5.5, 10.0],
+                    [5.0, tip],
+                    [4.5, 10.0],
+                    [0.0, 10.0],
+                ])
+            };
+            let (tol, tip) = (tolerance * scale, 0.1 * tolerance);
+            assert!(
+                loop_touches_itself(&needle(tip), &ids(7), tol),
+                "touching, x{scale}"
+            );
+            assert!(
+                !loop_touches_itself(&needle(1.0), &ids(7), tol),
+                "clean, x{scale}"
+            );
+            let bow_tie = loop_of(&[[0.0, 0.0], [10.0, 10.0], [10.0, 0.0], [0.0, 10.0]]);
+            assert!(
+                loop_touches_itself(&bow_tie, &ids(4), tol),
+                "bow-tie, x{scale}"
+            );
+            let spur = loop_of(&[
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 10.0],
+                [10.0, 5.0],
+                [0.0, 10.0],
+            ]);
+            assert!(loop_touches_itself(&spur, &ids(5), tol), "spur, x{scale}");
+            // The seam of a surface that goes all round: its loop runs up the seam and, after the circle at the top,
+            // down it again (the same segment, the other way): by design, not a touch.
+            let seam: Vec<[f64; 3]> = [
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 10.0],
+                [0.0, 0.0, 10.0],
+                [0.0, 0.0, 0.0],
+            ]
+            .iter()
+            .map(|p| turn_by(angles, p.map(|x| x * scale)))
+            .collect();
+            let run = |first: u32| [Some(first), Some(1), Some(first), Some(2)];
+            assert!(!loop_touches_itself(&seam, &run(0), tol), "seam, x{scale}");
+        }
+    }
+
+    /// A double pyramid on a regular polygon of 16 sides (radius 1 times `scale`, turned by `angles`), whose top
+    /// fan of 16 triangles is one region of the surface that `surface` makes from the turned centre of the
+    /// polygon, its axis and its reference direction: the ring of the fan is a loop of chords round the axis.
+    fn fan_of_a_double_pyramid(
+        scale: f64,
+        angles: [f64; 3],
+        surface: impl Fn([f64; 3], [f64; 3], [f64; 3]) -> Curved,
+    ) -> Brep {
+        let sides = 16;
+        let at = |p: [f64; 3]| turn_by(angles, p.map(|x| x * scale)).map(|x| x as f32);
+        let (top, bottom) = (at([0.0, 0.0, 1.0]), at([0.0, 0.0, -1.0]));
+        let ring: Vec<[f32; 3]> = (0..sides)
+            .map(|k| {
+                let phi = std::f64::consts::TAU * k as f64 / sides as f64;
+                at([phi.cos(), phi.sin(), 0.0])
+            })
+            .collect();
+        let mut builder = MeshBuilder::new();
+        for k in 0..sides {
+            builder.push_triangle([top, ring[k], ring[(k + 1) % sides]]);
+        }
+        for k in 0..sides {
+            builder.push_triangle([bottom, ring[(k + 1) % sides], ring[k]]);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let mut regions = Regions::none(mesh.triangles.len());
+        regions.curved.push(surface(
+            turn_by(angles, [0.0; 3]),
+            turn_by(angles, [0.0, 0.0, 1.0]),
+            turn_by(angles, [1.0, 0.0, 0.0]),
+        ));
+        regions.original = vec![FREE; mesh.triangles.len()];
+        for t in 0..sides {
+            regions.region_of[t] = 0;
+        }
+        regions.tolerance = 1e-6 * scale;
+        // the chords of the ring sag by a hundredth of the size, as the facets of the fan do
+        regions.boundary_tolerance = 0.03 * scale;
+        build(&mesh, &topology, regions).unwrap()
+    }
+
+    #[test]
+    fn a_cone_or_a_torus_about_a_point_with_a_ring_of_chords_goes_back_to_triangles() {
+        // The facets that meet at the top of a double pyramid lie on a cone of a half right angle about the
+        // vertical axis (apex at the vertex), or on a tube that crosses its own axis (its major radius a ninth of
+        // its minor one) whose tip is there. Their ring is a loop of chords round the axis, and no seam or second
+        // loop reaches the point: OpenCASCADE finds the wire of such a face crossing itself, so the face goes back
+        // to triangles. (A cap bounded by one circle is a face: the dome.)
+        for (scale, angles) in [
+            (1.0, [0.0; 3]),
+            (0.1, [0.0; 3]),
+            (10.0, [0.0; 3]),
+            (1.0, [0.4, -0.7, 1.1]),
+        ] {
+            let top = |centre: [f64; 3], axis: [f64; 3]| {
+                std::array::from_fn(|i| centre[i] + scale * axis[i])
+            };
+            let cone = fan_of_a_double_pyramid(scale, angles, |centre, axis, ref_dir| {
+                Curved::Cone(crate::curved::Cone {
+                    apex: top(centre, axis),
+                    axis: axis.map(|x| -x),
+                    ref_dir,
+                    half_angle: std::f64::consts::FRAC_PI_4,
+                    base: scale,
+                    concave: false,
+                })
+            });
+            assert_eq!(cone.conical_faces, 0, "cone, x{scale}, turned {angles:?}");
+            assert_eq!(cone.faces.len(), 32, "cone, x{scale}, turned {angles:?}");
+            assert_closed(&cone);
+            let torus = fan_of_a_double_pyramid(scale, angles, |centre, axis, ref_dir| {
+                Curved::Torus(crate::curved::Torus {
+                    centre,
+                    axis,
+                    ref_dir,
+                    major: 0.1 * scale,
+                    minor: 0.9 * scale,
+                    concave: false,
+                })
+            });
+            assert_eq!(
+                torus.toroidal_faces, 0,
+                "torus, x{scale}, turned {angles:?}"
+            );
+            assert_eq!(torus.faces.len(), 32, "torus, x{scale}, turned {angles:?}");
+            assert_closed(&torus);
+            // A horn torus, whose tube touches its own axis (the radii are equal), is no better.
+            let horn = fan_of_a_double_pyramid(scale, angles, |centre, axis, ref_dir| {
+                Curved::Torus(crate::curved::Torus {
+                    centre,
+                    axis,
+                    ref_dir,
+                    major: 0.5 * scale,
+                    minor: 0.5 * scale,
+                    concave: false,
+                })
+            });
+            assert_eq!(horn.toroidal_faces, 0, "horn, x{scale}, turned {angles:?}");
+            assert_eq!(horn.faces.len(), 32, "horn, x{scale}, turned {angles:?}");
+            assert_closed(&horn);
+        }
     }
 
     /// Euler-Poincare: V - E + F - holes = 2 - 2 * genus, for one shell.
@@ -3760,6 +4654,177 @@ mod tests {
         assert!(project_onto([3.0, 0.0, 5.0], &[], &[&pin, &parallel], tolerance).is_none());
     }
 
+    /// The distance between the axes of two cylinders of regions that touch, less the sum of their radii (the
+    /// difference if they are on one side), after `tangent_cylinders`; `None` if they were left alone. `off` is
+    /// how far the second is from tangent before, `scale` the size of the part.
+    fn tangent_gap(
+        (r1, r2): (f64, f64),
+        (concave1, concave2): (bool, bool),
+        off: f64,
+        axes: ([f64; 3], [f64; 3]),
+        scale: f64,
+        tolerance: f64,
+    ) -> Option<f64> {
+        use crate::cylinder::Cylinder;
+        use crate::testutil::cube;
+        let mut builder = MeshBuilder::new();
+        for t in cube([0.0; 3], 1.0, false) {
+            builder.push_triangle(t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let mut regions = Regions::none(mesh.triangles.len());
+        regions.tolerance = tolerance;
+        // The first two triangles of the cube are the two halves of one face: they touch along an edge.
+        regions.region_of[0] = 0;
+        regions.region_of[1] = 1;
+        // Two circles about parallel axes (with their axial offset and rotation): the second centre is
+        // `off` from the tangent place of the first, on the line of the centres.
+        let (a, b) = axes;
+        let tangent = if concave1 == concave2 {
+            r1 - r2
+        } else {
+            r1 + r2
+        };
+        let first = [3.0 * scale, -2.0 * scale, 1.0 * scale];
+        // A direction across the axis `a`.
+        let across = {
+            let seed = if a[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let v = cross(a, seed);
+            v.map(|x| x / norm(v))
+        };
+        let second: [f64; 3] = std::array::from_fn(|i| {
+            first[i] + across[i] * (tangent * scale + off) + a[i] * 0.7 * scale
+        });
+        let cylinder = |origin: [f64; 3], axis: [f64; 3], radius: f64, concave: bool| {
+            Curved::Cylinder(Cylinder {
+                origin,
+                axis,
+                ref_dir: across,
+                radius: radius * scale,
+                concave,
+            })
+        };
+        regions.curved = vec![
+            cylinder(first, a, r1, concave1),
+            cylinder(second, b, r2, concave2),
+        ];
+        tangent_cylinders(&topology, &mut regions);
+        let (Curved::Cylinder(c1), Curved::Cylinder(c2)) = (&regions.curved[0], &regions.curved[1])
+        else {
+            unreachable!("two cylinders");
+        };
+        let apart = sub(c2.origin, c1.origin);
+        let along = dot(apart, c1.axis);
+        let flat: [f64; 3] = std::array::from_fn(|i| apart[i] - along * c1.axis[i]);
+        let gap = norm(flat)
+            - (c1.radius + c2.radius * if concave1 == concave2 { -1.0 } else { 1.0 }).abs();
+        let moved = (c1.origin != first) || (c2.origin != second);
+        moved.then_some(gap)
+    }
+
+    #[test]
+    fn the_surfaces_that_move_the_volume_the_most_are_given_up_until_the_rest_are_within_budget() {
+        for scale in [0.1f64, 1.0, 10.0] {
+            let cube = scale.powi(3);
+            let give_up = |volumes: &[f64], budget: f64| {
+                let volumes: Vec<f64> = volumes.iter().map(|v| v * cube).collect();
+                chords_over_budget(&volumes, budget * cube)
+            };
+            // Within the budget already: all stay, whichever way the volume is moved.
+            assert!(give_up(&[1.0, 2.0, 0.5], 4.0).is_empty());
+            assert!(give_up(&[-1.0, -2.0, -0.5], 4.0).is_empty());
+            // Over it: the largest of those that add to it goes first, then the next.
+            assert_eq!(give_up(&[1.0, 5.0, 2.0], 4.0), [1]);
+            assert_eq!(give_up(&[1.0, 5.0, 2.0], 0.5), [1, 2, 0]);
+            // The same for a part that is too small: the holes that take from it are the ones.
+            assert_eq!(give_up(&[-1.0, -5.0, -2.0], 4.0), [1]);
+            // A hole that takes away what a pin adds is not given up: the sum is what is judged.
+            assert!(give_up(&[6.0, -5.0, 2.0], 4.0).is_empty());
+            assert_eq!(give_up(&[6.0, -1.0, 2.0], 4.0), [0]);
+            assert!(give_up(&[1.0, f64::NAN, 5.0], 0.0).is_empty());
+            // Whatever the budget, the giving up stops where what is left would work the other way.
+            assert_eq!(give_up(&[6.0, -5.0, 2.0], 0.0), [0]);
+        }
+    }
+
+    #[test]
+    fn cylinders_that_touch_and_are_tangent_to_a_micron_come_out_a_hairline_apart() {
+        // A concave notch of radius 20 and a convex corner of radius 2, on either side of the line
+        // where they touch: the circles of their edges cross by a micron or fall short of it, which
+        // is the wire of the flat face that ends in both of them crossing itself in OpenCASCADE.
+        let z = [0.0, 0.0, 1.0];
+        let tilted = {
+            let v = [0.3, -0.5, 0.8];
+            let n = norm(v);
+            v.map(|x| x / n)
+        };
+        for scale in [0.1, 1.0, 10.0] {
+            let tolerance = 4e-5 * scale;
+            for off in [-3e-6, -1e-7, 0.0, 1e-7, 1e-6, 3e-6] {
+                for axis in [z, tilted] {
+                    let gap = tangent_gap(
+                        (20.0, 2.0),
+                        (true, false),
+                        off * scale,
+                        (axis, axis),
+                        scale,
+                        tolerance,
+                    );
+                    let gap = gap.expect("moved");
+                    assert!(
+                        (gap - 0.05 * tolerance).abs() < 1e-9 * scale,
+                        "scale {scale}, off {off:e}: gap {gap:e}"
+                    );
+                }
+            }
+            // Both of one kind, one inside the other (the centres a radius difference apart): the
+            // smaller circle comes out a hairline inside, never crossing the larger.
+            for concave in [false, true] {
+                for off in [-3e-6, -1e-7, 1e-7, 3e-6] {
+                    for axis in [z, tilted] {
+                        let gap = tangent_gap(
+                            (20.0, 18.0),
+                            (concave, concave),
+                            off * scale,
+                            (axis, axis),
+                            scale,
+                            tolerance,
+                        );
+                        let gap = gap.expect("moved");
+                        assert!(
+                            (gap + 0.05 * tolerance).abs() < 1e-9 * scale,
+                            "concave {concave}, scale {scale}, off {off:e}: gap {gap:e}"
+                        );
+                    }
+                }
+            }
+            // Not tangent (ten tolerances off), or about axes that are not parallel: left alone.
+            let far = tangent_gap(
+                (20.0, 2.0),
+                (true, false),
+                10.0 * tolerance,
+                (z, z),
+                scale,
+                tolerance,
+            );
+            assert!(far.is_none());
+            let skew = tangent_gap(
+                (20.0, 2.0),
+                (true, false),
+                0.0,
+                (z, [0.0, 1.0, 0.0]),
+                scale,
+                tolerance,
+            );
+            assert!(skew.is_none());
+        }
+    }
+
     #[test]
     fn a_coarse_mitre_of_two_fillets_is_a_curve_within_the_tolerance() {
         use crate::cylinder::Cylinder;
@@ -3793,7 +4858,7 @@ mod tests {
                 .map(|s| s.distance(p).abs())
                 .fold(0.0, f64::max)
         };
-        let thinned = BSpline::thinned(&corners, &miss, tolerance / 4.0);
+        let thinned = BSpline::thinned(&corners, &miss, tolerance / 4.0, None);
         let plain = thinned.expect("a curve");
         assert!(
             off_curve(&plain, &sides) > tolerance,
@@ -3810,5 +4875,437 @@ mod tests {
         let at_once = crossing_curve(corners, (&[], &surfaces), &sides, (tolerance, 1.0));
         let (same, _) = at_once.expect("a curve");
         assert_eq!(same.points.len(), plain.points.len());
+    }
+
+    /// A chain of three triangles of a cube, the first and the last each touching the one in the middle, with
+    /// regions that make the middle one a cylinder and the others the flat faces `planes` (as regions).
+    fn fillet_regions(
+        planes: [Plane; 2],
+        cylinder: crate::cylinder::Cylinder,
+        tolerance: f64,
+    ) -> (Topology, Regions) {
+        use crate::testutil::cube;
+        let mut builder = MeshBuilder::new();
+        for t in cube([0.0; 3], 1.0, false) {
+            builder.push_triangle(t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let mut regions = Regions::none(mesh.triangles.len());
+        regions.tolerance = tolerance;
+        let next = |t: u32, not: u32| {
+            topology
+                .edge_triangles
+                .iter()
+                .find_map(|&[a, b]| {
+                    (a == t && b != not)
+                        .then_some(b)
+                        .or((b == t && a != not).then_some(a))
+                })
+                .expect("a neighbour")
+        };
+        let middle = next(0, u32::MAX);
+        let last = next(middle, 0);
+        regions.planes = planes.to_vec();
+        regions.curved = vec![Curved::Cylinder(cylinder)];
+        regions.region_of[0] = 0;
+        regions.region_of[last as usize] = 1;
+        regions.region_of[middle as usize] = 2;
+        (topology, regions)
+    }
+
+    /// How far from tangent, past the radius, the axis of the cylinder of `regions` is to a plane.
+    fn tangent_off(regions: &Regions, plane: usize) -> f64 {
+        let Curved::Cylinder(c) = &regions.curved[0] else {
+            unreachable!("a cylinder");
+        };
+        regions.planes[plane].distance(c.origin).abs() - c.radius
+    }
+
+    #[test]
+    fn a_cylinder_is_made_exactly_tangent_to_the_flat_faces_that_touch_it_along_a_line() {
+        use crate::cylinder::Cylinder;
+        let axis = {
+            let v = [0.3, -0.5, 0.8];
+            let n = norm(v);
+            v.map(|x| x / n)
+        };
+        // Two directions across the axis and square to each other.
+        let e1 = {
+            let v = cross(axis, [0.0, 0.0, 1.0]);
+            v.map(|x| x / norm(v))
+        };
+        let e2 = cross(axis, e1);
+        for scale in [0.1, 1.0, 10.0] {
+            let (radius, tolerance) = (3.0 * scale, 4e-5 * scale);
+            let origin = [2.0 * scale, -scale, 0.5 * scale];
+            let cylinder = |origin| Cylinder {
+                origin,
+                axis,
+                ref_dir: e1,
+                radius,
+                concave: false,
+            };
+            let plane = |normal: [f64; 3], through: f64| Plane {
+                normal,
+                offset: dot(normal, origin) + through,
+            };
+            // A fillet between two walls: the planes are a hair farther and a hair nearer than the radius.
+            for (a, b) in [(3e-6, -2e-6), (-4e-6, 4e-6), (0.0, 1e-6)] {
+                let (topology, mut regions) = fillet_regions(
+                    [
+                        plane(e1, radius + a * scale),
+                        plane(e2, -radius + b * scale),
+                    ],
+                    cylinder(origin),
+                    tolerance,
+                );
+                assert!(
+                    tangent_off(&regions, 0)
+                        .abs()
+                        .max(tangent_off(&regions, 1).abs())
+                        > 5e-7 * scale
+                );
+                tangent_planes(&topology, &mut regions);
+                for i in 0..2 {
+                    assert!(
+                        tangent_off(&regions, i).abs() < 1e-12 * scale,
+                        "scale {scale}, plane {i}: {:e}",
+                        tangent_off(&regions, i)
+                    );
+                }
+                let Curved::Cylinder(c) = &regions.curved[0] else {
+                    unreachable!("a cylinder")
+                };
+                // It moved across the axis, by what the planes asked and no more.
+                assert!(dot(sub(c.origin, origin), axis).abs() < 1e-12 * scale);
+                assert!(
+                    norm(sub(c.origin, origin))
+                        <= 1.01 * (a.abs() + b.abs()) * scale + 1e-12 * scale
+                );
+            }
+            // The end of a slot: two parallel walls, a hair off the diameter: halfway between them.
+            let (topology, mut regions) = fillet_regions(
+                [
+                    plane(e1, radius + 3e-6 * scale),
+                    plane(e1, -radius - 1e-6 * scale),
+                ],
+                cylinder(origin),
+                tolerance,
+            );
+            tangent_planes(&topology, &mut regions);
+            let (first, second) = (tangent_off(&regions, 0), tangent_off(&regions, 1));
+            assert!(
+                (first - second).abs() < 1e-9 * scale
+                    && (first - 2e-6 * scale).abs() < 1e-9 * scale,
+                "{first:e} {second:e}"
+            );
+            // A wall that cuts the cylinder, one that is not along the axis and one that is too far are left alone.
+            let leaning = {
+                let v = [
+                    e1[0] + 1e-3 * axis[0],
+                    e1[1] + 1e-3 * axis[1],
+                    e1[2] + 1e-3 * axis[2],
+                ];
+                v.map(|x| x / norm(v))
+            };
+            for wall in [
+                plane(e1, 0.5 * radius),
+                plane(leaning, radius + 3e-6 * scale),
+                plane(e1, radius + 3.0 * tolerance),
+            ] {
+                let (topology, mut regions) =
+                    fillet_regions([wall, wall], cylinder(origin), tolerance);
+                tangent_planes(&topology, &mut regions);
+                let Curved::Cylinder(c) = &regions.curved[0] else {
+                    unreachable!("a cylinder")
+                };
+                assert_eq!(c.origin, origin, "scale {scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_corner_where_a_flat_face_touches_a_cylinder_is_put_on_the_line_between_them() {
+        use crate::cylinder::Cylinder;
+        let axis = {
+            let v = [0.3, -0.5, 0.8];
+            let n = norm(v);
+            v.map(|x| x / n)
+        };
+        let e1 = {
+            let v = cross(axis, [0.0, 0.0, 1.0]);
+            v.map(|x| x / norm(v))
+        };
+        let e2 = cross(axis, e1);
+        for scale in [0.1, 1.0, 10.0] {
+            let radius = 3.0 * scale;
+            // A cylinder about `axis` through `centre`, a wall tangent to it (touching along the line at `radius`
+            // along `e1` from the axis) and a floor square to the axis, `height` above the centre.
+            let centre = [2.0 * scale, -scale, 0.5 * scale];
+            let height = 1.5 * scale;
+            let cylinder = Curved::Cylinder(Cylinder {
+                origin: centre,
+                axis,
+                ref_dir: e1,
+                radius,
+                concave: false,
+            });
+            let wall = Plane {
+                normal: e1,
+                offset: dot(e1, centre) + radius,
+            };
+            let floor = Plane {
+                normal: axis,
+                offset: dot(axis, centre) + height,
+            };
+            let corner: [f64; 3] =
+                std::array::from_fn(|c| centre[c] + radius * e1[c] + height * axis[c]);
+            // A guess a few microns along the wall and the floor: where Gauss-Newton stops on a double root.
+            let guess: [f64; 3] = std::array::from_fn(|c| corner[c] + 4e-6 * scale * e2[c]);
+            let at = on_tangent_line(guess, &[wall, floor], std::slice::from_ref(&cylinder));
+            assert!(
+                norm(sub(at, corner)) < 1e-12 * scale,
+                "scale {scale}: {:e}",
+                norm(sub(at, corner))
+            );
+            // A wall that does not touch the cylinder, or none: the guess stays.
+            let apart = Plane {
+                normal: e1,
+                offset: dot(e1, centre) + 1.5 * radius,
+            };
+            assert_eq!(
+                on_tangent_line(guess, &[apart, floor], std::slice::from_ref(&cylinder)),
+                guess
+            );
+            assert_eq!(
+                on_tangent_line(guess, &[floor], std::slice::from_ref(&cylinder)),
+                guess
+            );
+        }
+    }
+
+    #[test]
+    fn a_cylinder_tangent_to_a_flat_face_and_to_another_cylinder_keeps_both_and_the_hairline() {
+        use crate::cylinder::Cylinder;
+        use crate::testutil::cube;
+        // Four triangles of a cube in a row, each touching the next: a floor, a convex cylinder, a concave cylinder
+        // (the two make an S that steps up) and a second floor.
+        let mut builder = MeshBuilder::new();
+        for t in cube([0.0; 3], 1.0, false) {
+            builder.push_triangle(t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let mut row = vec![0u32];
+        while row.len() < 4 {
+            let last = row[row.len() - 1];
+            let before = row.len().checked_sub(2).map_or(u32::MAX, |i| row[i]);
+            let next = topology
+                .edge_triangles
+                .iter()
+                .find_map(|&[a, b]| {
+                    (a == last && b != before && !row.contains(&b))
+                        .then_some(b)
+                        .or((b == last && a != before && !row.contains(&a)).then_some(a))
+                })
+                .expect("a neighbour");
+            row.push(next);
+        }
+        let turn = |v: [f64; 3], axis: [f64; 3], angle: f64| {
+            // Rodrigues' formula
+            let (s, c) = angle.sin_cos();
+            let k = cross(axis, v);
+            let d = dot(axis, v);
+            std::array::from_fn(|i| v[i] * c + k[i] * s + axis[i] * d * (1.0 - c))
+        };
+        let tilt = {
+            let v = [0.3, -0.5, 0.8];
+            let n = norm(v);
+            v.map(|x| x / n)
+        };
+        for scale in [0.1, 1.0, 10.0] {
+            for angle in [0.0, 0.7, 2.3] {
+                for (off1, off2) in [(3e-6, -2e-6), (-4e-6, 1e-6), (0.0, 5e-6)] {
+                    let (r1, r2) = (3.0 * scale, 2.0 * scale);
+                    let frame = |v: [f64; 3]| turn(v, tilt, angle);
+                    let (x, y, z) = (
+                        frame([1.0, 0.0, 0.0]),
+                        frame([0.0, 1.0, 0.0]),
+                        frame([0.0, 0.0, 1.0]),
+                    );
+                    let at = |a: f64, b: f64| -> [f64; 3] {
+                        std::array::from_fn(|i| {
+                            a * scale * x[i] + b * scale * y[i] + 0.4 * scale * z[i]
+                        })
+                    };
+                    // Floor y = 0; the convex cylinder touches it, the concave one touches the floor at y = r1 + r2.
+                    let floor = |height: f64| Plane {
+                        normal: y,
+                        offset: dot(y, at(0.0, 0.0)) + height * scale,
+                    };
+                    let a = Cylinder {
+                        origin: at(4.0, 3.0 + off1),
+                        axis: z,
+                        ref_dir: x,
+                        radius: r1,
+                        concave: false,
+                    };
+                    let b = Cylinder {
+                        origin: at(4.0 + 5.0, 3.0 + off2),
+                        axis: z,
+                        ref_dir: x,
+                        radius: r2,
+                        concave: true,
+                    };
+                    let mut regions = Regions::none(mesh.triangles.len());
+                    regions.tolerance = 4e-5 * scale;
+                    regions.planes = vec![floor(0.0), floor(5.0)];
+                    regions.curved = vec![Curved::Cylinder(a), Curved::Cylinder(b)];
+                    for (t, region) in row.iter().zip([0u32, 2, 3, 1]) {
+                        regions.region_of[*t as usize] = region;
+                    }
+                    // The order of `build`.
+                    tangent_planes(&topology, &mut regions);
+                    tangent_cylinders(&topology, &mut regions);
+                    let (Curved::Cylinder(a), Curved::Cylinder(b)) =
+                        (&regions.curved[0], &regions.curved[1])
+                    else {
+                        unreachable!("two cylinders");
+                    };
+                    let touch =
+                        |c: &Cylinder, plane: &Plane| plane.distance(c.origin).abs() - c.radius;
+                    let tag = format!("scale {scale}, turn {angle}, off ({off1:e}, {off2:e})");
+                    assert!(
+                        touch(a, &regions.planes[0]).abs() < 1e-9 * scale,
+                        "{tag}: convex {:e}",
+                        touch(a, &regions.planes[0])
+                    );
+                    assert!(
+                        touch(b, &regions.planes[1]).abs() < 1e-9 * scale,
+                        "{tag}: concave {:e}",
+                        touch(b, &regions.planes[1])
+                    );
+                    // Never crossing: the circles are the hairline apart that `tangent_cylinders` leaves.
+                    let apart = norm(sub(b.origin, a.origin));
+                    let gap = apart - (r1 + r2);
+                    assert!(
+                        (gap - 0.05 * regions.tolerance).abs() < 1e-9 * scale,
+                        "{tag}: gap {gap:e}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The angle between the tangent of `curve` at `t` (0 or 1) and the line `along`, in radians.
+    fn off_direction(curve: &BSpline, t: f64, along: [f64; 3]) -> f64 {
+        let d = curve.tangent(t);
+        (norm(cross(d, along)) / (norm(d) * norm(along))).asin()
+    }
+
+    /// `v` turned by `angle` about the axis `about` (Rodrigues' formula).
+    fn turn_about(v: [f64; 3], about: [f64; 3], angle: f64) -> [f64; 3] {
+        let (s, c) = angle.sin_cos();
+        let (k, d) = (cross(about, v), dot(about, v));
+        std::array::from_fn(|i| v[i] * c + k[i] * s + about[i] * d * (1.0 - c))
+    }
+
+    #[test]
+    fn a_curve_where_two_surfaces_cross_leaves_its_ends_along_the_crossing() {
+        use crate::cylinder::Cylinder;
+        let about = {
+            let v = [0.3, -0.5, 0.8];
+            let n = norm(v);
+            v.map(|x| x / n)
+        };
+        // A pin of radius 3 along z and a bore of radius 2 along x across it, from above: the saddle where
+        // they meet is no circle. The curve is taken through eleven points of it, from -0.5 to 0.5 radians.
+        for scale in [0.1, 1.0, 10.0] {
+            for angle in [0.0, 0.7, 2.3] {
+                let at = |v: [f64; 3]| turn_about(v.map(|x| x * scale), about, angle);
+                let pin = Curved::Cylinder(Cylinder {
+                    origin: at([0.0, 0.0, 0.0]),
+                    axis: at([0.0, 0.0, 1.0]).map(|x| x / scale),
+                    ref_dir: at([1.0, 0.0, 0.0]).map(|x| x / scale),
+                    radius: 3.0 * scale,
+                    concave: false,
+                });
+                let bore = Curved::Cylinder(Cylinder {
+                    origin: at([0.0, 0.0, 1.0]),
+                    axis: at([1.0, 0.0, 0.0]).map(|x| x / scale),
+                    ref_dir: at([0.0, 1.0, 0.0]).map(|x| x / scale),
+                    radius: 2.0 * scale,
+                    concave: true,
+                });
+                let through: Vec<[f64; 3]> = (0..=10)
+                    .map(|k| {
+                        let phi = -0.5 + 0.1 * f64::from(k);
+                        let y = 3.0 * phi.sin();
+                        at([3.0 * phi.cos(), y, 1.0 + (4.0 - y * y).sqrt()])
+                    })
+                    .collect();
+                let sides = [Side::Curved(&pin), Side::Curved(&bore)];
+                let (curve, _) = crossing_curve(
+                    through.clone(),
+                    (&[], &[&pin, &bore]),
+                    &sides,
+                    (1e-4 * scale, 1e-3 * scale),
+                )
+                .expect("a curve");
+                // Where the two meet, the curve runs along the cross of their normals.
+                for (t, p) in [(0.0, through[0]), (1.0, through[10])] {
+                    let along = cross(sides[0].normal(p).unwrap(), sides[1].normal(p).unwrap());
+                    let off = off_direction(&curve, t, along);
+                    assert!(off < 1e-9, "scale {scale}, turn {angle}, end {t}: {off:e}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_curve_where_a_plane_cuts_a_cone_leaves_its_ends_along_the_cut() {
+        use crate::curved::Cone;
+        let about = {
+            let v = [-0.4, 0.2, 0.9];
+            let n = norm(v);
+            v.map(|x| x / n)
+        };
+        for scale in [0.1, 1.0, 10.0] {
+            for angle in [0.0, 1.1, 2.9] {
+                let at = |v: [f64; 3]| turn_about(v.map(|x| x * scale), about, angle);
+                let cone = Curved::Cone(Cone {
+                    apex: at([0.0, 0.0, 0.0]),
+                    axis: at([0.0, 0.0, 1.0]).map(|x| x / scale),
+                    ref_dir: at([1.0, 0.0, 0.0]).map(|x| x / scale),
+                    half_angle: 0.5,
+                    base: 4.0 * scale,
+                    concave: false,
+                });
+                // A plane tilted across the cone: z = 5 + 0.3 x, cutting it in an ellipse.
+                let n = {
+                    let v = [-0.3, 0.0, 1.0];
+                    let l = norm(v);
+                    at(v.map(|x| x / l)).map(|x| x / scale)
+                };
+                let plane = Plane {
+                    normal: n,
+                    offset: dot(n, at([0.0, 0.0, 5.0])),
+                };
+                let (tolerance, from, to) = (
+                    1e-4 * scale,
+                    project_onto(at([2.2, 1.0, 5.6]), &[plane], &[&cone], 1e-4 * scale),
+                    project_onto(at([2.0, 1.6, 5.6]), &[plane], &[&cone], 1e-4 * scale),
+                );
+                let (from, to) = (from.expect("on the cut"), to.expect("on the cut"));
+                let curve =
+                    intersection_curve(&cone, &plane, from, to, tolerance).expect("a curve");
+                for (t, p) in [(0.0, from), (1.0, to)] {
+                    let along = cross(cone.gradient(p).unwrap(), plane.normal);
+                    let off = off_direction(&curve, t, along);
+                    assert!(off < 1e-9, "scale {scale}, turn {angle}, end {t}: {off:e}");
+                }
+            }
+        }
     }
 }

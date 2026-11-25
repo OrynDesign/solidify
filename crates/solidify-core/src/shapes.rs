@@ -487,14 +487,26 @@ fn alive_of(cx: &cylinder::Context, triangles: usize, found: &[Found]) -> Vec<bo
                 j != u32::MAX && j as usize != i && alive[j as usize]
             };
             let group = &found[i];
-            let rings_kept = group
-                .rings
-                .iter()
-                .all(|ring| ring.neighbours.iter().all(kept));
+            // With chords a ring may end against loose triangles or the facets of a tessellated fillet: the
+            // edge is a chain of chords that `brep` holds to `chords::chord_limit` (beyond it the face goes
+            // back to triangles). Against a flat face that is not square to the axis the edge is a curve of
+            // its own that the sag of a chord cannot judge, so that needs a face across.
+            let loose = |t: &u32| {
+                let r = cx.regions.region_of[*t as usize];
+                r == FREE
+                    || (r as usize) < cx.regions.planes.len()
+                        && cx.tris_of(r).len() <= MAX_FACET_TRIANGLES
+            };
+            let chords = cx.regions.chords && !matches!(group.surface, Curved::Extrusion(_));
+            let rings_kept = group.rings.iter().all(|ring| {
+                ring.neighbours
+                    .iter()
+                    .all(|t| kept(t) || (chords && loose(t)))
+            });
             // The sides that are not where another surface cuts the group (those are curves
             // of their own and need the surface across).
             let profile_sides = group.sides.len() - group.crossed.len().min(group.sides.len());
-            let supported = if cx.regions.chords && !matches!(group.surface, Curved::Extrusion(_)) {
+            let supported = if chords {
                 (rings_kept || profile_sides > 0) && group.crossed.iter().all(kept)
             } else {
                 rings_kept && group.sides.iter().all(kept)
@@ -554,9 +566,9 @@ mod tests {
         use crate::testutil::pin_with_staggered_dome;
         // A pin with slivers of a dome in the regions of some of its facets, but a dome that is
         // no sphere beyond its first row (stretched): the cylinder is a cylinder without the
-        // slivers, and still ends against nothing, so that nothing is found whatever is taken
-        // out of the regions. The regions must be what `grow` made them, not those of the search
-        // that freed the slivers.
+        // slivers, and still ends against loose triangles along chords, so that the wall is found
+        // and no more whatever is taken out of the regions. The regions must be what `grow` made
+        // them, but for the wall, not those of the search that freed the slivers.
         let mut triangles = pin_with_staggered_dome(96, 5.0, 20.0, 12, &|k| k % 7 == 3);
         for t in &mut triangles {
             for p in t.iter_mut() {
@@ -574,8 +586,16 @@ mod tests {
         let mut regions = grow(&mesh, &topology);
         let before = regions.region_of.clone();
         find(&mesh, &topology, &mut regions);
-        assert!(regions.curved.is_empty(), "nothing is a surface here");
-        assert_eq!(regions.region_of, before);
+        let [Curved::Cylinder(wall)] = &regions.curved[..] else {
+            panic!("the wall is the one surface here");
+        };
+        assert_eq!(wall.radius, 5.0);
+        let planar = regions.planes.len() as u32;
+        let covered = regions.region_of.iter().filter(|&&r| r == planar).count();
+        assert_eq!(covered, 2 * 96, "the 96 quads of the wall and nothing else");
+        // The flat faces are what `grow` made them.
+        let first = regions.region_of.iter().position(|&r| r != planar).unwrap();
+        assert_eq!(regions.region_of[first], before[first]);
     }
 
     /// A prism over the convex `outline` (counter-clockwise points), `height` tall, whose wall is a

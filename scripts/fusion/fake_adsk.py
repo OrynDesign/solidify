@@ -36,9 +36,10 @@ class Scenario:
     the chamfer code raises AttributeError (a mistake of the script, not Fusion's verdict); `error_type`: the class of the
     exception a failing chamfer or fillet raises; `intent`: the design intent of the imported document (a DesignIntentTypes
     value, Part if None) and `intent_fixable`: False if setting it raises; `parametric_error`: switching to a parametric
-    design raises. A feature in an assembly design raises, as in Fusion."""
+    design raises; `unreadable_body`: the imported body exists but its volume raises. A feature in an assembly design raises, as in Fusion."""
 
-    def __init__(self, fail=None, pull_untracked=False, import_error=None, extra_edges=0, attribute_error=False, health=None, error_type=RuntimeError, intent=None, intent_fixable=True, parametric_error=False):
+    def __init__(self, fail=None, pull_untracked=False, import_error=None, extra_edges=0, attribute_error=False, health=None, error_type=RuntimeError, intent=None, intent_fixable=True, parametric_error=False, unreadable_body=False):
+        self.unreadable_body = unreadable_body
         self.fail, self.pull_untracked, self.import_error = fail, pull_untracked, import_error
         self.extra_edges, self.attribute_error, self.health, self.error_type = extra_edges, attribute_error, health, error_type
         self.intent, self.intent_fixable, self.parametric_error = intent, intent_fixable, parametric_error
@@ -365,6 +366,8 @@ class BRepBody(Base):
 
     @property
     def volume(self):
+        if self.x_doc.x_scenario.unreadable_body:
+            raise RuntimeError("3 : the body has no valid shell")
         return self.x_data["volume"] + self.x_doc.x_delta("volume")
 
     @property

@@ -39,7 +39,11 @@ use crate::solid::Solid;
 use crate::unit::LengthUnit;
 use crate::validate::{norm, sub};
 
-/// Smallest uncertainty written into the file, in the file's length unit.
+/// Smallest uncertainty written into the file, in the file's length unit. It is the one quantity here that is
+/// absolute on purpose: 1e-7 is the confusion distance of the CAD kernels that read the file (OpenCASCADE's
+/// `Precision::Confusion`), a property of the reader and not of the part, and below it a reader merges points
+/// whatever the file says. A part whose corners are exact (the declared uncertainty is four times their distance
+/// from the surfaces, zero) is the only one that gets it.
 const MIN_UNCERTAINTY: f64 = 1e-7;
 /// The uncertainty is this many times the largest distance of a vertex from what it should lie on:
 /// the surfaces of its faces ([`Brep::deviation`]) and the curves of its edges ([`edge_mismatch`]).
@@ -173,8 +177,11 @@ pub struct StepStats {
     pub mean_distance: f64,
 }
 
-/// The uncertainty that the digits of a file with chords are chosen for at most: seven decimals.
-const CHORD_POSITION_UNCERTAINTY: f64 = 1e-4;
+/// The uncertainty that the digits of a file with chords are chosen for at most, as a fraction of the diagonal of
+/// the part: a thin triangle rounded too coarsely is no longer a valid face (three of the model E, 3.3 mm long
+/// and 0.04 wide, are not), and what is thin is thin in proportion to the part. 3e-6 gives seven decimals to the
+/// parts of 29 to 290 mm (every real model with chords), eight to a smaller one and six to a larger one.
+const CHORD_POSITION_UNCERTAINTY: f64 = 3e-6;
 
 /// How the writer says things: the variants asked for and the digits of the positions it computed.
 #[derive(Debug, Clone, Copy)]
@@ -191,6 +198,21 @@ fn position_digits(uncertainty: f64) -> Digits {
         .log10()
         .ceil();
     Digits::Fixed(decimals.clamp(3.0, f64::from(DERIVED_DECIMALS)) as u8)
+}
+
+/// The length of the diagonal of the box of some points.
+fn diagonal(points: &[[f64; 3]]) -> f64 {
+    let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in points {
+        for axis in 0..3 {
+            low[axis] = low[axis].min(p[axis]);
+            high[axis] = high[axis].max(p[axis]);
+        }
+    }
+    if points.is_empty() {
+        return 0.0;
+    }
+    norm(sub(high, low))
 }
 
 /// The largest distance of an end vertex of a circle or a free-form curve from its curve. A line is
@@ -265,7 +287,9 @@ pub(crate) fn write_brep_with<W: Write>(
         .max(UNCERTAINTY_MARGIN * brep.exact_deviation.max(edge_mismatch(brep)))
         .min(uncertainty);
     if brep.deviation > brep.exact_deviation || brep.fitted || brep.nurbs_faces > 0 {
-        exact = exact.min(CHORD_POSITION_UNCERTAINTY);
+        exact = exact
+            .min(CHORD_POSITION_UNCERTAINTY * diagonal(&brep.points))
+            .max(MIN_UNCERTAINTY);
     }
     let style = Style {
         compact: options.compact,

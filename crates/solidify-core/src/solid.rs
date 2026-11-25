@@ -26,6 +26,49 @@ use crate::validate::{DEGENERATE_RATIO, cross, dot, norm, sub};
 use crate::{Error, LoadedModel, Mesh, Result};
 use crate::{regular, shapes};
 
+/// What fitting may add to what the search without it declares, in boundary shares of the size of the
+/// part (`precision::BOUNDARY_RELATIVE`: the most a corner on an edge may be off its surface), and never
+/// less. A clean CAD mesh declares a few millionths of its size, and every face that fitting finds
+/// there ends in chords that sag by a thousandth of a millimetre: refused, they leave the part in
+/// triangles. Measured on nine CAD parts at three meshes, on the cylinders that a curved surface cuts
+/// and fitting finds: a third of a share takes back 13 of the 27 that the budget refuses, one share
+/// 24, a budget a thousand times larger 27, so that one share is the knee; it declares at most four
+/// shares (1.2e-4 of the size), where the rule of the project stops at 3e-4.
+const FIT_BUDGET_SHARES: f64 = 1.0;
+
+/// How far fitting may put anything of a face from its surface: what the search without it has (`base`,
+/// the largest of its deviations) or the tolerance, or the floor of [`FIT_BUDGET_SHARES`] for a part of this
+/// `size`: the largest of them, never their sum.
+fn fit_budget(base: f64, tolerance: f64, size: f64) -> f64 {
+    let floor = FIT_BUDGET_SHARES * precision::BOUNDARY_RELATIVE * size;
+    base.max(tolerance).max(floor)
+}
+
+/// How much more volume error the curved faces of a search with fitting may have than those of the search
+/// without it, in shares of the volume of the part (see [`brep::Brep::chord_volumes`]). A recognised face
+/// is the exact surface and the mesh is flat facets inscribed in it, so the file is not the volume of the
+/// mesh by what lies between them, and the check of the project allows 1e-3 of it. Fitting frees the rim
+/// that no wall could end against, and the walls it frees are as coarse as the mesh: a part whose search
+/// without fitting is 3.3e-4 below its volume came out 1.1e-3 above it, with three free-form walls. Half
+/// of the allowance: the faces that add the most go back to triangles until the rest are within it, and
+/// a result that is not within it then is left to the search without fitting.
+const FIT_CHORD_SHARE: f64 = 5e-4;
+
+/// May a search with fitting, whose curved faces move the volume of the part by `found` (signed: a hole takes
+/// from it), stay beside the search without it (`base`) and a share of the `volume`?
+fn chords_allowed(found: f64, base: f64, volume: f64) -> bool {
+    found.abs() <= base.abs() + FIT_CHORD_SHARE * volume.abs()
+}
+
+/// The volume of the part: what the signed volumes of the triangles add up to (a cavity counts against it).
+fn mesh_volume(mesh: &Mesh) -> f64 {
+    let at = |v: u32| mesh.vertices[v as usize].map(f64::from);
+    mesh.triangles
+        .iter()
+        .map(|&[a, b, c]| dot(at(a), cross(at(b), at(c))) / 6.0)
+        .sum()
+}
+
 /// A shell whose volume is below this fraction of the cube of the model's size
 /// is treated as flat: it encloses nothing.
 const FLAT_VOLUME: f64 = 1e-12;
@@ -255,17 +298,26 @@ fn build_faces(
         let (Ok(base), Some(mut fitted)) = (&plain, looked.fitted) else {
             return plain;
         };
-        let budget = base
-            .deviation
-            .max(edge_mismatch(base))
-            .max(fitted.tolerance);
-        let reach = base.max_distance.max(fitted.tolerance);
+        let size = planar::size_of(mesh);
+        let budget = fit_budget(
+            base.deviation.max(edge_mismatch(base)),
+            fitted.tolerance,
+            size,
+        );
+        let reach = fit_budget(base.max_distance, fitted.tolerance, size);
         (fitted.budget, fitted.reach) = (budget, reach);
+        let base_chords: f64 = base.chord_volumes(mesh).iter().sum();
+        fitted.chord_budget = base_chords.abs() + FIT_CHORD_SHARE * mesh_volume(mesh).abs();
         match build(fitted) {
             Ok(found)
                 if found.faces.len() < base.faces.len()
                     && found.deviation.max(edge_mismatch(&found)) <= budget
-                    && found.max_distance <= reach =>
+                    && found.max_distance <= reach
+                    && chords_allowed(
+                        found.chord_volumes(mesh).iter().sum(),
+                        base_chords,
+                        mesh_volume(mesh),
+                    ) =>
             {
                 Ok(found)
             }
@@ -636,6 +688,226 @@ mod tests {
         let solid = prepare(&model).unwrap();
         assert_eq!(solid.brep(true, true, true).unwrap().faces.len(), 6);
     }
+
+    #[test]
+    fn a_finer_mesh_of_a_part_that_only_fitting_finds_comes_to_the_same_faces() {
+        use crate::testutil::{rounded_sector, turned};
+        // A sector with a rounded edge: the torus has no circle to be found from, only fitting finds it.
+        // The same part at several tessellations, a tenth of the size and ten times the size, and turned about a
+        // skew axis and moved: the same faces, planes, cylinders and tori.
+        let faces = |refine: usize, scale: f64, placed: bool| {
+            let flat = rounded_sector(
+                (20.0 * scale, std::f64::consts::FRAC_PI_2, 10.0 * scale),
+                scale,
+                (9 * refine, 6 * refine),
+            );
+            let part = if placed {
+                turned(
+                    &flat,
+                    [0.4, -0.7, 1.1],
+                    [35.0 * scale, -20.0 * scale, 15.0 * scale],
+                )
+            } else {
+                flat
+            };
+            let brep = prepare(&model_of(&part))
+                .unwrap()
+                .brep(true, true, true)
+                .unwrap();
+            (
+                brep.faces.len(),
+                brep.planar_faces,
+                brep.cylindrical_faces,
+                brep.toroidal_faces,
+            )
+        };
+        // 108 by 72 facets, a tenth of the size, ten times the size, turned and moved; and 144 by 96 (27,000
+        // triangles), turned or not. (Ten times the size at fewer facets than these is not found, with or
+        // without the fitting: the limits that are in millimetres and not in the data say it.)
+        let first = faces(12, 1.0, false);
+        assert_eq!(first.3, 1, "the torus: {first:?}");
+        let cases = [
+            (12, 0.1, false),
+            (12, 10.0, false),
+            (12, 1.0, true),
+            (16, 1.0, false),
+            (16, 1.0, true),
+        ];
+        for (refine, scale, placed) in cases {
+            assert_eq!(
+                faces(refine, scale, placed),
+                first,
+                "{refine}x, scale {scale}, placed {placed}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_fitting_may_add_is_the_largest_of_three_and_follows_the_size_of_the_part() {
+        let share = FIT_BUDGET_SHARES * precision::BOUNDARY_RELATIVE;
+        // A clean part declares almost nothing: the floor of its size is the budget.
+        assert_eq!(fit_budget(1e-6, 1e-6, 40.0), share * 40.0);
+        // Ten times the part, ten times the floor (what is absolute here would make a small part
+        // and a large one different parts).
+        assert!(
+            (fit_budget(1e-6, 1e-6, 400.0) / fit_budget(1e-6, 1e-6, 40.0) - 10.0).abs() < 1e-12
+        );
+        // A result that declares more than the floor keeps what it declares: never a sum.
+        assert_eq!(fit_budget(2.5e-3, 1e-6, 40.0), 2.5e-3);
+        assert_eq!(fit_budget(0.0, 5e-3, 40.0), 5e-3);
+    }
+
+    #[test]
+    fn a_noisy_part_comes_to_the_same_faces_at_any_size_and_one_beyond_the_limit_is_left_alone() {
+        use crate::testutil::{Tri, counterbore_beside_countersink, turned};
+        // The same counterbore and countersink with the corners of the cone off its surface by
+        // `noise` (more than the planar tolerance), made `scale` times as large and moved far from
+        // the origin: its size is 22 mm and 215 mm, and what its boundary may be off by (and so the
+        // floor of the budget of fitting) is 7.1e-4 mm and 7.1e-3 mm.
+        let part = |noise: f64, scale: f64| -> Vec<Tri> {
+            let part: Vec<Tri> = counterbore_beside_countersink(noise)
+                .iter()
+                .map(|t| t.map(|p| p.map(|x| (f64::from(x) * scale) as f32)))
+                .collect();
+            turned(
+                &part,
+                [0.0; 3],
+                [150.0 * scale, -150.0 * scale, 5.0 * scale],
+            )
+        };
+        for scale in [1.0, 10.0] {
+            let faces = |noise: f64| {
+                let solid = prepare(&model_of(&part(noise, scale))).unwrap();
+                let floor = planar::grow(&solid.mesh, &solid.topology).boundary_tolerance;
+                let plain = solid.brep_chords(true, true, true, true, false).unwrap();
+                let fitted = solid.brep_chords(true, true, true, true, true).unwrap();
+                // Fitting never leaves more faces, and where it adds to what the search without
+                // it declares it is within the floor.
+                assert!(fitted.faces.len() <= plain.faces.len());
+                let declared = |b: &Brep| b.deviation.max(edge_mismatch(b));
+                assert!(declared(&fitted) <= declared(&plain).max(floor));
+                fitted.faces.len()
+            };
+            // The same share of the size of the part either side of what the boundary may be off by:
+            // within it the cone is found (seven faces), beyond it the corners are no corners of a
+            // cone and every triangle is a face of its own, in the search with fitting as well.
+            assert_eq!(faces(5.5e-4), 7, "scale {scale}");
+            assert_eq!(faces(6.5e-4), 295, "scale {scale}");
+        }
+    }
+
+    #[test]
+    fn what_the_facets_leave_of_a_round_part_is_its_chord_volume_at_any_size_and_turn() {
+        use crate::testutil::{holed_prism, polygon, prism, square_with_round_hole, turned};
+        use std::f64::consts::PI;
+        let area = |p: &[[f32; 2]]| {
+            let n = p.len();
+            (0..n)
+                .map(|i| {
+                    let (a, b) = (p[i].map(f64::from), p[(i + 1) % n].map(f64::from));
+                    (a[0] * b[1] - a[1] * b[0]) / 2.0
+                })
+                .sum::<f64>()
+        };
+        for (scale, turn) in [(1.0, false), (0.1, false), (10.0, true), (0.1, true)] {
+            let (radius, height) = (8.0 * scale, 15.0 * scale);
+            let (outer, inner) = square_with_round_hole(20.0 * scale, 5, 6.0 * scale);
+            // A pin of 20 facets, which the true cylinder is larger than, and a hole of 20, which it is
+            // larger than as well: the part has more volume and less.
+            let pin = polygon(20, radius, [0.0, 0.0], 0.3);
+            let parts = [
+                (
+                    prism(&pin, 0.0, height as f32),
+                    PI * radius * radius - area(&pin),
+                ),
+                (
+                    holed_prism(&outer, &inner, 0.0, height as f32),
+                    area(&inner) - PI * (6.0 * scale).powi(2),
+                ),
+            ];
+            for (part, exact) in parts {
+                let part = if turn {
+                    turned(
+                        &part,
+                        [0.4, -0.7, 1.1],
+                        [35.0 * scale, -20.0 * scale, 9.0 * scale],
+                    )
+                } else {
+                    part
+                };
+                let solid = prepare(&model_of(&part)).unwrap();
+                let brep = solid.brep_chords(true, true, true, true, false).unwrap();
+                assert_eq!(brep.cylindrical_faces, 1, "scale {scale}, turned {turn}");
+                let found: f64 = brep.chord_volumes(&solid.mesh).iter().sum();
+                let exact = exact * height;
+                assert!(
+                    (found - exact).abs() <= 0.03 * exact.abs(),
+                    "scale {scale}, turned {turn}: {found} against {exact}"
+                );
+                assert!(mesh_volume(&solid.mesh) > 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn fitting_may_add_half_the_allowance_of_the_check_to_the_chords_at_any_size() {
+        for scale in [0.1f64, 1.0, 10.0] {
+            let cube = scale.powi(3);
+            let allowed =
+                |found: f64, base: f64| chords_allowed(found * cube, base * cube, 1000.0 * cube);
+            // Nothing added, or less than 5e-4 of the volume (0.5 of 1000): allowed, a hole or not.
+            assert!(allowed(-3.0, -3.0) && allowed(-3.4, -3.0) && allowed(3.4, -3.0));
+            assert!(allowed(0.0, 2.0) && allowed(0.4, 0.0) && allowed(-0.4, 0.0));
+            // More than that: refused, from the other side as well.
+            assert!(!allowed(3.6, -3.0) && !allowed(-3.6, 3.0) && !allowed(-3.6, 0.0));
+            assert!(!allowed(10.0, -2.4));
+        }
+    }
+
+    #[test]
+    fn two_cylinders_that_cross_are_the_same_faces_at_any_size_turn_and_mesh() {
+        use crate::testutil::{Tri, pin_with_cross_hole, turned};
+        // A pin and a hole across it: the wall of the hole is zigzag triangles between two saddle curves.
+        let part = |scale: f64, turn: bool, nodes: usize| -> Vec<Tri> {
+            let part: Vec<Tri> = pin_with_cross_hole(
+                6.0 * scale,
+                30.0 * scale,
+                2.5 * scale,
+                15.0 * scale,
+                96,
+                nodes,
+                true,
+            );
+            if turn {
+                turned(
+                    &part,
+                    [0.4, -0.7, 1.1],
+                    [35.0 * scale, -20.0 * scale, 15.0 * scale],
+                )
+            } else {
+                part
+            }
+        };
+        for (scale, turn, nodes) in [
+            (1.0, false, 48),
+            (0.1, false, 48),
+            (10.0, false, 48),
+            (1.0, true, 48),
+            (10.0, true, 96),
+            (0.1, true, 24),
+        ] {
+            let solid = prepare(&model_of(&part(scale, turn, nodes))).unwrap();
+            let fitted = solid.brep_chords(true, true, true, true, true).unwrap();
+            assert_eq!(
+                (fitted.faces.len(), fitted.cylindrical_faces),
+                (4, 2),
+                "scale {scale}, turned {turn}, {nodes} nodes"
+            );
+            let size = planar::size_of(&solid.mesh);
+            assert!(fitted.deviation.max(edge_mismatch(&fitted)) <= 3e-4 * size);
+        }
+    }
+
     #[test]
     fn fitting_leaves_fewer_faces_and_declares_no_more_than_the_search_without_it() {
         use crate::testutil::{
@@ -679,7 +951,11 @@ mod tests {
                 fitted.faces.len(),
                 plain.faces.len()
             );
-            let noise = planar::tolerance(&solid.mesh);
+            let noise = fit_budget(
+                0.0,
+                planar::tolerance(&solid.mesh),
+                planar::size_of(&solid.mesh),
+            );
             assert!(
                 declared(&fitted) <= declared(&plain).max(noise),
                 "{name}: {:e} against {:e}",

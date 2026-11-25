@@ -3,6 +3,17 @@
 One short entry per result, newest first: what is new for whoever uses the program. How well each part is verified is
 in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadmap).
 
+## 2026-11-25
+
+- **Fillets, chamfers and bores that the mesh of a CAD gives with chords are kept wherever the part lies.** A curved face that ends against faces
+  nothing recognised (a free-form blend) is the exact surface with straight chords for its edge, and the program gave it back to triangles when
+  the chords were off by more than a limit that follows the largest coordinate of the part and not its size, so that a part within 20 mm of its
+  origin lost them (the thermistor holder of the truth bench: 1.2e-4 mm against chords of 1.8 to 2.7e-3). The cap is now twice 3.3e-5 of the size
+  of the part, as it already was far from the origin, unless that leaves a curved face thinner than sixteen of the uncertainties the file declares:
+  then the file is built as before. On the 46 CAD parts of the truth bench (medium mesh) 18 parts change and none gets worse: true faces found
+  74.1% to 75.6%, faces of the files 253,126 to 234,884, the largest declared uncertainty of a changed file 2.3e-4 of the diagonal (2.6e-4 at the coarse mesh). Not tried in Fusion:
+  the uncertainty a file declares is larger on the parts that change (the thermistor holder 7.2e-3 mm). See [the note](design/rounds-design.md#the-cap-of-a-chord-follows-the-size-of-the-part-not-where-it-lies).
+
 ## 2026-11-23
 
 - **Fillets and rounds as tubes with `--nurbs`.** Where the loose facets between two recognised faces are the fillet or round of a ball

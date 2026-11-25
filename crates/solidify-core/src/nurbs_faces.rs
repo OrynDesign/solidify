@@ -177,8 +177,8 @@ struct World<'a> {
     topology: Topology,
     /// The plane of every flat face that is no facet of a curved surface.
     planes: Vec<Option<Plane>>,
-    /// The box of the mesh.
-    bounds: [[f64; 3]; 2],
+    /// The size of the mesh, its diameter ([`crate::precision::diameter`]): the same turned or moved.
+    size: f64,
     /// The area of the mesh and its volume.
     area: f64,
     volume: f64,
@@ -227,11 +227,11 @@ impl<'a> World<'a> {
             options,
             users,
             triangles,
-            bounds,
             sag: facet_sags(mesh, &topology, options.crease_degrees.to_radians()),
             noise: noise_bound(&mesh.vertices).max(0.5 * mesh.resolution),
             topology,
             planes: plane_faces(analysis, options),
+            size: crate::precision::diameter(&mesh.vertices),
             area,
             volume: volume.abs(),
             shape: Shape::of(mesh),
@@ -843,8 +843,7 @@ fn blend_replacements(
         radii: (smallest, widest),
     };
     let tolerance = crate::planar::tolerance(mesh);
-    let diagonal = norm(sub(world.bounds[1], world.bounds[0]));
-    let boundary = crate::precision::boundary_limit(tolerance, diagonal, mesh.resolution);
+    let boundary = crate::precision::boundary_limit(tolerance, world.size, mesh.resolution);
     let mut out = Vec::new();
     for segment in blend::find(&strip, tolerance, boundary) {
         let (a, b) = (
@@ -1113,12 +1112,13 @@ fn contact_curves(
                 continue;
             };
             let miss = |p: [f64; 3]| own.at(p).map_or(f64::INFINITY, |(d, _)| d.abs());
-            let Some(mut curve) = BSpline::thinned(&through, &miss, tolerance / 4.0) else {
+            let Some(mut curve) = BSpline::thinned(&through, &miss, tolerance / 4.0, None) else {
                 continue;
             };
             curve.set_ends(
                 brep.points[nodes[0] as usize],
                 brep.points[nodes[1] as usize],
+                None,
             );
             // the face has the chain backwards in a row in a loop of its own, or the edges could not be told apart
             let back: Vec<Oriented> = chords
@@ -1476,6 +1476,7 @@ fn curved_run(
     let moved = spline.set_ends(
         brep.points[nodes[0] as usize],
         brep.points[nodes[1] as usize],
+        None,
     );
     (moved <= options.tolerance).then_some(Curved {
         chords,

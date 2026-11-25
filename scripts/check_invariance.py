@@ -14,7 +14,7 @@ variants and converts each with `solidify convert` (the default mode, one conver
   rotq     only for a file whose numbers lie on a lattice (`precision.rs::lattice_step`): rot1 rounded to the same step
   x0.1     the coordinates times 0.1, x10: times 10, x25.4: times 25.4 (a change of unit; the unit stays mm)
   x10q     only for a file on a lattice (also x0.1q, x25.4q): the product rounded to the scaled step, as a re-export would
-  shift    moved ten diagonals away from the origin (a known gap of the roadmap: listed apart, never counted as an anomaly)
+  shift    moved ten diagonals away from the origin (a known gap: a group of its own, POSITION lines and a count, never an anomaly)
 
 A part that is recognised as it is must give the same faces in every variant (the sizes in the same units as the
 original once divided by the scale). Per variant: the faces and the STEP bytes, the largest deviation and the uncertainty
@@ -280,6 +280,15 @@ def main():
     odd = [r for r in rows if r["anomaly"]]
     for r in odd:
         print("ANOMALY %s %s [%s]: faces %s, %.2f of the original" % (r["model"], r["variant"], r["bin"], r["faces"], r["faces_ratio"]))
+    # the copies far from the origin are a group of their own: the noise of the numbers there is real, and the limits that follow
+    # the largest coordinate follow it, so they are told apart and never counted with the anomalies of the normal copies
+    far = [r for r in rows if r["status"] == "ok" and r["position"] and r["faces_ratio"] is not None]
+    for r in far:
+        if not band[0] <= r["faces_ratio"] <= band[1]:
+            print("POSITION %s %s [%s]: faces %s, %.2f of the original (not counted)" % (r["model"], r["variant"], r["bin"], r["faces"], r["faces_ratio"]))
+    normal = [r for r in rows if r["status"] == "ok" and not r["position"] and r["variant"] != "orig" and r["faces_ratio"] is not None]
+    print("anomalies: %d of %d copies; far from the origin, outside the band and not counted: %d of %d"
+          % (len(odd), len(normal), sum(1 for r in far if not band[0] <= r["faces_ratio"] <= band[1]), len(far)))
     sys.exit(1 if odd or bad else 0)
 
 

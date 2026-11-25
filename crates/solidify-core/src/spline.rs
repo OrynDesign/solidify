@@ -59,6 +59,17 @@ impl BSpline {
     /// last are the same. `None` when there are fewer than [`MIN_POINTS`] of them, two
     /// consecutive ones are the same, or the system cannot be solved.
     pub(crate) fn interpolate(through: &[[f64; 3]]) -> Option<BSpline> {
+        BSpline::interpolate_ending(through, None)
+    }
+
+    /// [`BSpline::interpolate`] of an open curve whose directions at its two ends are known (the surfaces it
+    /// runs along say them): the unit directions, forward at both ends, take the place of the ones that the
+    /// first and last three points suggest, with the length of those (a bend of a tenth of a degree is
+    /// what three points of a curve that turns give, and the edge that goes on from the end has the true one).
+    pub(crate) fn interpolate_ending(
+        through: &[[f64; 3]],
+        ends: Option<[[f64; 3]; 2]>,
+    ) -> Option<BSpline> {
         let count = through.len();
         if count < MIN_POINTS {
             return None;
@@ -97,10 +108,23 @@ impl BSpline {
             );
             (d, d)
         } else {
-            (
+            let (d0, dn) = (
                 end_tangent(through, &u, [0, 1, 2]),
                 end_tangent(through, &u, [n, n - 1, n - 2]),
-            )
+            );
+            // The known direction, as long as the estimate and pointing the way it does.
+            let along = |known: [f64; 3], estimate: [f64; 3]| -> [f64; 3] {
+                let side = if dot(known, estimate) < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                known.map(|x| x * side * norm(estimate))
+            };
+            match ends {
+                Some([first, last]) => (along(first, d0), along(last, dn)),
+                None => (d0, dn),
+            }
         };
 
         // The knots: the first and last four, and the averages of three parameters.
@@ -154,6 +178,7 @@ impl BSpline {
         through: &[[f64; 3]],
         miss: &dyn Fn([f64; 3]) -> f64,
         limit: f64,
+        ends: Option<[[f64; 3]; 2]>,
     ) -> Option<BSpline> {
         let last = through.len().checked_sub(1)?;
         for step in [16usize, 8, 6, 4, 3, 2] {
@@ -167,7 +192,7 @@ impl BSpline {
             }
             kept.push(last);
             let subset: Vec<[f64; 3]> = kept.iter().map(|&k| through[k]).collect();
-            let Some(curve) = BSpline::interpolate(&subset) else {
+            let Some(curve) = BSpline::interpolate_ending(&subset, ends) else {
                 continue;
             };
             // Halfway between the points it keeps (the parameter is the length along them).
@@ -185,7 +210,7 @@ impl BSpline {
                 return Some(curve);
             }
         }
-        BSpline::interpolate(through)
+        BSpline::interpolate_ending(through, ends)
     }
 
     /// Is the curve closed (its two ends are the same point)?
@@ -296,14 +321,40 @@ impl BSpline {
     }
 
     /// Makes the curve start at `start` and end at `end` (its first and last control point:
-    /// the curve is clamped), and returns how far each end moved, the larger.
-    pub(crate) fn set_ends(&mut self, start: [f64; 3], end: [f64; 3]) -> f64 {
+    /// the curve is clamped), and returns how far each end moved, the larger. The control point
+    /// next to each end goes with it, so that the direction at the end (the line between the two,
+    /// for a clamped curve) is the one it had: an end moved a micron on a curve whose first span is
+    /// a millimetre long would otherwise turn it by a twentieth of a degree.
+    pub(crate) fn set_ends(
+        &mut self,
+        start: [f64; 3],
+        end: [f64; 3],
+        directions: Option<[[f64; 3]; 2]>,
+    ) -> f64 {
         let last = self.points.len() - 1;
-        let moved = norm(sub(self.points[0], start)).max(norm(sub(self.points[last], end)));
-        self.points[0] = start;
-        self.points[last] = end;
+        let (by_start, by_end) = (sub(start, self.points[0]), sub(end, self.points[last]));
+        for (k, by) in [
+            (0, by_start),
+            (1, by_start),
+            (last, by_end),
+            (last - 1, by_end),
+        ] {
+            self.points[k] = std::array::from_fn(|i| self.points[k][i] + by[i]);
+        }
+        // Where the surfaces it runs along say which way the curve leaves its ends (the corner is not
+        // where the curve was made to end, and the direction there is not quite that of the end it had),
+        // the control point next to each end is turned about it to that direction.
+        if let Some([first, last_direction]) = directions {
+            for (end_point, next, known) in [(0, 1, first), (last, last - 1, last_direction)] {
+                let leg = sub(self.points[next], self.points[end_point]);
+                let side = if dot(known, leg) < 0.0 { -1.0 } else { 1.0 };
+                self.points[next] = std::array::from_fn(|i| {
+                    self.points[end_point][i] + known[i] * side * norm(leg)
+                });
+            }
+        }
         self.samples = Samples::default();
-        moved
+        norm(by_start).max(norm(by_end))
     }
 
     /// The same curve moved by `by`.
@@ -461,6 +512,7 @@ impl Banded {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::validate::cross;
 
     fn circle(n: usize, radius: f64, from: f64, to: f64) -> Vec<[f64; 3]> {
         (0..=n)
@@ -666,5 +718,50 @@ mod tests {
         let curve = BSpline::interpolate(&points).expect("a curve");
         assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
         assert!(distance(curve.point(0.5), points[10_000]) < 1e-3);
+    }
+
+    /// The angle between the direction of the curve at `t` and `along`, in radians.
+    fn off_direction(curve: &BSpline, t: f64, along: [f64; 3]) -> f64 {
+        let d = curve.tangent(t);
+        (norm(cross(d, along)) / (norm(d) * norm(along))).asin()
+    }
+
+    #[test]
+    fn an_end_moved_a_hair_keeps_its_direction_and_can_be_given_another() {
+        // A quarter of a circle through six points, at several sizes (the numbers are all in proportion): the
+        // ends are moved by a thousandth of the radius along the curve and across it.
+        for radius in [0.1, 1.0, 10.0] {
+            let points = circle(5, radius, 0.0, std::f64::consts::FRAC_PI_2);
+            let curve = BSpline::interpolate(&points).expect("a curve");
+            let (first, last) = (curve.tangent(0.0), curve.tangent(1.0));
+            let (start, end) = (
+                [
+                    points[0][0] + 1e-3 * radius,
+                    points[0][1] + 2e-3 * radius,
+                    1.5,
+                ],
+                [
+                    points[5][0] - 3e-3 * radius,
+                    points[5][1] - 1e-3 * radius,
+                    1.5,
+                ],
+            );
+            let mut kept = curve.clone();
+            let moved = kept.set_ends(start, end, None);
+            assert!((moved - 3.2e-3 * radius).abs() < 3e-4 * radius, "{moved:e}");
+            assert!(distance(kept.point(0.0), start) < 1e-12 * radius);
+            assert!(distance(kept.point(1.0), end) < 1e-12 * radius);
+            assert!(
+                off_direction(&kept, 0.0, first) < 1e-12 && off_direction(&kept, 1.0, last) < 1e-12
+            );
+            // Given directions, it leaves along them, the way it went before.
+            let (a, b) = ([0.3, 0.9, 0.1], [-0.8, -0.2, 0.4]);
+            let unit = |v: [f64; 3]| v.map(|x| x / norm(v));
+            let mut aimed = curve.clone();
+            aimed.set_ends(start, end, Some([unit(a), unit(b)]));
+            assert!(distance(aimed.point(0.0), start) < 1e-12 * radius);
+            assert!(off_direction(&aimed, 0.0, a) < 1e-12 && off_direction(&aimed, 1.0, b) < 1e-12);
+            assert!(dot(aimed.tangent(0.0), first) > 0.0 && dot(aimed.tangent(1.0), last) > 0.0);
+        }
     }
 }

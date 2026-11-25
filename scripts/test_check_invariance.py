@@ -178,6 +178,8 @@ class Runs(unittest.TestCase):
         self.assertNotIn("ANOMALY part.stl rot", out)
         self.assertNotIn("ANOMALY part.stl x0.1", out)
         self.assertNotIn("ANOMALY part.stl shift", out)  # over the limit as well, but the shift is a known gap: listed apart
+        self.assertIn("POSITION part.stl shift [fake]: faces 18, 3.00 of the original (not counted)", out)
+        self.assertIn("anomalies: 2 of 5 copies; far from the origin, outside the band and not counted: 1 of 1", out)
         self.assertIn("position", out)
         with open(out_json) as f:
             data = json.load(f)
@@ -197,7 +199,7 @@ class Runs(unittest.TestCase):
     def test_an_invariant_converter_passes_and_only_takes_the_named_variants(self):
         code, out = self.run_tool("--bin", "fake=" + self.solidify, "--only", "rot1,x10", "--no-verify", self.model, FAKE_BIG="1e9")
         self.assertEqual(code, 0, out)
-        self.assertEqual([l.split()[1] for l in out.splitlines()[2:]], ["orig", "rot1", "x10"])
+        self.assertEqual([l.split()[1] for l in out.splitlines()[2:-1]], ["orig", "rot1", "x10"])  # the last line is the count
 
     def test_an_unknown_variant_is_refused(self):
         code, out = self.run_tool("--bin", "fake=" + self.solidify, "--only", "x11", self.model)

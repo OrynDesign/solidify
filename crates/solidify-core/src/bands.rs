@@ -42,7 +42,7 @@ use crate::curved::{Cone, Curved, Sphere, Torus};
 use crate::cylinder::{
     Context, Cylinder, Edges, Found, PLANE_ANGLE, ROUGH, STRICT, analyse_arc_cuts, analyse_cuts,
     axis_of, boundary, design, finish, fit_circle, frame_of, is_a_patch_between_flat_faces,
-    start_direction,
+    start_direction, wrong_ends,
 };
 use crate::planar::FREE;
 use crate::validate::{dot, norm, sub};
@@ -77,6 +77,10 @@ const MIN_CIRCLE_POINTS: usize = 5;
 /// (the sag of a facet that takes up 84 degrees): a unit whose corners lie on the cylinder but
 /// whose middle is farther is a chord across it, not a facet.
 pub(crate) const MAX_SAG: f64 = 0.25;
+/// The middle of a facet of a cone, a torus or a sphere is at most this fraction of the length of the facet from the
+/// surface: neighbouring facets turn by 30 degrees at most (`cylinder::MAX_FACET_COS`), so the sag of a chord is 0.066
+/// of its length at most, and twice that is the limit.
+const MAX_CHORD_SAG: f64 = 0.125;
 /// A flat face along the axis whose middle is farther from a cylinder than this fraction of its
 /// radius is a chord across it, not a facet of it (the sag of a facet of 36 degrees).
 const CHORD_SAG: f64 = 0.05;
@@ -215,6 +219,22 @@ impl Units<'_> {
         } else {
             self.cx.triangle_normal(u - self.planar)
         }
+    }
+}
+
+/// Is a unit whose corners lie on `surface` a chord across it, not a facet of it? `off` is how far its middle is from
+/// the surface and `extent` the length of the unit. The wall of a hole that crosses a cylinder has no corner of its
+/// own: its triangles are chords between the two rims, with their middle far off it (a fourth of the radius). So are
+/// those of a hole that cuts a torus, which have it a fifth of their length off or more where a facet has a fifteenth
+/// of it (`MAX_CHORD_SAG`). Not for a cone or a sphere: what lies across them with its corners on them, flat quads of
+/// the rounding of a corner whose middle is a fifth of their length off a sphere, is another surface, and a band taken
+/// without it makes as many cones (5 to 85 degrees) of one torus, whose edges are chords of conics: a part of 220 mm went
+/// from 1,890 faces and 4e-5 mm of declared uncertainty to 1,818 and 0.15 mm.
+fn is_chord_across(surface: &Curved, off: f64, extent: f64) -> bool {
+    match surface {
+        Curved::Cylinder(c) => off > MAX_SAG * c.radius,
+        Curved::Torus(_) => off > MAX_CHORD_SAG * extent,
+        _ => false,
     }
 }
 
@@ -979,10 +999,13 @@ fn march_pass(
     }
     let edge_limit = cx.regions.boundary_tolerance.max(STRICT * tolerance);
     let mut faces_out: Vec<(u32, bool)> = Vec::with_capacity(members.len());
+    // How far the facets that stay are from the surface in their middle (their sag).
+    let mut sag = 0.0f64;
     for &m in &members {
         let mut centroid = [0.0; 3];
         let mut count = 0.0;
         let mut off = false;
+        let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
         units.corners(m, |v| {
             let p = cx.positions[v as usize];
             let limit = if on_edge.contains(&v) {
@@ -991,8 +1014,10 @@ fn march_pass(
                 STRICT * tolerance
             };
             off |= surface.distance(p).abs() > limit;
-            for (c, x) in centroid.iter_mut().zip(p) {
-                *c += x;
+            for (i, &x) in p.iter().enumerate() {
+                centroid[i] += x;
+                low[i] = low[i].min(x);
+                high[i] = high[i].max(x);
             }
             count += 1.0;
         });
@@ -1005,7 +1030,11 @@ fn march_pass(
         // A unit whose corners are all on a cylinder but which is not part of it: the wall of a
         // hole that crosses it has no corner of its own, its facets are chords between the two
         // rims, which cross the axis or lie across the surface. They belong to the other surface.
-        let apart = radius.is_some_and(|r| surface.distance(centroid).abs() > MAX_SAG * r);
+        let apart = is_chord_across(
+            &surface,
+            surface.distance(centroid).abs(),
+            norm(sub(high, low)),
+        );
         // A flat face along the axis that takes up a good angle about it and whose middle is well
         // off the cylinder (a twentieth of the radius: a facet of 36 degrees), with its corners on
         // it, is a chord across it (the D of a shaft, the flat that arcs end against), not a facet of
@@ -1020,12 +1049,19 @@ fn march_pass(
                 && is_wide(units, m, seed.axis, seed.origin, tolerance)
         });
         if side.abs() < 0.5 || apart || wide {
-            if radius.is_some() {
+            if radius.is_some() || apart {
                 continue;
             }
             return None;
         }
+        sag = sag.max(surface.distance(centroid).abs());
         faces_out.push((m, side > 0.0));
+    }
+    // A torus is all convex or all concave: what faces the other way than most of it is no facet of it, whatever its
+    // corners say (a plane that cuts it has its corners on it, as the wall of a slot does).
+    if matches!(surface, Curved::Torus(_)) {
+        let outward = faces_out.iter().filter(|&&(_, out)| out).count() * 2 > faces_out.len();
+        faces_out.retain(|&(_, out)| out == outward);
     }
     if faces_out.len() < members.len() {
         let kept: Vec<u32> = faces_out.iter().map(|&(m, _)| m).collect();
@@ -1145,11 +1181,31 @@ fn march_pass(
             // A torus that is a part of a ring may end against a flat face along any straight
             // edge too (the rounded rim of an arc meeting the chamfer of a straight side), which
             // is a chain of chords where the faces are allowed them.
-            Curved::Torus(_) if cx.regions.chords => Edges::Cone,
+            Curved::Torus(_) if cx.regions.chords => Edges::Torus,
             _ => Edges::Band,
         },
         radius.is_some() || matches!(surface, Curved::Cone(_)),
     )?;
+    // A torus may end against loose triangles only where they are the wall of a hole that cuts it: chords between
+    // rims that lie on it, whose middle is far from it (as for the units left out above). Anything else beside it
+    // is another surface that is not found, and the torus is no better found than it was. The chords of its edge
+    // end in `brep`, which gives them up beyond what `chord_limit` allows: such a torus is left alone too, and
+    // its units are free for what else may be found in them.
+    if matches!(surface, Curved::Torus(_))
+        && ends.walls.iter().any(|&(t, middle)| {
+            let corners = cx.triangles[t as usize].map(|v| cx.positions[v as usize]);
+            let middle_of_it: [f64; 3] =
+                std::array::from_fn(|i| (corners[0][i] + corners[1][i] + corners[2][i]) / 3.0);
+            let length = (0..3)
+                .map(|k| norm(sub(corners[k], corners[(k + 1) % 3])))
+                .fold(0.0, f64::max);
+            surface.distance(middle_of_it).abs() <= MAX_CHORD_SAG * length
+                || surface.distance(middle).abs()
+                    > crate::chords::chord_limit(cx.regions.boundary_tolerance, sag)
+        })
+    {
+        return None;
+    }
     let mut rings = ends.rings;
     let cylinder = radius.is_some();
     // Where another surface cuts a cylinder: the rim of a hole across it, or a tilted plane.
@@ -1179,13 +1235,14 @@ fn march_pass(
         },
         None => return None,
     };
-    // A cylinder ends at exactly two heights, or in curves that go round it or end it, as
-    // `cylinder.rs` demands; or its rings go on into its cuts and the whole boundary is loops of
-    // edges that lie all against flat faces (see `is_a_patch_between_flat_faces`).
+    // A cylinder ends at two heights or curves at least, as `cylinder.rs` demands (more where a rib or a ledge
+    // cuts it: every ring is the edge of a flat face square to the axis or of a surface found as well); or its
+    // rings go on into its cuts and the whole boundary is loops of edges that lie all against flat faces (see
+    // `is_a_patch_between_flat_faces`).
     let ends_made = rings.len() + loops.winding + loops.chains;
     if cylinder
-        && ends_made != 2
-        && !(ends_made < 2 && is_a_patch_between_flat_faces(cx, &ends.cuts, &loops, &owned))
+        && (wrong_ends(ends_made, &rings, &loops)
+            && !(ends_made < 2 && is_a_patch_between_flat_faces(cx, &ends.cuts, &loops, &owned)))
         || !cylinder && !sphere && (rings.is_empty() || rings.len() > 2)
     {
         return None;
@@ -1367,6 +1424,47 @@ mod tests {
     use crate::topology::Topology;
     use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
+    #[test]
+    fn a_unit_far_from_a_torus_is_a_chord_across_it_but_not_so_for_a_cone_or_a_sphere() {
+        use crate::curved::{Cone, Sphere, Torus};
+        let (axis, ref_dir) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let cylinder = Curved::Cylinder(Cylinder {
+            origin: [0.0; 3],
+            axis,
+            ref_dir,
+            radius: 4.0,
+            concave: false,
+        });
+        let torus = Curved::Torus(Torus {
+            centre: [0.0; 3],
+            axis,
+            ref_dir,
+            major: 10.0,
+            minor: 1.0,
+            concave: true,
+        });
+        let cone = Curved::Cone(Cone {
+            apex: [0.0; 3],
+            axis,
+            ref_dir,
+            half_angle: 0.5,
+            base: 1.0,
+            concave: false,
+        });
+        let sphere = Curved::Sphere(Sphere {
+            centre: [0.0; 3],
+            axis,
+            ref_dir,
+            radius: 5.0,
+            concave: false,
+        });
+        // A chord of the wall of a hole is far off the surface for its length; the facet of a tessellated one is not.
+        assert!(is_chord_across(&torus, 5.0, 17.0) && !is_chord_across(&torus, 0.02, 1.0));
+        assert!(is_chord_across(&cylinder, 1.5, 17.0) && !is_chord_across(&cylinder, 0.02, 1.0));
+        // A quad of another surface a fifth of its length off a sphere or a cone is no chord across them.
+        assert!(!is_chord_across(&sphere, 0.35, 1.75) && !is_chord_across(&cone, 0.35, 1.75));
+    }
+
     fn regions_of(triangles: &[Tri]) -> Regions {
         let mut builder = MeshBuilder::new();
         for t in triangles {
@@ -1504,9 +1602,9 @@ mod tests {
     }
 
     #[test]
-    fn a_ring_that_is_no_surface_leaves_everything_flat() {
-        // The chamfer ring wobbles: its corners are on no cone, so the cylinder it
-        // ends against has nothing to end against either.
+    fn a_ring_that_is_no_surface_leaves_the_chamfer_flat_and_the_wall_a_cylinder() {
+        // The chamfer ring wobbles: its corners are on no cone, so the chamfer stays flat; the wall
+        // under it is the cylinder it was, which ends against loose triangles along chords.
         let mut triangles = chamfered_pin();
         for t in &mut triangles {
             for p in t.iter_mut() {
@@ -1517,7 +1615,10 @@ mod tests {
                 }
             }
         }
-        assert!(regions_of(&triangles).curved.is_empty());
+        let regions = regions_of(&triangles);
+        assert!(of_kind(&regions, Kind::Cone).is_empty());
+        assert_eq!(of_kind(&regions, Kind::Cylinder).len(), 1);
+        assert_eq!(regions.curved.len(), 1);
     }
 
     #[test]

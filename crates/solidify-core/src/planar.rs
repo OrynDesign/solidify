@@ -36,7 +36,7 @@ pub(crate) const FREE: u32 = u32::MAX;
 const LONELY: u32 = u32::MAX - 1;
 
 /// The tolerance is this many units in the last place of the largest coordinate
-/// (the rounding of an `f32` coordinate is at most half of one).
+/// (the rounding of an `f32` coordinate is at most half of one)...
 const ULPS: f64 = 4.0;
 /// ...but never more than this fraction of the size of the model (a part far
 /// smaller than its distance from the origin has coordinates too coarse to
@@ -68,7 +68,10 @@ const SLIVER_DISTANCE: f64 = 0.5;
 /// numbers, at most one bound, and the fitted plane by as much again, so twice the bound keeps
 /// every flat corner. The noise is that of the whole mesh and not of the triangle: a program that
 /// turns and moves a mesh in `f32` leaves every vertex off by the rounding at the size of the largest
-/// numbers, also those that end near the origin.
+/// numbers, also those that end near the origin. Not more than two: the position battery collapses again (a sliver of
+/// 4e-5 beside a facet at 200 mm is taken into it). What is left is that this noise steps by a factor of two where the
+/// largest coordinate of an axis passes a power of two: a turn takes corpus-48 over such a step (3,787 faces, 1,468
+/// turned), and with six bounds it is 722 in every copy: a noise estimated without the steps is not built.
 const SLIVER_NOISE: f64 = 2.0;
 /// The noise of the numbers of a text file written with few digits, as a fraction of the step
 /// the digits were rounded to: a corner is off by half a step along each axis and by up to
@@ -120,6 +123,11 @@ pub(crate) struct Regions {
     /// The same for the distance of a vertex of the mesh from the result (the `Deviation:` of the
     /// command line).
     pub reach: f64,
+    /// The most that the curved faces of these regions may add to the volume of the part, or take from
+    /// it, beyond the facets they were found on, in cubic units (see `Brep::chord_volumes`): the faces
+    /// that add the most go back to triangles until they are under it. Unbounded for the search without
+    /// fitting.
+    pub chord_budget: f64,
     /// How far from its surface a corner of a region may lie when it is inside the surface: the
     /// tolerance of the interior, which every corner of a surface that is judged without being
     /// told where it is has to meet.
@@ -130,6 +138,13 @@ pub(crate) struct Regions {
     /// march over the units of a cone, a torus or a sphere (`bands::march_pass`), and `brep` for the
     /// corners and the chords of the faces that end against anything.
     pub boundary_tolerance: f64,
+    /// The base of the cap of a chord ([`precision::chord_base`]): the boundary limit, or the share of the size of
+    /// the part that a corner on an edge may be off its surface if that is more, whatever the position of the part.
+    pub chord_base: f64,
+    /// Whether `brep` caps the chords of the faces it builds by [`chord_base`](Regions::chord_base) or by the
+    /// boundary limit alone, as it did: `brep::build` turns it off when the wide cap leaves a curved face too thin
+    /// for the uncertainty that the file would declare ([`chords::THIN_DEVIATIONS`]).
+    pub wide_chords: bool,
     /// How far from its surface a corner can lie only because of the rounding of its numbers
     /// (see [`noise`]): what tells noise from geometry, which the tolerance, a multiple of
     /// it, does not.
@@ -148,8 +163,11 @@ impl Regions {
             fit: false,
             budget: f64::INFINITY,
             reach: f64::INFINITY,
+            chord_budget: f64::INFINITY,
             tolerance: 0.0,
             boundary_tolerance: 0.0,
+            chord_base: 0.0,
+            wide_chords: false,
             noise: 0.0,
         }
     }
@@ -210,20 +228,11 @@ impl Regions {
 /// How far from a plane a corner may lie in this mesh when its numbers are `f32`
 /// numbers that were never rounded further.
 pub(crate) fn tolerance(mesh: &Mesh) -> f64 {
-    let mut largest = 0.0f64;
-    let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
-    for vertex in &mesh.vertices {
-        for axis in 0..3 {
-            let c = f64::from(vertex[axis]);
-            largest = largest.max(c.abs());
-            low[axis] = low[axis].min(c);
-            high[axis] = high[axis].max(c);
-        }
-    }
     if mesh.vertices.is_empty() {
         return 0.0;
     }
-    let size = norm(sub(high, low));
+    let largest = precision::largest_coordinate(&mesh.vertices);
+    let size = precision::diameter(&mesh.vertices);
     (ULPS * f64::from(f32::EPSILON) * largest).min(MAX_FRACTION_OF_SIZE * size)
 }
 
@@ -254,25 +263,20 @@ pub(crate) fn grow(mesh: &Mesh, topology: &Topology) -> Regions {
     grow_at(mesh, topology, tolerance(mesh))
 }
 
-/// The size of the box around the mesh.
-fn size_of(mesh: &Mesh) -> f64 {
-    let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
-    for vertex in &mesh.vertices {
-        for axis in 0..3 {
-            let c = f64::from(vertex[axis]);
-            low[axis] = low[axis].min(c);
-            high[axis] = high[axis].max(c);
-        }
-    }
-    if mesh.vertices.is_empty() {
-        return 0.0;
-    }
-    norm(sub(high, low))
+/// The size of the mesh ([`precision::diameter`]: the same turned or moved, and in any unit).
+pub(crate) fn size_of(mesh: &Mesh) -> f64 {
+    precision::diameter(&mesh.vertices)
 }
 
 /// The planar regions of a mesh with a given tolerance.
 pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regions {
     let count = mesh.triangles.len();
+    let size = if tolerance > 0.0 { size_of(mesh) } else { 0.0 };
+    let boundary = if tolerance > 0.0 {
+        precision::boundary_limit(tolerance, size, mesh.resolution)
+    } else {
+        0.0
+    };
     let mut regions = Regions {
         region_of: vec![FREE; count],
         planes: Vec::new(),
@@ -282,12 +286,15 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
         fit: crate::fit::BY_DEFAULT,
         budget: f64::INFINITY,
         reach: f64::INFINITY,
+        chord_budget: f64::INFINITY,
         tolerance,
-        boundary_tolerance: if tolerance > 0.0 {
-            precision::boundary_limit(tolerance, size_of(mesh), mesh.resolution)
+        boundary_tolerance: boundary,
+        chord_base: if tolerance > 0.0 {
+            precision::chord_base(boundary, size)
         } else {
             0.0
         },
+        wide_chords: true,
         noise: noise(mesh),
     };
     if count == 0 || tolerance <= 0.0 {
@@ -555,7 +562,7 @@ pub(crate) fn smallest_eigenvector(mut a: [[f64; 3]; 3]) -> [f64; 3] {
 mod tests {
     use super::*;
     use crate::MeshBuilder;
-    use crate::testutil::{cube, rounded_ascii_stl, tilted_cube, voxels};
+    use crate::testutil::{Tri, cube, rounded_ascii_stl, tilted_cube, voxels};
 
     fn mesh_of(triangles: &[[[f32; 3]; 3]]) -> Mesh {
         let mut builder = MeshBuilder::new();
@@ -787,14 +794,85 @@ mod tests {
         }
     }
 
+    /// A prism over a polygon whose wall facets are columns of `quads` coplanar quads (two triangles each), as an
+    /// exporter that cuts finely writes a round pin: every corner of the wall is on the cylinder.
+    fn prism_of_columns(outline: &[[f64; 2]], height: f64, quads: usize) -> Vec<[[f64; 3]; 3]> {
+        let n = outline.len();
+        let mid = [
+            outline.iter().map(|p| p[0]).sum::<f64>() / n as f64,
+            outline.iter().map(|p| p[1]).sum::<f64>() / n as f64,
+        ];
+        let at = |k: usize, z: f64| [outline[k % n][0], outline[k % n][1], z];
+        let mut triangles = Vec::new();
+        for k in 0..n {
+            triangles.push([[mid[0], mid[1], height], at(k, height), at(k + 1, height)]);
+            triangles.push([[mid[0], mid[1], 0.0], at(k + 1, 0.0), at(k, 0.0)]);
+            for layer in 0..quads {
+                let (low, high) = (
+                    height * layer as f64 / quads as f64,
+                    height * (layer + 1) as f64 / quads as f64,
+                );
+                let (a, b, c, d) = (at(k, high), at(k, low), at(k + 1, low), at(k + 1, high));
+                triangles.push([a, b, c]);
+                triangles.push([a, c, d]);
+            }
+        }
+        // every triangle faces away from the middle of the solid
+        let inside = [mid[0], mid[1], height / 2.0];
+        for t in &mut triangles {
+            let (u, v) = (sub(t[1], t[0]), sub(t[2], t[0]));
+            let from = [0, 1, 2].map(|i| (t[0][i] + t[1][i] + t[2][i]) / 3.0 - inside[i]);
+            if dot(cross(u, v), from) < 0.0 {
+                t.swap(1, 2);
+            }
+        }
+        triangles
+    }
+
+    #[test]
+    fn a_pin_has_a_region_to_a_facet_of_its_wall_at_any_size_and_turned() {
+        // A regular 48-gon of radius 5 (a pin), 12 tall, every facet of the wall a column of 16 or 50 coplanar quads,
+        // at a tenth of the size, as it is and ten times as big, plain and turned about a skew axis and moved (the
+        // numbers of a part in a skew position are rounded to `f32` after the turn): the wall is 48 flat regions and
+        // the two ends 2 more, whatever the noise of the numbers.
+        let pin: Vec<[f64; 2]> = (0..48)
+            .map(|k| {
+                let a = std::f64::consts::TAU * f64::from(k) / 48.0;
+                [5.0 * a.cos(), 5.0 * a.sin()]
+            })
+            .collect();
+        for quads in [16, 50] {
+            for scale in [0.1, 1.0, 10.0] {
+                for (angles, shift) in [
+                    ([0.0; 3], [0.0; 3]),
+                    ([0.4, -0.7, 1.1], [35.0, -20.0, 15.0]),
+                ] {
+                    let part: Vec<Tri> = prism_of_columns(&pin, 12.0, quads)
+                        .iter()
+                        .map(|t| t.map(|v| v.map(|c| (c * scale) as f32)))
+                        .collect();
+                    let part = crate::testutil::turned(&part, angles, shift.map(|c| c * scale));
+                    let (_, regions) = regions_of(&part);
+                    assert_eq!(
+                        regions.planes.len(),
+                        50,
+                        "{quads} quads, x{scale}, turned {angles:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_regions_carry_the_limit_of_the_interior_and_the_wider_one_of_the_boundary() {
-        // A cube of 100 at 100 mm from the origin: a tolerance of 5e-5, a diagonal of 173 mm.
+        // A cube of 100 at 100 mm from the origin: a tolerance of 5e-5, a diagonal of 173 mm. The share of its size
+        // (5.7e-3) is far over 14 tolerances, which are the limit.
+        let diagonal = 100.0 * 3.0f64.sqrt();
         let (mesh, regions) = regions_of(&cube([100.0, 100.0, 100.0], 100.0, false));
         assert_eq!(regions.tolerance, tolerance(&mesh));
-        assert_eq!(regions.boundary_tolerance, 1e-3);
-        // Moved a hundred times further the interior tolerance is two orders larger and the boundary
-        // limit is what it was.
+        assert!((regions.boundary_tolerance - 14.0 * regions.tolerance).abs() < 1e-12);
+        // Moved a hundred times further the interior tolerance is two orders larger, 14 of them are more than the share
+        // of the size, and that is the limit (or the tolerance itself, when that is the larger).
         let far = cube([10_000.0, 100.0, 100.0], 100.0, false);
         let (_, away) = regions_of(&far);
         assert!(
@@ -802,14 +880,47 @@ mod tests {
             "{}",
             away.tolerance
         );
-        assert_eq!(away.boundary_tolerance, away.tolerance.max(1e-3));
-        // A part of 5 mm has the ceiling of its size, and none of the numbers is wider than the tolerance.
+        assert_eq!(
+            away.boundary_tolerance,
+            away.tolerance.max(3.3e-5 * diagonal)
+        );
+        // A part of 5 mm: 14 of its tolerances, and none of the numbers is wider than the tolerance.
         let (small, tiny) = regions_of(&cube([1.0, 1.0, 1.0], 5.0, false));
-        assert!((tiny.boundary_tolerance - 3e-5 * 5.0 * 3.0f64.sqrt()).abs() < 1e-12);
+        assert!((tiny.boundary_tolerance - 14.0 * tiny.tolerance).abs() < 1e-12);
         assert!(tiny.boundary_tolerance >= tiny.tolerance && tiny.tolerance == tolerance(&small));
         // A region set that nothing was grown for has neither.
         let none = Regions::none(3);
         assert_eq!((none.tolerance, none.boundary_tolerance), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_part_on_the_origin_has_a_tighter_boundary_limit_than_the_same_part_on_the_plate() {
+        // The limit is at most 14 tolerances, and the tolerance is four units in the last place of the largest coordinate:
+        // the cube of 20 centred on the origin has numbers up to 10, so its limit is 14 tolerances of 4.8e-6, and the same
+        // cube 100 mm away has numbers up to 110 and a limit 11 times as wide. That is the behaviour that is meant for a
+        // corner on an edge (the limit follows the noise of the numbers, which the share of the size alone does not: see
+        // `precision.rs`); the cap of the chords of a face that is built is not, because the sag of a chord is the
+        // deflection of the mesh.
+        let (_, origin) = regions_of(&cube([-10.0, -10.0, -10.0], 20.0, false));
+        let (_, plate) = regions_of(&cube([90.0, 90.0, 90.0], 20.0, false));
+        assert!((origin.boundary_tolerance - 14.0 * origin.tolerance).abs() < 1e-12);
+        assert!((plate.boundary_tolerance - 14.0 * plate.tolerance).abs() < 1e-12);
+        let ratio = plate.boundary_tolerance / origin.boundary_tolerance;
+        assert!((10.0..12.0).contains(&ratio), "{ratio}");
+        // ...and both are under the share of the size, 3.3e-5 of 34.6 mm: it is the cap that is the limit.
+        assert!(plate.boundary_tolerance < 3.3e-5 * 20.0 * 3.0f64.sqrt());
+        // The base of the cap of a chord is that share on the origin and on the plate alike.
+        let share = 3.3e-5 * 20.0 * 3.0f64.sqrt();
+        assert!(
+            (origin.chord_base - share).abs() < 1e-12,
+            "{}",
+            origin.chord_base
+        );
+        assert!(
+            (plate.chord_base - share).abs() < 1e-12,
+            "{}",
+            plate.chord_base
+        );
     }
 
     #[test]

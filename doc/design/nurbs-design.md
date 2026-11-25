@@ -149,7 +149,8 @@ where the outline runs along a blended face.
   radius that puts most vertices on the blend (a soft count, from a scale of 30 limits down to 1), then the facets all of
   whose corners are on it are one strip, and strips are taken one after the other.
 - **Thresholds, all derived.** On the blend is within twice the limit the program holds a corner to (the tolerance inside
-  a face, the boundary limit on an edge). A strip needs four vertices inside it that agree (the radius is one free number:
+  a face, the boundary limit on an edge: 3.3e-5 of the diameter of the part, at most 14 tolerances,
+  [tolerance-design.md](tolerance-design.md)). A strip needs four vertices inside it that agree (the radius is one free number:
   three more than it can fix) and two corners on each face to the limit; the faces turn by ten degrees at least
   (`GRAZING_SINE`, as in `brep.rs`) and by less than a fold back. The radii run from the shorter edges of the mesh of the patch
   (a smaller ball is not seen) to its second extent over the sine of ten degrees (the arc of a blend that turns by the least

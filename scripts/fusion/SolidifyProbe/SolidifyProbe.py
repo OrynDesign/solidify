@@ -231,6 +231,19 @@ def measure(body):
         return None
 
 
+def why_unreadable(body):
+    """For a body that `measure` could not read: what each of its properties gives, value or error (so a report says WHY)."""
+    found = {}
+    for name in ("isSolid", "isValid", "volume", "area", "faces", "edges", "vertices", "shells", "lumps"):
+        try:
+            value = getattr(body, name)
+            value = getattr(value, "count", value)  # a collection says how many it holds
+            found[name] = value if isinstance(value, (bool, int, float)) else L.clip(str(value))
+        except Exception as ex:
+            found[name] = L.clip("%s: %s" % (type(ex).__name__, ex))
+    return found
+
+
 def bbox_mm(body):
     box = None
     for name in ("preciseBoundingBox", "boundingBox"):  # the first is the tight one (newer API)
@@ -438,9 +451,12 @@ class Run:
                 self.open_progress()
             else:
                 self.report["progress_note"] = "Finestra di avanzamento disattivata da config.json (show_progress): niente pulsante Annulla."
+            base = self.cfg
             for index, path in enumerate(self.files):
                 self.check_cancel()
+                self.cfg = L.config_for_file(base, os.path.basename(path))
                 self.process_model(index, path)
+            self.cfg = base
         except Cancelled:
             cancelled = True
         except ScriptError as ex:
@@ -649,7 +665,8 @@ class Run:
             self.describe_import(design, model["import"])
             main = self.pick_main(design)
             if main is None:
-                model["status"], model["partial_reason"] = "parziale", "il documento non contiene corpi"
+                empty = not model["import"]["bodies"]
+                model["status"], model["partial_reason"] = "parziale", "il documento non contiene corpi" if empty else "i corpi importati non si leggono (vedi body_list)"
                 return
             ctx = ModelCtx(name, doc, design, main, lambda: self.reopen(ctx, path))
             ctx.blocked = model["import"].get("modeling_blocked")
@@ -685,6 +702,9 @@ class Run:
         for ci, bi, body in bodies:
             m = measure(body)
             if m is None:
+                if len(info["body_list"]) < 20:
+                    info["body_list"].append({"name": getattr(body, "name", None), "unreadable": why_unreadable(body)})
+                info["last_error"] = last_error(self.app)
                 continue
             volume, area = volume + m["volume_mm3"], area + m["area_mm2"]
             solids += 1 if m["solid"] else 0
@@ -1117,6 +1137,8 @@ def run(context):
         input_dir = choose_input(ui, config, warnings)
         if input_dir is None:
             return
+        if os.path.isfile(os.path.join(input_dir, "config.json")):  # a kit brings its own settings
+            config, warnings = L.load_config_for(input_dir, os.path.join(HERE, "config.json"))
         files = L.list_step_files(input_dir)
         if not files:
             ui.messageBox("Nessun file .step o .stp nella cartella:\n" + input_dir, TITLE)

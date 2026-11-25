@@ -277,6 +277,14 @@ class LimitsTests(FlowCase):
         self.assertTrue(os.path.exists(os.path.join(self.out, "fusion_report.md")))
         self.assertClean()
 
+    def test_a_kit_can_set_the_tests_of_each_file_by_the_prefix_of_its_name(self):
+        self.add_models("a-import.step", "b-full.step")
+        self.go(files={"a-": {"edges_per_class": 0, "faces_per_class": 0}})
+        a, b = self.report()["models"]
+        self.assertEqual((a["summary"]["tried"], a["sample"]["edges"], a["sample"]["faces"]), (0, [], []))  # a-: the import only
+        self.assertGreater(b["summary"]["tried"], 0)  # b-: the run's own settings
+        self.assertClean()
+
     def test_time_limit_during_the_scan_gives_no_tests_and_no_sample(self):
         self.add_models("good.step")
         self.go(time_limit_s=5)
@@ -356,6 +364,18 @@ class RobustnessTests(FlowCase):
         t = circle["tests"]["chamfer1"]
         self.assertEqual((t["exception"], t["error"], t.get("script_error")), ("ValueError", "3 : " + CIRCLE_MESSAGE, None))
         self.assertEqual(self.report()["models"][0]["summary"]["script_errors"], 0)
+
+    def test_a_body_that_cannot_be_read_says_why_and_is_not_called_empty(self):
+        self.add_models("sick.step")
+        fake.STATE["scenarios"] = {"sick.step": fake.Scenario(unreadable_body=True)}
+        self.go()
+        m = self.report()["models"][0]
+        self.assertEqual((m["import"]["bodies"], m["import"]["solids"]), (1, 0))
+        self.assertIn("RuntimeError", m["import"]["body_list"][0]["unreadable"]["volume"])
+        self.assertIn("body_list", m["partial_reason"])
+        with open(os.path.join(self.out, "fusion_report.md"), encoding="utf-8") as f:
+            self.assertIn("illeggibile", f.read())
+        self.assertClean()
 
     def test_a_feature_in_error_state_is_a_failure_with_its_message(self):
         self.add_models("warn.step")

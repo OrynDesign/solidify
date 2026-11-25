@@ -453,8 +453,8 @@ surfaces (as for the miters of two chamfers), and `chords.rs` does the same for 
 
 - **The face is the exact surface and its edges are the chords.** After the corners are placed the middle of every chord is measured
   against the surfaces it bounds, and the face goes back to its triangles when it is farther than `chords::chord_limit`: **1.5 times the
-  sag of the facets of the faces it bounds** (a chord is a mesh edge, as faithful as the mesh itself), **at most 2e-3 mm** and never
-  below the boundary limit. So does a corner that cannot be put on its surface within `Regions::boundary_tolerance`.
+  sag of the facets of the faces it bounds** (a chord is a mesh edge, as faithful as the mesh itself), **at most twice a share of the size of the
+  part (3.3e-5)** and never below the boundary limit. So does a corner that cannot be put on its surface within `Regions::boundary_tolerance`.
 - **The file says how far the chords are:** it goes into the declared uncertainty (the model E 5.6e-3 mm, model F 8.6e-3, the model A
   4.2e-3; the `Deviation:` line, which measures the vertices of the STL, says 2.0e-4, 2.3e-3 and 1.8e-4), and a file with chords keeps
   seven decimals in its positions: at six, three thin triangles of the model E (3 to 14 mm long, 0.03 to 0.5 mm wide) are no valid faces

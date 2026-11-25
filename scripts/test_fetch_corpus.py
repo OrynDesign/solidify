@@ -179,17 +179,17 @@ class Fetch(unittest.TestCase):
 
     def test_the_list_of_the_repository(self):
         models = fc.load_list(os.path.join(HERE, "corpus.json"))
-        self.assertTrue(30 <= len(models) <= 60)
+        self.assertGreaterEqual(sum(m["set"] == "test" for m in models), 30)  # a test model that moves to dev is replaced by a new one
         self.assertLessEqual(sum(m["bytes"] for m in models), 80 * 10 ** 6)
         self.assertTrue(all(1000 <= m["triangles"] <= 60000 for m in models))
         self.assertEqual(len({m["id"] for m in models}), len(models))
+        self.assertEqual(len({m["thing"] for m in models}), len(models))  # one model per source object
         kinds = {}
-        for m in sorted(models, key=lambda m: m["id"]):
+        for m in models:
             kinds.setdefault(m["kind"], []).append(m["set"])
         self.assertEqual(set(kinds), {"mechanical", "organic", "prismatic", "thin", "defective"})
-        for halves in kinds.values():  # in each kind, by id: dev, test, dev, test, ...
-            self.assertEqual(halves, [("dev", "test")[i % 2] for i in range(len(halves))])
-            self.assertGreaterEqual(len(halves) // 2, 3)  # every half has at least three of every kind
+        for halves in kinds.values():
+            self.assertGreaterEqual(min(halves.count("dev"), halves.count("test")), 3)  # every half has at least three of every kind
 
 
 if __name__ == "__main__":

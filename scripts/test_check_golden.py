@@ -64,6 +64,27 @@ sys.exit(1 if failing else 0)
 '''
 
 
+FAKE_FIDELITY = r'''#!/usr/bin/env python3
+import json, os, sys
+out = sys.argv[sys.argv.index("--json") + 1]
+if os.environ.get("FAKE_FIDELITY_CRASH"):
+    sys.exit(2)  # no file written
+failing = [f for f in os.environ.get("FAKE_FIDELITY_FAIL", "").split(",") if f]
+json.dump({"format": "solidify-fidelity", "version": 1, "verdict": "FAIL" if failing else "PASS", "failed": failing,
+           "faces": [{"ratio": 0.4}, {"ratio": 25.0 if failing else 0.1}]}, open(out, "w"))
+sys.exit(1 if failing else 0)
+'''
+
+FAKE_EXACTNESS = r'''#!/usr/bin/env python3
+import json, os, sys
+if os.environ.get("FAKE_EXACTNESS_CRASH"):
+    sys.exit(2)  # no file written
+off = float(os.environ.get("FAKE_EXACTNESS_OFF", "0.01"))
+json.dump({"format": "solidify-exactness", "version": 1, "corners": 100, "off_share": off, "off_max": 3e-6, "joints": 12,
+           "joints_over": 2 if off > 0.5 else 0, "joint_max": 0.3 if off > 0.5 else 1e-5}, open(sys.argv[sys.argv.index("--json") + 1], "w"))
+'''
+
+
 def script(folder, name, text):
     path = os.path.join(folder, name)
     with open(path, "w") as f:
@@ -161,7 +182,9 @@ class SelectAndCompare(unittest.TestCase):
         self.assertEqual(struct.unpack("<12f", data[84:132])[3:6], (11.0, 20.0, 30.0))  # the first vertex
 
     def run_gate(self, *args, **env):
-        p = subprocess.run([sys.executable, os.path.join(HERE, "check_golden.py")] + list(args), stdout=subprocess.PIPE,
+        args = list(args) if "--fidelity" in args else ["--no-fidelity"] + list(args)  # the fake files are no STEP: only the tests of fidelity run it
+        args = args if "--exactness" in args else ["--no-exactness"] + args  # ...and of exactness
+        p = subprocess.run([sys.executable, os.path.join(HERE, "check_golden.py")] + args, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, universal_newlines=True, env=dict(os.environ, **env))
         return p.returncode, p.stdout
 
@@ -219,6 +242,90 @@ class SelectAndCompare(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("WORSE part.stl: uncertainty 2.00e-03 is above 3e-04 of the diagonal (1.50e-03)", out)
 
+    def test_fidelity_is_one_check_more_in_the_default_mode_and_information_with_nurbs(self):
+        solidify = script(self.dir, "solidify", FAKE_SOLIDIFY)
+        verify = script(self.dir, "verify_step.py", FAKE_VERIFY)
+        fidelity = script(self.dir, "check_fidelity.py", FAKE_FIDELITY)
+        model = os.path.join(self.dir, "part.stl")
+        open(model, "wb").close()
+        clean, bad, now = (os.path.join(self.dir, n) for n in ("clean.json", "bad.json", "now.json"))
+        common = ["--bin", solidify, "--verify", verify, "--fidelity", fidelity, "--no-clean", model]
+        self.assertEqual(self.run_gate("--out", clean, *common)[0], 0)
+        with open(clean) as f:
+            self.assertEqual(json.load(f)["models"][0]["fidelity"], {"ok": True, "failed": [], "worst_ratio": 0.4})
+        code, out = self.run_gate("--out", now, "--compare", clean, *common, FAKE_FIDELITY_FAIL="surface")
+        self.assertEqual(code, 1, out)  # a new failure of the default mode is worse
+        self.assertIn("WORSE part.stl: occ: fidelity", out)
+        self.assertEqual(self.run_gate("--out", bad, *common, FAKE_FIDELITY_FAIL="surface")[0], 0)
+        code, out = self.run_gate("--out", now, "--compare", bad, *common, FAKE_FIDELITY_FAIL="surface")
+        self.assertEqual(code, 0, out)  # failed in the baseline already: known
+        self.assertIn("known part.stl: occ fidelity", out)
+        # --nurbs: what it finds is in the file and the table, and decides nothing
+        nclean, nbad = os.path.join(self.dir, "nclean.json"), os.path.join(self.dir, "nbad.json")
+        ncommon = ["--nurbs"] + common
+        self.assertEqual(self.run_gate("--out", nclean, *ncommon)[0], 0)
+        code, out = self.run_gate("--out", nbad, "--compare", nclean, *ncommon, FAKE_FIDELITY_FAIL="surface")
+        self.assertEqual(code, 0, out)
+        self.assertIn("fidelity, information: worst ratio 25.0", out)
+        with open(nbad) as f:
+            self.assertEqual(json.load(f)["models"][0]["fidelity"]["ok"], False)
+        code, out = self.run_gate("--out", now, "--compare", nclean, *ncommon, FAKE_FIDELITY_CRASH="1")  # it did not run: said, not a crash
+        self.assertEqual(code, 0, out)
+        self.assertIn("fidelity, information: not run", out)
+        code, out = self.run_gate("--out", now, "--compare", clean, *common, FAKE_FIDELITY_CRASH="1")  # and in the default mode it is a failure
+        self.assertEqual(code, 1, out)
+        self.assertIn("WORSE part.stl: occ: fidelity", out)
+
+    def test_exactness_is_information_in_the_row_and_the_table_and_never_makes_a_run_worse(self):
+        solidify = script(self.dir, "solidify", FAKE_SOLIDIFY)
+        verify = script(self.dir, "verify_step.py", FAKE_VERIFY)
+        exactness = script(self.dir, "check_exactness.py", FAKE_EXACTNESS)
+        model = os.path.join(self.dir, "part.stl")
+        open(model, "wb").close()
+        clean, bad, now = (os.path.join(self.dir, n) for n in ("clean.json", "bad.json", "now.json"))
+        common = ["--bin", solidify, "--verify", verify, "--exactness", exactness, "--no-clean", model]
+        code, out = self.run_gate("--out", clean, *common)
+        self.assertEqual(code, 0, out)
+        self.assertIn("off%/joint", out)
+        self.assertIn("1.0/1e-05", out)  # 1% of the corners off, the largest joint 1e-5 degrees
+        with open(clean) as f:
+            row = json.load(f)["models"][0]
+        self.assertEqual((row["exactness"]["off_share"], row["exactness"]["joints_over"]), (0.01, 0))
+        # a file that is far less exact than the baseline is no worse: it is information
+        self.assertEqual(self.run_gate("--out", bad, *common, FAKE_EXACTNESS_OFF="0.9")[0], 0)
+        code, out = self.run_gate("--out", now, "--compare", clean, *common, FAKE_EXACTNESS_OFF="0.9")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("WORSE", out)
+        self.assertIn("90.0/3e-01", out)
+        # a run that did not measure it, or whose script crashed, has none, and is no worse for that
+        code, out = self.run_gate("--out", now, "--compare", clean, *common, FAKE_EXACTNESS_CRASH="1")
+        self.assertEqual(code, 0, out)
+        with open(now) as f:
+            self.assertIsNone(json.load(f)["models"][0]["exactness"])
+        code, out = self.run_gate("--out", now, "--compare", clean, "--bin", solidify, "--verify", verify, "--no-clean", model)
+        self.assertEqual(code, 0, out)
+        with open(now) as f:
+            self.assertIsNone(json.load(f)["models"][0]["exactness"])
+
+    def test_a_bounding_box_failure_of_nurbs_is_excused_only_where_fidelity_passes_the_faces(self):
+        solidify = script(self.dir, "solidify", FAKE_SOLIDIFY)
+        verify = script(self.dir, "verify_step.py", FAKE_VERIFY)
+        fidelity = script(self.dir, "check_fidelity.py", FAKE_FIDELITY)
+        model = os.path.join(self.dir, "part.stl")
+        open(model, "wb").close()
+        base, now = os.path.join(self.dir, "nurbs.json"), os.path.join(self.dir, "now.json")
+        common = ["--nurbs", "--bin", solidify, "--verify", verify, "--fidelity", fidelity, "--no-clean", model]
+        self.assertEqual(self.run_gate("--out", base, *common)[0], 0)
+        code, out = self.run_gate("--out", now, "--compare", base, *common, FAKE_VERIFY_FAIL="bounding box")
+        self.assertEqual(code, 0, out)  # only the box, and the faces pass: ok, with a note
+        self.assertIn("PASS (box by fidelity)", out)
+        code, out = self.run_gate("--out", now, "--compare", base, *common, FAKE_VERIFY_FAIL="bounding box", FAKE_FIDELITY_FAIL="surface")
+        self.assertEqual(code, 1, out)  # a face that wanders inside gets no excuse
+        self.assertIn("WORSE part.stl: occ: bounding box", out)
+        code, out = self.run_gate("--out", now, "--compare", base, *common, FAKE_VERIFY_FAIL="bounding box,volume")
+        self.assertEqual(code, 1, out)  # nor does a failure that is more than the box
+        self.assertIn("occ: bounding box, volume", out)
+
     def test_nurbs_mode_reads_the_output_and_marks_known_failures(self):
         solidify = script(self.dir, "solidify", FAKE_SOLIDIFY)
         verify = script(self.dir, "verify_step.py", FAKE_VERIFY)
@@ -268,7 +375,9 @@ class Corpus(unittest.TestCase):
         self.common = ["--corpus", self.folder, "--corpus-list", self.listing, "--set", "all", "--bin", self.solidify, "--verify", self.verify, "--no-clean"]
 
     def run_gate(self, *args, **env):
-        p = subprocess.run([sys.executable, os.path.join(HERE, "check_golden.py")] + list(args), stdout=subprocess.PIPE,
+        args = list(args) if "--fidelity" in args else ["--no-fidelity"] + list(args)  # the fake files are no STEP: only the tests of fidelity run it
+        args = args if "--exactness" in args else ["--no-exactness"] + args  # ...and of exactness
+        p = subprocess.run([sys.executable, os.path.join(HERE, "check_golden.py")] + args, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, universal_newlines=True, env=dict(os.environ, **env))
         return p.returncode, p.stdout
 

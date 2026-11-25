@@ -41,6 +41,29 @@ class ConfigTests(unittest.TestCase):
         for key, value in config.items():
             self.assertEqual(value, L.DEFAULTS[key], key)
 
+    def test_the_config_in_the_folder_of_the_files_wins(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as k:
+            beside = write(d, "config.json", json.dumps({"time_limit_s": 30}))
+            config, warnings = L.load_config_for(k, beside)  # no file in the kit: the one beside the script
+            self.assertEqual((config["time_limit_s"], warnings), (30, []))
+            write(k, "config.json", json.dumps({"edges_per_class": 0, "time_limit_s": 600}))
+            config, warnings = L.load_config_for(k, beside)  # the kit's, whole: not merged with the other
+            self.assertEqual((config["edges_per_class"], config["time_limit_s"]), (0, 600))
+            self.assertEqual(len(warnings), 1)
+
+    def test_a_kit_that_mixes_tests_sets_them_by_the_prefix_of_the_file_name(self):
+        files = {"a-": {"edges_per_class": 0, "faces_per_class": 0}, "a-long": {"time_limit_s": 600}, "b-": {"faces_per_class": 200, "show_progress": False, "nope": 1, "pull_mm": [0]}}
+        with tempfile.TemporaryDirectory() as d:
+            config, warnings = L.load_config(write(d, "config.json", json.dumps({"edges_per_class": 8, "files": files})))
+        self.assertEqual(len(warnings), 3)  # show_progress, nope and pull_mm [0] are left out
+        self.assertEqual(config["files"]["b-"], {"faces_per_class": 200})
+        run = lambda name: L.config_for_file(config, name)
+        self.assertEqual((run("c-x.step")["edges_per_class"], run("c-x.step")["faces_per_class"]), (8, 4))  # no prefix: the run's own
+        self.assertEqual((run("a-x.step")["edges_per_class"], run("a-x.step")["faces_per_class"]), (0, 0))
+        self.assertEqual((run("a-long.step")["time_limit_s"], run("a-long.step")["edges_per_class"]), (600, 8))  # the longest prefix only
+        self.assertEqual(run("b-1.step")["faces_per_class"], 200)
+        self.assertEqual(config["faces_per_class"], 4)  # the run's config is not changed
+
     def test_show_progress_is_a_boolean(self):
         with tempfile.TemporaryDirectory() as d:
             config, warnings = L.load_config(write(d, "a.json", json.dumps({"show_progress": False})))

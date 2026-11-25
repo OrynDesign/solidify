@@ -691,6 +691,7 @@ fn march(units: &Units, cap: u32, run: &Run, taken: &[bool]) -> Vec<Found> {
             &through,
             &|p| norm(sub(p, dense.closest(p).1)),
             tolerance / 4.0,
+            None,
         ) else {
             return Piece::No;
         };

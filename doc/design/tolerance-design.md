@@ -55,15 +55,25 @@ SLIVER_NOISE * noise)` with `SLIVER_DISTANCE = 0.5`, **`SLIVER_NOISE = 2`** and 
 - Effect on the real models: at most 0.4% more faces (small triangles 3 to 4 noise bounds off the plane of their face, merged
   before, free now), deviation and STEP size unchanged.
 
-**The limit for the corners on a boundary** (`Regions::boundary_tolerance` = `precision::boundary_limit(tolerance, diagonal,
-resolution)` = `max(tolerance, min(1e-3, 3e-5 * diagonal), 2 * resolution)`). A corner on the edge where a surface meets another,
-or where two cross, is farther from either than a corner inside it, because the exporter puts the nodes of such an edge on its
-chords: 1.3e-4 to 3.6e-4 in model G, 5e-4 to 8.6e-4 in the model F, 3e-4 to 1e-3 on the thin fillets of the model E. These do not
-follow the position, so no multiple of the tolerance can cover them. Model G, the model E and the model F get 1e-3, a part of 5 mm
-1.5e-4, a file rounded to 1e-3 gets 2e-3. `Regions::tolerance` stays the tolerance of the interior. The boundary limit is read
-by `bands::march_pass` (corners on an edge a marched group shares with another unit) and by `brep.rs` as the ceiling for the
-corners and chords of a face that ends against anything (`chords.rs`); what the corners let in are off is measured like every
-other corner (`Brep::max_distance`) and declared in the file. The `3e-5 * diagonal` ceiling was the coordinator's choice.
+**The limit for the corners on a boundary** (`Regions::boundary_tolerance` = `precision::boundary_limit(tolerance, size,
+resolution)` = `max(tolerance, min(3.3e-5 * size, 14 * tolerance), 2 * resolution)`, `size` the diameter of the part: see below).
+A corner on the edge where a surface meets another, or where two cross, is farther from either than a corner inside it, because
+the exporter puts the nodes of such an edge on its chords: 1.3e-4 to 3.6e-4 in model G, 5e-4 to 8.6e-4 in the model F, 3e-4 to 1e-3
+on the thin fillets of the model E, that is 2e-6 to 2.6e-5 of the size of the part. These do not follow the position, so a
+multiple of the tolerance alone is not their measure, and they follow the size and not a unit: the limit was
+`min(1e-3 mm, 3e-5 * diagonal)`, and
+a part ten times as big lost its curved faces (model G at x10: 437 faces instead of 76). The share of the size alone is too wide for a
+big part, though: 3.3e-5 of 194 mm is 6.4e-3, and what that lets in is not the chord of an exporter but another surface (corpus-44:
+seven rings of cones 0.05 to 0.17 mm wide, one cone of 0.014 mm2 whose wire crosses itself, a solid that OpenCASCADE refuses;
+corpus-42: 1,381 faces for 1,000, 24 of its 30 cylinders gone). So the limit is also capped at **14 tolerances**: the 1e-3 mm ceiling
+that it had, written without a unit (the tolerance is `4 * f32::EPSILON * largest coordinate`, 4.8e-5 to 9.5e-5 mm for a part that
+reaches 100 to 200 mm, so 14 of them are 0.7e-3 to 1.3e-3 mm; it follows the unit of the part as the size does).
+`Regions::tolerance` stays the tolerance of the interior. The boundary limit is read by `bands::march_pass` (corners on an edge a
+marched group shares with another unit), by `nurbs_faces.rs` (the blends) and by `brep.rs` as the ceiling for the corners and
+chords of a face that ends against anything (`chords.rs`); what the corners let in are off is measured like every other corner
+(`Brep::max_distance`) and declared in the file. A chord may be off by twice the limit at most (`CHORD_CAP_OVER_BOUNDARY`, a cap
+of 2e-3 mm before), so the file declares at most 2.64e-4 of the size (`scripts/check_golden.py` holds every model under 3e-4 of
+its diagonal).
 
 **The lattice of a binary file** (`precision::lattice_step`, `Solid::lattice_only`). Every `f32` coordinate of `model-a.stl` is
 the number nearest to a multiple of 0.001 mm (0.1% to 6% for every other model at that step): the mesh was rounded to a micrometre
@@ -86,6 +96,94 @@ rounded to a micrometre goes from 1,302 flat faces to 26 (6 planes, 12 cylinders
 face count bought with geometry, and a strip of facets that has become polygons blocks the recogniser. It must not become an
 accident of the position; if a lighter STEP at the price of geometry is wanted, it is a deliberate, opt-in, lossy option with a
 declared tolerance (decided against for the model A).
+
+## The same result at any size, turn and place (2026-11-23)
+
+`scripts/check_invariance.py` converts a part as it is, turned by two angles, times 0.1, 10 and 25.4, and (for a quantised file)
+re-rounded; a rule without a unit gives the same faces to within 10%. On the 46 models of the real set, the twelve shapes and the
+`dev` half of the corpus it found 28 of 231 copies off by more than that (15 models); after the changes below 19 of 240 (8 models,
+with the copy that is the same numbers as a binary file): the copies off in scale went from 16 to 7 (x0.1: 8 to 2) and those off
+by a turn stay 11. Of the 19, 6 are a text file against its binary copies (corpus-64) and 4 are corpus-48. On the 44 models of the scan
+of the boundary limit (each as it is, turned, times 0.1 and times 10) sw-dev has 20 copies of 132 off and the largest uncertainty
+declared is 9.8e-4 of the diagonal (9 files over the 3e-4 of the golden rule); the limits of this commit 9 and 2.7e-4 (none). The
+causes, one by one:
+
+- **Limits in millimetres.** The boundary limit (`min(1e-3, 3e-5 * diagonal)`) and the cap of a chord (2e-3) were lengths: a part
+  ten times as big lost its curved faces (model G at x10: 437 faces for 76, model F 8,489 for 1,834) and one a tenth the size
+  accepted chords ten times as far off in proportion (corpus-01, corpus-66, corpus-13, corpus-03, corpus-30 and the model C at x0.1, with a declared
+  uncertainty 30 to 4,000 times larger, and corpus-66 not even a valid solid for OpenCASCADE). Both follow the size now (above). The
+  other lengths in the path of the recognition: the least radius of a fitted surface (50 boundary limits, was 0.05 mm), the digits
+  of the vertices of a file with chords (3e-6 of the size, was 7 decimals), the steps of the lattice (the ones, twos and fives and
+  the inch of every power of ten between the size of the part and the spacing of its numbers, was a list from 0.1 to 1e-5, so a
+  part in metres had none). Left as they are, on purpose: `MIN_UNCERTAINTY` (1e-7, the confusion distance of the CAD kernels that
+  read the file) and `LATTICE_PASS_LIMIT` (60,000 triangles, a budget of time).
+- **The size is the diameter.** A limit that is a share of "the diagonal" must not change when the part is turned: the box round a
+  part turned about three axes is up to 43% larger (corpus-67: 171 mm, 244 turned), and the faces moved with it (model G turned: 256 faces
+  for 76). The size is the longest line between two vertices (`precision::diameter`, three sweeps), the same turned or moved.
+- **The boundary limit has a cap in tolerances, and why.** The first version of the limit was `max(tolerance, 3.3e-5 * size)`, and
+  the 28 unseen parts of the corpus found what it lets in on a big part: corpus-44 (194 mm across, limit 6.4e-3) was no valid solid
+  and corpus-42 had 1,381 faces for 1,000 (a cone of 0.014 mm2 whose wire crosses itself; seven rings of cones 0.05 to 0.17 mm wide).
+  No share of the size can be right for both that part and the model F: the model F (30 mm) needs 8.6e-4 for the corners of
+  its tab rims, 2.9e-5 of its size, and corpus-44 must stay under about 2e-3, 1.0e-5 of its. The exporters deviate by a length (model G
+  3.6e-4 mm, model F 8.6e-4, model E 1e-3), not by a share of the part, and a rule without a unit has only the numbers to look
+  at: the tolerance is the scale of the coordinates, and the cap of the old 1e-3 mm is **14 tolerances**. Measured with the knob
+  `K` (44 models, each as it is, turned, times 0.1 and times 10; faces of the copy as it is against sw-dev): K 14 is the middle of
+  the window. corpus-42 has 1.47 for K 6 and 8, 0.89 at 10, 0.94 at 12, 1.01 at 14, 0.99 at 16, 0.90 at 20, 1.35 at 28 and 1.38
+  without the cap; corpus-44 is 1.00 from 6 to 16, 0.97 at 20, 0.86 at 28 and 0.66 without it; corpus-48 0.96 at 40 and 0.78 without
+  it; corpus-01 0.79 without it, 1.00 up to 40; corpus-52 is 0.83 up to 12, 0.84 at 14 and 16, and 1.00 from 20 (fewer faces, not worse).
+  So the window is 10.5 to 20 (9 to 24 if only a rise counts), its geometric middle 14.5; the copies of 44 models that differ by
+  more than 10% from the copy as it is (turned, x0.1, x10) are 9 of 132 for K 6 to 14, 10 at 16 and 11 without a cap (the cap is
+  not what moves them). The twelve parts of `scripts/truth_bench.py` (Fusion 4, Inventor 2, SolidWorks 3, ST-Developer, PTC and
+  CATIA 1 each, at three mesh qualities) did not choose it: the faces found as the true ones are 74.8%, 79.8% and 78.8% (coarse,
+  medium, fine) with sw-dev and 75.8%, 81.1% and 78.8% with this limit (cylinders 52 to 55%, 61 to 64% at coarse and medium, tori
+  25 to 37% and 44 to 56%; against it the pegs at the fine quality, 67 to 63%, and the cut holes, 22 to 17%), and 75.2%, 79.3% and
+  78.8% with K 6, 76.0%, 81.1% and 79.0% with K 40, 76.3%, 81.8% and 79.0% with no cap: none of the twelve is a big part that the
+  cap protects, so they show that 6 is under the window (79.3% against 79.8% of sw-dev at medium) and that the cap costs them
+  nothing that matters, and cannot tell where the window ends (that is corpus-42 and corpus-44).
+- **What the cap costs: the limit follows the largest coordinate** (for the corners on an edge; the cap of the chords of the faces that `brep`
+  builds does not, see [rounds-design.md](rounds-design.md#the-cap-of-a-chord-follows-the-size-of-the-part-not-where-it-lies): on the 46 truth
+  parts, whose frames are those of their CAD, it cost 741 found curved faces). The tolerance is four units in the last place of the largest
+  coordinate, so a cap of 14 of them is a limit that follows the position, where the share of the size does not. Near the origin
+  it is no cost: the 44 models moved to the centre of their box give the faces of sw-dev within 10% in every case (median 1.000;
+  Model G, the model F, the model D and the model C are as broken centred in sw-dev as here: 476 faces for model G, 76 where it sits).
+  Far from it the cap does not bind: the same models moved ten diameters from the origin give the same faces as with no cap
+  (within 2% in 44 of 44), because their tolerance is ten times larger and 14 of it is more than 3.3e-5 of the size. Against
+  sw-dev 6 of the 44 differ by more than 10% (the copy that was moved of corpus-44: 5,526 faces, nothing recognised, against 1,072
+  with a declared uncertainty of 0.046 mm; corpus-54 5,741 and 4,650; corpus-48 735 and 501; corpus-25 5,416 and 3,239; corpus-01 3,839 and
+  2,874; corpus-42 927 and 1,376), and the copies that are moved are off their own original in 19 of 44 in sw-dev and in 21 here: the
+  noise of the numbers there is real (the file is rounded to 1e-4 mm), but the limit that follows it is a jump of the same kind as
+  corpus-44 at the origin and not a smooth cost, and a limit that is a property of the mesh and not of the numbers (a least width of
+  the curved faces that it lets in, as the least radius is 50 limits) would replace the cap; it is not built. Parts of the unit
+  tests that sat at the origin with chords a share of their size off (a rounded sector of 20 mm, the arcs of 6) have moved to
+  `testutil::on_the_plate`, a hundred millimetres from it, for the same reason.
+- **In `--nurbs`** the limit is the one the blends read (`nurbs_faces.rs`, the size is the diameter too:
+  [nurbs-design.md](nurbs-design.md)), and the B-spline guard of fidelity that came after it keeps its numbers: the model C, the
+  Model D and model G have the faces they had, the model F 762 for 610, the 28 models of the `dev` half 153,540 faces for
+  153,618 (none rises by more than 5%, corpus-52 falls by 11%), the ten parts of `truth_bench.py` (coarse and medium) 65.9% and 68.3%
+  right faces for 65.9% and 69.1%, and `check_fidelity.py` passes the same 16 of 20 outputs (the same four fail), its worst ratios
+  the same (0.681 and 0.546). The model F is a ridge of the limit and not a trend: with a share of its size from 3.0e-5 to
+  4.0e-5 it has 648, 652, 762, 718, 939, 833, 744, 1,128 and 806 faces in `--nurbs` (3.3e-5 is the third) and 2,643, 1,746, 1,768,
+  1,921, 1,925, 1,928, 2,199, 2,414 and 1,807 in the default mode, and 610 and 1,736 with the limit that was.
+- **What was tried and is not in.** `cylinder::ROUGH` (the corners that a growing cylinder takes, in tolerances) from 3 to 4: the
+  corners that an exporter puts on the edge of a cylinder are off by its mesh, 2.4e-4 in model G, while the tolerance follows the
+  largest coordinate and goes from 8.4e-5 to 7.4e-5 as model G is turned, so three tolerances are under the corners for one turn (256
+  faces for 76) and 3.2 is enough; but corpus-03 goes from 1,864 to 2,666 faces at 3.9 (and one of its turned copies at 3.4) and
+  corpus-64 from 288 to 348 at 3.4, so between model G (3.2) and the others (3.3) there is a window a tenth wide, not a plateau, and 3
+  stays. A floor of the tolerance as a share of the size (the first idea: the numbers of a part near its origin are so fine that
+  four units in the last place are a millionth of the part): it mends corpus-67 (2,115 faces, and 1,631 and 1,304 turned, all 954
+  with a floor of 3e-7) and, at 1.4e-6, model G, but from 3e-7 the position test `every_position_..._far_ascii_part` fails (a slab with
+  a rounded top edge), from 9e-7 a clean synthetic block with a rounded corner has 11 to 16 faces instead of 7, and from 1e-6
+  corpus-03 goes from 1,864 to 2,660 faces and corpus-32 from 46 to 63..75: the floor treats as flat what a fine mesh makes round. And
+  `SLIVER_NOISE` 6 instead of 2: it makes corpus-48 the same in every copy (3,787, 1,468, 1,898 faces turned become 722, 722, 598)
+  and brings back the collapse of the position battery (a sliver of 4e-5 beside a facet at 200 mm is taken in: 2,266 faces for 3
+  at `solid::a_part_with_slivers_at_its_fillets_comes_to_the_same_faces_wherever_it_sits`).
+- **What is left**, and is not a constant: the noise bound steps by two where the largest coordinate of an axis passes a power of
+  two (corpus-48, corpus-52, corpus-08: a turn takes them over the step, and the faces move by tens of per cent); the faces of the
+  model F are a ridge of the boundary limit, not a plateau (2,114, 2,643, 2,182, 1,819, 1,746, 1,698 and 1,768 faces for a limit
+  of 2.9e-5 to 3.3e-5 of its size, and 769, 1,542, 741, 1,059, 990, 908 and 768 with `--nurbs`; 3.3e-5 puts both in the band of
+  the golden rule, 1,768 and 768, and so does 4e-5, 1,807 and 796); the rounding of the numbers is a variable of its own (corpus-68 is
+  188 faces and 110, the same as 2^k times its size but not at x5 or x10, and a rotation); and a text file is not the binary of
+  the same numbers (corpus-64: 288 faces and 452).
 
 ## Tried and not worth it
 

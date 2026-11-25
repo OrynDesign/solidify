@@ -158,7 +158,7 @@ The notes are [tolerance](design/tolerance-design.md) and [3MF audit](design/3mf
 - **The limit for a small triangle follows the noise** (`planar.rs`, `precision.rs`): a triangle of less than 5% of the area of its
   region that is farther from the plane than `min(SLIVER_DISTANCE * tolerance, SLIVER_NOISE * noise)` is let go
   (`SLIVER_DISTANCE` 0.5, `SLIVER_NOISE` 2; `noise` is `Regions::noise`, that of the whole mesh). The limit for a corner on a
-  boundary (`Regions::boundary_tolerance`) is `max(tolerance, min(1e-3, 3e-5 * diagonal), 2 * resolution)`; what such corners
+  boundary (`Regions::boundary_tolerance`) is `max(tolerance, min(3.3e-5 * size, 14 * tolerance), 2 * resolution)` (`size` the diameter of the part); what such corners
   are off by is measured like every other corner (`Brep::max_distance`) and declared in the file.
 - **The digits are counted, not guessed** (`precision.rs`): every number of a text file is looked at as written; fewer than 64
   numbers say nothing. The step is the coarser of the one by significant digits at the size of the largest coordinate and the one

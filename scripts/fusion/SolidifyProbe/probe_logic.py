@@ -59,6 +59,7 @@ DEFAULTS = {
     "max_scan_edges": 20000,
     "max_scan_faces": 20000,
     "max_reopens": 3,  # how many times a model may be re-imported because a test left it dirty
+    "files": {},  # {name prefix: {key: value}}: settings of the files whose name starts with the prefix (a kit that mixes tests)
 }
 
 # key: (kind, low, high); a "list" holds numbers whose absolute value lies in [low, high]
@@ -109,6 +110,30 @@ def _check(key, value):
     return list(values)
 
 
+_NOT_PER_FILE = ("input_dir", "output_dir", "show_progress")
+
+
+def _overrides(files, warnings):
+    """The checked `files` of a config: {prefix: {key: value}}; a bad key or value is a warning and is left out."""
+    out = {}
+    for prefix, keys in (files if isinstance(files, dict) else {}).items():
+        out[prefix] = {}
+        for key, value in (keys if isinstance(keys, dict) else {}).items():
+            try:
+                if key not in _SPEC or key in _NOT_PER_FILE:
+                    raise ValueError("no vale per un solo file")
+                out[prefix][key] = _check(key, value)
+            except ValueError as ex:
+                warnings.append("config.json: files/%s/%s %s (ignorata)" % (prefix, key, ex))
+    return out
+
+
+def config_for_file(config, name):
+    """`config` with the settings of the longest prefix in its `files` that the file name starts with (else `config` itself)."""
+    best = max((p for p in config["files"] if name.startswith(p)), key=len, default=None)
+    return config if best is None else dict(config, **config["files"][best])
+
+
 def load_config(path):
     """(config, warnings): the defaults, overridden by the keys of the JSON file at `path` that make sense.
     A missing file is fine; a bad key or value is a warning and the default stays."""
@@ -127,6 +152,9 @@ def load_config(path):
     for key, value in (data or {}).items():
         if key.startswith("_"):
             continue  # "_note" and the like
+        if key == "files":
+            config["files"] = _overrides(value, warnings)
+            continue
         if key not in DEFAULTS:
             warnings.append("config.json: chiave sconosciuta '%s' (ignorata)" % key)
             continue
@@ -138,6 +166,15 @@ def load_config(path):
         if config[key]:
             config[key] = os.path.expanduser(config[key])
     return config, warnings
+
+
+def load_config_for(folder, path):
+    """Like `load_config`, but a `config.json` inside `folder` (the one with the STEP files) replaces the one at `path`: a kit brings its own settings."""
+    local = os.path.join(folder, "config.json")
+    if not os.path.isfile(local):
+        return load_config(path)
+    config, warnings = load_config(local)
+    return config, ["config.json della cartella dei file usato al posto di quello dello script"] + warnings
 
 
 def default_output_dir():
@@ -540,6 +577,10 @@ def render_markdown(report):
                 "Importato in %.1f s, unita' del documento %s. Corpi %s (solidi %s), volume %s mm3, area %s mm2%s."
                 % (imp["seconds"], imp.get("units", "?"), imp.get("bodies"), imp.get("solids"), _n(imp.get("volume_mm3")), _n(imp.get("area_mm2")), (", ingombro %s x %s x %s mm" % tuple(_n(b - a, 2) for a, b in zip(box["min"], box["max"]))) if box else "")
             )
+            for b in imp.get("body_list", []):
+                if b.get("unreadable"):
+                    w("")
+                    w("Corpo `%s` illeggibile: %s. getLastError: %s." % (_md_text(str(b["name"])), "; ".join("%s = %s" % (k, _md_text(str(v))) for k, v in b["unreadable"].items()), _md_text(str(imp.get("last_error")))))
             if imp.get("warnings"):
                 w("")
                 w("Avvisi dopo l'importazione: " + "; ".join(_md_text(x) for x in imp["warnings"][:5]))

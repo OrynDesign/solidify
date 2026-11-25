@@ -598,17 +598,35 @@ pub fn square_with_round_hole(
 /// `f32` as an exporter writes them: flat faces and round holes of a part that lies
 /// in any position, with the noise of the numbers.
 pub fn turned(triangles: &[Tri], angles: [f64; 3], shift: [f64; 3]) -> Vec<Tri> {
-    let [(sx, cx), (sy, cy), (sz, cz)] = angles.map(f64::sin_cos);
-    let turn = |p: [f64; 3]| {
-        let (x, y, z) = (p[0], p[1] * cx - p[2] * sx, p[1] * sx + p[2] * cx);
-        let (x, z) = (x * cy + z * sy, -x * sy + z * cy);
-        let (x, y) = (x * cz - y * sz, x * sz + y * cz);
-        [x + shift[0], y + shift[1], z + shift[2]]
-    };
     triangles
         .iter()
-        .map(|t| t.map(|v| turn(v.map(f64::from)).map(|x| x as f32)))
+        .map(|t| {
+            t.map(|v| {
+                let p = turn_by(angles, v.map(f64::from));
+                std::array::from_fn(|i| (p[i] + shift[i]) as f32)
+            })
+        })
         .collect()
+}
+
+/// A point or a direction turned about the origin by three angles (radians, about the x axis, then
+/// the y axis, then the z axis), as [`turned`] turns the triangles of a part, for the numbers of a
+/// surface that goes with them.
+pub fn turn_by(angles: [f64; 3], v: [f64; 3]) -> [f64; 3] {
+    let [(sx, cx), (sy, cy), (sz, cz)] = angles.map(f64::sin_cos);
+    let (x, y, z) = (v[0], v[1] * cx - v[2] * sx, v[1] * sx + v[2] * cx);
+    let (x, z) = (x * cy + z * sy, -x * sy + z * cy);
+    [x * cz - y * sz, x * sz + y * cz, z]
+}
+
+/// The part moved to where a part sits on a printer's plate, a hundred millimetres from the origin on every axis. A
+/// part centred on the origin has numbers so fine that its tolerance (four units in the last place of its largest
+/// coordinate) is a few millionths of its size, and the corners that an exporter puts on an edge, which are off by a
+/// share of the size, are then more than the 14 tolerances that [`crate::precision::boundary_limit`] allows: that
+/// limit follows the position of the part as the noise does (the tests of the corners on an edge are here). The cap
+/// of the chords of a face that is built does not ([`crate::precision::chord_base`]).
+pub fn on_the_plate(triangles: &[Tri]) -> Vec<Tri> {
+    turned(triangles, [0.0; 3], [100.0; 3])
 }
 
 /// The ways in which a mesh found in the wild is not a closed solid, each as a

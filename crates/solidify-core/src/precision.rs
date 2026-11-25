@@ -102,6 +102,36 @@ impl Digits {
     }
 }
 
+/// The size of a mesh: the length of the longest line between two of its vertices, found by sweeping from
+/// the first vertex to the farthest one and from that one to the farthest, three times. It is exact for a
+/// box and within a few per cent of the true diameter for any part, it is the same for a part turned or
+/// moved (the diagonal of the box round a part is not: a cube turned by 45 degrees about one axis has a
+/// box 30% larger, a part turned about three axes up to 40%), and it follows a unit. Every limit that is a
+/// share of the size of the part uses it.
+pub(crate) fn diameter(vertices: &[[f32; 3]]) -> f64 {
+    let Some(first) = vertices.first() else {
+        return 0.0;
+    };
+    let far = |from: [f64; 3]| {
+        vertices
+            .iter()
+            .map(|v| v.map(f64::from))
+            .map(|v| ((0..3).map(|i| (v[i] - from[i]).powi(2)).sum::<f64>(), v))
+            .fold(
+                (0.0f64, from),
+                |best, x| if x.0 > best.0 { x } else { best },
+            )
+    };
+    let mut at = first.map(f64::from);
+    let mut longest = 0.0f64;
+    for _ in 0..3 {
+        let (squared, v) = far(at);
+        longest = longest.max(squared.sqrt());
+        at = v;
+    }
+    longest
+}
+
 /// The largest coordinate of the mesh in absolute value.
 pub(crate) fn largest_coordinate(vertices: &[[f32; 3]]) -> f64 {
     vertices
@@ -148,16 +178,39 @@ pub(crate) fn noise_bound(vertices: &[[f32; 3]]) -> f64 {
     0.5 * (x * x + y * y + z * z).sqrt()
 }
 
-/// The steps looked for by [`lattice_step`]: ones, twos and fives of every power of ten from a tenth
-/// down to a hundred-thousandth of a unit, the coarsest first.
-const LATTICE_STEPS: [f64; 13] = [
-    1e-1, 5e-2, 2e-2, 1e-2, 5e-3, 2e-3, 1e-3, 5e-4, 2e-4, 1e-4, 5e-5, 2e-5, 1e-5,
-];
+/// The mantissas of the steps looked for by [`lattice_step`], with every power of ten: ones, twos and fives
+/// (a writer that rounds to a micrometre, to 2 or to 5), and the inch (a writer that rounds to a thousandth
+/// of an inch, 0.0254 millimetres, or to a half or a fifth of it).
+const LATTICE_MANTISSAS: [f64; 6] = [5.08, 5.0, 2.54, 2.0, 1.27, 1.0];
+/// The coarsest step looked for is this many times the finest that still counts as a rounding
+/// ([`LATTICE_FINER_THAN`] of the size): a coarser grid than that is a design, and the search must
+/// meet it to say so (a block of whole millimetres lies on every finer lattice too).
+const LATTICE_TOP_OVER: f64 = 10.0;
+
+/// The steps looked for in a mesh of this `size` and numbers as coarse as `spacing`, the coarsest first:
+/// every step of [`LATTICE_MANTISSAS`] between [`LATTICE_COARSER`] spacings and the top. They are those
+/// of the size of the model, in whatever unit its numbers are.
+fn lattice_steps(size: f64, spacing: f64) -> Vec<f64> {
+    let (top, bottom) = (
+        LATTICE_TOP_OVER * LATTICE_FINER_THAN * size,
+        LATTICE_COARSER * spacing,
+    );
+    if !(top > 0.0 && top.is_finite() && bottom.is_finite()) {
+        return Vec::new();
+    }
+    let first = top.log10().ceil() as i32;
+    let mut steps: Vec<f64> = (bottom.max(f64::MIN_POSITIVE).log10().floor() as i32 - 1..=first)
+        .flat_map(|power| LATTICE_MANTISSAS.map(|m| m * 10f64.powi(power)))
+        .filter(|&step| step <= top && step >= bottom)
+        .collect();
+    steps.sort_by(|a, b| b.total_cmp(a));
+    steps
+}
 /// A lattice only counts when it is this many times coarser than the spacing of the `f32` numbers of
 /// the mesh: a finer one holds every number by chance.
 const LATTICE_COARSER: f64 = 8.0;
 /// ...and the coarsest lattice that the numbers lie on is a rounding only when it is at most this
-/// fraction of the diagonal of the model: a coarser one is a grid that the part was designed on (a block
+/// fraction of the size of the model: a coarser one is a grid that the part was designed on (a block
 /// of whole millimetres), not a rounding of its numbers.
 const LATTICE_FINER_THAN: f64 = 1e-4;
 /// A mesh is on a lattice when at most this fraction of its coordinates is off it (the repair leaves a
@@ -165,7 +218,7 @@ const LATTICE_FINER_THAN: f64 = 1e-4;
 const LATTICE_MISSES: f64 = 1e-3;
 
 /// The step that the coordinates of a mesh were rounded to before they were stored, or `0.0` when there
-/// is none: the coarsest of [`LATTICE_STEPS`] on which (nearly) all of them lie, a number lying on a
+/// is none: the coarsest of [`lattice_steps`] on which (nearly) all of them lie, a number lying on a
 /// lattice when it is the `f32` nearest to a multiple of the step. It is what the digits of a text file
 /// are for a file that has none: a binary file whose writer rounded its numbers (to a micrometre, say)
 /// before it wrote them, so that every vertex is off the surface it came from by up to half a step on
@@ -176,24 +229,16 @@ pub(crate) fn lattice_step(vertices: &[[f32; 3]]) -> f64 {
     if 3 * vertices.len() < MIN_NUMBERS {
         return 0.0;
     }
-    let (mut low, mut high, mut largest) = ([f32::MAX; 3], [f32::MIN; 3], [0.0f32; 3]);
+    let mut largest = [0.0f32; 3];
     for vertex in vertices {
         for (axis, &c) in vertex.iter().enumerate() {
-            low[axis] = low[axis].min(c);
-            high[axis] = high[axis].max(c);
             largest[axis] = largest[axis].max(c.abs());
         }
     }
-    let diagonal = (0..3)
-        .map(|axis| (f64::from(high[axis]) - f64::from(low[axis])).powi(2))
-        .sum::<f64>()
-        .sqrt();
+    let size = diameter(vertices);
     let coarsest = largest.map(spacing).into_iter().fold(0.0f64, f64::max);
     let allowed = (LATTICE_MISSES * 3.0 * vertices.len() as f64) as usize;
-    for step in LATTICE_STEPS {
-        if step < LATTICE_COARSER * coarsest {
-            break; // the steps only get finer
-        }
+    for step in lattice_steps(size, coarsest) {
         let mut misses = 0usize;
         'scan: for vertex in vertices {
             for &c in vertex {
@@ -208,7 +253,7 @@ pub(crate) fn lattice_step(vertices: &[[f32; 3]]) -> f64 {
         if misses <= allowed {
             // the coarsest lattice there is: a grid that is coarser than a noise is a design, and
             // the finer lattices that it also lies on are no better a reading of it
-            return if step > LATTICE_FINER_THAN * diagonal {
+            return if step > LATTICE_FINER_THAN * size {
                 0.0
             } else {
                 step
@@ -223,26 +268,57 @@ pub(crate) fn lattice_step(vertices: &[[f32; 3]]) -> f64 {
 /// three dimensions by up to 0.87 of it, and the margin keeps the faces that are exactly
 /// there from being split by the noise.
 pub(crate) const RESOLUTION_MARGIN: f64 = 2.0;
-/// The most that a corner on the boundary of a surface may be off it (see [`boundary_limit`]), in the
-/// units of the file.
-pub(crate) const BOUNDARY_ABSOLUTE: f64 = 1e-3;
-/// ...and as a fraction of the diagonal of the model.
-pub(crate) const BOUNDARY_RELATIVE: f64 = 3e-5;
+/// The most that a corner on the boundary of a surface may be off it (see [`boundary_limit`]), as a
+/// fraction of the size of the model (its diameter, see [`diameter`]). It has no unit: the corners that an exporter
+/// puts on its chords are off their surface by what its mesh deviates, and a mesh of the same part in another
+/// unit or of another size deviates by as much, in proportion. Measured on the real models: model G (58 mm across)
+/// 1.3e-4 to 3.6e-4, that is 2e-6 to 6e-6 of the size; the model F (33 mm) 5e-4 to 8.6e-4, 1.5e-5 to 2.6e-5;
+/// the thin fillets of the model E (63 mm) up to 1e-3, 1.6e-5. 3.3e-5 is above the largest of them by a quarter.
+pub(crate) const BOUNDARY_RELATIVE: f64 = 3.3e-5;
+/// ...and never more than this many tolerances of the noise of the numbers. A part of 84 or 220 mm has a limit
+/// of 2.8e-3 or 7.2e-3 by the share of its size, and its corners are no farther off than the thousandth of a
+/// millimetre that the corners of every real model are under: what the larger limit lets in is not an exporter's
+/// chord but another surface (corpus-44 gets seven rings of cones 0.05 to 0.17 mm wide and a cone of 0.014 mm2 whose
+/// wire crosses itself, and is no valid solid; corpus-42 loses 24 of its 30 cylinders). This is the ceiling of 1e-3 mm
+/// that the limit had, as a number of tolerances instead of millimetres (model G: 14 of its 8.4e-5 are 1.2e-3 mm), and
+/// it follows the unit of the part as the tolerance does. 14 is the middle of a window measured on 44 models
+/// (each as it is, turned, times 0.1 and times 10, for K from 6 to 40 and without a cap): corpus-42 has 1.47 times
+/// the faces of the old rule for 6 and 8, 0.89 for 10, 1.01 for 14, 0.90 for 20 and 1.35 for 28; corpus-44 1.00 up
+/// to 16, 0.97 for 20, 0.86 for 28; the window is 10.5 to 20, its geometric middle 14.5. Twelve parts of
+/// `scripts/truth_bench.py`, which did not choose it, do not worsen with it: their right faces are 75.8, 81.1 and
+/// 78.8% (coarse, medium, fine) against 74.8, 79.8 and 78.8% with the old rule; 6 gives 75.2, 79.3 and 78.8%, 40
+/// gives 76.0, 81.1 and 79.0% and no cap 76.3, 81.8 and 79.0% (none of them is a big part that the cap protects,
+/// so they tell where the window starts and not where it ends). Because the tolerance follows the
+/// largest coordinate, so does this cap: a part on the origin has a limit 11 times as tight as the same part
+/// 100 mm away, and one 10 diameters away does not feel the cap at all (a known limit, see tolerance-design.md).
+pub(crate) const BOUNDARY_TOLERANCES: f64 = 14.0;
 
 /// How far from a surface a corner may lie when it is on the edge it shares with another surface, or
 /// on the curve where two of them cross, as against a corner inside the surface, which is judged by
 /// the tolerance. The exporter puts the nodes of such an edge on its chords: off both surfaces by the
 /// deviation of its own mesh, a property of the model and not of the position of the part or of the
 /// noise of its numbers (model G: the same corners 1.3e-4 off at its place and at 100 mm further, while the
-/// tolerance goes from 8e-5 to 5e-5). So the limit is no multiple of the tolerance: it is the same
-/// [`BOUNDARY_ABSOLUTE`], and at most [`BOUNDARY_RELATIVE`] of the diagonal of the model, and never less
-/// than the tolerance of the interior or than the tolerance of a file that was rounded to a step
-/// (`resolution`, the digits of a text file or the lattice of a quantised one: twice the step). What
-/// the corners that the limit lets in are off is measured like every other corner (`Brep::max_distance`)
-/// and declared in the file.
-pub(crate) fn boundary_limit(tolerance: f64, diagonal: f64, resolution: f64) -> f64 {
-    let ceiling = BOUNDARY_ABSOLUTE.min(BOUNDARY_RELATIVE * diagonal);
-    tolerance.max(ceiling).max(RESOLUTION_MARGIN * resolution)
+/// tolerance goes from 8e-5 to 5e-5). So the limit is a share of the size of the model,
+/// [`BOUNDARY_RELATIVE`], but no more than [`BOUNDARY_TOLERANCES`] tolerances, and never less than the
+/// tolerance of the interior or than the tolerance of a file that was rounded to a step (`resolution`, the
+/// digits of a text file or the lattice of a quantised one: twice the step). What the corners that the limit
+/// lets in are off is measured like every other corner (`Brep::max_distance`) and declared in the file: at
+/// most four times twice this limit (see [`crate::chords::chord_limit`]), 2.64e-4 of the size.
+pub(crate) fn boundary_limit(tolerance: f64, size: f64, resolution: f64) -> f64 {
+    (BOUNDARY_RELATIVE * size)
+        .min(BOUNDARY_TOLERANCES * tolerance)
+        .max(tolerance)
+        .max(RESOLUTION_MARGIN * resolution)
+}
+
+/// What a chord may be off the surfaces it bounds is capped by twice this (see [`crate::chords::chord_limit`]): the
+/// share of the size of the part that [`BOUNDARY_RELATIVE`] is, never less than the boundary limit. The cap of
+/// [`BOUNDARY_TOLERANCES`] tolerances that keeps the boundary limit from letting in another surface follows the
+/// largest coordinate of the part, but the sag of a chord is the deflection of the mesh, which goes with the
+/// size of the part and not with where it lies: the same part has the same faces on the origin and a hundred
+/// millimetres from it, and the file declares at most 2.64e-4 of the size as before.
+pub(crate) fn chord_base(boundary: f64, size: f64) -> f64 {
+    boundary.max(BOUNDARY_RELATIVE * size)
 }
 
 #[cfg(test)]
@@ -354,26 +430,68 @@ mod tests {
     }
 
     #[test]
-    fn the_limit_of_a_boundary_corner_is_a_ceiling_of_the_model_and_never_below_the_tolerance() {
-        // model G (57.6 mm across) and the model E (62): the absolute ceiling, whatever the tolerance.
-        assert_eq!(boundary_limit(8.4e-5, 57.6, 0.0), 1e-3);
-        assert_eq!(boundary_limit(2.4e-5, 62.0, 0.0), 1e-3);
-        // model F, 33 mm across: the torus corners that are off by 8.6e-4 are within it.
-        assert!(boundary_limit(2.9e-4, 33.5, 0.0) > 8.6e-4);
-        // A small part has a ceiling of its own, thirty millionths of its size.
-        assert!((boundary_limit(1e-5, 30.0, 0.0) - 9e-4).abs() < 1e-12);
-        assert!((boundary_limit(1e-6, 5.0, 0.0) - 1.5e-4).abs() < 1e-12);
-        // It does not follow the position: the tolerance of the same part ten times further out
-        // changes nothing as long as it stays under the ceiling...
-        assert_eq!(
-            boundary_limit(2.9e-5, 57.6, 0.0),
-            boundary_limit(2.9e-4, 57.6, 0.0)
+    fn the_size_of_a_mesh_is_its_diameter_whichever_way_it_is_turned_or_moved() {
+        // A box of 3 by 4 by 12: the longest line is the diagonal, 13.
+        let corners: Vec<[f32; 3]> = (0..8)
+            .map(|i| {
+                [
+                    (i & 1) as f32 * 3.0,
+                    (i >> 1 & 1) as f32 * 4.0,
+                    (i >> 2 & 1) as f32 * 12.0,
+                ]
+            })
+            .collect();
+        assert!((diameter(&corners) - 13.0).abs() < 1e-5);
+        assert_eq!(diameter(&[]), 0.0);
+        // Turned about three axes and moved far: the same length (the box round it is 30% larger).
+        let (sa, ca) = 0.7f64.sin_cos();
+        let (sb, cb) = 1.9f64.sin_cos();
+        let turned: Vec<[f32; 3]> = corners
+            .iter()
+            .map(|c| {
+                let [x, y, z] = c.map(f64::from);
+                let (x, y) = (x * ca - y * sa, x * sa + y * ca);
+                let (y, z) = (y * cb - z * sb, y * sb + z * cb);
+                [(x + 50.0) as f32, (y - 80.0) as f32, (z + 7.0) as f32]
+            })
+            .collect();
+        assert!(
+            (diameter(&turned) - 13.0).abs() < 1e-4,
+            "{}",
+            diameter(&turned)
         );
+        // A part with a ball of vertices at one end and a thin arm: still the length of the arm and the ball.
+        let mut arm: Vec<[f32; 3]> = (0..200)
+            .map(|i| [(i % 10) as f32 * 0.1, (i / 10 % 10) as f32 * 0.1, 0.0])
+            .collect();
+        arm.push([40.0, 0.0, 0.0]);
+        assert!((diameter(&arm) - 40.0).abs() < 1.5, "{}", diameter(&arm));
+    }
+
+    #[test]
+    fn the_limit_of_a_boundary_corner_is_a_share_of_the_model_capped_in_tolerances_and_never_below_the_tolerance()
+     {
+        // model F, 33.5 mm across, tolerance 2.9e-4: the share of its size (1.1e-3) holds, and the torus corners
+        // that are off by 8.6e-4 are within it.
+        assert!((boundary_limit(2.9e-4, 33.5, 0.0) - 1.1055e-3).abs() < 1e-12);
+        // model G, 57.6 mm across, tolerance 8.4e-5: 14 of them (1.18e-3) come before the share of its size (1.9e-3), and the
+        // corners that are off by 3.6e-4 are within it.
+        assert!((boundary_limit(8.4e-5, 57.6, 0.0) - 1.176e-3).abs() < 1e-12);
+        // The same part in another unit has the limit of its size and of its tolerance: ten times as big, ten times the limit.
+        assert!((boundary_limit(8.4e-4, 576.0, 0.0) - 1.176e-2).abs() < 1e-11);
+        assert!((boundary_limit(8.4e-6, 5.76, 0.0) - 1.176e-4).abs() < 1e-14);
+        assert!((boundary_limit(2.9e-3, 335.0, 0.0) - 1.1055e-2).abs() < 1e-11);
+        // A part of 220 mm whose numbers are rounded to four units of 1e-4 has 1.4e-3, and not the 7.3e-3 of its size.
+        assert!((boundary_limit(1e-4, 219.5, 0.0) - 1.4e-3).abs() < 1e-12);
+        // A small part has the share of its size, of the numbers of its own.
+        assert!((boundary_limit(2e-5, 5.0, 0.0) - 1.65e-4).abs() < 1e-12);
         // ...and it is never less than the tolerance of the interior.
         assert_eq!(boundary_limit(4e-3, 57.6, 0.0), 4e-3);
         assert_eq!(boundary_limit(1e-5, 0.0, 0.0), 1e-5);
         // A file that was rounded to a step has twice the step, the rule of its tolerance.
-        assert_eq!(boundary_limit(2e-5, 70.0, 1e-3), 2e-3);
+        assert_eq!(boundary_limit(2e-5, 70.0, 2e-3), 4e-3);
+        // ...unless the size of the model gives more.
+        assert!((boundary_limit(2e-4, 70.0, 1e-3) - 2.31e-3).abs() < 1e-12);
     }
 
     /// `count` vertices with numbers that need all their digits, in a box of 60 by 40 by 30, as an
@@ -460,6 +578,55 @@ mod tests {
             })
             .collect();
         assert_eq!(lattice_step(&block), 0.0);
+    }
+
+    #[test]
+    fn the_steps_looked_for_follow_the_size_of_the_model_and_include_the_inch() {
+        let steps = lattice_steps(100.0, 1e-6);
+        // every one of the ones, twos and fives and of the inch, the coarsest first, from ten times the finest
+        // rounding that counts (1e-4 of 100: 1e-2) down to eight spacings of the numbers
+        assert_eq!(steps[0], 0.1);
+        assert!(steps.windows(2).all(|w| w[0] > w[1]));
+        for step in [
+            0.0508, 0.05, 0.0254, 0.02, 0.0127, 0.01, 0.00254, 1e-3, 1.27e-4, 1e-5,
+        ] {
+            assert!(
+                steps.iter().any(|s| (s / step - 1.0).abs() < 1e-12),
+                "{step}"
+            );
+        }
+        assert!(
+            steps
+                .iter()
+                .all(|s| (8e-6 - 1e-18..=0.1 + 1e-12).contains(s))
+        );
+        // the same model in metres has the steps of a thousandth of them
+        let metres = lattice_steps(0.1, 1e-9);
+        assert!((metres[0] / 1e-4 - 1.0).abs() < 1e-9, "{}", metres[0]);
+        assert!(metres.iter().any(|&s| (s / 2.54e-6 - 1.0).abs() < 1e-9));
+        assert!(lattice_steps(0.0, 1e-6).is_empty());
+        assert!(lattice_steps(100.0, f64::NAN).is_empty());
+    }
+
+    #[test]
+    fn a_lattice_in_inches_or_in_another_unit_is_found_as_the_one_of_a_thousandth_is() {
+        // the part of the tests above (78 mm across) at 25.4 times the size, rounded to a thousandth of an inch
+        let big: Vec<[f32; 3]> = unrounded(2000)
+            .iter()
+            .map(|v| v.map(|c| c * 25.4))
+            .collect();
+        assert!((lattice_step(&rounded_to(&big, 0.0254)) - 0.0254).abs() < 1e-12);
+        assert!((lattice_step(&rounded_to(&big, 0.00508)) - 0.00508).abs() < 1e-12);
+        assert_eq!(lattice_step(&big), 0.0);
+        // and in metres, rounded to a micrometre: the old list stopped at 1e-5
+        let metres: Vec<[f32; 3]> = unrounded(2000)
+            .iter()
+            .map(|v| v.map(|c| c * 1e-3))
+            .collect();
+        assert!((lattice_step(&rounded_to(&metres, 1e-6)) - 1e-6).abs() < 1e-18);
+        // a thousandth of an inch on a part of 78 mm is a grid, as a hundredth of a millimetre is
+        let small = unrounded(2000);
+        assert_eq!(lattice_step(&rounded_to(&small, 0.0254)), 0.0);
     }
 
     #[test]
