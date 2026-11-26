@@ -737,21 +737,20 @@ fn replacement(
             &fitted.uv,
             &patch.positions,
             &patch.triangles,
-            &[],
             samples,
             &allowed,
         )
     };
-    let mut dense = look(QUICK_SAMPLES);
-    if dense.off_mesh > SAFE_OFF_MESH * options.max_off_mesh || dense.over_allowed > SAFE_OFF_MESH {
-        dense = look(DENSE_SAMPLES);
+    let (mut off_mesh, mut over_allowed) = look(QUICK_SAMPLES);
+    if off_mesh > SAFE_OFF_MESH * options.max_off_mesh || over_allowed > SAFE_OFF_MESH {
+        (off_mesh, over_allowed) = look(DENSE_SAMPLES);
     }
-    if dense.off_mesh > options.max_off_mesh {
+    if off_mesh > options.max_off_mesh {
         return Err(Why::cut(
             "its surface leaves the facets between the vertices",
         ));
     }
-    if dense.over_allowed > 1.0 {
+    if over_allowed > 1.0 {
         return Err(Why::cut(
             "its surface is farther from the facets than they allow",
         ));
@@ -2196,16 +2195,7 @@ mod tests {
         let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
         let corners = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
         let over = |dip: f64, allowed: f64| {
-            check_at_the_knots(
-                &surface(dip),
-                &uv,
-                &corners,
-                &[[0, 1, 2]],
-                &[0.0; 3],
-                5,
-                &[allowed],
-            )
-            .over_allowed
+            check_at_the_knots(&surface(dip), &uv, &corners, &[[0, 1, 2]], 5, &[allowed]).1
         };
         assert!(over(-1.0, 1e-3) > 10.0, "{}", over(-1.0, 1e-3));
         assert!(over(0.0, 1e-3) < 1e-9);

@@ -365,6 +365,40 @@ impl Curved {
         }
     }
 
+    /// [`Curved::gradient`] and [`Curved::distance`] of `p` together, from one look at where `p` is (none where the
+    /// gradient is none).
+    pub(crate) fn gradient_and_distance(&self, p: [f64; 3]) -> Option<([f64; 3], f64)> {
+        if let Curved::Extrusion(_) = self {
+            return Some((self.gradient(p)?, self.distance(p)));
+        }
+        let axis = self.axis();
+        let r = sub(p, self.origin());
+        let h = dot(r, axis);
+        let flat = [r[0] - h * axis[0], r[1] - h * axis[1], r[2] - h * axis[2]];
+        let rho = norm(flat);
+        let radial = (rho > 0.0 && rho.is_finite()).then(|| flat.map(|x| x / rho));
+        match self {
+            Curved::Cylinder(c) => Some((radial?, rho - c.radius)),
+            Curved::Cone(c) => {
+                let (s, k) = c.half_angle.sin_cos();
+                let radial = radial?;
+                Some((
+                    std::array::from_fn(|i| k * radial[i] - s * axis[i]),
+                    rho * k - h * s,
+                ))
+            }
+            Curved::Torus(t) => {
+                let radial = radial.unwrap_or([0.0; 3]);
+                let (dr, length) = (rho - t.major, ((rho - t.major).powi(2) + h * h).sqrt());
+                let gradient = (length > 0.0)
+                    .then(|| std::array::from_fn(|i| (dr * radial[i] + h * axis[i]) / length))?;
+                Some((gradient, length - t.minor))
+            }
+            Curved::Sphere(s) => Some((unit_or_none(r)?, ((rho * rho) + h * h).sqrt() - s.radius)),
+            Curved::Extrusion(_) => unreachable!("handled above"),
+        }
+    }
+
     /// The point of the ring of the surface at height `h` (from the origin) and
     /// distance `rho` from the axis, at an angle about the axis.
     pub(crate) fn ring_point(&self, angle: f64, h: f64, rho: f64) -> [f64; 3] {
@@ -459,6 +493,78 @@ mod tests {
                 "{:?}",
                 surface.kind()
             );
+        }
+    }
+
+    #[test]
+    fn the_gradient_and_the_distance_together_are_the_two_alone_to_the_last_bit() {
+        let mut seed = 21u64;
+        let mut random = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        };
+        for size in [0.1, 1.0, 10.0] {
+            // Surfaces of every kind about an axis of no particular direction, at a place of their own, both ways round.
+            let axis = unit_or_none([0.3, -0.7, 1.9]).unwrap();
+            let (ref_dir, _) = frame_of(axis);
+            let origin = [1.0 * size, 2.0 * size, -3.0 * size];
+            for concave in [false, true] {
+                let surfaces = [
+                    Curved::Cylinder(Cylinder {
+                        origin,
+                        axis,
+                        ref_dir,
+                        radius: 2.0 * size,
+                        concave,
+                    }),
+                    Curved::Cone(Cone {
+                        apex: origin,
+                        axis,
+                        ref_dir,
+                        half_angle: 0.5,
+                        base: 4.0 * size,
+                        concave,
+                    }),
+                    Curved::Torus(Torus {
+                        centre: origin,
+                        axis,
+                        ref_dir,
+                        major: 5.0 * size,
+                        minor: 1.5 * size,
+                        concave,
+                    }),
+                    Curved::Sphere(Sphere {
+                        centre: origin,
+                        axis,
+                        ref_dir,
+                        radius: 2.5 * size,
+                        concave,
+                    }),
+                ];
+                for surface in &surfaces {
+                    // Near the surface, far from it, at the origin, and on the axis.
+                    let mut points: Vec<[f64; 3]> = (0..300)
+                        .map(|k| {
+                            let spread = size * [0.5, 3.0, 12.0][k % 3];
+                            std::array::from_fn(|i| origin[i] + spread * random())
+                        })
+                        .collect();
+                    points.push(origin);
+                    points.push(std::array::from_fn(|i| origin[i] + 2.0 * size * axis[i]));
+                    for p in points {
+                        let (alone, together) = (
+                            surface.gradient(p).map(|g| (g, surface.distance(p))),
+                            surface.gradient_and_distance(p),
+                        );
+                        let bits = |x: Option<([f64; 3], f64)>| {
+                            x.map(|(g, d)| (g.map(f64::to_bits), d.to_bits()))
+                        };
+                        assert_eq!(bits(alone), bits(together), "{:?} at {p:?}", surface.kind());
+                    }
+                }
+            }
         }
     }
 

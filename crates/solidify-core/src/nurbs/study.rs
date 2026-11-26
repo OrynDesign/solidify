@@ -503,7 +503,7 @@ fn follow_chords(
                 let s = j as f64 / CHORD_POINTS as f64;
                 let x = lerp(patch.positions[a], patch.positions[b], s);
                 let h = lerp2(fit.uv[a], fit.uv[b], s);
-                if fit.surface.nearest(x, h[0], h[1]).2 > options.tolerance
+                if fit.surface.nearest_beyond(x, h[0], h[1], options.tolerance) > options.tolerance
                     && points.iter().all(|p| p.0 != x)
                 {
                     points.push((x, h));

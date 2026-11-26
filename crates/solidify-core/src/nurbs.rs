@@ -26,7 +26,7 @@ mod param;
 #[cfg(test)]
 mod real;
 mod study;
-mod surface;
+pub(crate) mod surface;
 mod survey;
 #[cfg(test)]
 pub(crate) mod testing;

@@ -353,6 +353,8 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
         stack.clear();
         stack.push(seed);
         let mut refit_at = 2usize;
+        // How many members the moments held when the plane was last fitted to them (none: it is the plane of the seed).
+        let mut fitted_with = 0usize;
 
         for sweep in 0..SWEEPS {
             let mut joined = false;
@@ -378,14 +380,23 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
                     joined = true;
                     if members.len() >= refit_at {
                         plane = moments.fit(origin, reference);
+                        fitted_with = members.len();
                         refit_at = members.len() + 1 + members.len() / 4;
                     }
                 }
             }
+            // A seed that nothing joined is no region whatever its plane is: it is fitted no more.
+            if members.len() < 2 {
+                break;
+            }
             // Sweep again with the final plane: triangles turned down while the
-            // plane was still rough may fit now.
-            plane = moments.fit(origin, reference);
-            if members.len() < 2 || sweep + 1 == SWEEPS || (sweep > 0 && !joined) {
+            // plane was still rough may fit now. The moments that the plane was last fitted to are these ones when no
+            // triangle has joined since, and the same moments give the same plane.
+            if fitted_with != members.len() {
+                plane = moments.fit(origin, reference);
+                fitted_with = members.len();
+            }
+            if sweep + 1 == SWEEPS || (sweep > 0 && !joined) {
                 break;
             }
             stack.extend(members.iter().copied());
@@ -563,7 +574,7 @@ pub(crate) fn smallest_eigenvector(mut a: [[f64; 3]; 3]) -> [f64; 3] {
 mod tests {
     use super::*;
     use crate::MeshBuilder;
-    use crate::testutil::{Tri, cube, rounded_ascii_stl, tilted_cube, voxels};
+    use crate::testutil::{Tri, cube, rounded_ascii_stl, tilted_cube, turn_by, turned, voxels};
 
     fn mesh_of(triangles: &[[[f32; 3]; 3]]) -> Mesh {
         let mut builder = MeshBuilder::new();
@@ -589,6 +600,95 @@ mod tests {
         }
         sizes.sort_unstable();
         sizes
+    }
+
+    /// A closed slab under a top made of `top` (counter-clockwise seen from above): the walls drop from its edge to a flat bottom.
+    fn slab_under(top: &[Tri], bottom: f32) -> Vec<Tri> {
+        let down = |p: [f32; 3]| [p[0], p[1], bottom];
+        let mut slab: Vec<Tri> = top.to_vec();
+        // the bottom, the top turned over
+        slab.extend(top.iter().map(|&[a, b, c]| [down(a), down(c), down(b)]));
+        // the walls, along the edges that only one triangle of the top has, the way round that the top does not go
+        let edges: Vec<([f32; 3], [f32; 3])> = top
+            .iter()
+            .flat_map(|&[a, b, c]| [(a, b), (b, c), (c, a)])
+            .collect();
+        for &(a, b) in &edges {
+            if !edges.contains(&(b, a)) {
+                slab.push([b, a, down(a)]);
+                slab.push([b, down(a), down(b)]);
+            }
+        }
+        slab
+    }
+
+    /// The top of a fan of `n` triangles round a middle corner, whose rim is off the plane by `rim` (a different amount
+    /// at every corner): a region that is flat to the tolerance and that no triangle of is in the plane of another.
+    fn fan_top(n: usize, rim: &[f32]) -> Vec<Tri> {
+        let middle = [0.0f32, 0.0, 0.0];
+        let corner = |k: usize| {
+            let angle = std::f32::consts::TAU * k as f32 / n as f32;
+            [4.0 * angle.cos(), 4.0 * angle.sin(), rim[k % rim.len()]]
+        };
+        (0..n).map(|k| [middle, corner(k), corner(k + 1)]).collect()
+    }
+
+    #[test]
+    fn the_plane_of_a_region_is_the_fit_of_all_its_triangles_however_many_joined_after_the_last_fit_on_the_way()
+     {
+        // The plane is fitted again when a quarter more triangles have joined, and again at the end: a region of five or
+        // of seven has triangles that joined after the last fit on the way, and the plane has to be fitted to them too.
+        // Whatever the size of the part, the way it lies and where it is.
+        let rim = [0.03f32, -0.02, 0.04, -0.035, 0.01, -0.04, 0.025];
+        for n in [3usize, 4, 5, 6, 7, 8, 9, 11] {
+            for scale in [0.1f32, 1.0, 10.0] {
+                for (angles, shift) in [
+                    ([0.0; 3], [0.0; 3]),
+                    ([0.4, -0.7, 1.1], [3.0, -2.0, 5.0]),
+                    ([2.1, 0.3, -0.5], [-20.0, 7.0, 1.0]),
+                ] {
+                    let flat: Vec<Tri> = fan_top(n, &rim.map(|z| z * scale))
+                        .iter()
+                        .map(|t| t.map(|p| [p[0] * scale, p[1] * scale, p[2]]))
+                        .collect();
+                    let moved = shift.map(|x| x * f64::from(scale));
+                    let top = turned(&flat, angles, moved);
+                    let mesh = mesh_of(&turned(&slab_under(&flat, -scale), angles, moved));
+                    let topology = Topology::build(&mesh).expect("a closed slab");
+                    let regions = grow_at(&mesh, &topology, 0.1 * f64::from(scale));
+                    let region = regions.region_of[0];
+                    let which = format!("{n} triangles, x{scale}, turned {angles:?}");
+                    assert_ne!(region, FREE, "{which}");
+                    assert!(
+                        regions.region_of[..n].iter().all(|&r| r == region),
+                        "{which}: one region"
+                    );
+                    // The fit of the moments of all of them, from the first corner of the first.
+                    let origin = top[0][0].map(f64::from);
+                    let mut moments = Moments::default();
+                    for t in &top {
+                        let [a, b, c] = t.map(|p| p.map(f64::from));
+                        moments.add(origin, [a, b, c], norm(cross(sub(b, a), sub(c, a))) / 2.0);
+                    }
+                    let expected = moments.fit(origin, turn_by(angles, [0.0, 0.0, 1.0]));
+                    let plane = regions.planes[region as usize];
+                    for k in 0..3 {
+                        assert!(
+                            (plane.normal[k] - expected.normal[k]).abs() < 1e-9,
+                            "{which}: {:?} against {:?}",
+                            plane.normal,
+                            expected.normal
+                        );
+                    }
+                    assert!(
+                        (plane.offset - expected.offset).abs() < 1e-9 * f64::from(scale),
+                        "{which}: {} against {}",
+                        plane.offset,
+                        expected.offset
+                    );
+                }
+            }
+        }
     }
 
     #[test]
