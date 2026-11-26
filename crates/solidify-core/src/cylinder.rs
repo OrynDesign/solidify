@@ -1188,6 +1188,8 @@ pub(crate) struct Ends {
     /// The edges that are neither a chord of a ring nor anything the kind of group allows
     /// (only when the caller asked for them: see [`boundary`]).
     pub cuts: Vec<Cut>,
+    /// The chords that make each ring (the two corners of every one), in the order of `rings`.
+    pub ring_chords: Vec<Vec<[u32; 2]>>,
 }
 
 /// An edge of the boundary of a group of facets that is not a chord of a ring: a straight edge
@@ -1863,12 +1865,126 @@ fn boundary_with(
     }
     sides.sort_by_key(|&(t, _)| t);
     sides.dedup_by_key(|&mut (t, _)| t);
+    let ring_chords = made_of
+        .iter()
+        .map(|range| chords[range.clone()].iter().map(|c| c.4).collect())
+        .collect();
     Some(Ends {
         rings,
         sides,
         walls,
         cuts: cut_list,
+        ring_chords,
     })
+}
+
+/// The rings of a wall as they count for its ends. Rings that the straight edges along the axis join (the cuts that are
+/// `fine`) into one closed loop that goes once round the axis are one end, as a ring that goes all round is: the top of a
+/// peg with a notch is an arc at one height and an arc at another, joined by the two walls of the step, and the peg
+/// has two ends, not three. A loop that does not go round (the arcs at the top and at the foot of a wall that a flat
+/// face cuts, joined by its two edges) is no such end, and its rings stay as they are. Each joined loop is given as
+/// one ring that is a ledge only if all of its rings are.
+pub(crate) fn counted_rings(
+    positions: &[[f64; 3]],
+    (axis, origin): ([f64; 3], [f64; 3]),
+    ends: &Ends,
+) -> Vec<Ring> {
+    let lines: Vec<[u32; 2]> = ends
+        .cuts
+        .iter()
+        .filter(|c| c.fine)
+        .map(|c| c.ends)
+        .collect();
+    if lines.is_empty() || ends.rings.len() < 2 {
+        return ends.rings.clone();
+    }
+    // The graph of the chords of every ring and the lines: edge `k` is a chord of ring `owner[k]`, or a line.
+    let mut edges: Vec<[u32; 2]> = Vec::new();
+    let mut owner: Vec<Option<usize>> = Vec::new();
+    for (ring, chords) in ends.ring_chords.iter().enumerate() {
+        for &chord in chords {
+            edges.push(chord);
+            owner.push(Some(ring));
+        }
+    }
+    for &line in &lines {
+        edges.push(line);
+        owner.push(None);
+    }
+    let mut at: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (k, edge) in edges.iter().enumerate() {
+        for v in *edge {
+            at.entry(v).or_default().push(k);
+        }
+    }
+    let (u, v) = frame_of(axis);
+    let angle = |vertex: u32| {
+        let r = sub(positions[vertex as usize], origin);
+        dot(r, v).atan2(dot(r, u))
+    };
+    let mut seen = vec![false; edges.len()];
+    let mut joined: Vec<Vec<usize>> = Vec::new();
+    for first in 0..edges.len() {
+        if seen[first] || owner[first].is_none() {
+            continue;
+        }
+        // Walk the loop from this chord: every corner of it has two edges, or it is no closed loop.
+        let (mut k, mut vertex) = (first, edges[first][0]);
+        let (mut turned, mut rings, mut closed) = (0.0, Vec::new(), true);
+        loop {
+            seen[k] = true;
+            if let Some(ring) = owner[k] {
+                rings.push(ring);
+            }
+            let [a, b] = edges[k];
+            let next_vertex = if a == vertex { b } else { a };
+            let mut step = angle(next_vertex) - angle(vertex);
+            if step > std::f64::consts::PI {
+                step -= std::f64::consts::TAU;
+            } else if step <= -std::f64::consts::PI {
+                step += std::f64::consts::TAU;
+            }
+            turned += step;
+            vertex = next_vertex;
+            let around = &at[&vertex];
+            if around.len() != 2 {
+                closed = false;
+                break;
+            }
+            let next = if around[0] == k { around[1] } else { around[0] };
+            if next == first {
+                break;
+            }
+            if seen[next] {
+                closed = false;
+                break;
+            }
+            k = next;
+        }
+        rings.sort_unstable();
+        rings.dedup();
+        if closed && rings.len() >= 2 && (turned / std::f64::consts::TAU).round().abs() == 1.0 {
+            joined.push(rings);
+        }
+    }
+    let mut counted: Vec<Ring> = Vec::new();
+    let mut taken = vec![false; ends.rings.len()];
+    for group in &joined {
+        let mut ring = ends.rings[group[0]].clone();
+        ring.plane_across = group.iter().all(|&r| ends.rings[r].plane_across);
+        counted.push(ring);
+        for &r in group {
+            taken[r] = true;
+        }
+    }
+    counted.extend(
+        ends.rings
+            .iter()
+            .enumerate()
+            .filter(|&(r, _)| !taken[r])
+            .map(|(_, ring)| ring.clone()),
+    );
+    counted
 }
 
 /// The origin goes to the lower end of the axis, and the axis, the centre and the
@@ -2424,5 +2540,220 @@ mod tests {
                 assert!(slivers_of(cx, &[r], &[highest(cx, r)]).is_none());
             }
         });
+    }
+
+    /// The corners of a peg of radius 5 whose top is cut into a step: `n` corners round the foot, and round the top
+    /// the first half at the height 12 and the second at 7, turned and scaled; with the chords of each ring, the
+    /// two lines of the step (the cuts along the axis) and the rings as `Ends` has them.
+    fn stepped_top(n: usize, scale: f64, angles: [f64; 3], lines: bool) -> (Vec<[f64; 3]>, Ends) {
+        use crate::testutil::turn_by;
+        let mut positions: Vec<[f64; 3]> = Vec::new();
+        let mut at = |angle: f64, z: f64| -> u32 {
+            let p = turn_by(
+                angles,
+                [
+                    5.0 * scale * angle.cos(),
+                    5.0 * scale * angle.sin(),
+                    z * scale,
+                ],
+            );
+            positions.push(p);
+            positions.len() as u32 - 1
+        };
+        let step = std::f64::consts::TAU / n as f64;
+        let foot: Vec<u32> = (0..n).map(|k| at(step * k as f64, 0.0)).collect();
+        // The first half of the top, from angle 0 to pi, at 12; the second, from pi round to 2 pi, at 7.
+        let high: Vec<u32> = (0..=n / 2).map(|k| at(step * k as f64, 12.0)).collect();
+        let low: Vec<u32> = (n / 2..=n).map(|k| at(step * k as f64, 7.0)).collect();
+        let chords = |points: &[u32], closed: bool| -> Vec<[u32; 2]> {
+            let mut c: Vec<[u32; 2]> = points.windows(2).map(|w| [w[0], w[1]]).collect();
+            if closed {
+                c.push([points[points.len() - 1], points[0]]);
+            }
+            c
+        };
+        let ring = |height: f64| Ring {
+            height: height * scale,
+            rho: 5.0 * scale,
+            neighbours: Vec::new(),
+            plane_across: true,
+        };
+        let cuts: Vec<Cut> = if lines {
+            // The two walls of the step, where the top changes height: at angle 0 (end of `low`, start of `high`) and pi.
+            vec![
+                Cut {
+                    across: 0,
+                    ends: [high[0], low[low.len() - 1]],
+                    fine: true,
+                },
+                Cut {
+                    across: 0,
+                    ends: [high[n / 2], low[0]],
+                    fine: true,
+                },
+            ]
+        } else {
+            Vec::new()
+        };
+        let ends = Ends {
+            rings: vec![ring(0.0), ring(7.0), ring(12.0)],
+            sides: Vec::new(),
+            walls: Vec::new(),
+            cuts,
+            ring_chords: vec![
+                chords(&foot, true),
+                chords(&low, false),
+                chords(&high, false),
+            ],
+        };
+        (positions, ends)
+    }
+
+    #[test]
+    fn the_arcs_that_the_walls_of_a_step_join_into_one_loop_round_the_axis_are_one_end() {
+        // A peg whose top is a half at one height and a half at another, joined by the two walls of the step, has two
+        // ends (its foot and its top), not three; without the walls the three rings stay three, and the arcs of a
+        // wall that a flat face cuts (joined by the edges of the flat, which do not go round) stay two. The same at a
+        // tenth of the size, ten times it, turned, and with coarser and finer rings.
+        for (scale, angles) in [
+            (1.0, [0.0; 3]),
+            (0.1, [0.0; 3]),
+            (10.0, [0.0; 3]),
+            (1.0, [0.5, -0.9, 1.3]),
+        ] {
+            for n in [16, 48, 96] {
+                let (positions, stepped) = stepped_top(n, scale, angles, true);
+                let axis = {
+                    let z = crate::testutil::turn_by(angles, [0.0, 0.0, 1.0]);
+                    let o = crate::testutil::turn_by(angles, [0.0; 3]);
+                    std::array::from_fn(|i| z[i] - o[i])
+                };
+                let origin = crate::testutil::turn_by(angles, [0.0; 3]);
+                let counted = counted_rings(&positions, (axis, origin), &stepped);
+                assert_eq!(
+                    counted.len(),
+                    2,
+                    "x{scale} {angles:?} {n}: a step joins two of three rings"
+                );
+                let (positions, plain) = stepped_top(n, scale, angles, false);
+                assert_eq!(
+                    counted_rings(&positions, (axis, origin), &plain).len(),
+                    3,
+                    "x{scale} {angles:?} {n}: no walls, no join"
+                );
+                // The wall of a cylinder cut by a flat face: an arc at the top and one at the foot over the same
+                // three quarters of the circle, joined by the two edges of the flat: that loop goes up and comes
+                // back, it does not go round, and the two arcs are two ends.
+                let step = std::f64::consts::TAU / n as f64;
+                let m = 3 * n / 4;
+                let mut points: Vec<[f64; 3]> = Vec::new();
+                let mut arc = |z: f64| -> Vec<u32> {
+                    (0..=m)
+                        .map(|k| {
+                            let a = step * k as f64;
+                            points.push(crate::testutil::turn_by(
+                                angles,
+                                [5.0 * scale * a.cos(), 5.0 * scale * a.sin(), z * scale],
+                            ));
+                            points.len() as u32 - 1
+                        })
+                        .collect()
+                };
+                let (top, foot) = (arc(12.0), arc(0.0));
+                let chain =
+                    |p: &[u32]| -> Vec<[u32; 2]> { p.windows(2).map(|w| [w[0], w[1]]).collect() };
+                let ring = |height: f64| Ring {
+                    height: height * scale,
+                    rho: 5.0 * scale,
+                    neighbours: Vec::new(),
+                    plane_across: true,
+                };
+                let flat = Ends {
+                    rings: vec![ring(0.0), ring(12.0)],
+                    sides: Vec::new(),
+                    walls: Vec::new(),
+                    cuts: vec![
+                        Cut {
+                            across: 0,
+                            ends: [top[0], foot[0]],
+                            fine: true,
+                        },
+                        Cut {
+                            across: 0,
+                            ends: [top[m], foot[m]],
+                            fine: true,
+                        },
+                    ],
+                    ring_chords: vec![chain(&foot), chain(&top)],
+                };
+                assert_eq!(
+                    counted_rings(&points, (axis, origin), &flat).len(),
+                    2,
+                    "x{scale} {angles:?} {n}: a flat cut keeps its two ends"
+                );
+            }
+        }
+    }
+
+    /// A peg of radius 5 and height 12 whose top is a half at height 12 and a half at height 7, meshed in `n` facets round
+    /// and closed (the high facets are cut at the height of the low ones, so that no edge ends on another), at `scale`.
+    fn peg_with_a_step(n: usize, scale: f64) -> Vec<Tri> {
+        let (radius, high, low) = (5.0 * scale, 12.0 * scale, 7.0 * scale);
+        let at = |k: usize, z: f64| {
+            let angle = std::f64::consts::TAU * (k % n) as f64 / n as f64;
+            [
+                (radius * angle.cos()) as f32,
+                (radius * angle.sin()) as f32,
+                z as f32,
+            ]
+        };
+        let mut triangles: Vec<Tri> = Vec::new();
+        for k in 0..n {
+            let top = if k < n / 2 { high } else { low };
+            let levels: &[f64] = if k < n / 2 {
+                &[0.0, low, high]
+            } else {
+                &[0.0, low]
+            };
+            for w in levels.windows(2) {
+                triangles.push([at(k, w[0]), at(k + 1, w[0]), at(k + 1, w[1])]);
+                triangles.push([at(k, w[0]), at(k + 1, w[1]), at(k, w[1])]);
+            }
+            triangles.push([[0.0, 0.0, top as f32], at(k, top), at(k + 1, top)]);
+            triangles.push([[0.0; 3], at(k + 1, 0.0), at(k, 0.0)]);
+        }
+        // The two walls of the step, in the plane through the axis, at the angle 0 and at the angle pi.
+        let axis = |z: f64| [0.0, 0.0, z as f32];
+        for (k, flip) in [(0, false), (n / 2, true)] {
+            let (a, b, c, d) = (axis(low), at(k, low), at(k, high), axis(high));
+            if flip {
+                triangles.extend([[a, d, c], [a, c, b]]);
+            } else {
+                triangles.extend([[a, c, d], [a, b, c]]);
+            }
+        }
+        triangles
+    }
+
+    #[test]
+    fn a_peg_whose_top_is_cut_into_a_step_is_one_cylinder_and_four_flat_faces() {
+        // Its wall goes once round the axis, with an arc at the foot and, at the top, an arc at one height and an arc at
+        // the other that the two walls of the step join: two ends, not three, and a cylinder. Meshed in 24, 48 and 96
+        // facets, at a tenth and ten times the size, and turned about a skew axis. (Without `counted_rings` the peg
+        // is a facet per facet of flat faces: 28, 52 and 100.)
+        for scale in [1.0, 0.1, 10.0] {
+            for angles in [[0.0; 3], [0.4, -0.7, 1.1]] {
+                for n in [24, 48, 96] {
+                    let peg = crate::testutil::turned(&peg_with_a_step(n, scale), angles, [0.0; 3]);
+                    let solid = crate::solid::prepare(&crate::testutil::model_of(&peg)).unwrap();
+                    let brep = solid.brep_chords(true, true, true, true, true).unwrap();
+                    assert_eq!(
+                        (brep.cylindrical_faces, brep.faces.len()),
+                        (1, 5),
+                        "x{scale} {angles:?} {n}: the wall is one cylinder; the foot, two tops and the step are four flat faces"
+                    );
+                }
+            }
+        }
     }
 }

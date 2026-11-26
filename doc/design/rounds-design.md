@@ -367,6 +367,74 @@ What was tried and is not in the program, and what is not solved, from the same 
 - **A box with every edge rounded, at the finest mesh** (13,978 faces for 26): a facet of a strip has a sliver of the sphere in its
   region and one triangle of its core is left, where a trim needs two.
 
+## Where the curved faces of the 46 parts are lost, and the two changes that came of it
+
+At the medium mesh of the bench, 858 of the 2,661 curved true faces (25,866 mm2) are not recovered. Traces of the search (not kept),
+joined to the faces of the original through the true face nearest to each triangle, say where the program lets each one go
+(faces, mm2):
+
+- **Never a candidate**: 361, 8,087. The 160 cylinders of 4 mm2 and over (6,120 mm2, 37 triangles at the median) are mostly fillets
+  (131) bounded by curves where other fillets or free-form blends cross them, with no circle of their own to start a march from;
+  the search by fitting does not reach them either (the reason is not found). The largest block, not touched.
+- **Refused by `march_pass`**: 127, 8,331. The rule of the ends of a cylinder (`wrong_ends`): 59 faces, 5,362 mm2. The clause of a
+  torus that ends against loose triangles: 30 faces (27 tori of 20,683 triangles, 405 mm2: the facets that make class F).
+- **Given back by `brep`**: 178, 4,324. The cap of the chords: 121 faces, 2,163 mm2; a loop that touches itself or turns back: 47
+  faces, 1,995 mm2.
+- **Found and alive, not whole**: 172, 4,120 (in pieces of one kind 57, as another kind 40, partly 61, whole and not matched 14);
+  dead in `resolve`: 20, 1,004.
+
+Two changes went in, each with a synthetic test that fails without it (a tenth of the size, ten times it, turned, three meshes):
+
+- **The neighbouring pieces of one cylinder or torus that fitting found apart are one face** (`fit::merge_fragments`, called by
+  `solid::build_faces` on the result of fitting, after the faces are made exact). A long fillet is found strip by strip, each with
+  numbers of its own, and `merge_cylinders` only joins pieces whose numbers agree to a few tolerances. Two neighbours of one kind and
+  one concavity are tried as one surface, started from the bigger: the corners of the smaller must be within `MERGE_SCREEN` = 50
+  boundary limits of its surface (over the 3,004 neighbouring pairs of the 46 parts, the smaller of two pieces of one true face is 5
+  limits from the other at the median and 10 at three in four, two different faces 300 at the tenth part: the fit of both together
+  judges), and the fit of both has every corner within the limit, is plausible, goes less than `MAX_TURN` round (as any fitted face),
+  keeps the interior within the tolerance and every facet on the surface and on the side the pieces were. The work is capped at a
+  third of what the search had. The file with the join is kept where it has fewer faces, declares no more uncertainty and takes no
+  vertex farther from the result than the file without it (a hundredth is rounding, as in `made_exact`), and its chords are within
+  their budget; chosen before the exact stage and against the fitting budget it made a dev model 13% bigger. Only the result of
+  fitting is looked at: the pieces of the search without it, those that no one surface fits (a fillet of two radii) and those that
+  go all round (a hole in two halves) stay apart.
+- **A wall with a step at its top has two ends, not three** (`cylinder::counted_rings`): the arcs at two heights that the two walls
+  of a step join into one loop that goes once round the axis count as one end, so that `wrong_ends` no longer refuses a peg with a
+  notch or a stepped boss. A peg of which half the top is lower, meshed in 24, 48 and 96 facets, is 28, 52 and 100 flat faces before
+  and a cylinder and four flat faces after, at every size and turn of the test.
+
+Measured against the program before, at the medium mesh of the 46 parts: five files change (234,180 to 233,154 faces) and the
+true faces recovered in them go from 280 to 291 (curved ones; part-16 has all of its 166). The second change: part-27 1,930 to
+1,480 (it declares 1.25e-2 and then 1.35e-2, 1.5e-4 of its diagonal) and part-16 716 to 166 (the deviation 1.1e-4 to 3.9e-5); the
+first: part-21 1,051 to 1,037, part-02 9,980 to 9,970 and part-35 1,624 to 1,622; the other 41 are the same file. What
+Fusion's Press/Pull survives (`class_shares.py`) goes from 56.08% to 56.35%: 21 faces of part-35 and part-21 from X to S, six more
+S in part-16, four more F in part-27. Of the 7 real models and 34 dev models three change, corpus-01 (2,872 to 2,837), corpus-25
+(5,348 to 5,267) and corpus-54 (3,989 to 3,988), valid, with the same deviation. Of the 14 parts of the kit only part-35 changes, by
+the first change: corner and face pairs more than a micron apart 1,140 to 1,160 (nodes of the chords of the joined cylinder),
+tangent joints over 1e-5 degrees 91 to 89 and over 0.01 degrees 38 to 38, joints of edges over a thousandth of a degree 8 to 8,
+the worst 0.040 to 0.045 degrees. At the coarse and fine meshes 11 more files change, all valid shapes (the volume of the part-31 at the coarse mesh is 1.0e-3 off, as it was), none declaring more than before.
+
+What was tried:
+
+- **Giving up only the curved faces that are too thin** instead of building the whole file again with the narrow cap of the chords
+  (`build_with` does that when a curved face is thinner than 64 deviations), keeping of the two the file with fewer faces. It has
+  fewer faces (part-26 10,021 to 6,525, part-14 4,215 to 2,139, the model E 74,601 to 73,908, corpus-14 7,147 to 6,434 with the
+  deviation 9.1e-4 to 5.0e-4, corpus-44 1,890 to 1,680) and the same Fusion figure (56.08% to 56.09%), at a cost in exactness: more faces
+  that are tangent in the design and not exact, class X 500 to 529; in part-26 the tangent edges 29 to 91, those over 1e-5 degrees
+  11 to 38 and over 0.01 degrees 3 to 22 (crossings of cylinders and flat faces at a few tenths of a degree; between 1e-5 and 0.01
+  degrees 8 to 16), and in part-35 the joints over a thousandth of a degree 8 to 15 and the worst 0.04 to 0.13 degrees. Of the four
+  X faces that part-26 gets, three have their worst joint under 0.01 degrees. The cylinder-torus rings among them (20, of which 14 over
+  1e-5 degrees, the largest 1.4e-3) are circles that `contact` leaves a hair off: a cylinder and a torus coaxial to 3e-6 to 7e-6 mm, or
+  an elbow of one radius with square axes; it needs the cylinder against the torus to be made tangent exactly. A floor on what the
+  file may declare (that of the narrow cap, or 3.3e-5 of its size) keeps out the dev model that the first version broke (corpus-48,
+  4,043 to 4,327 faces) and part-20 (3,076 to 1,646 faces declaring 4.7e-3 against 1.7e-3).
+- **The torus clause** (`march_pass`, as in the section on the three public CAD parts) is not in the program: lifting it gives 2.7% fewer faces and 56.1% to 56.6%, and
+  judging the chords of the torus with the cap that `brep` uses 3.6% fewer and 56.8%, but a copy of part-36 turned comes out valid
+  with a plane whose loop is reversed. The cause: a corner where the loop goes out along one edge and comes back along another
+  within the uncertainty that the file declares (a needle a fraction of a micron wide) is read by OpenCASCADE as the wire crossing
+  itself, whichever way the face is turned; giving the face up for such a corner (`loop_touches_itself` with a distance for the
+  fold) made that copy an invalid solid instead, because the faces round it lose their edge.
+
 ## Limits and what is not solved
 
 - **Many fillets and curved faces of the model F and the model D are still many triangle faces**, and a 1 mm chamfer on
@@ -398,8 +466,8 @@ What was tried and is not in the program, and what is not solved, from the same 
   to twelve decimals flips a marginal region in a few meshes (one adds 34 faces, one rescaled by ten 143), and then the whole exact result is refused and the faces stay as
   they were. The corners of faceted free-form surfaces, four flat faces of a few triangles each, are on no exact surface (the original has a B-spline there), and the same
   faces that are a degree apart are not tangent faces: `check_exactness.py` leaves plane against plane out.
-- **Fragments of one fillet may come out as several cylinders** (a merge pass for adjacent fragments of one family, or leaving them
-  to the B-spline patches).
+- **Fragments of one fillet may still come out as several cylinders**: `fit::merge_fragments` joins the neighbours that one surface
+  fits, in the result of fitting only (see above); the rest are left to the B-spline patches.
 - **The independent reader cannot judge the model F and the model D**, with or without fitting (a cylinder with arcs on three
   circles; a torus with a seam; a circle not exactly in the plane of its face): OpenCASCADE is the judge for them.
 - Files whose numbers were quantised (a lattice) get a coarser boundary limit.
