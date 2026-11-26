@@ -152,7 +152,7 @@ fn basis(knots: &[f64], count: usize, u: f64) -> (usize, [f64; 4]) {
 
 /// Solves `matrix x = rows` for every column of `rows` by elimination with pivoting; none when it is singular.
 #[allow(clippy::needless_range_loop)] // a dense system is clearer with its indices
-fn solve(mut matrix: Vec<Vec<f64>>, mut rows: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {
+pub(crate) fn solve(mut matrix: Vec<Vec<f64>>, mut rows: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {
     let n = matrix.len();
     for col in 0..n {
         let pivot =

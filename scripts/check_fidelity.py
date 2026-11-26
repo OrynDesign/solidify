@@ -80,8 +80,6 @@ try:
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.BRepTools import BRepTools
     from OCP.GProp import GProp_GProps
-    from OCP.IFSelect import IFSelect_RetDone
-    from OCP.STEPControl import STEPControl_Reader
     from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
     from OCP.TopLoc import TopLoc_Location
     from OCP.TopoDS import TopoDS
@@ -100,11 +98,17 @@ def dot(a, b):
     return np.einsum("ij,ij->i", a, b)
 
 
+def cross(a, b):
+    """`np.cross` of two (m, 3) arrays, with the arithmetic of numpy's (a1 b2 - a2 b1 and so on, so the same bits) and none of its
+    bookkeeping: the search makes a hundred million of them."""
+    return np.stack([a[:, 1] * b[:, 2] - a[:, 2] * b[:, 1], a[:, 2] * b[:, 0] - a[:, 0] * b[:, 2], a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]], axis=1)
+
+
 def point_triangle_d2(p, a, b, c):
     """The squared distance from each point p[i] to the triangle (a[i], b[i], c[i]); all arrays are (m, 3)."""
     ab, bc, ca = b - a, c - b, a - c
     ap, bp, cp = p - a, p - b, p - c
-    n = np.cross(ab, -ca)
+    n = cross(ab, -ca)
     nn = dot(n, n)
 
     def segment(e, q):  # to the segment that starts where q is measured from and runs by e
@@ -113,7 +117,7 @@ def point_triangle_d2(p, a, b, c):
         return dot(d, d)
 
     edge = np.minimum(np.minimum(segment(ab, ap), segment(bc, bp)), segment(ca, cp))
-    inside = (dot(np.cross(ab, ap), n) >= 0) & (dot(np.cross(bc, bp), n) >= 0) & (dot(np.cross(ca, cp), n) >= 0) & (nn > 0)
+    inside = (dot(cross(ab, ap), n) >= 0) & (dot(cross(bc, bp), n) >= 0) & (dot(cross(ca, cp), n) >= 0) & (nn > 0)
     plane = dot(ap, n) ** 2 / np.maximum(nn, TINY)
     return np.where(inside, np.minimum(plane, edge), edge)  # a flat or empty triangle is its edges
 
@@ -169,6 +173,7 @@ class Tree:
         self.a, self.b, self.c = a, b, c
         n = len(a)
         low, high = np.minimum(np.minimum(a, b), c), np.maximum(np.maximum(a, b), c)
+        self.piece_low, self.piece_high = low, high
         centre = (a + b + c) / 3
         self.depth = max(0, int(math.log2(max(n, 1) / leaf)))
         order = np.arange(n)
@@ -195,19 +200,25 @@ class Tree:
         triangle within it gets the distance of the nearest triangle of the leaf it walked down to, which is more
         than the limit and no less than the true distance (a search that must go on through every triangle that is
         about as far, as for the points in the middle of a sphere, would take minutes to say that they are far)."""
+        points, back = np.unique(points, axis=0, return_inverse=True)  # a point is asked once (a node on the edge of two faces is a point of both: a fifth to two fifths of them)
         distance, triangle = np.empty(len(points)), np.empty(len(points), dtype=np.int64)
         for s in range(0, len(points), chunk):
             d2, t = self._nearest(points[s : s + chunk], math.inf if limit is None else limit * limit)
             distance[s : s + chunk], triangle[s : s + chunk] = np.sqrt(d2), t
-        return distance, triangle
+        return distance[back.reshape(-1)], triangle[back.reshape(-1)]
 
-    def _leaves(self, p, pi, leaf):
-        """Every piece of the leaves `leaf` for the points `pi` (sorted): (point, piece, squared distance)."""
+    def _leaves(self, p, pi, leaf, bound=None):
+        """Every piece of the leaves `leaf` for the points `pi` (sorted): (point, piece, squared distance). With a `bound` (the
+        squared distance that each point is known to have to some piece), only the pieces whose own box is within it: the others
+        are farther than the bound, so they are neither the nearest nor as near as it (the margin is the one of the boxes)."""
         count = self.stops[leaf] - self.starts[leaf]
         total = int(count.sum())
         at = np.repeat(pi, count)
         within = np.arange(total) - np.repeat(np.cumsum(count) - count, count)
         tri = self.order[np.repeat(self.starts[leaf], count) + within]
+        if bound is not None:
+            near = box_d2(p[at], self.piece_low[tri], self.piece_high[tri]) <= bound[at] * (1 + 1e-9)
+            at, tri = at[near], tri[near]
         return at, tri, point_triangle_d2(p[at], self.a[tri], self.b[tri], self.c[tri])
 
     def _nearest(self, p, limit2):
@@ -234,8 +245,10 @@ class Tree:
             pi, node = pi[keep], node[keep]
             if level < self.depth:
                 pi, node = np.repeat(pi, 2), (2 * node[:, None] + np.array([0, 1])).ravel()
-        if len(pi):
-            at, tri, d2 = self._leaves(p, pi, node)
+        other = node != leaf[pi]  # the leaf of the walk down was measured whole: the pieces of the others are all that is left
+        pi, node = pi[other], node[other]
+        at, tri, d2 = self._leaves(p, pi, node, bound) if len(pi) else (pi, node, np.empty(0))
+        if len(at):
             first = np.flatnonzero(np.r_[True, at[1:] != at[:-1]])
             best = np.minimum.reduceat(d2, first)
             hit = np.flatnonzero(d2 == np.repeat(best, np.diff(np.r_[first, len(at)])))
@@ -355,11 +368,10 @@ def declared_uncertainty(path):
 
 
 def read_step(path):
-    reader = STEPControl_Reader()
-    if reader.ReadFile(path) != IFSelect_RetDone:
+    shape = vs.read_shape(path)
+    if shape is None:
         sys.exit(f"FAIL: OpenCASCADE cannot read {path}")
-    reader.TransferRoots()
-    return reader.OneShape()
+    return shape
 
 
 ANGULAR = 0.3  # rad: the tessellation turns by at most this between neighbouring facets, whatever the deflection

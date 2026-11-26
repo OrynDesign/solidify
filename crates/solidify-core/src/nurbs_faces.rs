@@ -144,6 +144,8 @@ struct Replacement {
     normal: [f64; 3],
     shell: u32,
     triangles: usize,
+    /// The triangles it takes the place of, ascending (none for a tube, which is never joined to another piece).
+    members: Vec<u32>,
     /// How much more area the surface has than the triangles, and how much more volume it encloses (less when negative).
     area_gain: f64,
     volume_gain: f64,
@@ -464,13 +466,75 @@ fn place(
         let cut = cut_region(&world.topology, &world.shape, triangles, options, reach);
         let pieces = claim_faces(world.analysis, cut);
         if pieces.len() > 1 {
+            // The pieces that touch are joined again where the two together are one surface that passes the checks, so that the
+            // cut leaves the creases that the part needs and no more.
+            let first = found.len();
             for piece in &pieces {
                 place(world, piece, None, cuts + 1, found, kept);
             }
+            let mut written: Vec<Replacement> = found.drain(first..).collect();
+            join(world, &mut written);
+            found.append(&mut written);
             return;
         }
     }
     note(kept, &why.text, triangles.len());
+}
+
+/// How many edges of the mesh lie between the triangles `a` and the triangles `b` (each ascending).
+fn edges_between(world: &World, a: &[u32], b: &[u32]) -> usize {
+    let topology = &world.topology;
+    a.iter()
+        .flat_map(|&t| {
+            topology.sides[t as usize].iter().map(move |&(edge, _)| {
+                let [x, y] = topology.edge_triangles[edge as usize];
+                if x == t { y } else { x }
+            })
+        })
+        .filter(|other| b.binary_search(other).is_ok())
+        .count()
+}
+
+/// The patch of the triangles of the replacements `a` and `b` as a replacement, if it passes every check of [`replacement`] and
+/// its edges are no farther from its surface than those of either: what the file declares is four times the largest of those
+/// distances, and a join does not raise it.
+fn joined(world: &World, a: &Replacement, b: &Replacement) -> Option<Replacement> {
+    let mut all = [a.members.as_slice(), b.members.as_slice()].concat();
+    all.sort_unstable();
+    replacement(world, &all, None)
+        .ok()
+        .filter(|r| r.edge_distance <= a.edge_distance.max(b.edge_distance))
+}
+
+/// Joins the replacements among `written` that touch, two at a time, the two with most edges between them first, whenever
+/// the patch of the two is a replacement in its turn: the edge between two surfaces fitted apart is a crease of a fraction of
+/// a degree in the file where the part has none, and every flat face within two faces of it is next to a joint that is not
+/// exact. As many tries as there are pieces, and none twice for the same two.
+fn join(world: &World, written: &mut Vec<Replacement>) {
+    let key = |r: &Replacement| (r.members[0], r.members.len());
+    let mut failed = Vec::new();
+    for _ in 0..written.len() {
+        let pairs = (0..written.len())
+            .flat_map(|a| (a + 1..written.len()).map(move |b| (a, b)))
+            .filter(|&(a, b)| !failed.contains(&(key(&written[a]), key(&written[b]))))
+            .map(|(a, b)| {
+                (
+                    (a, b),
+                    edges_between(world, &written[a].members, &written[b].members),
+                )
+            })
+            .filter(|&(_, n)| n > 0);
+        let Some(((a, b), _)) = pairs.max_by_key(|&(_, n)| n) else {
+            return;
+        };
+        match joined(world, &written[a], &written[b]) {
+            Some(r) => {
+                written[a] = r;
+                written.remove(b);
+            }
+            None => failed.push((key(&written[a]), key(&written[b]))),
+        }
+    }
 }
 
 /// Why a patch stays as it was, and whether pieces of it may not have that reason.
@@ -710,6 +774,7 @@ fn replacement(
         normal: total.map(|x| x / norm(total)),
         shell,
         triangles: triangles.len(),
+        members: triangles.to_vec(),
         area_gain: reach.area - flat,
         volume_gain: reach.volume,
         vertex_distance,
@@ -1039,6 +1104,7 @@ fn tube_replacement(
                     .is_ok()
             })
             .count(),
+        members: Vec::new(),
         // a tube is the surface the mesh was made from: it holds no more area or volume than the facets by the sag of their chords
         area_gain: 0.0,
         volume_gain: 0.0,
@@ -2642,8 +2708,18 @@ mod tests {
     /// The part converted with `--nurbs` at `tolerance`, which is a length: a part that is bigger or smaller has a
     /// tolerance that is bigger or smaller by as much.
     fn made(triangles: &[Tri], tolerance: f64) -> Made {
+        made_within(
+            triangles,
+            tolerance,
+            StudyOptions::default().max_control_points,
+        )
+    }
+
+    /// [`made`] where a surface may have `limit` control points at most: a top that needs more is cut.
+    fn made_within(triangles: &[Tri], tolerance: f64, limit: usize) -> Made {
         let study = StudyOptions {
             tolerance,
+            max_control_points: limit,
             ..StudyOptions::default()
         };
         let (_, report, patches) = nurbs_file(triangles, &study);
@@ -2651,6 +2727,50 @@ mod tests {
             replaced: patches.replaced,
             triangles: patches.triangles,
             faces: report.faces,
+        }
+    }
+
+    /// A scale, a turn (axis and angle) and a shift.
+    type Move = (f64, ([f64; 3], f64), [f64; 3]);
+
+    /// The turns, scales and moves that the tests of invariance put a part through.
+    fn put_through() -> [Move; 5] {
+        let still = ([1.0, 1.0, 1.0], 0.0);
+        [
+            (0.1, still, [0.0; 3]),
+            (10.0, still, [0.0; 3]),
+            (1.0, ([1.0, 2.0, 3.0], 0.71), [0.0; 3]),
+            (1.0, ([0.0, 0.0, 1.0], 1.9), [0.0; 3]),
+            (1.0, still, [37.0, -21.0, 5.0]),
+        ]
+    }
+
+    #[test]
+    fn the_pieces_of_a_cut_that_one_surface_holds_together_are_one_face_again() {
+        // The top of this block needs about 200 control points at a tolerance of 8e-3 and a surface may have a hundred: it is
+        // cut, and the pieces were as many faces, with a crease of a fraction of a degree between each two of them (eight for
+        // this mesh, seven for a finer one, five for a coarser): the pieces that one surface holds are one face again, as far as
+        // that does not take its edges farther from it than they were (five, five and four faces).
+        let (size, tolerance, limit) = ((40.0, 32.0), 8e-3, 100);
+        let part = rippled_block(24, 20, size);
+        let base = made_within(&part, tolerance, limit);
+        assert!(base.replaced <= 5, "{base:?}");
+        assert!(base.triangles * 4 >= 2 * 24 * 20 * 3, "{base:?}");
+        for (scale, turn, shift) in put_through() {
+            let again = made_within(&moved(&part, scale, turn, shift), tolerance * scale, limit);
+            assert_eq!(
+                (again.replaced, again.triangles),
+                (base.replaced, base.triangles),
+                "scale {scale}, turn {turn:?}, shift {shift:?}"
+            );
+        }
+        for (nx, ny) in [(18, 15), (30, 25)] {
+            let mesh = made_within(&rippled_block(nx, ny, size), tolerance, limit);
+            assert!(mesh.replaced <= 5, "{nx} x {ny}: {mesh:?}");
+            assert!(
+                mesh.triangles * 4 >= 2 * nx * ny * 3,
+                "{nx} x {ny}: {mesh:?}"
+            );
         }
     }
 

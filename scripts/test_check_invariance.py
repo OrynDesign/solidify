@@ -215,6 +215,13 @@ class Runs(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertNotIn("WORSE", out)
 
+    def test_a_binary_that_refuses_the_first_copy_does_not_stop_the_comparison(self):
+        always = script(self.dir, "solidify-refuses", FAKE_SOLIDIFY.replace('os.environ.get("FAKE_REFUSE")', '"1"').replace('float(os.environ["FAKE_REFUSE"])', "0"))
+        code, out = self.run_tool("--bin", "old=" + always, "--bin", "new=" + self.solidify, "--no-verify", "--only", "rot1", self.model)
+        self.assertEqual(code, 0, out)  # the rows of the first binary have no faces: nothing to compare, nothing worse
+        self.assertIn("REFUSED part.stl rot1: error: too big", out)
+        self.assertIn("part.stl rot1 [new]: faces None -> 6", out)
+
     def test_a_failure_of_opencascade_and_a_refusal_are_shown(self):
         code, out = self.run_tool("--bin", "fake=" + self.solidify, "--verify", self.verify, "--only", "x10", self.model, FAKE_VERIFY_FAIL="1")
         self.assertIn("FAIL volume", out)

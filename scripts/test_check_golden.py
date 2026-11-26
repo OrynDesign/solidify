@@ -4,7 +4,8 @@
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
 """Tests for scripts/check_golden.py, with a fake `solidify` and a fake `verify_step.py` (small Python scripts) so
-that neither a build nor OpenCASCADE is needed. Run: python -m unittest scripts/test_check_golden.py (3.6 or later)."""
+that neither a build nor OpenCASCADE is needed (the class `SharedReading` runs the real checks on a block, through `check_step.py`
+and alone, and skips without OpenCASCADE). Run: python -m unittest scripts/test_check_golden.py (3.6 or later)."""
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 import zipfile
@@ -86,12 +88,98 @@ json.dump({"format": "solidify-exactness", "version": 1, "corners": 100, "off_sh
 '''
 
 
+# a verifier that takes a while and says when it starts and ends and in which folder, for the tests of `--jobs`
+FAKE_VERIFY_LOGGED = r'''#!/usr/bin/env python3
+import os, sys, time
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write("start %s %r %s\n" % (os.path.basename(sys.argv[1]), time.time(), os.path.dirname(sys.argv[2])))
+time.sleep(0.4)
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write("end %s %r %s\n" % (os.path.basename(sys.argv[1]), time.time(), os.path.dirname(sys.argv[2])))
+print("%s: 1 solid(s), 13 faces" % sys.argv[2])
+print("  [ok] valid shape: BRepCheck_Analyzer")
+'''
+
+
 def script(folder, name, text):
     path = os.path.join(folder, name)
     with open(path, "w") as f:
         f.write(text)
     os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
     return path
+
+
+class SharedReading(unittest.TestCase):
+    """The four checks of a STEP file through the process that reads it once (`check_step.py`) and alone, on a block with a hole."""
+
+    def setUp(self):
+        try:
+            from test_check_fidelity import part, write_step, write_stl
+        except (ImportError, SyntaxError):  # no OpenCASCADE or numpy, or a Python older than the checks (3.8)
+            self.skipTest("needs OpenCASCADE and numpy")
+        self.dir = tempfile.mkdtemp(prefix="golden-shared-test-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.stl, self.step = os.path.join(self.dir, "part.stl"), os.path.join(self.dir, "r.step")
+        write_stl(part(), self.stl)
+        write_step(part(), self.step)
+        self.a = types.SimpleNamespace(python=sys.executable, timeout=None, no_fidelity=False, no_exactness=False, corpus=None,
+                                       verify=os.path.join(HERE, "verify_step.py"), fidelity=os.path.join(HERE, "check_fidelity.py"),
+                                       exactness=os.path.join(HERE, "check_exactness.py"))
+
+    def checks(self, shared):
+        return (cg.verify(self.a, self.stl, self.step, 1, 0, shared), cg.fidelity(self.a, self.stl, self.step, shared),
+                cg.exactness(self.a, self.step, shared), cg.clean_edges(self.a, self.step, self.dir, shared))
+
+    def test_the_four_checks_give_the_same_numbers_from_one_process_that_reads_the_file_once_and_alone(self):
+        shared = cg.SharedRead(sys.executable, self.step)
+        try:
+            together = self.checks(shared)
+            first = shared.process
+            self.assertIsNone(first.poll())  # one process for the four, still there
+            self.checks(shared)
+            self.assertIs(shared.process, first)
+        finally:
+            shared.close()
+        self.assertIsNone(shared.process)  # and gone with the model
+        self.assertTrue(together[0]["verify_ok"] and together[1]["ok"] and together[2]["corners"] > 0 and together[3]["candidates"] > 0)
+        self.assertEqual(together, self.checks(None))
+
+    def test_the_rows_of_a_check_that_runs_out_of_time_or_of_a_file_that_cannot_be_read_are_the_rows_it_always_gave(self):
+        for how in ("time", "file"):
+            if how == "time":
+                self.a.timeout = 0.01  # the checks are killed long before they have done anything
+                step = self.step
+            else:
+                self.a.timeout = None
+                with open(self.step, "rb") as f:
+                    data = f.read()
+                step = os.path.join(self.dir, "cut.step")
+                with open(step, "wb") as f:
+                    f.write(data[: len(data) // 3])  # the file stops in the middle of its entities
+            self.step, kept = step, self.step
+            shared = cg.SharedRead(sys.executable, step)
+            try:
+                together = self.checks(shared)
+            finally:
+                shared.close()
+            self.assertEqual(together, self.checks(None), how)
+            self.assertFalse(together[0]["verify_ok"], how)
+            self.assertEqual(together[1]["ok"], False, how)
+            if how == "time":
+                self.assertEqual(together, ({"verify_ok": False, "valid_shape": False, "failed": ["timeout"], "summary": "", "checks": {}},
+                                            {"ok": False, "failed": ["timeout"], "worst_ratio": None}, None, None))
+            self.step = kept
+
+    def test_a_check_that_is_not_ours_is_run_alone_and_a_process_that_is_gone_gives_the_checks_back(self):
+        shared = cg.SharedRead(sys.executable, self.step)
+        self.assertIsNone(shared.run([sys.executable, os.path.join(self.dir, "fake_verify.py"), self.stl, self.step], 5))
+        self.assertIsNone(shared.process)  # not even started for it
+        shared.run([sys.executable, self.a.verify, self.stl, self.step], 120)
+        shared.process.kill()
+        shared.process.wait()
+        self.assertEqual(self.checks(shared), self.checks(None))  # the checks run alone, as before
+        self.assertIs(shared.process, False)
+        shared.close()
 
 
 class SelectAndCompare(unittest.TestCase):
@@ -409,6 +497,55 @@ class Corpus(unittest.TestCase):
         code, out = self.run_gate("--out", os.path.join(self.dir, "now.json"), "--compare", seven, *self.common)
         self.assertNotEqual(code, 0)
         self.assertIn("baseline of the real-world models", out)
+
+    def together(self, jobs, *more):
+        """(the rows without their seconds, the models of the table in order, the most checks that were running at once, the folders used)."""
+        log, out_json = os.path.join(self.dir, "log-%s%s" % (jobs, "".join(more))), os.path.join(self.dir, "j%s.json" % jobs)
+        verify = script(self.dir, "verify_logged.py", FAKE_VERIFY_LOGGED)
+        common = ["--corpus", self.folder, "--corpus-list", self.listing, "--set", "all", "--bin", self.solidify, "--verify", verify, "--no-clean"]
+        code, out = self.run_gate("--out", out_json, "--jobs", str(jobs), *(common + list(more)), FAKE_REFUSE="11.stl", FAKE_LOG=log)
+        self.assertEqual(code, 0, out)
+        data, _ = self.rows(out_json)
+        for row in data["models"]:
+            row.pop("seconds")
+        with open(log) as f:
+            events = sorted((float(l.split()[2]), 1 if l.startswith("start") else -1, l.split()[3]) for l in f.read().splitlines())
+        running = peak = 0
+        for _, step, _ in events:
+            running += step
+            peak = max(peak, running)
+        table = [l.split()[0] for l in out.splitlines() if l.split() and l.split()[0].endswith(".stl")]
+        return data["models"], table, peak, {folder for _, _, folder in events}
+
+    def test_jobs_measure_models_at_a_time_in_folders_of_their_own_and_give_the_rows_of_one_job_in_the_same_order(self):
+        one_rows, one_table, one_peak, _ = self.together(1)
+        rows, table, peak, folders = self.together(3)
+        self.assertEqual(one_peak, 1)
+        self.assertGreaterEqual(peak, 2)  # they did run together
+        self.assertEqual((rows, table), (one_rows, one_table))  # the same numbers in the order of the models, a refusal as a row too
+        self.assertEqual((table, len(folders)), (["22.stl", "33.stl", "44.stl", "11.stl"], 3))  # the refused one, at the end, has no checks and no folder
+        self.assertTrue(not any(os.path.exists(f) for f in folders))
+
+    def test_what_the_checks_may_need_together_is_limited_by_the_memory_budget(self):
+        _, _, peak, _ = self.together(4, "--memory-gb", "0.6")  # each of the fake models needs 0.5 GB: no two fit
+        self.assertEqual(peak, 1)
+        self.assertEqual(self.together(4, "--memory-gb", "1.2")[2], 2)  # two fit
+
+    def test_the_memory_a_model_needs_grows_with_its_step_file_and_a_big_one_runs_alone(self):
+        self.assertAlmostEqual(cg.check_memory(0), 0.5)
+        self.assertAlmostEqual(cg.check_memory(47 << 20), 5.8, delta=0.4)  # the model E: 5.5 GB measured
+        memory = cg.Memory(10)
+        memory.hold(6)
+        waiting = threading.Thread(target=lambda: (memory.hold(6), memory.leave(6)))
+        waiting.start()
+        waiting.join(0.3)
+        self.assertTrue(waiting.is_alive())  # 6 and 6 do not fit under 10
+        memory.leave(6)
+        waiting.join(5)
+        self.assertFalse(waiting.is_alive())
+        memory.hold(50)  # nothing else is held: a model that needs more than the limit runs, alone
+        memory.leave(50)
+        self.assertEqual(memory.used, 0)
 
     def test_a_model_that_fails_is_a_row_and_the_others_are_measured(self):
         base, now = os.path.join(self.dir, "base.json"), os.path.join(self.dir, "now.json")

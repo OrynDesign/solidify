@@ -25,10 +25,11 @@ import fusion_classes as fcl  # noqa: E402
 import fusion_compare as fc  # noqa: E402
 
 if fcl.HAVE_OCC:
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon, BRepBuilderAPI_NurbsConvert, BRepBuilderAPI_Transform
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol
     from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
-    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
+    from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
 
 
 def facts(**changes):
@@ -93,6 +94,26 @@ class Shapes(unittest.TestCase):
         return BRepPrimAPI_MakeRevol(BRepBuilderAPI_MakeFace(wire.Wire()).Face(), gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))).Shape()
 
     @staticmethod
+    def capped(degrees):
+        """The same, a true cone over a cylinder (`spindle` makes the cone a cylinder or a surface of revolution under a hundredth of a degree)."""
+        cylinder = BRepPrimAPI_MakeCylinder(5.0, 10.0).Shape()
+        cone = BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(0, 0, 10), gp_Dir(0, 0, 1)), 5.0, 5.0 + 10 * math.tan(math.radians(degrees)), 10.0).Shape()
+        return BRepAlgoAPI_Fuse(cylinder, cone).Shape()
+
+    @staticmethod
+    def frame(side, width):
+        """A flat square ring of `side` by `side` with a hole that leaves `width` all round: the middle of its area is in the hole."""
+        def square(half, sign):
+            wire = BRepBuilderAPI_MakePolygon()
+            for x, y in ((-half, -half), (half, -half), (half, half), (-half, half))[::sign]:
+                wire.Add(gp_Pnt(x, y, 0.0))
+            wire.Close()
+            return wire.Wire()
+        made = BRepBuilderAPI_MakeFace(square(side / 2, 1))
+        made.Add(square(side / 2 - width, -1))
+        return made.Face()
+
+    @staticmethod
     def face_of(step, kind, neighbours=None):
         for i in range(len(step.faces)):
             if step.kind(i) == kind and (neighbours is None or len(step.neighbours(i)) == neighbours):
@@ -115,6 +136,14 @@ class Shapes(unittest.TestCase):
         self.assertEqual({original.kind(i) for i in range(len(original.faces))}, {"bspline"})
         facet = ours.facts(self.face_of(ours, "plane", 4), original)
         self.assertEqual((fcl.classify(facet), fcl.family(facet), facet["facet"]), ("F", "f", "bspline"))
+
+    def test_a_point_inside_a_thin_ring_is_found_though_no_point_of_a_grid_of_its_parameters_is_on_it(self):
+        for scale in (0.1, 1.0, 10.0):
+            for turn in (0.0, 0.64):
+                ring = fcl.Step(self.moved(self.frame(10.0, 0.05), scale, turn))
+                point = ring.inside(0)
+                self.assertIsNotNone(point, (scale, turn))
+                self.assertLess(ring.locate(point)[1], 1e-9 * scale, (scale, turn))  # on the ring, not in the hole
 
     def test_a_shape_against_itself_has_no_facet_and_the_cap_of_a_cylinder_is_s(self):
         cylinder = fcl.Step(BRepPrimAPI_MakeCylinder(5.0, 10.0).Shape())
@@ -178,8 +207,27 @@ class Shapes(unittest.TestCase):
                 cs.main()
             lines = out.getvalue().splitlines()
             # expected: 26 faces at 19% and 3 at 91%, and both together (26 * 0.19 + 3 * 0.91) / 29
-            self.assertEqual([line[-4:] for line in lines[1:]], [" 19%", " 91%", " 26%"], lines)
+            self.assertEqual([line.split()[-2] for line in lines[1:]], ["19%", "91%", "26%"], lines)
             self.assertTrue(lines[3].startswith("ALL"), lines)
+
+    def test_a_cylinder_that_a_cone_leaves_by_half_a_hundredth_of_a_degree_is_a_small_x_and_by_five_hundredths_a_bad_one(self):
+        # the fifth round: Press/Pull worked on 73% of the faces whose worst joint was under 0.01 degrees, on 12% from there up
+        for scale in (0.1, 1.0, 10.0):
+            for turn in (0.0, 0.64):
+                for degrees, label, expected, bad in ((0.005, "Xs", "73%", 0), (0.05, "Xb", "12%", 3)):
+                    with tempfile.TemporaryDirectory() as folder:
+                        path = os.path.join(folder, "spindle.step")
+                        self.write(self.moved(self.capped(degrees), scale, turn), path)
+                        rows, _ = cs.shares(path, path, 0.0)
+                        self.assertEqual(sorted(r[1] for r in rows), ["cylinder", "plane", "plane"], (scale, turn, degrees))
+                        self.assertEqual([r[0] for r in rows], [label] * 3, (scale, turn, degrees))
+                        out = io.StringIO()
+                        with contextlib.redirect_stdout(out), mock.patch.object(sys, "argv", ["class_shares.py", path, path, "--min-area", "0", "--list", "Xb"]):
+                            cs.main()
+                        lines = out.getvalue().splitlines()
+                        fields = lines[1].split()
+                        self.assertEqual((fields[3], fields[4], fields[-2], fields[-1]), ("0", "3", expected, str(bad)), (lines, scale, turn, degrees))  # S, X (both kinds), expected, Xb
+                        self.assertEqual(len(lines) - 2, bad, lines)  # the faces `--list Xb` names
 
     def test_a_point_that_fusion_gives_for_a_file_that_says_y_is_up_is_turned_back(self):
         step = fcl.Step(BRepPrimAPI_MakeCylinder(5.0, 10.0).Shape())

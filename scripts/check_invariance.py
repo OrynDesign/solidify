@@ -270,7 +270,7 @@ def main():
             if r["bin"] != binaries[0][0]:
                 found = worse(r, old)
                 bad = bad or bool(found)
-                if found or r["faces"] != old["faces"]:
+                if found or r.get("faces") != old.get("faces"):  # a row that was refused has no faces
                     print("%s %s %s [%s]: faces %s -> %s%s" % ("WORSE" if found else "ok   ", r["model"], r["variant"], r["bin"], old.get("faces"),
                                                               r.get("faces"), ("; " + "; ".join(found)) if found else ""))
     if a.out:

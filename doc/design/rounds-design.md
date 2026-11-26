@@ -93,10 +93,12 @@ found by a corpus model that broke without it:
   leave it at once): with the wide cap in `peel`, `corpus-54` went from 3,989 faces to 4,532 and from 210 cylinders to 93 (a torus of R 1.9
   took the units of the torus of R 8.9); with the narrow one it is 3,273 and 211.
 - A file whose wide cap leaves a curved face narrower than `chords::THIN_DEVIATIONS` = 64 deviations (sixteen of the uncertainties it
-  declares, four deviations each) is built again with the narrow cap, all of it. A thin strip is what a smooth surface makes of its rows of
+  declares, four deviations each) is built twice: with those faces back to triangles (the others keep the wide cap) and with the narrow cap,
+  all of it, which is what was done to the whole file before. A thin strip is what a smooth surface makes of its rows of
   facets, which a cone or a cylinder fits to the sag of a chord: the rows of a dome of `corpus-44` are seven cones 0.17 mm wide and an invalid
   solid; in `corpus-25` a strip 0.28 mm wide, the same face as before, sticks out of the box of the mesh by more than a facet may once the file
-  declares 0.048 mm (it was 0.011).
+  declares 0.048 mm (it was 0.011). The first build is kept when it has fewer faces than the second and declares no more than the second
+  does or 3.3e-5 of the size of the part (`Regions::chord_base`): see [below](#faces-that-the-search-found-whole-and-brep-gave-back).
 
 Tests: `chords::a_part_on_the_origin_has_the_chords_of_its_size_as_on_the_plate`,
 `chords::a_curved_face_too_thin_for_the_uncertainty_keeps_the_file_to_the_narrow_cap`. The 46 parts of the truth bench, default mode, true
@@ -113,13 +115,9 @@ as the surface has. The guard of thin faces cannot tell it from the files that p
 reaches the box and is 70 to 190 deviations across. The thermistor holder scaled by 0.1 and 10 and turned is 4,144, 4,109,
 4,145 and 4,009 faces with the uncertainty in proportion (before 4,530, and an uncertainty that went from 8.9e-6 to 6.1e-5 as it turned).
 
-**What is left at the medium mesh:** of 2,663 curved true faces 783 were not found with the wide cap everywhere. About 540 (15,000 mm2) are
-found by no search, nearly all beside free-form faces: the seeds of `fit::seed_round` are skipped because a failed seed marks its whole
-neighbourhood as tried (taking only the seed gave 5% more faces on `part-13`); the first guess of a torus from the axis of the normals
-is ill-conditioned on a strip of a few facets (a fillet round the foot of a wall, 2,454 triangles, never found); the wall of a bore whose rims are
-meshed with other nodes and are cut is no strip and no march. About 180 are found and given back, 80 of them by the cap. The part-15 of the
-truth bench has no analytic face left: it keeps as triangles one free-form face of 44 mm2 (2,876 triangles at the medium mesh) and six extruded
-walls of free-form profile, which only `--nurbs` writes.
+**What is left at the medium mesh** is told in the sections on where the curved faces of the 46 parts are lost and on the faces that no search
+finds. The part-15 of the truth bench has no analytic face left: it keeps as triangles one free-form face of 44 mm2 (2,876 triangles at the
+medium mesh) and six extruded walls of free-form profile, which only `--nurbs` writes.
 
 ## The search by fitting (`fit.rs`, on by default; `--no-fit` turns it off)
 
@@ -178,7 +176,8 @@ Decisions and rules to remember:
   that all but touch (0.03 degrees).
 - **Surfaces that are tangent in the design touch exactly (`contact.rs`, `brep::made_exact`, the writer).** In Fusion, Press/Pull of a face succeeds
   97% of the time beside a clean joint and 65% beside one where two faces that should be tangent have normals more than 1e-5 degrees apart along their
-  edge, and that angle grows with the square root of how far the two surfaces are from touching (`sqrt(2 g / r)`: a micron on a millimetre of radius is
+  edge (two populations: 73% where the worst joint is under a hundredth of a degree and 12% from there up, 148 of 204 against 11 of 92 in the fifth round, so
+  the angle to reach is 0.01 degrees and not 1e-5), and that angle grows with the square root of how far the two surfaces are from touching (`sqrt(2 g / r)`: a micron on a millimetre of radius is
   a tenth of a degree). `check_exactness.py` counts those edges: 620 of 999 on the 14 parts were over (cone-plane 252 of 263, cylinder-plane 156 of 483,
   cylinder-torus 100 of 118, cylinder-sphere 66 of 66, plane-torus 16 of 37, cylinder-cylinder 19 of 21), 3,551 of 5,806 on the truth meshes, and 152 of 1,497
   on the original files (all free-form). Four causes. The apex of a cone and the centre of a sphere or a torus were a hair off the flat faces and cylinders they
@@ -416,24 +415,185 @@ the worst 0.040 to 0.045 degrees. At the coarse and fine meshes 11 more files ch
 
 What was tried:
 
-- **Giving up only the curved faces that are too thin** instead of building the whole file again with the narrow cap of the chords
-  (`build_with` does that when a curved face is thinner than 64 deviations), keeping of the two the file with fewer faces. It has
-  fewer faces (part-26 10,021 to 6,525, part-14 4,215 to 2,139, the model E 74,601 to 73,908, corpus-14 7,147 to 6,434 with the
-  deviation 9.1e-4 to 5.0e-4, corpus-44 1,890 to 1,680) and the same Fusion figure (56.08% to 56.09%), at a cost in exactness: more faces
-  that are tangent in the design and not exact, class X 500 to 529; in part-26 the tangent edges 29 to 91, those over 1e-5 degrees
-  11 to 38 and over 0.01 degrees 3 to 22 (crossings of cylinders and flat faces at a few tenths of a degree; between 1e-5 and 0.01
-  degrees 8 to 16), and in part-35 the joints over a thousandth of a degree 8 to 15 and the worst 0.04 to 0.13 degrees. Of the four
-  X faces that part-26 gets, three have their worst joint under 0.01 degrees. The cylinder-torus rings among them (20, of which 14 over
-  1e-5 degrees, the largest 1.4e-3) are circles that `contact` leaves a hair off: a cylinder and a torus coaxial to 3e-6 to 7e-6 mm, or
-  an elbow of one radius with square axes; it needs the cylinder against the torus to be made tangent exactly. A floor on what the
-  file may declare (that of the narrow cap, or 3.3e-5 of its size) keeps out the dev model that the first version broke (corpus-48,
-  4,043 to 4,327 faces) and part-20 (3,076 to 1,646 faces declaring 4.7e-3 against 1.7e-3).
 - **The torus clause** (`march_pass`, as in the section on the three public CAD parts) is not in the program: lifting it gives 2.7% fewer faces and 56.1% to 56.6%, and
   judging the chords of the torus with the cap that `brep` uses 3.6% fewer and 56.8%, but a copy of part-36 turned comes out valid
   with a plane whose loop is reversed. The cause: a corner where the loop goes out along one edge and comes back along another
   within the uncertainty that the file declares (a needle a fraction of a micron wide) is read by OpenCASCADE as the wire crossing
   itself, whichever way the face is turned; giving the face up for such a corner (`loop_touches_itself` with a distance for the
   fold) made that copy an invalid solid instead, because the faces round it lose their edge.
+
+## Faces that the search found whole and `brep` gave back
+
+A trace of `brep::attempt` (every curved region that went back to triangles, the first rule that failed and the true face of
+`scripts/truth_bench.py` it was; not kept) said what became of the 2,663 curved true faces of the 46 parts at the medium mesh with the
+program of the evening of 25 November: 1,788 found whole and kept, **110 found whole and given back** (3,540 mm2, 20,675 triangles), 74 found in pieces and given back,
+121 pieces kept, 570 found by no search. Of the 110, by the rule that gave them back: a chord past the cap 78 (77 of them in files that
+were built again with the narrow cap for the whole file because a curved face of it was thin: 15,273 triangles, the fillets of a wrench),
+a neighbour that was given back 10, the budget of fitting 8, the shape of the loops 8, the rest 6. Two changes went in, each with a test on
+a shape that is none of the models (a tenth of the size, ten times it, turned about a skew axis, and at the meshes where the shape has
+more than one):
+
+- **A thin face goes back alone** (`brep::build_with`): the thin faces go back to triangles, the others keep the wide cap, and the file is
+  built with the narrow cap too; the first is kept when it has fewer faces and declares no more than the second or 3.3e-5 of the size.
+  Each part of the rule was found by a file that broke without it. The strips go back alone: the narrow cap cost the whole file
+  its faces that need the wide cap (a wrench 9,858 to 9,823 faces and 22 curved faces more, part-14 4,215 to 2,139, part-26 10,021 to
+  6,525). The file with fewer faces: `part-10` has 278 strips among its 284 curved faces and the narrow cap is its better file.
+  The floor on what it declares: with fewer faces alone, part-20 went from 3,076 to 1,646 faces declaring 4.7e-3 against 1.7e-3 and
+  its tangent joints over 0.01 degrees from 3 to 26, and the dev model corpus-48 from 4,043 to 4,327 faces (and bytes +9.9%), because
+  what a file declares is the budget of fitting and a larger one lets through strips that go back in their turn. A torus with a corner
+  within the uncertainty of its axis counts as thin (`brep::pinched`): its tube touches the axis there, a pinch that OpenCASCADE finds
+  degenerate once the face is meshed; without it part-35 at the medium mesh is a shape that BRepCheck finds invalid after the meshing (1,591
+  faces; the file built with the narrow cap, 1,622, is valid). Tests: `chords::a_thin_strip_beside_wide_faces_goes_back_to_triangles_and_does_not_cost_them` (the strip
+  goes back and the wall and the torus of the second sector stay, at 24, 27 and 36 facets),
+  `chords::a_thin_strip_back_to_triangles_does_not_raise_what_the_file_declares_over_a_share` (a torus whose chords are off by more than a
+  share, at 18 and 21 facets: the file keeps the narrow cap) and `brep::a_torus_with_a_corner_near_its_axis_is_pinched`.
+- **A face is not given back for the shape of its loops in a round in which a flat face goes back** (`attempt`): the loops of the faces
+  beside a flat face that goes back to triangles change with it, and the countersinks of a bracket (two cones of 190 triangles) were
+  given back for a circle that started at a corner of a flat face that was given back in the same round. Test:
+  `brep::a_bore_stays_a_cylinder_where_the_flat_face_that_touches_itself_at_its_rim_goes_back`, at 192, 256 and 384 facets.
+
+Measured, at the medium mesh of the 46 parts unless said otherwise, over the program before each change:
+
+- **The first change**, over the program before it. Of the 7 real models the model E changes: 74,601 to
+  73,908 faces, 2.7e-3 to 7.2e-3 declared (1.1e-4 of its diagonal), valid and `check_fidelity.py` passes; the tangent faces that are not
+  exact 28 to 39. Of the 34 dev models three: corpus-14 (7,147 to 6,434), corpus-44 (1,890 to 1,680) and corpus-25 (5,267 to 5,089), valid, with the
+  fidelity check passed, declaring at most 1.1e-4 of the diagonal. Of the 46 truth parts six at the medium mesh (233,154 to 227,265 faces
+  in all, 62,618 to 56,729 in the six), none at the coarse and five at the fine, all valid after the meshing, none declaring more than 1.2e-4
+  of its diagonal. The curved true faces recovered in the six: 360 to 407 (the wrench 22 more, part-26 21 more and 3 fewer, part-13 4,
+  part-14 2, part-43 1), and in the five at the fine mesh 132 to 140 of 190; Press/Pull (`class_shares.py`) on the six 42% to 43% (S 109 to
+  112, X 67 to 94, Fa 172 to 167). Of the 14 parts of the kit only part-26 changes, and it is the cost: tangent joints over 1e-5
+  degrees 11 to 38 and over 0.01 degrees 3 to 22, corners more than a micron off 658 to 976, joints of edges over a thousandth of a degree
+  9 to 0 (the worst joint 0.033 to 0.0006 degrees). They are the cylinder-torus rings that `contact` leaves a hair off (a cylinder and a torus
+  coaxial to 3e-6 to 7e-6 mm, or an elbow of one radius with square axes): they need the cylinder against the torus to be made tangent
+  exactly. part-35, where the thin faces alone made the worst joint 0.04 to 0.13 degrees, is the same file: with its torus pinched at the
+  axis back as well the file has more faces than the one built with the narrow cap.
+- **The second change**, over the first: of the 46 parts the part-43 bracket only, 6,871 to 6,493 faces at the medium mesh (two cones more,
+  40% to 41% in Press/Pull) and 26,565 to 24,805 at the fine (four more); the real and the dev models are the same files.
+
+Tried and not in the program:
+
+- **The budget of fitting at two shares of the size** (`fit_budget` in `solid.rs`: the floor is one share, and a face that fitting finds is
+  refused where a chord or a corner of it is off by more than the budget). Two shares are the cap of a chord (`chords::CHORD_CAP_OVER_BOUNDARY`),
+  which a face of the search without fitting may be off by as well, and the file declares at most four times it, 2.6e-4 of its size; it takes back
+  faces found whole and given back for a chord 0 to 15% past one share (a fillet of 576 mm2 of the part-33). It does not stand.
+  *Alone* it is not additive with the first change: corpus-48 4,043 to 4,618 faces, part-26 6,525 back to 9,978, and the model E, part-13
+  and three dev models lose what the first change gave them (the fitted file has thin strips, the guard sends it to the narrow cap, and the whole
+  fitted file is refused); trying both floors and keeping the result with fewer faces cures that. *With both floors* the faces that come in at
+  two shares are strips of cylinder: the part-23 got 30 more (62 cylinders for 32, 33 of them under 1 mm2 in 5.2 mm2, 0.06 to 0.24 mm
+  wide, all under the limit of thin faces of its file, 0.41 mm, where the others are 0.56 and up), pieces of fillets of 0.4 and 1.9 found by
+  fitting with the radius off by 2% (0.392 to 0.407) and the axis 0.4 to 1 degree from square to the flat face beside them (a dot product
+  of 0.01 against the 5e-3 radians that `regular::align` turns an axis by, and its rule that no corner ends farther than the tolerance from the
+  surface). None is tangent to what it touches: the tangent edges over 0.01 degrees go from 3 to 30 (cylinder-plane 3 to 16, cylinder-cylinder 0
+  to 8, cylinder-torus 0 to 4, plane-torus 0 to 2) and the flat faces beside them from exact to bad. The guard of the thin faces fires there (35
+  faces) and cannot help: with the budget at two shares the narrow cap (twice the boundary limit) is the wide cap and the budget, so the file
+  built again with it has the same strips, and fewer faces than the one with them back to triangles. part-36 (1,263 to 720 faces), the
+  part-33 (2,148 to 1,769) and the part-23 (4,757 to 3,182) owed their gains to faces under that width. Asking the second floor for a
+  width, its narrowest curved face at least 64 times 2 deviations (twice what the guard asks, in proportion to the budget), takes them out:
+  those parts are the files of the first change again, and what is left is small: three medium parts 5,938 to 5,861 faces (-1.3%, the same 47
+  of 75 curved true faces recovered), part-28 at the coarse mesh 176 to 157 (one curved face more, declaring 4.1e-2 mm where it
+  declared 1e-7, all its faces exact), two fine parts 747 to 558 (three curved faces more), the 14 parts of the kit as with the first change
+  alone. Without the width the tangent joints over 0.01 degrees of the 14 go from 172 to 196. The factor is a heuristic (the width needed
+  grows with the budget, and 128 is the one that takes out the last strip that the part-01 kept, 0.181 mm against a limit of 0.176, with four
+  tangent joints over 0.01 degrees), no shape of the tests reaches the choice (it needs a strip that fitting finds), and it asks for more
+  code (the two floors, a field of the build) than it gives.
+- **A hole in a face that goes all round as a loop of several edges** (`attempt` takes only a closed curve of its own
+  for a hole there; a window with straight sides in a bore, the bore of the spool holder, 822 mm2, has none). Its place round the axis can
+  come from points along its edges, as the turns of a ring do, and the bore comes out one cylinder (2,845 to 2,601 faces), but the plane
+  at the bottom of that part (33 mm2) is then a face that OpenCASCADE finds invalid before any meshing: `SelfIntersectingWire`, between the
+  arc of the bore and the arc of a fillet (radius 0.25) that touches it from the outside, where the outline runs the fillet one way round and
+  the bore the other (a cusp, the two arcs a hairline apart, 2.8e-6 mm, which `tangent_cylinders` leaves on purpose). Giving up the faces
+  whose loops turn back at two arcs makes the part valid (2,691 faces) but is no rule: dev model corpus-08 has the same cusp (arcs of radius 20 and
+  2) and is a valid file, and the rule takes it from 66 to 374 faces, and part-35 from 1,622 to 2,370.
+
+What the two say, for the exactness of what fitting finds: a face found by fitting is known to the budget, not to the tolerance, and the
+alignment (`regular::align`) and the tangency (`tangent_planes`, `contact`) work to the tolerance; the faces that fitting finds beyond one
+share would need their axis turned onto the directions of the flat faces beside them where the corners stay within the budget, which
+may make the strips tangent (not tried) and give back the gains of part-36, the part-33 and the part-23; and what
+makes one cusp of two tangent arcs valid in OpenCASCADE (corpus-08) and the other not (the plane of the spool holder) is open, the exact
+tangency of the two circles being the first thing to look at.
+
+## Faces that no search finds, what was tried and the leads
+
+The numbers below say what they were measured on; those that say nothing were measured with the remedy for thin faces and before the last change of
+`brep.rs` (a curved face is not given back for the shape of its loops in a round in which a flat face goes back to triangles).
+
+At the medium mesh of the 46 parts, on the program before the join of pieces and the remedy for thin faces, the trace of the search (an
+instrumented build, not kept: the stage where each triangle of a true face ends, through the true face nearest to it) says of the 2,640 true faces
+that are cylinders, cones, spheres or tori in the original STEP that 1,928 are found whole by some search (1,799 end as one face of the file), 193
+in pieces, 18 are killed by `resolve` and **501 (16,700 mm2) are found by no search**. By the point of the program that loses them:
+
+- **The work** (153 faces, 6,640 mm2). On `part-30`, `part-31`, `part-32` and `part-24` the search by fitting is
+  out of its 30 million evaluations before half of its seeds and is dropped whole: what it found is thrown away. Nine tenths of the work are
+  seeds on free-form walls that no surface fits (a seed that fails costs 28 thousand evaluations: four families at two sizes, each with its
+  trimming rounds; one in twenty succeeds).
+- **Seeds whose neighbourhood is not one surface** (201 faces, 6,470 mm2): a face of a few big triangles beside a neighbour meshed finely (the
+  corners of the neighbour outnumber it in a patch of 24 triangles and the fit settles on a compromise), or a surface of a radius much larger than
+  its patch, whose axis the normals do not tell. Marking only the seed as tried, and not its neighbourhood, is no cure (-18 true faces: the work
+  goes to the neighbourhoods that failed), nor is a share of 0.4 (+3).
+- **`settle`** (116 faces, 2,500 mm2): 14 bores and pegs that go all round their axis (2,100 mm2), refused as the march's (the first of the changes tried below).
+- **Found, then peeled by `trim_ends`** (29 faces, 1,100 mm2): chords against loose triangles beyond the cap.
+
+What they weigh for Fusion: of the 1,130 F facets (class F of `class_shares.py`) of the twelve parts that have most of them, 751 (66%) are facets of
+faces that no search finds, by the point that loses the face behind each: the seeds 335 (30%: `part-38` 171 of 177, two cylinders
+and two tori of a dome; `part-43` 58 of 81; `part-46` and `part-01` 37 of 93 and 92), the work 271 (24%: `part-30` 215 of 236,
+`part-31` 53 of 58), `trim_ends` 82 (7%: `part-46` and `part-01` 39 of 93 and 92) and `settle` 63 (6%: `part-18` 60 of 107). Of the rest,
+201 (18%) are facets of faces found whole and given back by `brep` (`part-33` 87 of 138, `part-29` 41 of 48), 75 (7%) of faces
+found in pieces, 12 (1%) of faces killed by `resolve`, and 91 (8%) are facets that the trace cannot place.
+
+Tried, and not in the program:
+
+- **A surface that goes all the way round its axis, found by fitting unless it is the whole of its shell** (`fit::settle` without its refusal of a
+  turn of more than 0.92 of a round: the march has had its turn before and what it took is not offered to a seed, so what is left of such a surface is
+  one that the march could not find, a bore whose ends are cut by something that is no circle; a surface that is the whole shell, a ball or a pipe,
+  stays the march's). It does what it was made for on a plate with a round bore through it, a tenth of the size, the size and ten times it, meshed in
+  6, 12 and 24 facets a side and turned about a skew axis with the noise of an exporter, offered to fitting alone (one concave cylinder of the radius
+  of the bore with every facet of it; without the change nothing is found), and it is neutral on the data. Before the join of pieces it found two of
+  the 14 bores and pegs that were refused, the bores of 700 mm2 of `part-16` (1,802 to 1,804 true faces recovered over the 46 parts), and
+  the join finds them now. After it: no true face gained or lost (1,860); two files change at the medium mesh (`part-23`, 4,757 to 4,831
+  faces: three slivers of a cylinder of under a tenth of a square millimetre become flat facets; `part-13`), four at the coarse mesh
+  (`part-30`, `part-24`, `part-04` and `part-22`, 154 to 210 faces) with the same true
+  faces recovered, none at the fine mesh; the expected share of Press/Pull (the rates of the fifth round before X was split at a hundredth of a
+  degree: S 91, X 54, F 19) goes from 56.37% to 56.35% (two faces of `part-23` from S to X); over the 14 parts of the kit the tangent joints
+  over 0.01 degrees go from 172 to 169 (`part-23`) and the corners more than a micron off their surface from 5.56% to 5.64%. Of the seven real
+  models and the 35 of the dev half of the corpus three change (`corpus-24`: 7,015 to 6,943 faces, but it declares 2.2e-3 mm where it declared 6.7e-5;
+  `corpus-25`: 5,089 to 5,133; the model C has the same faces) and the golden check finds none worse. No gain on the data, and a looser file in one model.
+- **Counting each corner for the area it is a corner of** in a second fit of a seed that failed, where a few corners hold most of the area (the
+  heavier half of them four fifths of it: the others are corners of faces meshed four times as finely and outvote the face in a count of
+  corners). Measured before the remedy for thin faces. It does what it was made for on a box with every edge rounded by 8 mm and nine or more big
+  facets along each edge (no face found at any size; all twenty with it), and on the 46 parts it does not pay: 15 true faces more (1,813 to 1,828; 20
+  gained, of 55 mm2 in all, and 5 lost, of 121 mm2: a peg of 84 mm2 in `part-14`, a cone of 20 and a torus of 15), the share of Fusion
+  unchanged (56.35% to 56.33%; part-26 49% to 52%, part-23 75% to 74%, part-11 50% to 49%), the 14 parts of the kit less exact
+  (tangent joints over 1e-5 degrees 332 to 334, over 0.01 degrees 153 to 154, joints of edges over a thousandth of a degree 101 to 112, corners more
+  than a micron off their surface 4.8% to 5.2%: `part-33` 8.1% to 11.9% with 273 faces more, the worst joint of `part-36` 0.19 to
+  0.31 degrees) and a third more CPU.
+- **Ten times the work** (300 million evaluations, about forty seconds, in place of 30 million). The searches that are out of work end before ten times
+  the limit. 15 true faces more over the 46 parts (1,860 to 1,875, none lost: five in `part-31`, a cylinder of 79 mm2 among them, and ten fillets of
+  0.8 mm2 in `part-18`), 2,110 faces fewer, the expected share of Press/Pull 0.15 points higher (56.35% to 56.50%, measured with the first
+  change above, which moves it by 0.02 points; Fa 1,192 to 1,176, X 508 to 512; `part-31` from 39% to 46%), the 14 parts of the kit unchanged.
+  `part-30` and `part-32` come out as the same file as before, so their CPU is spent for nothing. Seconds of CPU of one conversion, before
+  and after: `part-30` 3.5 to 13, `part-31` 3.0 to 6.0, `part-32` 3.2 to 10, `part-24` 3.4 to 11, `part-13` 3.7
+  to 9.1, `part-18` 3.7 to 5.4, `part-38` 2.9 to 4.5; the 39 other parts end before the old limit and do not change (the
+  46 together 51 to 88 seconds). The models with no analytic face to find fail seed after seed until the limit and pay all of it: of the seven real
+  models and the 35 of the dev half of the corpus six change, the model A takes 8.9 seconds and then 43 (192,651 to 192,404 faces), the model B 5.5 and 38
+  (the same file), the model E 6.6 and 43 (73,908 to 64,631 faces, the one gain that is worth it), `corpus-19` 3.3 and 10 (37,398 to 33,375), the 42
+  together 85 and 238 seconds. Too much for what it gives.
+- Also tried, and each changed nothing or lost more true faces than it gained: a start of the cylinder from the edges of the generator, a neighbourhood
+  that grows while its normals turn by less than `MIN_TURN`, weights of one for the unit and not for the corner, a second try of a failed seed without
+  the unit that poisoned it, a separate second pass over the seeds that failed, another order of the families.
+
+Lead, with its conditions: **ten times the work with a stop after 300 seeds that fail in a row** (in the loop of `seed_round`: a count of the seeds
+that give no face, back to zero at one that gives a face, and the loop ends at 300; measured with the limit at 300 million evaluations, in a build
+that is not kept). Over the 46 parts at the medium mesh it has the same 15 true faces more as ten times the work alone (1,860 to 1,875) and the same
+56.50% (S 1,696, X 512, Fa 1,176, Ff 104, Fm 246). Of the seven real models and the 35 of the dev half of the corpus the model E (73,908 to 64,631 faces)
+and `corpus-19` (37,398 to 33,375) gain as with ten times the work, and the model A and the model B come out as the files they are now, in 4.5 and 2.8
+seconds of CPU where ten times the work alone takes 30; the 42 models take a fifth more time to convert, against nearly three times as much. With the
+stop at 100 only the model E gains, at 30 nothing: the seeds go by how much the surface turns, and the fillets come after the noise of a free-form
+wall. What it needs before it goes in: a synthetic test of the stop (a free-form wall with more than 300 seeds that fail and a fillet after them,
+three sizes, turned), the golden check of the whole dev half (here the identity of the files and the check of three models), the same measures at the
+coarse and fine meshes, and a look at its risk, a part with more than 300 failures before its fillets, which the limit of 30 million (about a
+thousand seeds) still reaches. What it does not do: `part-30` (13 seconds of CPU) and `part-32` stay without gain, because the file with the fit
+is discarded by the gate (for part-30 it was the number of faces, 37,782 against 35,557, before the remedy for thin faces; not looked at again since).
+That needs another remedy.
 
 ## Limits and what is not solved
 
@@ -466,6 +626,13 @@ What was tried:
   to twelve decimals flips a marginal region in a few meshes (one adds 34 faces, one rescaled by ten 143), and then the whole exact result is refused and the faces stay as
   they were. The corners of faceted free-form surfaces, four flat faces of a few triangles each, are on no exact surface (the original has a B-spline there), and the same
   faces that are a degree apart are not tangent faces: `check_exactness.py` leaves plane against plane out.
+- **A strip of big facets beside a tangent neighbour of another curvature** (the dome of `part-38`: two cylinders of radius 66
+  and 68 and two tori of minor radius 66 and 68, 171 of its 177 F facets). Counting the corners by area (see above) gets the share and not the surface: the quads of the
+  strip lie in two rows that are not above one another, so no side is along the axis (a start from the sides that are parallel found nothing
+  there), the normals of 24 to 384 triangles give an axis that is 35 to 90 degrees off for the torus (6 only at 1,500), and the fit that starts
+  near the cylinder settles in a valley of its radius and its centre. In a slab whose top edge is rounded (a torus at its corners, 24 rows) and
+  whose vertical corners are cut in six steps or fewer, a corner cylinder of big quads beside the finer torus fails, and `trim_ends` takes every
+  torus and cylinder beside it (a face given up is loose for its neighbours): nothing is found at all.
 - **Fragments of one fillet may still come out as several cylinders**: `fit::merge_fragments` joins the neighbours that one surface
   fits, in the result of fitting only (see above); the rest are left to the B-spline patches.
 - **The independent reader cannot judge the model F and the model D**, with or without fitting (a cylinder with arcs on three

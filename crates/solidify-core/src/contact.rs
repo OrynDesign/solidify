@@ -716,6 +716,289 @@ pub(crate) fn make_tangent(
     }
 }
 
+/// A flat face is square to the axis of a cylinder that touches it along a line when its normal makes a dot product
+/// of at most this with the axis (the `align` of `regular` makes them so to the last digit where the numbers allow).
+const SQUARE: f64 = 1e-9;
+/// The most flat faces that one cylinder is made tangent to together (a fillet has two, the end of a slot three).
+const MOST_FLATS: usize = 3;
+/// How many times the distances between the axes of a group of cylinders are made exact: they are the only part of the
+/// problem that is not linear, and one step leaves the square of what it moved, a few parts in 1e8 of it.
+const STEPS: usize = 4;
+/// What the steps add to the diagonal of the system, so that two contacts that ask the same of a cylinder meet halfway.
+const DAMPING: f64 = 1e-9;
+
+/// A contact that [`make_cylinders_tangent`] makes exact.
+enum Touch {
+    /// A cylinder (its number in the group) against a flat face, on the side of it that `side` (the sign of the distance of
+    /// its axis from the plane) says.
+    Flat {
+        cylinder: usize,
+        plane: Plane,
+        side: f64,
+    },
+    /// Two cylinders about parallel axes: the distance between the axes is the sum of the radii where one is a hole and
+    /// the other a pin (`sum`: the axes are on either side of the line where they touch), the difference where both are of
+    /// a kind.
+    Round {
+        first: usize,
+        second: usize,
+        sum: bool,
+    },
+}
+
+/// How far a contact is from exact (a distance), and how that grows with the place of each axis it asks about.
+type Row = (f64, Vec<(usize, [f64; 3])>);
+
+fn gap_of(touch: &Touch, group: &[Cylinder]) -> Option<Row> {
+    match *touch {
+        Touch::Flat {
+            cylinder,
+            plane,
+            side,
+        } => {
+            let c = &group[cylinder];
+            let slope = plane.normal.map(|x| side * x);
+            Some((
+                side * plane.distance(c.origin) - c.radius,
+                vec![(cylinder, slope)],
+            ))
+        }
+        Touch::Round { first, second, sum } => {
+            let (a, b) = (&group[first], &group[second]);
+            let apart = sub(b.origin, a.origin);
+            let across: [f64; 3] =
+                std::array::from_fn(|i| apart[i] - dot(apart, a.axis) * a.axis[i]);
+            let distance = norm(across);
+            if distance == 0.0 {
+                return None;
+            }
+            let wanted = if sum {
+                a.radius + b.radius
+            } else {
+                (a.radius - b.radius).abs()
+            };
+            let towards = across.map(|x| x / distance);
+            Some((
+                distance - wanted,
+                vec![(first, towards.map(|x| -x)), (second, towards)],
+            ))
+        }
+    }
+}
+
+/// Moves the axes of `group` by the least that makes every contact of `touches` exact (the solution of smallest move of the
+/// equations of the distances, linearised at each of [`STEPS`] steps); false, with the group moved to somewhere, where they
+/// have no such solution (two that ask different things of one cylinder) or a distance is not at the rounding of the numbers.
+fn tangent_group(group: &mut [Cylinder], touches: &[Touch]) -> bool {
+    for _ in 0..STEPS {
+        let rows: Option<Vec<_>> = touches.iter().map(|t| gap_of(t, group)).collect();
+        let Some(rows) = rows else { return false };
+        // `J J'` of the rows `J`, one for each contact, and the gaps they close.
+        let mut gram = vec![vec![0.0; rows.len()]; rows.len()];
+        for (i, a) in rows.iter().enumerate() {
+            for (j, b) in rows.iter().enumerate() {
+                gram[i][j] =
+                    a.1.iter()
+                        .flat_map(|(x, p)| {
+                            b.1.iter()
+                                .filter(move |(y, _)| y == x)
+                                .map(move |(_, q)| dot(*p, *q))
+                        })
+                        .sum();
+            }
+            gram[i][i] += DAMPING;
+        }
+        let missing = rows.iter().map(|r| vec![-r.0]).collect();
+        let Some(solved) = crate::blend_surface::solve(gram, missing) else {
+            return false;
+        };
+        for (row, weight) in rows.iter().zip(&solved) {
+            for &(c, slope) in &row.1 {
+                for (o, s) in group[c].origin.iter_mut().zip(slope) {
+                    *o += weight[0] * s;
+                }
+            }
+        }
+    }
+    touches.iter().all(|t| {
+        gap_of(t, group).is_some_and(|(gap, rows)| {
+            let size = rows.first().map_or(1.0, |&(c, _)| scale(group[c].origin));
+            gap.abs() <= EXACT * size
+        })
+    })
+}
+
+/// Makes the cylinders exactly tangent to the flat faces that touch them along a line and to the cylinders that touch them
+/// along a line, all of them together. Fitted on its own a cylinder is a few microns off tangent, and two surfaces that miss
+/// one another by `g` cross at an angle of `sqrt(2 g / r)`, so a hundredth of a degree is a gap of 1e-8 on a millimetre of
+/// radius. `brep::tangent_planes` makes a cylinder tangent to its flat faces, but the cylinder next to it is then moved to
+/// touch this one and loses them again, and `brep::tangent_cylinders` leaves a hairline between the two (circles that cross by
+/// a micron are a wire that crosses itself in OpenCASCADE); here the axes of the cylinders of a group (a chain of cylinders
+/// that touch, with the flat faces beside them) move by the least that closes every gap at once. Only the pairs that
+/// continue one another are made tangent (a pin against a hole, or two of a kind one inside the other: an S, a compound
+/// curve), not the cusp where two arcs touch and the outline turns back, and the corner where two cylinders that are
+/// exactly tangent meet a flat face is put on their line of contact ([`on_contact_line`]), so that the circles do not cross.
+/// A cylinder between two parallel flat faces (the end of a slot) has the radius that they ask for, halfway between them.
+/// A group is kept only if every contact in it is exact to the rounding of the numbers and no cylinder of it is farther from
+/// its corners than [`make_tangent`] lets a surface be.
+pub(crate) fn make_cylinders_tangent(mesh: &Mesh, topology: &Topology, regions: &mut Regions) {
+    let first = regions.planes.len();
+    let limit = (CONTACT_TOLERANCES * regions.tolerance).min(regions.reach);
+    let ceiling = regions.boundary_tolerance.min(regions.budget);
+    if limit <= 0.0 || !resolved(regions) {
+        return;
+    }
+    let cylinders: Vec<Option<Cylinder>> = regions
+        .curved
+        .iter()
+        .map(|c| match c {
+            Curved::Cylinder(c) => Some(*c),
+            _ => None,
+        })
+        .collect();
+    let mut flats: Vec<Vec<u32>> = vec![Vec::new(); cylinders.len()];
+    let mut next_to: Vec<(usize, usize)> = Vec::new();
+    let mut triangles: Vec<Vec<u32>> = vec![Vec::new(); cylinders.len()];
+    for (t, &r) in regions.region_of.iter().enumerate() {
+        if regions.is_curved(r) {
+            triangles[r as usize - first].push(t as u32);
+        }
+    }
+    for &[t, u] in &topology.edge_triangles {
+        let (a, b) = (regions.region_of[t as usize], regions.region_of[u as usize]);
+        if a == b || a == FREE || b == FREE {
+            continue;
+        }
+        match (regions.is_curved(a), regions.is_curved(b)) {
+            (true, true) => {
+                let (i, j) = (a as usize - first, b as usize - first);
+                next_to.push((i.min(j), i.max(j)));
+            }
+            (true, false) => flats[a as usize - first].push(b),
+            (false, true) => flats[b as usize - first].push(a),
+            _ => {}
+        }
+    }
+    next_to.sort_unstable();
+    next_to.dedup();
+    for list in &mut flats {
+        list.sort_unstable();
+        list.dedup();
+    }
+    // The cylinders that are made tangent together are those that touch one another along a line.
+    fn find(group_of: &mut [usize], k: usize) -> usize {
+        if group_of[k] != k {
+            let root = find(group_of, group_of[k]);
+            group_of[k] = root;
+        }
+        group_of[k]
+    }
+    let mut group_of: Vec<usize> = (0..cylinders.len()).collect();
+    let mut rounds: Vec<(usize, usize, bool)> = Vec::new();
+    for &(i, j) in &next_to {
+        let (Some(a), Some(b)) = (cylinders[i], cylinders[j]) else {
+            continue;
+        };
+        let apart = sub(b.origin, a.origin);
+        let across: [f64; 3] = std::array::from_fn(|k| apart[k] - dot(apart, a.axis) * a.axis[k]);
+        let sum = a.concave != b.concave;
+        let wanted = if sum {
+            a.radius + b.radius
+        } else {
+            (a.radius - b.radius).abs()
+        };
+        // Parallel to the last digit, as `align` leaves axes that agree: the circles of two that are not cross at an angle.
+        if norm(cross(a.axis, b.axis)) <= SQUARE && (norm(across) - wanted).abs() <= limit / 2.0 {
+            rounds.push((i, j, sum));
+            let (ri, rj) = (find(&mut group_of, i), find(&mut group_of, j));
+            group_of[ri] = rj;
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for k in (0..cylinders.len()).filter(|&k| cylinders[k].is_some()) {
+        groups.entry(find(&mut group_of, k)).or_default().push(k);
+    }
+    let mut round_of: HashMap<usize, Vec<(usize, usize, bool)>> = HashMap::new();
+    for &(i, j, sum) in &rounds {
+        round_of
+            .entry(find(&mut group_of, i))
+            .or_default()
+            .push((i, j, sum));
+    }
+    let corner = |v: u32| mesh.vertices[v as usize].map(f64::from);
+    let off = |k: usize, c: &Cylinder| {
+        let surface = Curved::Cylinder(*c);
+        triangles[k]
+            .iter()
+            .flat_map(|&t| mesh.triangles[t as usize])
+            .map(|v| surface.distance(corner(v)).abs())
+            .fold(0.0, f64::max)
+    };
+    let mut ordered: Vec<(usize, Vec<usize>)> = groups.into_iter().collect();
+    ordered.sort_unstable();
+    for (root, ids) in ordered {
+        let before: Vec<Cylinder> = ids.iter().filter_map(|&k| cylinders[k]).collect();
+        let mut group = before.clone();
+        let mut touches: Vec<Touch> = Vec::new();
+        let mut slot = false;
+        for (n, &k) in ids.iter().enumerate() {
+            // The flat faces that it touches along a line, on the side of its axis that each is on.
+            let c = group[n];
+            let asked: Vec<(Plane, f64)> = flats[k]
+                .iter()
+                .map(|&p| regions.planes[p as usize])
+                .filter(|plane| {
+                    dot(plane.normal, c.axis).abs() <= SQUARE
+                        && (plane.distance(c.origin).abs() - c.radius).abs() <= limit
+                })
+                .map(|plane| (plane, plane.distance(c.origin).signum()))
+                .collect();
+            if asked.len() > MOST_FLATS {
+                continue;
+            }
+            // Between two flat faces that are on either side of its axis (the end of a slot) it is as wide as they are apart.
+            let towards = |(plane, side): &(Plane, f64)| plane.normal.map(|x| -side * x);
+            let opposite = asked
+                .iter()
+                .enumerate()
+                .flat_map(|(i, a)| asked[i + 1..].iter().map(move |b| (a, b)))
+                .find(|(a, b)| dot(towards(a), towards(b)) <= -0.5);
+            if let Some((a, b)) = opposite {
+                let radius = (a.0.distance(c.origin).abs() + b.0.distance(c.origin).abs()) / 2.0;
+                if (radius - c.radius).abs() <= limit {
+                    group[n].radius = radius;
+                    slot = true;
+                }
+            }
+            touches.extend(asked.into_iter().map(|(plane, side)| Touch::Flat {
+                cylinder: n,
+                plane,
+                side,
+            }));
+        }
+        let place = |k: usize| ids.iter().position(|&i| i == k);
+        for &(i, j, sum) in round_of.get(&root).into_iter().flatten() {
+            if let (Some(first), Some(second)) = (place(i), place(j)) {
+                touches.push(Touch::Round { first, second, sum });
+            }
+        }
+        // (One cylinder against flat faces, and no slot, is `brep::tangent_planes`' and exact already.)
+        if touches.is_empty() || (ids.len() == 1 && !slot) || !tangent_group(&mut group, &touches) {
+            continue;
+        }
+        let kept = ids.iter().enumerate().all(|(n, &k)| {
+            let was = off(k, &before[n]);
+            let allowed = (BUDGET * regions.tolerance).max(SLACK * was);
+            off(k, &group[n]) <= allowed.min(ceiling.max(was))
+        });
+        if kept {
+            for (n, &k) in ids.iter().enumerate() {
+                regions.curved[k] = Curved::Cylinder(group[n]);
+            }
+        }
+    }
+}
+
 /// The square root of `squared`, a difference of two squares of lengths of about `size`: surfaces that touch (a tube of
 /// a torus on a cylinder) leave rounding of either sign where the root is zero, which is no reason to say they do not meet.
 fn root(squared: f64, size: f64) -> Option<f64> {
@@ -862,6 +1145,39 @@ fn contact_lines(planes: &[Plane], curved: &[Curved]) -> Vec<Line> {
             }
         }
     }
+    // Two cylinders about one direction touch along the line through their point of contact: on the line of the centres,
+    // a radius from the centre of the one that the other is not inside of (`sum`: both outside one another).
+    for (round, first) in curved.iter().enumerate() {
+        for second in &curved[round + 1..] {
+            let (Curved::Cylinder(a), Curved::Cylinder(b)) = (first, second) else {
+                continue;
+            };
+            let apart = sub(b.origin, a.origin);
+            let across: [f64; 3] =
+                std::array::from_fn(|k| apart[k] - dot(apart, a.axis) * a.axis[k]);
+            let distance = norm(across);
+            let exact = EXACT * scale(a.origin);
+            let (sum, difference) = (a.radius + b.radius, (a.radius - b.radius).abs());
+            if norm(cross(a.axis, b.axis)) > EXACT
+                || distance == 0.0
+                || ((distance - sum).abs() > exact && (distance - difference).abs() > exact)
+            {
+                continue;
+            }
+            // From `a` towards `b`, unless `b` is the larger and holds `a`: then the contact is on the far side of `a`.
+            let reach = if (distance - difference).abs() <= exact && b.radius > a.radius {
+                -a.radius
+            } else {
+                a.radius
+            };
+            lines.push(Line {
+                point: std::array::from_fn(|k| a.origin[k] + reach * across[k] / distance),
+                direction: a.axis,
+                flat: usize::MAX,
+                round,
+            });
+        }
+    }
     lines
 }
 
@@ -957,7 +1273,9 @@ mod tests {
     use crate::brep::{Brep, Surface};
     use crate::curved::{Cone, Kind, Sphere, Torus};
     use crate::solid::prepare;
-    use crate::testutil::{cube, model_of, rounded_box, slab_with_top_edge, turn_by, turned};
+    use crate::testutil::{
+        arc, cube, model_of, prism, rounded_box, slab_with_top_edge, turn_by, turned,
+    };
 
     /// How far from tangent, in degrees, the faces that are tangent in the design may be along their edge: with the
     /// numbers of the surfaces at ten or a hundred millimetres from the origin and a radius of a millimetre, rounding alone
@@ -1722,5 +2040,194 @@ mod tests {
                 .all(|(_, &w)| w < TANGENT_DEGREES),
             "{worst:?}"
         );
+    }
+
+    /// A pin of height 6 shaped like a slot: two semicircles of radius `width / 2` at the ends of two flat sides, each
+    /// semicircle a cylinder between the flat faces (they are as far apart as the diameter, to the numbers of the mesh).
+    fn slot_pin(length: f64, width: f64, scale: f64, steps: usize) -> Vec<crate::testutil::Tri> {
+        use std::f64::consts::FRAC_PI_2 as quarter;
+        let radius = width / 2.0;
+        let mut outline = arc((length / 2.0, 0.0), radius, -quarter, quarter, steps);
+        outline.extend(arc(
+            (-length / 2.0, 0.0),
+            radius,
+            quarter,
+            3.0 * quarter,
+            steps,
+        ));
+        let outline: Vec<[f32; 2]> = outline
+            .iter()
+            .map(|&(x, y)| [(x * scale) as f32, (y * scale) as f32])
+            .collect();
+        prism(&outline, 0.0, (6.0 * scale) as f32)
+    }
+
+    #[test]
+    fn the_end_of_a_slot_is_tangent_to_both_flat_faces_to_the_last_digit_at_any_size_turn_and_mesh()
+    {
+        // A cylinder between two parallel flat faces: the faces are as far apart as the diameter to the numbers of the
+        // mesh, a hair more or less, and the cylinder was left halfway between them, a hair from each: the corners of the
+        // flat faces, in the double root where they meet, were off the line of contact by the square root of the hair.
+        let mut worst = std::collections::BTreeMap::new();
+        for scale in [0.1, 1.0, 10.0] {
+            for steps in [18, 36, 54] {
+                let part = slot_pin(16.0, 6.0, scale, steps);
+                for (angles, shift) in [
+                    ([0.0; 3], [0.0; 3]),
+                    (
+                        [0.4, -1.2, 0.9],
+                        [60.0 * scale, -20.0 * scale, 10.0 * scale],
+                    ),
+                ] {
+                    let count = tangent_exactness(&part, angles, shift, &mut worst);
+                    assert_eq!(count, 4, "scale {scale}, {steps} steps");
+                }
+            }
+        }
+        eprintln!("slot: worst angle by kinds of surface, degrees: {worst:?}");
+        assert!(worst.values().all(|&w| w < TANGENT_DEGREES), "{worst:?}");
+    }
+
+    #[test]
+    fn cylinders_that_touch_each_other_and_the_flat_faces_beside_them_are_made_tangent_together() {
+        let turn = |v| turn_by([0.9, 1.4, -0.3], v);
+        let (x, y, z) = (
+            turn([1.0, 0.0, 0.0]),
+            turn([0.0, 1.0, 0.0]),
+            turn([0.0, 0.0, 1.0]),
+        );
+        for scale in [0.1, 1.0, 10.0] {
+            // A point of the section across the axis (in units of the scale), on the axis at a height of its own.
+            let at = |p: (f64, f64)| -> [f64; 3] {
+                std::array::from_fn(|i| scale * (7.0 + p.0 * x[i] + p.1 * y[i] + 2.0 * z[i]))
+            };
+            let cylinder = |centre: (f64, f64), radius: f64, concave: bool| Cylinder {
+                origin: at(centre),
+                axis: z,
+                ref_dir: x,
+                radius: radius * scale,
+                concave,
+            };
+            // The flat face along the line `y = 0`, with its normal pointing to either side.
+            let wall = |level: f64, up: bool| Plane {
+                normal: y.map(|v| if up { v } else { -v }),
+                offset: dot(y.map(|v| if up { v } else { -v }), at((0.0, level))),
+            };
+            // How far the first (`surface`: the last of the curved ones) is from touching the flat faces and the other.
+            let gaps = |regions: &Regions| -> Vec<f64> {
+                let (Curved::Cylinder(a), Curved::Cylinder(b)) =
+                    (last(regions), &regions.curved[0])
+                else {
+                    unreachable!("two cylinders")
+                };
+                let mut gaps: Vec<f64> = regions
+                    .planes
+                    .iter()
+                    .map(|plane| plane.distance(a.origin).abs() - a.radius)
+                    .collect();
+                if regions.curved.len() > 1 {
+                    let apart = sub(b.origin, a.origin);
+                    let flat: [f64; 3] =
+                        std::array::from_fn(|i| apart[i] - dot(apart, a.axis) * a.axis[i]);
+                    let wanted = if a.concave == b.concave {
+                        (a.radius - b.radius).abs()
+                    } else {
+                        a.radius + b.radius
+                    };
+                    gaps.push(norm(flat) - wanted);
+                }
+                gaps
+            };
+            let hair = 3e-6 * scale;
+            // An S: a pin against a hole, the pin on a flat face (it touches the hole at 60 degrees from the vertical).
+            let (pin, hole) = (
+                cylinder((0.0, 2.0), 2.0, false),
+                (3.5 * 3.0f64.sqrt() / 2.0, 2.0 + 1.75),
+            );
+            let hole = cylinder(hole, 1.5, true);
+            // A compound curve: a larger cylinder with a smaller one inside it where they touch, the larger on the flat face.
+            let big = cylinder((0.0, 4.0), 4.0, false);
+            let small = cylinder((3.0 * 0.8, 4.0 + 3.0 * 0.6), 1.0, false);
+            for (first, second, flat, kind) in [
+                (pin, hole, wall(0.0, true), "S"),
+                (big, small, wall(0.0, true), "compound"),
+            ] {
+                let mut off = first;
+                off.origin =
+                    std::array::from_fn(|i| first.origin[i] + hair * (0.6 * y[i] - 0.3 * x[i]));
+                let mut aside = second;
+                aside.origin =
+                    std::array::from_fn(|i| second.origin[i] + hair * (0.5 * x[i] + 0.7 * y[i]));
+                let (mesh, topology, mut regions) = around(
+                    &[Given::Plane(flat), Given::Cylinder(aside)],
+                    Curved::Cylinder(off),
+                    4e-5 * scale,
+                );
+                assert!(
+                    gaps(&regions).iter().any(|g| g.abs() > 1e-7 * scale),
+                    "{kind}: it is a hair off"
+                );
+                make_cylinders_tangent(&mesh, &topology, &mut regions);
+                for gap in gaps(&regions) {
+                    assert!(gap.abs() < 1e-12 * scale, "scale {scale}, {kind}: {gap:e}");
+                }
+                // A corner of the cap across the axis where they touch is on both, to the rounding of the numbers.
+                let cap = Plane {
+                    normal: z,
+                    offset: dot(z, at((0.0, 0.0))) + 3.0 * scale,
+                };
+                let guess = at((1.0, 1.0)).map(|v| v + 4e-6 * scale);
+                let corner = on_contact_line(guess, &[cap], &regions.curved);
+                for surface in &regions.curved {
+                    assert!(
+                        surface.distance(corner).abs() < 1e-12 * scale,
+                        "{kind}: {:e}",
+                        surface.distance(corner)
+                    );
+                }
+                assert!(cap.distance(corner).abs() < 1e-12 * scale);
+                // By the least that does it: the hair, and not more.
+                for c in regions.curved.iter().filter_map(|c| {
+                    if let Curved::Cylinder(c) = c {
+                        Some(c)
+                    } else {
+                        None
+                    }
+                }) {
+                    let (was, now) = if c.radius == off.radius {
+                        (off.origin, c.origin)
+                    } else {
+                        (aside.origin, c.origin)
+                    };
+                    assert!(norm(sub(now, was)) < 1.5 * hair, "scale {scale}, {kind}");
+                }
+            }
+            // The end of a slot: two flat faces a hair more than a diameter apart, and the cylinder between them: its
+            // radius is what they ask for and it is halfway.
+            let (below, above) = (wall(-1.5 * scale / scale, true), wall(1.5, false));
+            let mut slot = cylinder((0.0, 0.0), 1.5, false);
+            slot.origin = std::array::from_fn(|i| slot.origin[i] + 0.4 * hair * y[i]);
+            let spread = Plane {
+                offset: above.offset - 0.5 * hair,
+                ..above
+            };
+            let (mesh, topology, mut regions) = around(
+                &[Given::Plane(below), Given::Plane(spread)],
+                Curved::Cylinder(slot),
+                4e-5 * scale,
+            );
+            make_cylinders_tangent(&mesh, &topology, &mut regions);
+            for gap in gaps(&regions) {
+                assert!(gap.abs() < 1e-12 * scale, "scale {scale}, slot: {gap:e}");
+            }
+            let Curved::Cylinder(c) = last(&regions) else {
+                unreachable!("a cylinder")
+            };
+            assert!(
+                (c.radius - (1.5 * scale + 0.25 * hair)).abs() < 1e-12 * scale,
+                "{:e}",
+                c.radius
+            );
+        }
     }
 }

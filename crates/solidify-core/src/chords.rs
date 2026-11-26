@@ -47,7 +47,9 @@ pub(crate) fn chord_limit(boundary: f64, sag: f64) -> f64 {
 /// strips are what a smooth surface makes of its rows of facets (a dome of rings of cones a few deviations wide is no
 /// valid solid, and a strip a few tens of deviations wide sticks out of the box of the mesh by more than a facet may):
 /// when the wide cap of the chords ([`chord_limit_over`]) raises the deviation of a file until a curved face of it is
-/// that thin, the file is built with the cap that follows the boundary limit, as it was.
+/// that thin, those faces go back to triangles, or the file is built with the cap that follows the boundary limit, as it
+/// was: the first is kept when it leaves fewer faces and declares no more than the second or a share of the size of the
+/// part.
 pub(crate) const THIN_DEVIATIONS: f64 = 64.0;
 
 /// [`chord_limit`] with the cap taken from `base` ([`crate::precision::chord_base`]) and not from the boundary
@@ -185,6 +187,74 @@ mod tests {
                     faces(1.01).0,
                     0,
                     "x{scale}, turned {angles:?}: a wall of 0.01"
+                );
+            }
+        }
+    }
+
+    /// Two rounded sectors side by side, the second with its corner on the origin, at `scale` times the size, `steps`
+    /// facets and turned by `angles`. The first has a wall of 0.01 under its rounded edge, a strip of a cylinder a few
+    /// deviations across; the second has a wall and a torus that are as wide as can be.
+    fn thin_strip_beside_wide_faces(
+        scale: f64,
+        steps: (usize, usize),
+        angles: [f64; 3],
+    ) -> (crate::brep::Brep, f64) {
+        let sector = |height: f64, at: f64| {
+            let sector = rounded_sector((20.0 * scale, FRAC_PI_2, height * scale), scale, steps);
+            turned(&sector, [0.0; 3], [at * scale, 0.0, 0.0])
+        };
+        let both = [sector(1.01, -22.0), sector(10.0, 0.0)].concat();
+        let solid = prepare(&model_of(&turned(&both, angles, [0.0; 3]))).unwrap();
+        let brep = solid.brep_chords(true, true, true, true, false).unwrap();
+        (
+            brep,
+            crate::precision::BOUNDARY_RELATIVE * crate::precision::diameter(&solid.mesh.vertices),
+        )
+    }
+
+    #[test]
+    fn a_thin_strip_beside_wide_faces_goes_back_to_triangles_and_does_not_cost_them() {
+        // The torus of the second sector needs the wide cap on the origin: the file used to be built again with the
+        // narrow cap, all of it, which lost that torus (and kept the strip). Now the strip goes back to triangles and
+        // the torus stays, in a file that declares less than a share of the size. At every size, turned or not, and
+        // at three meshes.
+        for steps in [(24, 16), (27, 18), (36, 24)] {
+            for scale in [0.1, 1.0, 10.0] {
+                for angles in [[0.0; 3], [0.5, -0.9, 1.3]] {
+                    let (brep, share) = thin_strip_beside_wide_faces(scale, steps, angles);
+                    assert_eq!(
+                        brep.cylindrical_faces, 1,
+                        "{steps:?}, x{scale}, turned {angles:?}: the wall of the second sector only"
+                    );
+                    assert!(
+                        brep.toroidal_faces >= 1,
+                        "{steps:?}, x{scale}, turned {angles:?}: the torus of the second sector"
+                    );
+                    assert!(
+                        brep.deviation <= share,
+                        "{steps:?}, x{scale}, turned {angles:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_thin_strip_back_to_triangles_does_not_raise_what_the_file_declares_over_a_share() {
+        // The torus meshed so coarse that its chords are off by more than a share of the size: the wide cap finds it,
+        // and with the strip back to triangles the file would declare more than a share, and more than the file with
+        // the narrow cap, which fitting would take for its budget. It is built with the narrow cap, all of it (the
+        // torus stays triangles), as it was. On the origin, where the narrow cap is not the wide one, at every size
+        // and at two meshes.
+        for steps in [(18, 12), (21, 14)] {
+            for scale in [0.1, 1.0, 10.0] {
+                let (brep, share) = thin_strip_beside_wide_faces(scale, steps, [0.0; 3]);
+                assert_eq!(brep.toroidal_faces, 0, "{steps:?}, x{scale}: the torus");
+                assert!(
+                    brep.deviation <= share,
+                    "{steps:?}, x{scale}: {}",
+                    brep.deviation / share
                 );
             }
         }

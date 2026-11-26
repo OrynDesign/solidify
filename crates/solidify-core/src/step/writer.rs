@@ -47,7 +47,7 @@ use crate::validate::{norm, sub};
 const MIN_UNCERTAINTY: f64 = 1e-7;
 /// The uncertainty is this many times the largest distance of a vertex from what it should lie on:
 /// the surfaces of its faces ([`Brep::deviation`]) and the curves of its edges ([`edge_mismatch`]).
-const UNCERTAINTY_MARGIN: f64 = 4.0;
+pub(crate) const UNCERTAINTY_MARGIN: f64 = 4.0;
 /// A computed position is rounded by at most this share of the uncertainty the file declares.
 const POSITION_ROUNDING: f64 = 1e-3;
 /// Entities of the fixed part of the file that do not depend on the unit.

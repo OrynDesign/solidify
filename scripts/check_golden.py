@@ -21,6 +21,7 @@ models are slow, so on a shared machine put the team's `heavy` wrapper in front)
     venv/bin/python scripts/check_golden.py --only model-g,model-d,model-f,model-c --compare baseline.json     # the quick loop
     venv/bin/python scripts/check_golden.py --nurbs --out nurbs.json                              # the opt-in path
     venv/bin/python scripts/check_golden.py FILE.stl ...                                          # other models
+    venv/bin/python scripts/check_golden.py --corpus DIR --jobs 4                                 # four models at a time
 
 `check_fidelity.py` is one more check of a row: in the default mode a failure that the earlier file did not have is WORSE (one
 it had: `known`; a file made without it has none, so it fails as new there); with `--nurbs` it only informs (the table says the
@@ -52,6 +53,17 @@ models. The kind of each model (mechanical, organic, prismatic, thin, defective)
 clean-edge count is made, for the circles and arcs only, for the models that have a curved face (it is one fork of
 OpenCASCADE per edge chain: the whole count is a minute on a model with 500 edges to chamfer).
 
+`--jobs N` measures N models at a time (default 1: one after the other, as before): each in a folder of its own, the rows in
+the order of the models whatever the order they end in, the same numbers. The checks of a big model need a lot of memory (the peak is
+about 0.5 GB plus 120 times the size of the STEP file: 1 GB for a part of 5,000 faces, 5.5 GB for the model E, 11 GB for the model A),
+so a model waits for its checks until the ones that are running leave `--memory-gb` (16) free, and a model that alone needs more
+than that runs alone. The conversions are not held back: put the team's `heavy` wrapper in front, which decides how many cores.
+
+The checks of a STEP file (`verify_step.py`, `check_fidelity.py`, `check_exactness.py` and the clean-edge count of `probe_edit.py`) run
+from one process, `check_step.py`, that reads the file once (a third to a half of what the four cost together on a big one) and runs each
+as a child of its own, as the script would run alone: the same numbers, the same time limits, a crash ends one child. A script of
+another place (`--verify`, `--fidelity`, `--exactness`) is run alone, as it always was.
+
 `--only` takes parts of the file names (case does not matter). `--compare` judges a run against an earlier `--out` file and
 exits 1 on a `WORSE` line; models that are not in the earlier file are not compared. The rule: (a) validity is strict:
 a check of OpenCASCADE that fails now and did not in the earlier file is WORSE (one that failed already is `known`);
@@ -66,15 +78,19 @@ also writes the table. The JSON (`"format": "solidify-baseline"`) is the baselin
 Python 3.6 or later.
 """
 import argparse
+import concurrent.futures
+import functools
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -153,9 +169,62 @@ def select_models(folder, only):
     return [os.path.join(folder, n) for n in names]
 
 
-def execute(cmd, timeout):
+class SharedRead:
+    """The checks of one STEP file as `check_step.py` runs them: that process is started when the first of them asks, reads the
+    file once and runs each check as its script would run alone (what each costs in reading the file is a third to a half of it).
+    `run` gives what `execute` does for one of our scripts, and None for anything else and for a process that is not there (it could
+    not read the file, or it died): the check is then run alone, as it always was."""
+
+    def __init__(self, python, step):
+        self.python, self.step, self.process = python, step, None
+
+    def run(self, cmd, timeout):
+        script = os.path.splitext(os.path.basename(cmd[1]))[0] if len(cmd) > 1 and os.path.dirname(os.path.abspath(cmd[1])) == HERE else None
+        if script not in ("verify_step", "check_fidelity", "check_exactness", "probe_edit") or cmd[0] != self.python or self.process is False:
+            return None
+        if self.process is None:
+            self.process = subprocess.Popen([self.python, os.path.join(HERE, "check_step.py"), self.step], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=subprocess.DEVNULL, universal_newlines=True, start_new_session=True)
+        out = "%s.%s.out" % (self.step, script)
+        try:
+            self.process.stdin.write(json.dumps({"script": script, "argv": cmd[2:], "timeout": timeout, "out": out}) + "\n")
+            self.process.stdin.flush()
+            if not select.select([self.process.stdout], [], [], timeout + 60)[0]:  # it enforces the limit itself: this is for a process that hangs
+                raise ValueError("no answer")
+            code = json.loads(self.process.stdout.readline())["code"]
+        except (OSError, ValueError, KeyError):  # nothing came back, or not an answer: the process is gone
+            self.close()
+            self.process = False
+            return None
+        if code is None:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        try:
+            with open(out) as f:
+                return code, f.read()
+        except OSError:  # a child that was killed before it opened its file wrote nothing
+            return code, ""
+
+    def close(self):
+        if self.process:
+            try:
+                self.process.stdin.close()  # it ends with its standard input
+            except OSError:  # a broken pipe: it is gone already
+                pass
+            try:
+                self.process.wait(30)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.process.pid, signal.SIGKILL)
+                self.process.wait()
+            self.process.stdout.close()
+            self.process = None
+
+
+def execute(cmd, timeout, shared=None):
     """Runs a command and returns (exit code, stdout); after `timeout` seconds the whole process group is killed (the
-    probe forks) and subprocess.TimeoutExpired is raised."""
+    probe forks) and subprocess.TimeoutExpired is raised. `shared` (a SharedRead) runs the checks of ours that read a STEP file."""
+    done = shared.run(cmd, timeout) if shared else None
+    if done is not None:
+        return done
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, start_new_session=True)
     try:
         out, _ = p.communicate(timeout=timeout)
@@ -166,9 +235,9 @@ def execute(cmd, timeout):
     return p.returncode, out
 
 
-def verify(a, stl, step, solids, voids):
+def verify(a, stl, step, solids, voids, shared=None):
     try:
-        code, out = execute([a.python, a.verify, stl, step, "--solids", str(solids), "--voids", str(voids)], a.timeout or 3600)
+        code, out = execute([a.python, a.verify, stl, step, "--solids", str(solids), "--voids", str(voids)], a.timeout or 3600, shared)
     except subprocess.TimeoutExpired:
         return {"verify_ok": False, "valid_shape": False, "failed": ["timeout"], "summary": "", "checks": {}}
     return {"verify_ok": code == 0, "valid_shape": "[ok] valid shape" in out, "failed": re.findall(r"\[FAIL\] ([^:]+):", out),
@@ -176,14 +245,14 @@ def verify(a, stl, step, solids, voids):
             "checks": {m.group(2): m.group(1) + ": " + m.group(3) for m in re.finditer(r"^  \[(ok|FAIL)\] ([^:]+): (.*)$", out, re.M)}}
 
 
-def fidelity(a, stl, step):
+def fidelity(a, stl, step, shared=None):
     """The verdict of check_fidelity.py on a STEP file, as {"ok": bool, "failed": [names of its checks], "worst_ratio": the
     largest ratio of a face or None when it did not run}, or None with --no-fidelity. It looks between the corners of the mesh, where verify_step.py and the deviation of the vertices cannot."""
     if a.no_fidelity:
         return None
     path = os.path.join(os.path.dirname(step), "fidelity.json")
     try:
-        execute([a.python, a.fidelity, stl, step, "--json", path], a.timeout or 3600)
+        execute([a.python, a.fidelity, stl, step, "--json", path], a.timeout or 3600, shared)
     except subprocess.TimeoutExpired:
         return {"ok": False, "failed": ["timeout"], "worst_ratio": None}
     if not os.path.exists(path):
@@ -194,7 +263,7 @@ def fidelity(a, stl, step):
     return {"ok": data["verdict"] == "PASS", "failed": data["failed"], "worst_ratio": round(worst, 3)}
 
 
-def exactness(a, step):
+def exactness(a, step, shared=None):
     """INFORMATION, never a judge: the numbers of check_exactness.py on a STEP file (the share of the corners that are off the
     surfaces around them by more than a micron, the largest angle at a joint of tangent edges, the tangent faces whose normals
     differ along their edge), or None with --no-exactness or when it did not run. A CAD kernel fillets along a chain of tangent edges only where these are small (see the script)."""
@@ -202,7 +271,7 @@ def exactness(a, step):
         return None
     path = os.path.join(os.path.dirname(step), "exactness.json")
     try:
-        execute([a.python, a.exactness, step, "--json", path], a.timeout or 3600)
+        execute([a.python, a.exactness, step, "--json", path], a.timeout or 3600, shared)
     except subprocess.TimeoutExpired:
         return None
     if not os.path.exists(path):
@@ -213,12 +282,12 @@ def exactness(a, step):
     return {k: data[k] for k in keys if k in data}  # (a file of an older version has no tangent faces)
 
 
-def clean_edges(a, step, work):
+def clean_edges(a, step, work, shared=None):
     """The summary of `probe_edit.py --clean` of a STEP file (without the list of the edges); the corpus counts circles only."""
     path = os.path.join(work, "clean.json")
     kinds = ["--kinds", CORPUS_CLEAN_KINDS] if a.corpus else []
     try:
-        execute([a.python, os.path.join(HERE, "probe_edit.py"), step, "--clean", "--json", path] + kinds, a.timeout or 3600)
+        execute([a.python, os.path.join(HERE, "probe_edit.py"), step, "--clean", "--json", path] + kinds, a.timeout or 3600, shared)
     except subprocess.TimeoutExpired:
         return None
     if not os.path.exists(path):
@@ -276,6 +345,31 @@ def wants_clean(a, name, entry):
     return any(entry[k] for k in ("cylinder", "cone", "torus", "sphere"))
 
 
+def check_memory(step_bytes):
+    """GB that the checks of a STEP file of `step_bytes` need at their peak (check_fidelity.py): 0.5 GB of the interpreter and the
+    kernel and 120 bytes for each byte of the file; measured 1.0 GB for 3.5 MB, 5.5 GB for 47 MB and 11 GB for 124 MB."""
+    return 0.5 + 120 * step_bytes / 2 ** 30
+
+
+class Memory:
+    """The memory that the checks of the models running at the same time may need together: `hold(need)` waits until `need` GB
+    fit under `limit` and leaves at once when nothing else holds any (a model that needs more than the limit runs alone)."""
+
+    def __init__(self, limit):
+        self.limit, self.used, self.changed = limit, 0.0, threading.Condition()
+
+    def hold(self, need):
+        with self.changed:
+            while self.used and self.used + need > self.limit:
+                self.changed.wait()
+            self.used += need
+
+    def leave(self, need):
+        with self.changed:
+            self.used -= need
+            self.changed.notify_all()
+
+
 def measure(a, model):
     name = os.path.basename(model)
     entry = {"model": name, "mode": "nurbs" if a.nurbs else "default", "input_bytes": os.path.getsize(model)}
@@ -305,11 +399,17 @@ def measure(a, model):
             stl = os.path.join(work, "m.stl")
             three_mf_to_stl(model, stl)
         entry["diagonal"] = model_diagonal(stl)
-        entry["occ"] = verify(a, stl, step, *EXPECT.get(name, (1, 0)))
-        entry["fidelity"] = fidelity(a, stl, step)
-        entry["exactness"] = exactness(a, step)
-        if wants_clean(a, name, entry):
-            entry["clean_edges"] = clean_edges(a, step, work)
+        need, shared = check_memory(entry["step_bytes"]), SharedRead(a.python, step)
+        a.memory.hold(need)
+        try:
+            entry["occ"] = verify(a, stl, step, *EXPECT.get(name, (1, 0)), shared=shared)
+            entry["fidelity"] = fidelity(a, stl, step, shared)
+            entry["exactness"] = exactness(a, step, shared)
+            if wants_clean(a, name, entry):
+                entry["clean_edges"] = clean_edges(a, step, work, shared)
+        finally:
+            shared.close()
+            a.memory.leave(need)
         if a.keep and entry["step_bytes"] < 20 << 20:
             os.makedirs(a.keep, exist_ok=True)
             shutil.copy(step, os.path.join(a.keep, os.path.splitext(name)[0] + ".step"))
@@ -464,6 +564,20 @@ def measure_safe(a, model, listed):
     return entry
 
 
+def run_all(todo, jobs, said):
+    """What the functions of `todo` return, in the order of the list, `jobs` at a time (a thread for each, which waits for
+    the converter and the checks, processes of their own); `said(result)` is the line of progress of each, as it ends."""
+    def one(f):
+        result = f()
+        sys.stderr.write(said(result))
+        sys.stderr.flush()
+        return result
+    if jobs <= 1:
+        return [one(f) for f in todo]
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        return list(pool.map(one, todo))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("models", nargs="*", help="files to measure (default: samples/real-world)")
@@ -484,6 +598,8 @@ def main():
     ap.add_argument("--fidelity", default=os.path.join(HERE, "check_fidelity.py"), help="the check of the result against the mesh between the corners")
     ap.add_argument("--exactness", default=os.path.join(HERE, "check_exactness.py"), help="the information on how exact the corners and the joints of the result are")
     ap.add_argument("--no-exactness", action="store_true", help="do not run check_exactness.py (a minute on a big model)")
+    ap.add_argument("-j", "--jobs", type=int, default=1, metavar="N", help="models measured at a time (default 1)")
+    ap.add_argument("--memory-gb", type=float, default=16, metavar="GB", help="with --jobs: the checks of the models that run together may need this much memory at most (default 16; a model that needs more runs alone)")
     ap.add_argument("--no-fidelity", action="store_true", help="do not run check_fidelity.py (minutes and gigabytes on a big model; about 25 minutes more over the dev corpus)")
     a = ap.parse_args()
     if not os.path.isfile(a.bin):
@@ -496,17 +612,13 @@ def main():
         real_world_report.TIMEOUT = a.timeout  # the limit of `run`, which the conversion goes through
     if a.nurbs and not a.only and not a.models and not a.corpus:
         a.only = NURBS_ONLY
-    rows = []
+    a.memory = Memory(a.memory_gb)
     if a.corpus:
-        for model, listed in corpus_models(a.corpus, a.only, a.corpus_list, a.set):
-            rows.append(measure_safe(a, model, listed))
-            sys.stderr.write("  measured %s: %s\n" % (rows[-1]["model"], rows[-1]["status"]))
-            sys.stderr.flush()
+        todo = [functools.partial(measure_safe, a, model, listed) for model, listed in corpus_models(a.corpus, a.only, a.corpus_list, a.set)]
+        rows = run_all(todo, a.jobs, lambda r: "  measured %s: %s\n" % (r["model"], r["status"]))
     else:
-        for model in [os.path.abspath(m) for m in a.models] or select_models(os.path.join(repo_root(), "samples", "real-world"), a.only):
-            rows.append(measure(a, model))
-            sys.stderr.write("  measured %s\n" % rows[-1]["model"])
-            sys.stderr.flush()
+        models = [os.path.abspath(m) for m in a.models] or select_models(os.path.join(repo_root(), "samples", "real-world"), a.only)
+        rows = run_all([functools.partial(measure, a, model) for model in models], a.jobs, lambda r: "  measured %s\n" % r["model"])
     with open(a.out, "w") as f:
         json.dump(dict({"format": "solidify-baseline", "version": 1, "binary": os.path.abspath(a.bin), "units": "mm; seconds are indicative (shared server)"},
                        **({"suite": "corpus", "half": a.set} if a.corpus else {}), models=rows), f, indent=1)

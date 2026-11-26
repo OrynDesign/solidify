@@ -63,6 +63,57 @@ class Search(unittest.TestCase):
                 else:
                     self.assertLessEqual(one, distance[k] + 1e-9)
 
+    def sheets(self):
+        """Two lattices of flat quads cut along one diagonal, one of them tilted: a vertex has six triangles round it and an edge two,
+        so the triangles that a point on one is equally near to are many. Returns the corners of the triangles and the points."""
+        n = 9
+        grid = np.array([[i, j, 0.0] for i in range(n) for j in range(n)])
+        tri = np.array([t for i in range(n - 1) for j in range(n - 1) for t in ((i * n + j, i * n + j + n, i * n + j + 1),
+                                                                                  (i * n + j + 1, i * n + j + n, i * n + j + n + 1))])
+        tilt = np.array([[1, 0, 0], [0, 0.8, -0.6], [0, 0.6, 0.8]])
+        verts = np.concatenate([grid, grid @ tilt.T + np.array([0.3, 0.2, 1.5])])
+        tris = np.concatenate([tri, tri + len(grid)])
+        a, b, c = (verts[tris[:, k]] for k in range(3))
+        edges = np.concatenate([(verts[tris[:, k]] + verts[tris[:, (k + 1) % 3]]) / 2 for k in range(3)])
+        scatter = np.random.default_rng(11).uniform(-1, 9, (400, 3))
+        return a, b, c, np.concatenate([verts, edges, (a + b + c) / 3, verts + [0, 0, 0.25], scatter, verts, edges])  # some twice
+
+    def test_the_same_triangle_is_named_for_a_point_that_is_equally_near_to_several(self):
+        import hashlib
+
+        a, b, c, points = self.sheets()
+        for limit, named, distances in ((None, "48e2d1f3c79fc35e1336f53cbcc280d2278bdb69", "e04204b30012db0899e468773e08709b14f160c0"),
+                                        (0.4, "19de3bc1b934a895ba520790742b13add3d5abd5", "854c6756501a07dfc8708f834610f3b4fd0b9091")):
+            distance, index = cf.Tree(a, b, c).nearest(points, limit=limit)
+            # the hashes are those of the search as it was before it was made faster: the very triangle and the very bits of the distance
+            self.assertEqual((hashlib.sha1(index.tobytes()).hexdigest(), hashlib.sha1(distance.tobytes()).hexdigest()), (named, distances))
+
+    def test_a_point_that_is_asked_twice_is_searched_once(self):
+        a, b, c, points = self.sheets()
+        tree, asked = cf.Tree(a, b, c), []
+        search = tree._nearest
+        tree._nearest = lambda p, limit2: asked.append(len(p)) or search(p, limit2)
+        distance, index = tree.nearest(points)
+        self.assertEqual(sum(asked), len(np.unique(points, axis=0)))
+        self.assertLess(sum(asked), len(points))
+        again, same = tree.nearest(points[::-1])  # the order of the points makes no difference to what each is given
+        self.assertTrue((again[::-1] == distance).all() and (same[::-1] == index).all())
+
+    def test_the_pieces_that_cannot_be_as_near_as_the_bound_are_not_measured(self):
+        a, b, c = self.random_triangles(300, 9)
+        points = np.random.default_rng(2).uniform(0, 10, (40, 3))
+        tree = cf.Tree(a, b, c)
+        leaves = len(tree.starts)
+        pi, leaf = np.repeat(np.arange(len(points)), leaves), np.tile(np.arange(leaves), len(points))
+        at, tri, d2 = tree._leaves(points, pi, leaf)  # every piece for every point
+        bound = np.full(len(points), np.inf)
+        np.minimum.at(bound, at, d2)  # the squared distance of each point to the nearest of them
+        kept_at, kept_tri, kept_d2 = tree._leaves(points, pi, leaf, bound)
+        every = {(int(x), int(y)): d for x, y, d in zip(at, tri, d2)}
+        self.assertLess(len(kept_at), len(at) // 2)  # most of the pieces are far from the point
+        self.assertTrue(all(every[(int(x), int(y))] == d for x, y, d in zip(kept_at, kept_tri, kept_d2)))  # the same distances
+        self.assertTrue(all((int(x), int(y)) in set(zip(kept_at.tolist(), kept_tri.tolist())) for (x, y), d in every.items() if d <= bound[x]))  # the nearest are kept
+
     def test_a_point_on_a_triangle_is_at_distance_nought_and_a_flat_triangle_is_its_edges(self):
         a = np.array([[0.0, 0, 0], [0, 0, 0]])
         b = np.array([[1.0, 0, 0], [1, 0, 0]])

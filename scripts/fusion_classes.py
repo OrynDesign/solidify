@@ -27,6 +27,7 @@ import math
 
 TANGENT = 1.0  # degrees: faces whose normals differ by less along an edge are one tangent chain to a CAD kernel (a fillet, a blend)
 EXACT = 1e-5  # degrees: Press/Pull worked on every face whose tangent joints were this exact; above it, at corners with cones, tori or spheres, on 65%
+BAD = 0.01  # degrees: of the faces with a joint off by `EXACT` or more, Press/Pull worked on 73% (148 of 204) where the worst was under this and on 12% (11 of 92) from it up (fifth round)
 CURVED = ("cone", "torus", "sphere", "bspline", "other")  # kinds that make a corner a blend, which the kernel takes apart to move a face
 FREE_FORM = {"bspline", "other", "none"}  # the kinds of face of the original that no cylinder, torus, cone or sphere describes ("none": no face there)
 
@@ -40,6 +41,7 @@ try:
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape
     from OCP.BRepGProp import BRepGProp
     from OCP.BRepLProp import BRepLProp_SLProps
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.Bnd import Bnd_Box
     from OCP.GProp import GProp_GProps
     from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
@@ -47,6 +49,7 @@ try:
     from OCP.STEPControl import STEPControl_Reader
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_IN, TopAbs_REVERSED
     from OCP.TopExp import TopExp
+    from OCP.TopLoc import TopLoc_Location
     from OCP.TopoDS import TopoDS
     from OCP.gp import gp_Pnt, gp_Pnt2d
 
@@ -154,7 +157,8 @@ class Step:
 
     def inside(self, i):
         """A point of face i well inside it: the centre of its area if the face holds it, else the first of a grid of its
-        parameter box that it does."""
+        parameter box that it does, else (a thin ring, a plate full of holes: no point of the grid is on it) the middle of the
+        first triangle of its mesh."""
         if ("p", i) not in self._memo:
             face = self.faces[i]
             surface, adaptor = BRep_Tool.Surface_s(face), BRepAdaptor_Surface(face, True)
@@ -174,6 +178,12 @@ class Step:
                         if BRepClass_FaceClassifier(face, gp_Pnt2d(*uv), 1e-9).State() == TopAbs_IN:
                             found = uv
             p = surface.Value(*found) if found else None
+            if p is None:
+                BRepMesh_IncrementalMesh(face, 0.05 * self.diagonal).Perform()
+                mesh = BRep_Tool.Triangulation_s(face, TopLoc_Location())
+                if mesh is not None and mesh.NbTriangles():
+                    nodes = [mesh.Node(n) for n in mesh.Triangle(1).Get()]
+                    p = gp_Pnt(*(sum(getattr(n, axis)() for n in nodes) / 3 for axis in "XYZ"))
             self._memo[("p", i)] = None if p is None else (p.X(), p.Y(), p.Z())
         return self._memo[("p", i)]
 

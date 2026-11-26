@@ -3,6 +3,28 @@
 One short entry per result, newest first: what is new for whoever uses the program. How well each part is verified is
 in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadmap).
 
+## 2026-11-26
+
+- **The pieces of one cylinder or torus become one face.** When the search finds a cylinder or a torus in two pieces that touch and one surface fits the
+  corners of both, the program now writes one face (after the faces are made exact, and only where that leaves fewer faces), and the arcs of a step at the
+  top of a peg count as one end of the cylinder, so that a peg with a stepped top is no longer refused. On the 46 CAD parts of the truth bench (medium mesh)
+  five files change: the part-16 goes from 716 to 166 faces (all its true faces) and the part-27 mounting from 1,930 to 1,480; the other 41 are the
+  same. On the `test` half of the corpus one model goes from 367 to 136 faces. A joint of two splines on one part is a little further from tangent (0.040
+  to 0.045 degrees). Not tried in Fusion. See [the note](design/rounds-design.md).
+- **A curved face that is too thin goes back to triangles alone.** A file with one curved face too thin for the uncertainty it declares was built again
+  as a whole with the narrow cap of the chords, and every other curved face lost the wide one. Now only the thin face goes back to triangles, where that
+  leaves fewer faces and declares no more uncertainty than the file built as before; a curved face is also no longer given back for the shape of its loops in a
+  round in which a flat face goes back to triangles. On the 46 parts of the truth bench the files lose 2.5% of their faces (9.4% on the six that change: the deck panel 4,215 to 2,139,
+  the cable clip 10,021 to 6,525) and 47 more curved faces are found; one model of the `test` half goes from 31,476 to 29,910 faces. The price is exactness:
+  the new faces meet their neighbours with joints that are not tangent to a hundredth of a degree (the cable clip has 22 joints over that, 3 before), which
+  Press/Pull in Fusion does not forgive (see the [status](status.md)). Not tried in Fusion. See [the note](design/rounds-design.md).
+- **`--nurbs` makes fewer faces of a free-form region.** When a region cannot be one B-spline surface the program cuts it into pieces, and the pieces
+  that touch are now joined again wherever one surface holds the two: the edge between two surfaces fitted apart is a crease of up to a degree
+  where the part has none. On the 46 CAD parts of the truth bench (medium mesh) the B-spline faces go from 2,158 to 1,959 and the files are 0.45% smaller (the dev half of the corpus: 10 of 33 models change, none has more faces, bytes -0.3%);
+  the conversion takes as long to 40% longer on the four slowest parts. Without `--nurbs` the files are the same. Not tried in Fusion: its Press/Pull works on
+  a face next to a joint only if the joint is under a hundredth of a degree off, and the joints of the B-spline faces are not yet (see
+  [the design note](design/nurbs-design.md#limits-and-what-to-remember)).
+
 ## 2026-11-25
 
 - **Fillets, chamfers and bores that the mesh of a CAD gives with chords are kept wherever the part lies.** A curved face that ends against faces

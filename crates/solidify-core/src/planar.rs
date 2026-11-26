@@ -142,8 +142,9 @@ pub(crate) struct Regions {
     /// the part that a corner on an edge may be off its surface if that is more, whatever the position of the part.
     pub chord_base: f64,
     /// Whether `brep` caps the chords of the faces it builds by [`chord_base`](Regions::chord_base) or by the
-    /// boundary limit alone, as it did: `brep::build` turns it off when the wide cap leaves a curved face too thin
-    /// for the uncertainty that the file would declare ([`chords::THIN_DEVIATIONS`]).
+    /// boundary limit alone, as it did: `brep::build` makes a second build with it off when the wide cap leaves a
+    /// curved face too thin for the uncertainty that the file would declare ([`chords::THIN_DEVIATIONS`]), and keeps
+    /// the build with fewer faces unless that declares more than a share of the size of the part.
     pub wide_chords: bool,
     /// How far from its surface a corner can lie only because of the rounding of its numbers
     /// (see [`noise`]): what tells noise from geometry, which the tolerance, a multiple of

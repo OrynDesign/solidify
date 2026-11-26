@@ -397,6 +397,21 @@ def extrusion_volume(shape, walls, deflection):
     return props.Mass()
 
 
+PREREAD = {}  # STEP path -> its shape, for a process that runs several checks of one file (`check_step.py`) and reads it once
+
+
+def read_shape(path):
+    """The shape of a STEP file, or None when OpenCASCADE cannot read it. Reading it (the transfer of the entities of the file into
+    a shape) is a third to a half of what the checks of a big file cost, so a process that runs them all reads it once (PREREAD)."""
+    if path in PREREAD:
+        return PREREAD[path]
+    reader = STEPControl_Reader()
+    if reader.ReadFile(path) != IFSelect_RetDone:
+        return None
+    reader.TransferRoots()
+    return reader.OneShape()
+
+
 def peak_memory_mb():
     """The most memory this process has used so far, in MB (None where the system does not say)."""
     try:
@@ -477,15 +492,11 @@ def main():
         sys.stdout.reconfigure(line_buffering=True)  # the lines of a long run appear as they are made
     clock = Clock(args.timing)
 
-    reader = STEPControl_Reader()
-    if reader.ReadFile(args.step) != IFSelect_RetDone:
+    shape = read_shape(args.step)
+    if shape is None:
         sys.exit(f"FAIL: OpenCASCADE cannot read {args.step}")
+    gc.collect()  # the model of the file (millions of entities for a big one) is no longer needed
     clock.lap("read the STEP file")
-    reader.TransferRoots()
-    shape = reader.OneShape()
-    del reader  # the model of the file (millions of entities for a big one) is no longer needed
-    gc.collect()
-    clock.lap("make the shape")
 
     lo, hi, volume, area = stl_facts(read_binary_stl(args.stl))
     scale = MM_PER_UNIT[args.unit]  # OpenCASCADE reports millimetres

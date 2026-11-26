@@ -447,7 +447,7 @@ enum Attempt {
 
 /// Builds the faces of a closed mesh from its planar regions.
 pub(crate) fn build(mesh: &Mesh, topology: &Topology, regions: Regions) -> Result<Brep, String> {
-    build_with(mesh, topology, regions, false, false)
+    build_with(mesh, topology, regions, false, (false, false))
 }
 
 /// `plain`, the faces that [`build`] made of `regions`, made again with the surfaces that touch made to touch exactly
@@ -460,24 +460,41 @@ pub(crate) fn made_exact(mesh: &Mesh, topology: &Topology, regions: Regions, pla
     if !crate::contact::resolved(&regions) {
         return plain;
     }
-    let uncertainty = |b: &Brep| b.deviation.max(crate::step::edge_mismatch(b));
     let noise = regions.noise;
     // With the cones fitted to the corners of their lines of contact, and where that has more faces or declares more,
-    // without: what makes the surfaces touch is kept where fitting the corners as well is not.
-    for with_corners in [true, false] {
-        match build_with(mesh, topology, regions.clone(), true, with_corners) {
-            // (A hundredth is rounding: the same surfaces found at another tolerance differ by that. So is what is under
-            // the rounding of the numbers of the mesh: a part whose faces are all exact declares a picometre, no more.)
-            Ok(exact)
-                if exact.faces.len() <= plain.faces.len()
-                    && uncertainty(&exact) <= (1.01 * uncertainty(&plain)).max(noise) =>
-            {
-                return exact;
+    // without: what makes the surfaces touch is kept where fitting the corners as well is not. All of it with the
+    // cylinders that touch made tangent together (`contact::make_cylinders_tangent`) first, and then as it was without:
+    // the corner where two cylinders that are exactly tangent meet a flat face is on their line of contact, off a
+    // third surface there by what the data disagree about, which has raised what the file declares and lost all of it.
+    for together in [true, false] {
+        for with_corners in [true, false] {
+            match build_with(
+                mesh,
+                topology,
+                regions.clone(),
+                true,
+                (with_corners, together),
+            ) {
+                // (A hundredth is rounding: the same surfaces found at another tolerance differ by that. So is what is
+                // under the rounding of the numbers of the mesh: a part whose faces are all exact declares a picometre, no
+                // more.)
+                Ok(exact)
+                    if exact.faces.len() <= plain.faces.len()
+                        && declared(&exact) <= (1.01 * declared(&plain)).max(noise) =>
+                {
+                    return exact;
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
     plain
+}
+
+/// What a file made of `brep` declares, before the margin of the writer: the largest distance of a vertex from the
+/// surfaces of its faces and from the curves of its edges.
+fn declared(brep: &Brep) -> f64 {
+    brep.deviation.max(crate::step::edge_mismatch(brep))
 }
 
 /// [`build`], with the surfaces that touch made to touch exactly or not.
@@ -486,8 +503,9 @@ fn build_with(
     topology: &Topology,
     mut regions: Regions,
     exact: bool,
-    with_corners: bool,
+    (with_corners, together): (bool, bool),
 ) -> Result<Brep, String> {
+    let input = regions.clone();
     // The flat faces first: `tangent_cylinders` keeps two circles a hairline apart whatever has moved them.
     if exact {
         crate::contact::snap_sizes(&mut regions);
@@ -495,6 +513,9 @@ fn build_with(
     tangent_planes(topology, &mut regions);
     tangent_cylinders(topology, &mut regions);
     if exact {
+        if together {
+            crate::contact::make_cylinders_tangent(mesh, topology, &mut regions);
+        }
         crate::contact::make_tangent(mesh, topology, &mut regions, with_corners);
         crate::contact::snap_sizes(&mut regions);
     }
@@ -504,13 +525,14 @@ fn build_with(
         positions: mesh.vertices.iter().map(|v| v.map(f64::from)).collect(),
         exact,
     };
-    let original = regions.clone();
     // The directions whose circles have been started somewhere else already.
     let mut turned: Vec<[f64; 3]> = Vec::new();
     // The lines whose circles have been started at a vertex of a loop of several edges.
     let mut aligned: Vec<Curved> = Vec::new();
     let mut rounds = 0;
     let mut chords_checked = false;
+    // The file built with the narrow cap of the chords, all of it, when its faces ask for that (see below).
+    let mut narrow: Option<Brep> = None;
     while rounds < MAX_ROUNDS {
         match attempt(&cx, &regions)? {
             Attempt::Done(brep) => {
@@ -520,17 +542,51 @@ fn build_with(
                 let too_much = chords_over_budget(&volumes, regions.chord_budget);
                 if chords_checked || too_much.is_empty() {
                     // The wide cap of the chords raises the deviation of the file: where that leaves a curved face
-                    // thinner than the file can tell, the file is built again with the cap that it had.
+                    // thinner than the file can tell, those faces go back to triangles (the others keep the wide
+                    // cap) and the file is also built with the cap that it had, all of it. The first is kept when it
+                    // has fewer faces (a few thin strips cost less than the fillets that the narrow cap gives up, and
+                    // the other way round for a part of fragments) and does not declare more than the second does or
+                    // a share of the size of the part, `chord_base`: what a file declares is the budget of fitting,
+                    // and the faces that a larger budget lets through go back in their turn, at a cost in faces.
+                    // Going back takes regions away, so it ends.
                     let thin = chords::THIN_DEVIATIONS * brep.deviation;
-                    if regions.wide_chords && curved_widths(&cx, &regions).iter().any(|&w| w < thin)
-                    {
-                        regions = original.clone();
-                        regions.wide_chords = false;
-                        (turned, aligned) = (Vec::new(), Vec::new());
-                        (rounds, chords_checked) = (0, false);
+                    let too_thin: Vec<bool> = if regions.wide_chords {
+                        let pinched = pinched(
+                            &cx,
+                            &regions,
+                            crate::step::UNCERTAINTY_MARGIN * brep.deviation,
+                        );
+                        curved_widths(&cx, &regions)
+                            .iter()
+                            .zip(&pinched)
+                            .map(|(&w, &p)| w < thin || p)
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    if too_thin.contains(&true) {
+                        if narrow.is_none() {
+                            let mut again = input.clone();
+                            again.wide_chords = false;
+                            narrow =
+                                build_with(mesh, topology, again, exact, (with_corners, together))
+                                    .ok();
+                        }
+                        let mut bad = vec![false; regions.count()];
+                        bad[regions.planes.len()..].copy_from_slice(&too_thin);
+                        regions.demote(&bad);
+                        chords_checked = false;
                         continue;
                     }
-                    return Ok(*brep);
+                    return Ok(match narrow {
+                        Some(n)
+                            if n.faces.len() <= brep.faces.len()
+                                || declared(&brep) > declared(&n).max(regions.chord_base) =>
+                        {
+                            n
+                        }
+                        _ => *brep,
+                    });
                 }
                 let mut bad = vec![false; regions.count()];
                 for k in too_much {
@@ -1887,6 +1943,29 @@ fn curved_widths(cx: &Context, regions: &Regions) -> Vec<f64> {
         .collect()
 }
 
+/// Which curved regions are a torus with a corner within `within` of its axis: its tube touches the axis there, a pinch
+/// narrower than what the file declares, which OpenCASCADE finds degenerate once the face is meshed (a corner blend that
+/// fitting finds with a major radius a few microns over the minor one, and a wide cap lets through).
+fn pinched(cx: &Context, regions: &Regions, within: f64) -> Vec<bool> {
+    let mut near = vec![false; regions.curved.len()];
+    for (t, corners) in cx.mesh.triangles.iter().enumerate() {
+        let r = regions.region_of[t];
+        if !regions.is_curved(r) {
+            continue;
+        }
+        let k = r as usize - regions.planes.len();
+        if let Curved::Torus(torus) = &regions.curved[k] {
+            near[k] |= corners.iter().any(|&v| {
+                norm(cross(
+                    sub(cx.positions[v as usize], torus.centre),
+                    torus.axis,
+                )) < within
+            });
+        }
+    }
+    near
+}
+
 fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     let (mesh, topology) = (cx.mesh, cx.topology);
     let region = &regions.region_of;
@@ -2744,7 +2823,9 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             if valid {
                 ordered.extend(round);
                 ordered.extend(other);
-            } else {
+            } else if !bad[..regions.planes.len()].contains(&true) {
+                // (Where a flat face goes back to triangles in this round, the loops of the faces beside it change
+                // with it: they are judged again in the next.)
                 bad[r] = true;
                 any_bad = true;
             }
@@ -3455,6 +3536,66 @@ mod tests {
     }
 
     #[test]
+    fn a_torus_with_a_corner_near_its_axis_is_pinched() {
+        use crate::curved::Torus;
+        use crate::testutil::{arc, turn_by, turned};
+        // The half tube of a torus of major radius 3 and minor radius 1 on a block, from the outer equator over the
+        // top to the inner one, which is 2 from the axis: its tube comes within `within` of the axis only if `within`
+        // is more than 2. The same at every size and turn.
+        for scale in [0.1, 1.0, 10.0] {
+            for angles in [[0.0; 3], [0.4, -0.7, 1.1]] {
+                let mut profile = vec![(0.0, -1.0), (4.0, -1.0)];
+                profile.extend(arc((3.0, 0.0), 1.0, 0.0, std::f64::consts::PI, 12));
+                profile.push((0.0, 0.0));
+                let profile: Vec<(f64, f64)> = profile
+                    .iter()
+                    .map(|&(r, z)| (r * scale, z * scale))
+                    .collect();
+                let mut builder = MeshBuilder::new();
+                for t in turned(&revolution(&profile, 48), angles, [0.0; 3]) {
+                    builder.push_triangle(t);
+                }
+                let mesh = builder.finish();
+                let topology = Topology::build(&mesh).unwrap();
+                let mut regions = Regions::none(mesh.triangles.len());
+                regions.curved.push(Curved::Torus(Torus {
+                    centre: [0.0; 3],
+                    axis: turn_by(angles, [0.0, 0.0, 1.0]),
+                    ref_dir: turn_by(angles, [1.0, 0.0, 0.0]),
+                    major: 3.0 * scale,
+                    minor: scale,
+                    concave: false,
+                }));
+                let positions: Vec<[f64; 3]> =
+                    mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+                for (t, corners) in mesh.triangles.iter().enumerate() {
+                    if corners.iter().all(|&v| {
+                        regions.curved[0].distance(positions[v as usize]).abs() < 1e-5 * scale
+                    }) {
+                        regions.region_of[t] = 0;
+                    }
+                }
+                let cx = Context {
+                    mesh: &mesh,
+                    topology: &topology,
+                    positions,
+                    exact: false,
+                };
+                assert_eq!(
+                    pinched(&cx, &regions, 2.5 * scale),
+                    [true],
+                    "x{scale}, turned {angles:?}"
+                );
+                assert_eq!(
+                    pinched(&cx, &regions, 1.5 * scale),
+                    [false],
+                    "x{scale}, turned {angles:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_curved_region_is_as_wide_as_twice_its_area_over_its_boundary() {
         use crate::testutil::{polygon, prism};
         // A pin of radius 5, 12 tall: its wall is 12 across (the strip between its two circles), at every size.
@@ -4106,6 +4247,71 @@ mod tests {
         };
         assert!(cylinder.concave);
         assert_eq!(cylinder.radius, 6.0);
+    }
+
+    #[test]
+    fn a_bore_stays_a_cylinder_where_the_flat_face_that_touches_itself_at_its_rim_goes_back() {
+        use crate::testutil::turned;
+        // A plate with a round bore whose top face has one triangle apart as a flat region of its own (the same
+        // plane, another region), with one corner on the rim: the rest of the top face touches itself there, is
+        // no disc with holes, and goes back to triangles; the corner of the mesh that was where three regions
+        // met is then one of many on the rim, and the bore, which was given back in the same round for the start
+        // of its circle, is judged again and stays one cylinder. At every size, turned or not, and at three meshes (192, 256
+        // and 384 facets round the bore: the chords of its rim against loose triangles are fine).
+        for per_side in [48, 64, 96] {
+            for scale in [0.1, 1.0, 10.0] {
+                for angles in [[0.0; 3], [0.4, -0.7, 1.1]] {
+                    let (outer, inner) =
+                        square_with_round_hole(20.0 * scale, per_side, 6.0 * scale);
+                    let plate = holed_prism(&outer, &inner, 0.0, (8.0 * scale) as f32);
+                    let mut builder = MeshBuilder::new();
+                    for t in turned(&plate, angles, [0.0; 3]) {
+                        builder.push_triangle(t);
+                    }
+                    let mesh = builder.finish();
+                    let topology = Topology::build(&mesh).unwrap();
+                    let mut regions = grow(&mesh, &topology);
+                    crate::shapes::find(&mesh, &topology, &mut regions);
+                    let planes = regions.planes.len();
+                    let wall = (planes..regions.count())
+                        .find(|&r| regions.curved(r as u32).kind() == Kind::Cylinder)
+                        .expect("the bore") as u32;
+                    let mut rim = vec![false; mesh.vertices.len()];
+                    for (t, corners) in mesh.triangles.iter().enumerate() {
+                        if regions.region_of[t] == wall {
+                            corners.iter().for_each(|&v| rim[v as usize] = true);
+                        }
+                    }
+                    // A triangle of a flat face with exactly one corner on a rim.
+                    let apart = (0..mesh.triangles.len())
+                        .find(|&t| {
+                            let r = regions.region_of[t];
+                            r != FREE
+                                && !regions.is_curved(r)
+                                && mesh.triangles[t]
+                                    .iter()
+                                    .filter(|&&v| rim[v as usize])
+                                    .count()
+                                    == 1
+                        })
+                        .expect("a triangle of a flat face with one corner on the rim");
+                    let plane = regions.planes[regions.region_of[apart] as usize];
+                    regions.planes.push(plane);
+                    for r in regions.region_of.iter_mut() {
+                        if *r != FREE && *r as usize >= planes {
+                            *r += 1; // the curved regions come after the flat ones
+                        }
+                    }
+                    regions.region_of[apart] = planes as u32;
+                    let brep = build(&mesh, &topology, regions).unwrap();
+                    assert_eq!(
+                        brep.cylindrical_faces, 1,
+                        "{per_side} per side, x{scale}, turned {angles:?}: the bore"
+                    );
+                    assert_closed(&brep);
+                }
+            }
+        }
     }
 
     #[test]

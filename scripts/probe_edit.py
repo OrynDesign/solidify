@@ -49,6 +49,8 @@ import random
 import sys
 import time
 
+import verify_step as vs
+
 try:
     from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Curve2d, BRepAdaptor_Surface
     from OCP.BRep import BRep_Tool
@@ -56,9 +58,7 @@ try:
     from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
     from OCP.BRepGProp import BRepGProp, BRepGProp_Face
     from OCP.GProp import GProp_GProps
-    from OCP.IFSelect import IFSelect_RetDone
     from OCP.ShapeFix import ShapeFix_Shape
-    from OCP.STEPControl import STEPControl_Reader
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
     from OCP.TopExp import TopExp, TopExp_Explorer
     from OCP.TopoDS import TopoDS
@@ -194,11 +194,10 @@ def edge_kind(curve):
 def load(path):
     """(shape, edge map, face map, faces_of) of a STEP file: faces_of maps an edge index to the set of the
     indices of the distinct faces it bounds."""
-    reader = STEPControl_Reader()
-    if reader.ReadFile(path) != IFSelect_RetDone:
+    shape = vs.read_shape(path)
+    if shape is None:
         raise SystemExit("OpenCASCADE cannot read %s" % path)
-    reader.TransferRoots()
-    return index(reader.OneShape())
+    return index(shape)
 
 
 def index(shape):

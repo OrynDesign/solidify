@@ -13,6 +13,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import check_exactness as ce  # noqa: E402
+import verify_step as vs  # noqa: E402
 
 
 def direction(degrees):
@@ -61,6 +62,67 @@ class Numbers(unittest.TestCase):
             self.assertIsNone(ce.joint_angle(first, direction(turn + 180.0 + 0.6)))
             self.assertIsNone(ce.joint_angle(first, direction(turn + 90.0)))
             self.assertIsNone(ce.joint_angle(first, first))
+
+
+@unittest.skipUnless(ce.HAVE_OCC, "needs OpenCASCADE")
+class WithKernel(unittest.TestCase):
+    def block(self, rounded=0):
+        """A block of 20 x 20 x 10 with the first `rounded` of its straight vertical edges rounded to a radius of 3."""
+        from OCP.BRepAdaptor import BRepAdaptor_Curve
+        from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+        from OCP.TopoDS import TopoDS
+        from OCP.TopExp import TopExp
+        from OCP.TopAbs import TopAbs_EDGE
+
+        block = BRepPrimAPI_MakeBox(20, 20, 10).Shape()
+        if not rounded:
+            return block
+        maker = BRepFilletAPI_MakeFillet(block)
+        edges = vs.sub_shapes(block, TopAbs_EDGE)
+        for i in range(1, edges.Extent() + 1):
+            curve = BRepAdaptor_Curve(TopoDS.Edge(edges.FindKey(i)))
+            if rounded and abs(curve.Line().Direction().Z()) > 0.99:
+                maker.Add(3.0, TopoDS.Edge(edges.FindKey(i)))
+                rounded -= 1
+        return maker.Shape()
+
+    def test_a_list_of_shapes_is_read_whole_and_in_order_and_is_left_as_it_was(self):
+        from OCP.TopAbs import TopAbs_FACE, TopAbs_VERTEX
+        from OCP.TopExp import TopExp
+
+        around = ce.AncestorMap()
+        TopExp.MapShapesAndAncestors_s(self.block(), TopAbs_VERTEX, TopAbs_FACE, around)
+        for i in range(1, around.Extent() + 1):
+            faces = around.FindFromIndex(i)
+            size = len(faces)
+            self.assertEqual([hash(f) for f in ce.items(faces)], [hash(f) for f in faces])
+            self.assertEqual((len(faces), len(ce.items(faces))), (size, size))  # the list of the map is not emptied by the reading of it
+
+    def test_an_adaptor_is_made_once_for_each_shape(self):
+        from OCP.TopAbs import TopAbs_FACE
+        from OCP.TopoDS import TopoDS
+
+        faces = vs.sub_shapes(self.block(), TopAbs_FACE)
+        made, cache = [], {}
+        for i in list(range(1, faces.Extent() + 1)) * 2:
+            ce.cached(cache, TopoDS.Face(faces.FindKey(i)), made.append)
+        self.assertEqual(len(made), faces.Extent())
+
+    def test_the_numbers_of_a_block_with_rounded_edges(self):
+        import tempfile
+        from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+
+        for rounded in (0, 2):
+            with tempfile.TemporaryDirectory() as folder:
+                path = os.path.join(folder, "block.step")
+                writer = STEPControl_Writer()
+                writer.Transfer(self.block(rounded), STEPControl_AsIs)
+                writer.Write(path)
+                r = ce.measure(path, 1e-6, 20000)
+            # a rounded edge is a cylinder between two planes: two more corners, two joints at each end, two tangent edges
+            self.assertEqual((r["vertices"], r["corners"], r["joints"], r["tangent"]), (8 + 2 * rounded, 48 + 12 * rounded, 4 * rounded, 2 * rounded))
+            self.assertEqual((r["joints_over"], r["tangent_over"], r["off_share"]), (0, 0, 0.0))  # the kernel made them exact
 
 
 if __name__ == "__main__":

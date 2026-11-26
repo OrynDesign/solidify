@@ -34,6 +34,8 @@ import json
 import math
 import sys
 
+import verify_step as vs
+
 CONTINUES = 0.5  # degrees: two edges that leave a corner this close to opposite directions are the same chain
 JOINT_LIMIT = 1e-3  # degrees: a joint more off than this is counted
 TANGENT_ISH = 1.0  # degrees: two faces whose normals along an edge are this close are tangent in the design
@@ -47,7 +49,6 @@ try:
     from OCP.GeomAbs import (GeomAbs_BSplineCurve, GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Plane, GeomAbs_Sphere,
                              GeomAbs_Torus)
     from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
-    from OCP.STEPControl import STEPControl_Reader
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_VERTEX
     from OCP.TopExp import TopExp
     from OCP.TopoDS import TopoDS
@@ -107,11 +108,31 @@ def joint_angle(first, second):
 
 
 def read(path):
-    reader = STEPControl_Reader()
-    if reader.ReadFile(path) != 1:
+    shape = vs.read_shape(path)
+    if shape is None:
         sys.exit("%s is no STEP file that OpenCASCADE reads" % path)
-    reader.TransferRoots()
-    return reader.OneShape()
+    return shape
+
+
+def items(shapes):
+    """The shapes of an OpenCASCADE list, in order. Iterating the list from Python costs 0.2 ms an item (seconds on a big file);
+    taking the items off a copy of it a fiftieth of that."""
+    rest = type(shapes)()
+    rest.Assign(shapes)
+    found = []
+    while not rest.IsEmpty():
+        found.append(rest.First())
+        rest.RemoveFirst()
+    return found
+
+
+def cached(cache, shape, make):
+    """`make(shape)`, once for each shape of a run: a corner meets several faces and edges, an edge two faces and two corners, and
+    each time the adaptor of the same face or edge was made again."""
+    key = hash(shape)
+    if key not in cache:
+        cache[key] = make(shape)
+    return cache[key]
 
 
 def curve_kind(curve):
@@ -161,21 +182,22 @@ def outward_normal(face, adaptor, point):
     return tuple(-x for x in n) if face.Orientation() == TopAbs_REVERSED else n
 
 
-def tangent_angles(shape, most):
+def tangent_angles(shape, most, surfaces=None, curves=None):
     """`[(kinds, degrees)]` for the edges between two faces that are tangent in the design (see `tangent_summary`)."""
+    surfaces, curves = {} if surfaces is None else surfaces, {} if curves is None else curves
     faces_of = AncestorMap()
     TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, faces_of)
     found = []
     for i in spread(list(range(1, faces_of.Extent() + 1)), most):
         faces, seen = [], set()
-        for face in faces_of.FindFromIndex(i):
+        for face in items(faces_of.FindFromIndex(i)):
             if hash(face) not in seen:
                 seen.add(hash(face))
                 faces.append(TopoDS.Face(face))
         if len(faces) != 2:
             continue
-        adaptors = [BRepAdaptor_Surface(face) for face in faces]
-        curve = BRepAdaptor_Curve(TopoDS.Edge(faces_of.FindKey(i)))
+        adaptors = [cached(surfaces, face, BRepAdaptor_Surface) for face in faces]
+        curve = cached(curves, TopoDS.Edge(faces_of.FindKey(i)), BRepAdaptor_Curve)
         first, last = curve.FirstParameter(), curve.LastParameter()
         worst = 0.0
         for t in SAMPLES:
@@ -199,12 +221,18 @@ def measure(path, limit, most, a_limit=TANGENT_LIMIT):
     TopExp.MapShapesAndAncestors_s(shape, TopAbs_VERTEX, TopAbs_EDGE, edges_at)
     corners = spread(list(range(1, around.Extent() + 1)), most)
     distances, joints = [], []
+    surfaces, curves, ends = {}, {}, {}  # the adaptors of the faces and the edges, and where an edge leaves its two ends
+
+    def leave(edge):
+        curve = cached(curves, edge, BRepAdaptor_Curve)
+        return curve_kind(curve), end_directions(curve)
+
     for i in corners:
         vertex = TopoDS.Vertex(around.FindKey(i))
         point = BRep_Tool.Pnt_s(vertex)
-        for face in around.FindFromIndex(i):
+        for face in items(around.FindFromIndex(i)):
             face = TopoDS.Face(face)
-            adaptor = BRepAdaptor_Surface(face)
+            adaptor = cached(surfaces, face, BRepAdaptor_Surface)
             if adaptor.GetType() == GeomAbs_Plane:
                 distances.append(adaptor.Plane().Distance(point))
                 continue
@@ -213,13 +241,12 @@ def measure(path, limit, most, a_limit=TANGENT_LIMIT):
                 distances.append(projection.LowerDistance())
         leaving = []
         seen = set()
-        for edge in edges_at.FindFromKey(vertex):
+        for edge in items(edges_at.FindFromKey(vertex)):
             if hash(edge) in seen:  # an edge is listed once for each of its two sides
                 continue
             seen.add(hash(edge))
-            curve = BRepAdaptor_Curve(TopoDS.Edge(edge))
-            kind = curve_kind(curve)
-            leaving += [(kind, direction) for at, direction in end_directions(curve) if at.Distance(point) < 1e-4]
+            kind, ended = cached(ends, TopoDS.Edge(edge), leave)
+            leaving += [(kind, direction) for at, direction in ended if at.Distance(point) < 1e-4]
         for a in range(len(leaving)):
             for b in range(a + 1, len(leaving)):
                 if "curve" in (leaving[a][0], leaving[b][0]):
@@ -227,7 +254,7 @@ def measure(path, limit, most, a_limit=TANGENT_LIMIT):
                     if off is not None:
                         joints.append(off)
     result = summary(distances, joints, limit)
-    result.update(tangent_summary(tangent_angles(shape, most), a_limit))
+    result.update(tangent_summary(tangent_angles(shape, most, surfaces, curves), a_limit))
     result.update(vertices=around.Extent(), looked_at=len(corners))
     return result
 

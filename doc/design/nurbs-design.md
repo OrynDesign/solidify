@@ -20,7 +20,9 @@ found and fitted, what the writer does with them, the limits, and what is left.
 - **Cut, choose, guard.** A patch that fails for a reason that smaller pieces may not have (its surface wanders or
   leaves the facets, its outline is too far from it, it crosses the plane of a flat face) is cut into pieces by a fraction of
   its reach, every flat facet face going wholly to the piece that holds most of its triangles, three times at most, and the
-  pieces are tried in its place. Of the surfaces that result the ones that take the most faces for what they spend of two
+  pieces are tried in its place; the pieces that touch are then joined again, two at a time, wherever the patch of the two passes
+  the same checks and its edges are no farther from it than those of either, so that the file declares no more (`join`): the edge between two surfaces fitted apart is a crease of up to a degree in the file where the part has
+  none (on the 46 CAD parts of the truth bench the B-spline faces went from 2,158 to 1,959). Of the surfaces that result the ones that take the most faces for what they spend of two
   budgets (3e-4 of the area of the mesh and 5e-4 of its volume, the fractions of the 1e-3 that the checks of the part allow
   a curved face) are written first. Whatever is written passes the checks below and, as the last one, that no edge of the
   file is run along twice the same way (a face that is, stays triangles).
@@ -215,6 +217,22 @@ where the outline runs along a blended face.
   more than its facets do, and the surfaces would only round it off.
 - The model B stays 98% triangles.
 
+- **What Fusion asks of a joint, and why `--nurbs` does not gain in Fusion yet.** Press/Pull of a face worked on 73% of the tests
+  where the worst joint that should be tangent, within two faces of it, was under 0.01 degrees (148 of 204, fifth round of the
+  probe), on 7% from 0.01 to 0.1 degrees (2 of 28) and on 14% from 0.1 to 1 degree (9 of 64): from a hundredth of a degree up a
+  joint is as bad as a facet (F, 19%), and the limit is not 1e-5 degrees. A fit to the vertices has no slope to say, so a B-spline
+  face meets the flat face it blends into at 0.1 to 1 degree (3,959 tangent joints on the 46 truth parts at the medium mesh, 99%
+  from 0.01 degrees up) and the other patch of its region at up to 0.8 degrees (1,615 joints, 97%). `--nurbs` takes 73 faces
+  off class F (of 3,707) and puts faces next to such joints in their place (179 to 298 of the class X that is 0.01 degrees or
+  more off): the share of Press/Pull that is expected to work is 56.0% for the default and 54.5% for `--nurbs` (S 91%, X under
+  0.01 degrees 73%, from there up 12%, F 19%), with 53% fewer faces, 43% fewer bytes and a declared uncertainty of 1.3e-2 mm
+  (median; 4.0e-2 at most) against 5.5e-3. Asking the fit for the tangent plane of the wall at the points of the chords of a run
+  (rows of the derivatives in the least squares, the plane's part of them taken out) brings the joints with a flat face from
+  0.1-0.6 degrees to 0.001-0.03 where the surface takes it, and changes nothing for the faces that matter: one joint of 0.01
+  degrees or more within two faces is enough, and there are others of the same size (a cut between patches, a facet that was
+  left); the X faces of 0.01 degrees or more went from 283 to 298 and the faces rose by 4.5% (more patches fell back to
+  facets). Press/Pull on a face next to a free-form region should work when every joint within two faces of it is that exact.
+
 ## What is left
 
 Built since the first version: following the chords of every run that stays chords, the cuts between patches included
@@ -229,6 +247,10 @@ to write by faces per budget spent; the guard of fidelity.
    tolerance of itself; those patches stay triangles today.
 3. **A surface that twists** is kept as triangles by the guard (see above); an estimate of the sag that counts the twist of
    the mesh would let more of them through.
+
+4. **Joints within a hundredth of a degree at every edge of a face next to a free-form region** (see "What Fusion asks of a
+   joint"): the slope of a patch along a wall at every point of the chords of the run (tried: it works where the surface takes
+   it), one normal at the corners that two patches share, which both keep, and no leftover facet beside a patch.
 
 Corners (vertices where three or more patches or faces meet) would be mesh vertices that never move. A patch that
 folds, wanders after every weight or cannot reach the tolerance is written as its triangles, so nothing needs a second pass.
