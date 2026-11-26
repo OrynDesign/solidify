@@ -41,8 +41,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::curved::{Cone, Curved, Sphere, Torus};
 use crate::cylinder::{
     Context, Cylinder, Edges, Found, PLANE_ANGLE, ROUGH, STRICT, analyse_arc_cuts, analyse_cuts,
-    axis_of, boundary, design, finish, fit_circle, frame_of, is_a_patch_between_flat_faces,
-    start_direction, wrong_ends,
+    axis_of, boundary, counted_rings, design, finish, fit_circle, frame_of,
+    is_a_patch_between_flat_faces, start_direction, wrong_ends,
 };
 use crate::planar::FREE;
 use crate::validate::{dot, norm, sub};
@@ -1206,8 +1206,14 @@ fn march_pass(
     {
         return None;
     }
-    let mut rings = ends.rings;
     let cylinder = radius.is_some();
+    // The rings as ends: those that the walls of a step join into one loop round the axis are one.
+    let counted = if cylinder {
+        counted_rings(cx.positions, (surface.axis(), surface.origin()), &ends)
+    } else {
+        Vec::new()
+    };
+    let mut rings = ends.rings;
     // Where another surface cuts a cylinder: the rim of a hole across it, or a tilted plane.
     let owned = |t: u32| taken[units.of(t) as usize];
     let loops = match analyse_cuts(cx, &ends.cuts, surface.axis(), surface.origin(), &owned) {
@@ -1239,9 +1245,9 @@ fn march_pass(
     // cuts it: every ring is the edge of a flat face square to the axis or of a surface found as well); or its
     // rings go on into its cuts and the whole boundary is loops of edges that lie all against flat faces (see
     // `is_a_patch_between_flat_faces`).
-    let ends_made = rings.len() + loops.winding + loops.chains;
+    let ends_made = counted.len() + loops.winding + loops.chains;
     if cylinder
-        && (wrong_ends(ends_made, &rings, &loops)
+        && (wrong_ends(ends_made, &counted, &loops)
             && !(ends_made < 2 && is_a_patch_between_flat_faces(cx, &ends.cuts, &loops, &owned)))
         || !cylinder && !sphere && (rings.is_empty() || rings.len() > 2)
     {

@@ -118,6 +118,9 @@ const TYPICAL: f64 = 3.0 * INTERIOR;
 /// A fillet turns by at least this angle about its axis, and a profile arc spans at least this
 /// much: a surface that bends by less is a plane that the noise has bent.
 const MIN_TURN: f64 = 0.15;
+/// The most that a fitted surface may go round its axis, as a share of a turn: all the way round its edges would be circles,
+/// which the march finds with the exact numbers a circle gives.
+const MAX_TURN: f64 = std::f64::consts::TAU * 0.92;
 /// Two neighbouring flat facets of a round surface turn by at most thirty degrees (a cosine).
 const MAX_FACET_COS: f64 = 0.866_025_403_784_438_6;
 
@@ -1866,9 +1869,8 @@ fn settle(
     {
         return None;
     }
-    // The surface must not go all the way round its axis: its edges would be circles then, which
-    // the march finds with the exact numbers a circle gives.
-    if turn_about(&surface, &patch) > std::f64::consts::TAU * 0.92 {
+    // The surface must not go all the way round its axis (see [`MAX_TURN`]).
+    if turn_about(&surface, &patch) > MAX_TURN {
         return None;
     }
     // A polygon is no round surface: two flat facets that touch turn by 30 degrees at most
@@ -2024,6 +2026,188 @@ impl Around {
     fn triangles(&self, v: u32) -> &[u32] {
         &self.list[self.start[v as usize]..self.start[v as usize + 1]]
     }
+}
+
+/// How far from the surface of a bigger piece the corners of a smaller one may be, in boundary limits, for the two to be
+/// tried as one surface. The pieces of one fillet that were found strip by strip are fits of a few facets each, whose
+/// numbers are only as good as a short arc lets them be: across 3,004 neighbouring pairs of the 46 truth parts (medium
+/// mesh) the corners of the smaller of two pieces of one true face are 5 limits from the other's surface at the median and
+/// 10 at three in four, and those of two different faces 300 at the tenth part. The fit of the two together is what judges.
+const MERGE_SCREEN: f64 = 50.0;
+
+/// What merging pieces may cost in distance evaluations (counted, not timed): a third of what the search had.
+const MERGE_WORK: u64 = MAX_WORK / 3;
+
+/// The numbers of a cylinder or a torus as the fit has them, to start the fit of two pieces from.
+fn surface_of(curved: &Curved) -> Option<Surface> {
+    let mut p = [0.0; MAX_PARAMETERS];
+    let family = match curved {
+        Curved::Cylinder(c) => {
+            p[..3].copy_from_slice(&c.axis);
+            p[3..6].copy_from_slice(&c.origin);
+            p[6] = c.radius;
+            Family::Cylinder
+        }
+        Curved::Torus(t) => {
+            p[..3].copy_from_slice(&t.axis);
+            p[3..6].copy_from_slice(&t.centre);
+            p[6] = t.major;
+            p[7] = t.minor;
+            Family::Torus
+        }
+        _ => return None,
+    };
+    Some(Surface { family, p })
+}
+
+/// Makes one surface of the neighbouring pieces of a cylinder or a torus that were found apart (a long fillet is fitted
+/// strip by strip, each strip with numbers of its own, and `merge_cylinders` only joins pieces whose numbers agree to a few
+/// tolerances): two neighbours of one kind are one face when a single surface fits the corners of both within the limit of
+/// the boundary, and the facets, their sides and the way round are as for any surface found by fitting (see [`settle`]).
+/// The surface of the bigger piece starts the fit; its triangles take the smaller one's. Returns how many were joined.
+pub(crate) fn merge_fragments(
+    mesh: &crate::Mesh,
+    topology: &crate::topology::Topology,
+    regions: &mut Regions,
+) -> usize {
+    let planar = regions.planes.len();
+    let (limit, tolerance) = (regions.boundary_tolerance, regions.tolerance);
+    if regions.curved.len() < 2 || limit <= 0.0 {
+        return 0;
+    }
+    let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+    // How many triangles meet at each corner: a corner is inside a surface when all of them are in it.
+    let mut meeting = vec![0u32; positions.len()];
+    for corners in &mesh.triangles {
+        for &v in corners {
+            meeting[v as usize] += 1;
+        }
+    }
+    let (mut work, mut joined) = (0u64, 0usize);
+    let mut refused: std::collections::HashSet<(usize, usize, usize, usize)> = Default::default();
+    'rounds: loop {
+        let mut tris: Vec<Vec<u32>> = vec![Vec::new(); regions.curved.len()];
+        for (t, &r) in regions.region_of.iter().enumerate() {
+            if r != FREE && r as usize >= planar {
+                tris[r as usize - planar].push(t as u32);
+            }
+        }
+        let mut pairs = std::collections::BTreeSet::new();
+        for (i, own) in tris.iter().enumerate() {
+            for &t in own {
+                for side in 0..3 {
+                    let e = topology.sides[t as usize][side].0 as usize;
+                    let [x, y] = topology.edge_triangles[e];
+                    let r = regions.region_of[(if x == t { y } else { x }) as usize];
+                    if r != FREE && r as usize >= planar && r as usize - planar != i {
+                        let j = r as usize - planar;
+                        pairs.insert((i.min(j), i.max(j)));
+                    }
+                }
+            }
+        }
+        for (a, b) in pairs {
+            let (big, small) = if tris[a].len() >= tris[b].len() {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            let key = (big, small, tris[big].len(), tris[small].len());
+            let (c_big, c_small) = (&regions.curved[big], &regions.curved[small]);
+            if refused.contains(&key)
+                || c_big.kind() != c_small.kind()
+                || c_big.concave() != c_small.concave()
+            {
+                continue;
+            }
+            let concave = c_big.concave();
+            let Some(start) = surface_of(c_big) else {
+                continue;
+            };
+            let corners_of_tris = |ts: &[u32]| -> Vec<u32> {
+                let mut c: Vec<u32> = ts
+                    .iter()
+                    .flat_map(|&t| mesh.triangles[t as usize])
+                    .collect();
+                c.sort_unstable();
+                c.dedup();
+                c
+            };
+            let near = corners_of_tris(&tris[small])
+                .iter()
+                .all(|&v| start.distance(positions[v as usize]).abs() <= MERGE_SCREEN * limit);
+            let union: Vec<u32> = tris[big].iter().chain(&tris[small]).copied().collect();
+            let corners = corners_of_tris(&union);
+            let fitted = near
+                .then(|| {
+                    let points: Vec<[f64; 3]> =
+                        corners.iter().map(|&v| positions[v as usize]).collect();
+                    let fit = refine(&points, start, limit, &mut work)?;
+                    let patch = Patch {
+                        points,
+                        middles: Vec::new(),
+                        normals: Vec::new(),
+                        weights: Vec::new(),
+                        corners: Vec::new(),
+                    };
+                    let worst = patch
+                        .points
+                        .iter()
+                        .map(|&x| fit.distance(x).abs())
+                        .fold(0.0, f64::max);
+                    (worst <= limit
+                        && plausible(&fit, &patch, tolerance, limit)
+                        && turn_about(&fit, &patch) <= MAX_TURN)
+                        .then_some((fit, patch))
+                })
+                .flatten();
+            let merged = fitted.filter(|(fit, _)| {
+                // The corners inside the group are within the tolerance of the interior, and every facet is where a
+                // facet of the surface is and on the side the pieces were.
+                let mut inside = std::collections::HashMap::<u32, u32>::new();
+                for &t in &union {
+                    for &v in &mesh.triangles[t as usize] {
+                        *inside.entry(v).or_insert(0) += 1;
+                    }
+                }
+                let interior: Vec<u32> = inside
+                    .iter()
+                    .filter(|&(&v, &n)| n == meeting[v as usize])
+                    .map(|(&v, _)| v)
+                    .collect();
+                (interior.len() < 10
+                    || interior.iter().all(|&v| {
+                        fit.distance(positions[v as usize]).abs() <= INTERIOR * tolerance.max(1e-9)
+                    }))
+                    && union.iter().all(|&t| {
+                        let [p, q, r] = mesh.triangles[t as usize].map(|v| positions[v as usize]);
+                        let middle: [f64; 3] = std::array::from_fn(|i| (p[i] + q[i] + r[i]) / 3.0);
+                        let n = cross(sub(q, p), sub(r, p));
+                        let side = dot(n, fit.normal(middle));
+                        sag_ok(fit, middle) && (side < 0.0) == concave
+                    })
+            });
+            match merged {
+                Some((fit, patch)) => {
+                    let curved = curved_of(&fit, &patch, concave, limit);
+                    for &t in &tris[small] {
+                        regions.region_of[t as usize] = (planar + big) as u32;
+                    }
+                    regions.curved[big] = curved;
+                    joined += 1;
+                    continue 'rounds;
+                }
+                None => {
+                    refused.insert(key);
+                }
+            }
+            if work > MERGE_WORK {
+                break 'rounds;
+            }
+        }
+        break;
+    }
+    joined
 }
 
 /// The surface in the form the rest of the converter has.
@@ -2728,5 +2912,170 @@ mod tests {
             assert!(c.axis[2].abs() > 0.999_999_6, "{c:?}");
         }
         assert!(closed.iter().all(|f| f.0 != Kind::Torus), "{closed:?}");
+    }
+
+    /// A plate with one corner rounded by a cylinder that goes through `arcs` (centre, radius, from angle, to angle,
+    /// facets) one after the other, turned and scaled: the regions that `grow` finds, the corner's facets as one list
+    /// of triangles per arc, and the part.
+    fn plate_with_rounded_corner(
+        arcs: &[([f64; 2], f64, f64, f64, usize)],
+        side: f64,
+        scale: f64,
+        angles: [f64; 3],
+    ) -> (Part, Regions, Vec<Vec<u32>>) {
+        let mut outline: Vec<[f64; 2]> = vec![[0.0, 0.0], [side, 0.0]];
+        let mut first = Vec::new();
+        for (n, &(c, r, from, to, facets)) in arcs.iter().enumerate() {
+            // An arc starts where the one before it ended.
+            first.push(outline.len() - n.min(1));
+            for k in usize::from(n > 0)..=facets {
+                let a = from + (to - from) * k as f64 / facets as f64;
+                outline.push([c[0] + r * a.cos(), c[1] + r * a.sin()]);
+            }
+        }
+        outline.push([0.0, side]);
+        let profile: Vec<[f32; 2]> = outline
+            .iter()
+            .map(|p| [(p[0] * scale) as f32, (p[1] * scale) as f32])
+            .collect();
+        let triangles = turned(
+            &crate::testutil::prism(&profile, 0.0, (12.0 * scale) as f32),
+            angles,
+            [0.0; 3],
+        );
+        let part = part(&triangles);
+        let regions = grow(&part.mesh, &part.topology);
+        // The wall triangles of the arcs: the last two of the four that `prism` makes for a side of the outline.
+        let mut found = vec![Vec::new(); arcs.len()];
+        let mut side_index = first[0];
+        for (k, &(_, _, _, _, facets)) in arcs.iter().enumerate() {
+            for _ in 0..facets {
+                found[k].extend([4 * side_index as u32 + 2, 4 * side_index as u32 + 3]);
+                side_index += 1;
+            }
+        }
+        (part, regions, found)
+    }
+
+    fn cylinder_about(
+        centre: [f64; 2],
+        radius: f64,
+        scale: f64,
+        angles: [f64; 3],
+        tilt: f64,
+        shift: f64,
+    ) -> Curved {
+        use crate::testutil::turn_by;
+        let at = |x: f64, y: f64, z: f64| turn_by(angles, [x * scale, y * scale, z * scale]);
+        let axis = at(tilt.sin(), 0.0, tilt.cos());
+        let axis = {
+            let o = turn_by(angles, [0.0; 3]);
+            std::array::from_fn(|i| axis[i] - o[i])
+        };
+        Curved::Cylinder(Cylinder {
+            origin: at(centre[0] + shift, centre[1], 0.0),
+            axis,
+            ref_dir: start_direction(axis),
+            radius: radius * scale,
+            concave: false,
+        })
+    }
+
+    #[test]
+    fn neighbouring_pieces_of_one_cylinder_with_numbers_of_their_own_are_one_surface() {
+        // The corner of a plate, a quarter cylinder of radius 8 meshed in `facets`, found as two pieces whose
+        // numbers are those of a fit of a few facets (a radius a few thousandths off, an axis a few hundredths of a
+        // degree off): one surface fits both, and joined they are one face. The same at a tenth and ten times the
+        // size, turned about a skew axis, and with a coarser and a finer mesh.
+        use std::f64::consts::FRAC_PI_2;
+        let side = 30.0;
+        for (scale, angles, facets) in [
+            (1.0, [0.0; 3], 24usize),
+            (0.1, [0.0; 3], 24),
+            (10.0, [0.0; 3], 24),
+            (1.0, [0.4, -0.7, 1.1], 24),
+            (1.0, [0.0; 3], 12),
+            (1.0, [0.0; 3], 48),
+        ] {
+            let c = [side - 8.0, side - 8.0];
+            let arcs = [(c, 8.0, 0.0, FRAC_PI_2, facets)];
+            let (part, mut regions, found) = plate_with_rounded_corner(&arcs, side, scale, angles);
+            let planar = regions.planes.len();
+            let triangles = &found[0];
+            let (low, high) = triangles.split_at(triangles.len() / 2);
+            regions.original = regions.region_of.clone();
+            regions.curved = vec![
+                cylinder_about(c, 8.0 * 1.0004, scale, angles, 3e-4, 0.0),
+                cylinder_about(c, 8.0 * 0.9996, scale, angles, -3e-4, 0.0),
+            ];
+            for &t in low {
+                regions.region_of[t as usize] = planar as u32;
+            }
+            for &t in high {
+                regions.region_of[t as usize] = planar as u32 + 1;
+            }
+            let before = regions.faces();
+            assert_eq!(
+                merge_fragments(&part.mesh, &part.topology, &mut regions),
+                1,
+                "x{scale} {angles:?} {facets}"
+            );
+            assert_eq!(regions.faces(), before - 1, "x{scale} {angles:?} {facets}");
+            let owner = regions.region_of[triangles[0] as usize];
+            assert!(
+                triangles
+                    .iter()
+                    .all(|&t| regions.region_of[t as usize] == owner)
+            );
+            let Curved::Cylinder(joined) = regions.curved(owner) else {
+                panic!("a cylinder");
+            };
+            assert!(
+                (joined.radius - 8.0 * scale).abs() < 2e-4 * scale,
+                "x{scale} {angles:?} {facets}: radius {}",
+                joined.radius
+            );
+        }
+    }
+
+    #[test]
+    fn neighbouring_cylinders_of_two_radii_are_not_joined() {
+        // A corner rounded by a cylinder of radius 6 for the first half and one of radius 14 for the second, tangent
+        // to it: the corners of the one are millimetres off the other and no surface fits both.
+        let side: f64 = 30.0;
+        let (r1, r2) = (6.0f64, 14.0f64);
+        let quarter = std::f64::consts::FRAC_PI_4;
+        // the second circle is tangent to the first at 45 degrees and ends on the top side
+        let c2y = side - r2;
+        let c1y = c2y + (r2 - r1) * quarter.sin();
+        let c1 = [side - r1, c1y];
+        let p1 = [c1[0] + r1 * quarter.cos(), c1[1] + r1 * quarter.sin()];
+        let c2 = [p1[0] - r2 * quarter.cos(), p1[1] - r2 * quarter.sin()];
+        assert!((c2[1] - c2y).abs() < 1e-9);
+        for (scale, angles) in [(1.0, [0.0; 3]), (1.0, [0.4, -0.7, 1.1]), (0.1, [0.0; 3])] {
+            let arcs = [
+                (c1, r1, 0.0, quarter, 16usize),
+                (c2, r2, quarter, 2.0 * quarter, 16usize),
+            ];
+            let (part, mut regions, found) = plate_with_rounded_corner(&arcs, side, scale, angles);
+            let planar = regions.planes.len();
+            regions.original = regions.region_of.clone();
+            regions.curved = vec![
+                cylinder_about(c1, r1, scale, angles, 0.0, 0.0),
+                cylinder_about(c2, r2, scale, angles, 0.0, 0.0),
+            ];
+            for (k, triangles) in found.iter().enumerate() {
+                for &t in triangles {
+                    regions.region_of[t as usize] = (planar + k) as u32;
+                }
+            }
+            let before = regions.faces();
+            assert_eq!(
+                merge_fragments(&part.mesh, &part.topology, &mut regions),
+                0,
+                "x{scale} {angles:?}"
+            );
+            assert_eq!(regions.faces(), before);
+        }
     }
 }

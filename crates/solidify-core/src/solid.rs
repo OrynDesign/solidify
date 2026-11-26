@@ -328,7 +328,36 @@ fn build_faces(
         }
     };
     let exactly = |(made, regions): (std::result::Result<Brep, String>, Regions)| {
-        made.map(|plain| brep::made_exact(mesh, topology, regions, plain))
+        made.map(|plain| {
+            let exact = brep::made_exact(mesh, topology, regions.clone(), plain);
+            if !regions.fit {
+                return exact;
+            }
+            // The same with the neighbouring pieces of one surface that fitting found apart made one
+            // ([`crate::fit::merge_fragments`]), built and made exact like the rest: kept where that leaves fewer
+            // faces and declares no more uncertainty, nor takes any vertex farther from the result, than the file
+            // without it (a hundredth is rounding, as in `brep::made_exact`).
+            let mut merged = regions;
+            if crate::fit::merge_fragments(mesh, topology, &mut merged) == 0 {
+                return exact;
+            }
+            let merged = aligned(merged);
+            let Ok(built) = brep::build(mesh, topology, merged.clone()) else {
+                return exact;
+            };
+            let joined = brep::made_exact(mesh, topology, merged.clone(), built);
+            let chords: f64 = joined.chord_volumes(mesh).iter().sum();
+            let declared = |b: &Brep| b.deviation.max(edge_mismatch(b));
+            if joined.faces.len() < exact.faces.len()
+                && declared(&joined) <= (1.01 * declared(&exact)).max(merged.noise)
+                && joined.max_distance <= (1.01 * exact.max_distance).max(merged.noise)
+                && chords.abs() <= merged.chord_budget
+            {
+                joined
+            } else {
+                exact
+            }
+        })
     };
     if !merge_planes {
         return brep::build(mesh, topology, Regions::none(mesh.triangles.len()));
