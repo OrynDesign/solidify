@@ -5,6 +5,15 @@ in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadm
 
 ## 2026-11-26
 
+- **The conversion is faster, with the same files.** On the 88 models that were measured (the seven real ones, 35 of the dev half of the corpus and the 46 CAD
+  parts of the truth bench at the medium mesh) the default conversion takes 25% fewer instructions and `--nurbs` 64% fewer, and every STEP file is the same
+  byte for byte (but for the line with the name of the file and the time), with the same text on the screen and, in the default conversion, the same face report.
+  On one thread of the same machine, one after the other: the model A takes 4.5 s instead of 6.8 s, the model E 3.6 s instead of 5.8 s, and the part-30 with
+  `--nurbs` 28 s instead of 52 s (the model B with `--nurbs`: 642 G instructions instead of 2,210 G). Nothing that is computed was changed: what was
+  computed twice (the basis of a B-spline surface at the point that the search has just accepted, the axis of a surface at every point of a fit) or whose result
+  nothing reads (the nearest point of the surface for the points that cannot raise the two numbers that the check reads, the plane of a seed that nothing joined, the plane fitted again to the same triangles) is
+  no longer computed, and a few loops are written out. What takes the time now: the search for blends (`--nurbs`, a fifth to two thirds of a conversion on the parts with fillets)
+  and the fit of the surfaces.
 - **The pieces of one cylinder or torus become one face.** When the search finds a cylinder or a torus in two pieces that touch and one surface fits the
   corners of both, the program now writes one face (after the faces are made exact, and only where that leaves fewer faces), and the arcs of a step at the
   top of a peg count as one end of the cylinder, so that a peg with a stepped top is no longer refused. On the 46 CAD parts of the truth bench (medium mesh)

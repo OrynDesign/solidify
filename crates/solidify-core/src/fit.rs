@@ -176,6 +176,43 @@ struct Surface {
     p: [f64; MAX_PARAMETERS],
 }
 
+/// A [`Surface`] with what the distance of a point from it needs that does not depend on the point (its axis, and
+/// the sine and cosine of the half angle of a cone), taken once for all the points that are measured against it.
+struct Ruler {
+    family: Family,
+    p: [f64; MAX_PARAMETERS],
+    axis: [f64; 3],
+    sin_cos: (f64, f64),
+}
+
+impl Ruler {
+    /// [`Surface::distance`].
+    fn distance(&self, x: [f64; 3]) -> f64 {
+        let (p, a) = (&self.p, self.axis);
+        match self.family {
+            Family::Sphere => norm(sub(x, [p[0], p[1], p[2]])) - p[3],
+            Family::Cylinder => {
+                let d = sub(x, [p[3], p[4], p[5]]);
+                let h = dot(d, a);
+                norm([d[0] - h * a[0], d[1] - h * a[1], d[2] - h * a[2]]) - p[6]
+            }
+            Family::Cone => {
+                let d = sub(x, [p[3], p[4], p[5]]);
+                let h = dot(d, a);
+                let rho = norm([d[0] - h * a[0], d[1] - h * a[1], d[2] - h * a[2]]);
+                let (s, c) = self.sin_cos;
+                rho * c - h * s
+            }
+            Family::Torus => {
+                let d = sub(x, [p[3], p[4], p[5]]);
+                let h = dot(d, a);
+                let rho = norm([d[0] - h * a[0], d[1] - h * a[1], d[2] - h * a[2]]);
+                (rho - p[6]).hypot(h) - p[7]
+            }
+        }
+    }
+}
+
 fn unit(v: [f64; 3]) -> [f64; 3] {
     let length = norm(v);
     if length > 0.0 {
@@ -198,30 +235,27 @@ impl Surface {
         unit([self.p[0], self.p[1], self.p[2]])
     }
 
+    /// What the distance of a point from the surface needs of it that does not depend on the point.
+    fn ruler(&self) -> Ruler {
+        Ruler {
+            family: self.family,
+            p: self.p,
+            axis: if self.family == Family::Sphere {
+                [0.0; 3]
+            } else {
+                self.axis()
+            },
+            sin_cos: if self.family == Family::Cone {
+                self.p[6].sin_cos()
+            } else {
+                (0.0, 0.0)
+            },
+        }
+    }
+
     /// Signed distance of `x` from the surface, positive on the side the normal points to.
     fn distance(&self, x: [f64; 3]) -> f64 {
-        let p = &self.p;
-        match self.family {
-            Family::Sphere => norm(sub(x, [p[0], p[1], p[2]])) - p[3],
-            Family::Cylinder => {
-                let (a, d) = (self.axis(), sub(x, [p[3], p[4], p[5]]));
-                let h = dot(d, a);
-                norm([d[0] - h * a[0], d[1] - h * a[1], d[2] - h * a[2]]) - p[6]
-            }
-            Family::Cone => {
-                let (a, d) = (self.axis(), sub(x, [p[3], p[4], p[5]]));
-                let h = dot(d, a);
-                let rho = norm([d[0] - h * a[0], d[1] - h * a[1], d[2] - h * a[2]]);
-                let (s, c) = p[6].sin_cos();
-                rho * c - h * s
-            }
-            Family::Torus => {
-                let (a, d) = (self.axis(), sub(x, [p[3], p[4], p[5]]));
-                let h = dot(d, a);
-                let rho = norm([d[0] - h * a[0], d[1] - h * a[1], d[2] - h * a[2]]);
-                (rho - p[6]).hypot(h) - p[7]
-            }
-        }
+        self.ruler().distance(x)
     }
 
     /// The unit normal of the surface near `x` (the way [`Surface::distance`] grows), by
@@ -273,10 +307,11 @@ fn solve(
 /// corner that belongs to the next surface (a neighbourhood is never all one) is far from this
 /// one, and counts for little instead of pulling the fit off it.
 fn cost(surface: &Surface, points: &[[f64; 3]], scale: f64) -> f64 {
+    let ruler = surface.ruler();
     points
         .iter()
         .map(|&x| {
-            let r = surface.distance(x) / scale;
+            let r = ruler.distance(x) / scale;
             scale * scale * (1.0 + r * r).ln()
         })
         .sum()
@@ -313,7 +348,8 @@ fn refine_with(
     } else {
         points
     };
-    let mut residuals: Vec<f64> = fitted.iter().map(|&x| start.distance(x).abs()).collect();
+    let ruler = start.ruler();
+    let mut residuals: Vec<f64> = fitted.iter().map(|&x| ruler.distance(x).abs()).collect();
     residuals.sort_by(f64::total_cmp);
     let median = *residuals.get(residuals.len() / 2)?;
     let mut scale = (3.0 * median).max(floor);
@@ -327,9 +363,10 @@ fn refine_with(
     }
     // Most neighbourhoods are no surface at all: not worth the last steps when fewer than half of
     // the corners are within ten times the limit by now.
+    let ruler = fit.ruler();
     let near = points
         .iter()
-        .filter(|&&x| fit.distance(x).abs() <= 10.0 * floor)
+        .filter(|&&x| ruler.distance(x).abs() <= 10.0 * floor)
         .count();
     if 2 * near < points.len() {
         return Some(fit);
@@ -363,20 +400,29 @@ fn lm(
         *work += (points.len() * (n + 2)) as u64;
         let mut a = [[0.0; MAX_PARAMETERS]; MAX_PARAMETERS];
         let mut g = [0.0; MAX_PARAMETERS];
-        for &x in points {
-            let r = fit.distance(x);
-            // The weight that makes a squared distance cost what the distance costs.
-            let w = 1.0 / (1.0 + (r / scale).powi(2));
-            let mut j = [0.0; MAX_PARAMETERS];
-            for (k, slot) in j.iter_mut().enumerate().take(n) {
+        // The surface and the surfaces a step of each number off it, which are the same for every point.
+        let ruler = fit.ruler();
+        let neighbours: Vec<(Ruler, f64)> = (0..n)
+            .map(|k| {
                 let h = 1e-6 * (1.0 + fit.p[k].abs());
                 let mut up = fit;
                 up.p[k] += h;
+                (up.ruler(), h)
+            })
+            .collect();
+        for &x in points {
+            let r = ruler.distance(x);
+            // The weight that makes a squared distance cost what the distance costs.
+            let w = 1.0 / (1.0 + (r / scale).powi(2));
+            let mut j = [0.0; MAX_PARAMETERS];
+            for (slot, (up, h)) in j.iter_mut().zip(&neighbours) {
                 *slot = (up.distance(x) - r) / h;
             }
             for r1 in 0..n {
                 g[r1] += w * j[r1] * r;
-                for c1 in 0..n {
+                // Every column, the ones past `n` too (they hold nothing and are not read): a loop of a length that is
+                // known is one the compiler can do two at a time.
+                for c1 in 0..MAX_PARAMETERS {
                     a[r1][c1] += w * j[r1] * j[c1];
                 }
             }
@@ -2329,6 +2375,73 @@ mod tests {
         let mut p = [0.0; MAX_PARAMETERS];
         p[..numbers.len()].copy_from_slice(numbers);
         Surface { family, p }
+    }
+
+    /// The distance as it was written before the axis and the trigonometry of a surface were taken once for all the points
+    /// measured against it: [`Ruler`] must give the same bits, not nearly the same.
+    fn plain_distance(s: &Surface, x: [f64; 3]) -> f64 {
+        let p = &s.p;
+        let (a, d) = (s.axis(), sub(x, [p[3], p[4], p[5]]));
+        let h = dot(d, a);
+        let radial = norm([d[0] - h * a[0], d[1] - h * a[1], d[2] - h * a[2]]);
+        match s.family {
+            Family::Sphere => norm(sub(x, [p[0], p[1], p[2]])) - p[3],
+            Family::Cylinder => radial - p[6],
+            Family::Cone => {
+                let (sin, cos) = p[6].sin_cos();
+                radial * cos - h * sin
+            }
+            Family::Torus => (radial - p[6]).hypot(h) - p[7],
+        }
+    }
+
+    #[test]
+    fn a_distance_from_a_ruler_has_the_same_bits_as_the_formula_for_every_surface_and_its_neighbours()
+     {
+        for size in [0.1, 1.0, 10.0] {
+            let at = |x: [f64; 3]| x.map(|v| v * size);
+            let truth = [
+                surface(
+                    Family::Cylinder,
+                    &[0.3, -0.5, 0.8, 5.0, 2.0, 1.0, 1.7].map(|v| v * size),
+                ),
+                surface(Family::Sphere, &[2.0, -1.0, 3.0, 2.5].map(|v| v * size)),
+                surface(Family::Cone, &[0.1, 0.2, 1.0, 1.0, 2.0, 3.0, 0.6]),
+                surface(
+                    Family::Torus,
+                    &[-0.4, 0.2, 0.9, 1.0, 2.0, 3.0, 4.0, 0.5].map(|v| v * size),
+                ),
+            ];
+            let mut state = 99;
+            for s in truth {
+                // the cone has the angle as it is, and its point and axis as the others have them
+                let mut s = s;
+                if s.family == Family::Cone {
+                    s.p[..6].iter_mut().for_each(|v| *v *= size);
+                }
+                // on the surface, and off it by noise and by a good deal
+                let points: Vec<[f64; 3]> = cloud(&s, 40, 5)
+                    .into_iter()
+                    .map(|x| {
+                        std::array::from_fn(|i| x[i] + at([0.3, 0.3, 0.3])[i] * noise(&mut state))
+                    })
+                    .collect();
+                let mut surfaces = vec![s];
+                for k in 0..s.parameters() {
+                    let mut up = s;
+                    up.p[k] += 1e-6 * (1.0 + s.p[k].abs());
+                    surfaces.push(up);
+                }
+                for surface in surfaces {
+                    let ruler = surface.ruler();
+                    for &x in &points {
+                        let plain = plain_distance(&surface, x).to_bits();
+                        assert_eq!(surface.distance(x).to_bits(), plain, "{:?}", surface.family);
+                        assert_eq!(ruler.distance(x).to_bits(), plain, "{:?}", surface.family);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

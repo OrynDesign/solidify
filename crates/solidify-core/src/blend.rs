@@ -87,8 +87,8 @@ impl<'a> Field<'a> {
         match self {
             Field::Plane { point, normal } => Some((dot(*normal, sub(p, *point)), *normal)),
             Field::Curved { surface, sign } => {
-                let g = surface.gradient(p)?;
-                Some((sign * surface.distance(p), g.map(|x| sign * x)))
+                let (g, d) = surface.gradient_and_distance(p)?;
+                Some((sign * d, g.map(|x| sign * x)))
             }
         }
     }

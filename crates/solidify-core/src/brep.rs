@@ -1876,6 +1876,20 @@ fn loop_touches_itself(nodes: &[[f64; 3]], segments: &[Option<u32>], tolerance: 
         })
         .collect();
     let total: f64 = length.iter().sum();
+    // Where the chords are: two that are more than the tolerance apart along an axis (with room for the rounding of the
+    // distance) are not measured against each other.
+    let reach = tolerance + 1e-9 * nodes.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+    let boxes: Vec<[[f64; 2]; 3]> = (0..n)
+        .map(|i| {
+            let (a, b) = chord(i);
+            std::array::from_fn(|k| [a[k].min(b[k]), a[k].max(b[k])])
+        })
+        .collect();
+    let apart = |i: usize, j: usize| {
+        (0..3).any(|k| {
+            boxes[i][k][0] - boxes[j][k][1] > reach || boxes[j][k][0] - boxes[i][k][1] > reach
+        })
+    };
     for i in 0..n {
         let (a, b) = chord(i);
         let (_, c) = chord(i + 1);
@@ -1901,6 +1915,9 @@ fn loop_touches_itself(nodes: &[[f64; 3]], segments: &[Option<u32>], tolerance: 
                 || segments[i] == segments[j]
                 || between.min(around) <= 2.0 * tolerance
             {
+                continue;
+            }
+            if apart(i, j) {
                 continue;
             }
             let (c, d) = chord(j);
@@ -4055,6 +4072,173 @@ mod tests {
             .collect();
             let run = |first: u32| [Some(first), Some(1), Some(first), Some(2)];
             assert!(!loop_touches_itself(&seam, &run(0), tol), "seam, x{scale}");
+        }
+    }
+
+    /// `loop_touches_itself` as it was before the chords far apart were left out of the comparison.
+    fn plain_loop_touches_itself(
+        nodes: &[[f64; 3]],
+        segments: &[Option<u32>],
+        tolerance: f64,
+    ) -> bool {
+        let n = nodes.len();
+        let chord = |i: usize| (nodes[i % n], nodes[(i + 1) % n]);
+        let length: Vec<f64> = (0..n)
+            .map(|i| {
+                let (a, b) = chord(i);
+                norm(sub(b, a))
+            })
+            .collect();
+        let total: f64 = length.iter().sum();
+        for i in 0..n {
+            let (a, b) = chord(i);
+            let (_, c) = chord(i + 1);
+            if segments[i].is_some()
+                && segments[(i + 1) % n].is_some()
+                && segments[i] != segments[(i + 1) % n]
+                && dot(sub(b, a), sub(c, b)) < 0.0
+                && (segment_gap(a, b, c, c) <= tolerance || segment_gap(b, c, a, a) <= tolerance)
+            {
+                return true;
+            }
+            let mut between = 0.0;
+            for j in i + 2..n {
+                between += length[j - 1];
+                if i == 0 && j == n - 1 {
+                    continue;
+                }
+                let around = total - between - length[i] - length[j];
+                if segments[i].is_none()
+                    || segments[j].is_none()
+                    || segments[i] == segments[j]
+                    || between.min(around) <= 2.0 * tolerance
+                {
+                    continue;
+                }
+                let (c, d) = chord(j);
+                if segment_gap(a, b, c, d) <= tolerance {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn loops_are_judged_as_they_were_when_the_chords_far_apart_are_left_out() {
+        // Loops of chords that wander about a few tolerances (so that some touch and some come near), of every size, at
+        // a thousandth to a thousand times the scale, moved far from the origin and turned.
+        let mut seed = 17u64;
+        let mut random = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut touching, mut clean) = (0, 0);
+        for (scale, away) in [(0.001, 0.0), (1.0, 0.0), (1.0, 5000.0), (1000.0, 300.0)] {
+            for case in 0..120 {
+                let n = 3 + case % 40;
+                let tolerance = 0.01 * scale;
+                let step = (1 + case % 7) as f64 * 8.0 * tolerance;
+                let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
+                let mut flat: Vec<[f64; 3]> = (0..n)
+                    .map(|_| {
+                        x += step * (random() - 0.5) * 4.0;
+                        y += step * (random() - 0.5) * 4.0;
+                        z += step * (random() - 0.5) * 0.4;
+                        [x + away, y, z]
+                    })
+                    .collect();
+                if case % 2 == 1 && n > 3 {
+                    // A corner that comes to within about the tolerance of a chord that is not its neighbour.
+                    let k = case % (n - 2);
+                    let near: [f64; 3] = std::array::from_fn(|i| {
+                        0.5 * (flat[k][i] + flat[k + 1][i])
+                            + tolerance * (0.6 + 0.8 * random()) * (random() - 0.5) * 2.0
+                    });
+                    flat.push(near);
+                    flat.push([x + away + step, y - step, z]);
+                }
+                let nodes: Vec<[f64; 3]> =
+                    flat.iter().map(|&p| turn_by([0.3, -0.5, 0.9], p)).collect();
+                let n = nodes.len();
+                let segments: Vec<Option<u32>> = (0..n)
+                    .map(|i| {
+                        if random() < 0.1 {
+                            None
+                        } else {
+                            Some(i as u32 / 2)
+                        }
+                    })
+                    .collect();
+                let (fast, plain) = (
+                    loop_touches_itself(&nodes, &segments, tolerance),
+                    plain_loop_touches_itself(&nodes, &segments, tolerance),
+                );
+                assert_eq!(fast, plain, "scale {scale}, case {case}");
+                if plain {
+                    touching += 1;
+                } else {
+                    clean += 1;
+                }
+            }
+        }
+        assert!(
+            touching > 50 && clean > 50,
+            "{touching} touching, {clean} clean"
+        );
+    }
+
+    #[test]
+    fn two_chords_within_the_tolerance_are_found_on_whichever_axis_they_are_apart_and_far_from_the_origin()
+     {
+        // A ring that pinches: chord 0 and chord 4 run side by side `gap` tolerances apart, with a long way round on both
+        // sides, so that nothing but the gap between them is in question. The boxes of the two chords are `gap`
+        // tolerances apart along one axis and overlap along the others, and the loop is moved far from the origin.
+        for (scale, away) in [(0.1, 0.0), (1.0, 0.0), (1.0, 3.0e4), (10.0, -2.0e3)] {
+            let tolerance = 1e-3 * scale;
+            for axis in 0..3 {
+                for (gap, touching) in [
+                    (0.5, true),
+                    (0.8, true),
+                    (0.999, true),
+                    (1.5, false),
+                    (3.0, false),
+                ] {
+                    let pinch = gap * tolerance;
+                    // (along, apart) of the eight corners: chord 0 goes out along the axis and chord 4 comes back
+                    // along it `pinch` away, after a way round (chords 1 to 3) that is wide everywhere; the other way
+                    // round (chords 5 to 7) is as wide
+                    let flat = [
+                        (0.0, 0.0),
+                        (10.0 * scale, 0.0),
+                        (16.0 * scale, -3.0 * scale),
+                        (16.0 * scale, 3.0 * scale),
+                        (10.0 * scale, pinch),
+                        (0.0, pinch),
+                        (-6.0 * scale, 4.0 * scale),
+                        (-6.0 * scale, -4.0 * scale),
+                    ];
+                    let nodes: Vec<[f64; 3]> = flat
+                        .iter()
+                        .map(|&(along, apart)| {
+                            let mut at = [away; 3];
+                            at[axis] += apart;
+                            at[(axis + 1) % 3] += along;
+                            at
+                        })
+                        .collect();
+                    let ids: Vec<Option<u32>> = (0..8).map(Some).collect();
+                    let found = loop_touches_itself(&nodes, &ids, tolerance);
+                    assert_eq!(
+                        found,
+                        plain_loop_touches_itself(&nodes, &ids, tolerance),
+                        "scale {scale}, axis {axis}, gap {gap}"
+                    );
+                    assert_eq!(found, touching, "scale {scale}, axis {axis}, gap {gap}");
+                }
+            }
         }
     }
 

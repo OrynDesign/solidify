@@ -17,6 +17,7 @@
 //! for points on a circle a step of 0.1 radian away from each other it is off the circle by
 //! about a millionth of the radius between them.
 
+use crate::nurbs::surface::cubic;
 use crate::validate::{dot, norm, sub};
 
 /// Degree of every curve.
@@ -223,7 +224,7 @@ impl BSpline {
     pub(crate) fn point(&self, t: f64) -> [f64; 3] {
         let t = t.clamp(0.0, 1.0);
         let span = find_span(&self.knots, self.points.len(), t);
-        let basis = basis_functions(&self.knots, span, t, DEGREE);
+        let (basis, _) = cubic(&self.knots, span, t);
         let mut p = [0.0; 3];
         for (i, b) in basis.iter().enumerate() {
             let c = self.points[span - DEGREE + i];
@@ -630,6 +631,34 @@ mod tests {
                 distance(numeric, exact) < 1e-5 * norm(exact),
                 "{t}: {numeric:?} {exact:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_unrolled_cubic_basis_is_the_generic_one_to_the_last_bit() {
+        // The knots of curves through points of different spacing and number, at the knots and between them.
+        for (count, from, to) in [(7, 0.0, 3.0), (30, 0.0, 6.0), (61, 0.3, 5.0)] {
+            let curve = BSpline::interpolate(&circle(count, 2.0, from, to)).expect("a curve");
+            let controls = curve.points.len();
+            let mut seed = 11u64;
+            for step in 0..2000 {
+                let t = if step < curve.knots.len() {
+                    curve.knots[step]
+                } else {
+                    seed = seed
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    (seed >> 11) as f64 / (1u64 << 53) as f64
+                };
+                let span = find_span(&curve.knots, controls, t);
+                let plain = basis_functions(&curve.knots, span, t, DEGREE);
+                let fast = cubic(&curve.knots, span, t).0;
+                assert_eq!(
+                    plain.map(f64::to_bits),
+                    fast.map(f64::to_bits),
+                    "{count} points, t {t}"
+                );
+            }
         }
     }
 
