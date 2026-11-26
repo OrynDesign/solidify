@@ -87,6 +87,16 @@ class FusionCompare(unittest.TestCase):
         self.assertIn("what differs where only ours failed (3 tests)", text)
         self.assertIn("chain 52 edges against 54", text)
 
+    def test_the_code_of_a_failure_is_the_asm_word_of_the_text_and_the_settings_of_a_file_are_those_of_its_longest_prefix(self):
+        self.assertEqual(fc.error_code("3 : Raccordo3 / Calcolo non riuscito. // ASM_REBL_REMOVE_FAILED -   Impossibile"), "ASM_REBL_REMOVE_FAILED")
+        self.assertEqual(fc.error_code("il corpo non e' valido dopo la prova"), "other")
+        self.assertEqual(fc.error_code(None), "other")
+        config = {"min_face_mm2": 4.0, "files": {"e-": {"min_face_mm2": 1.0}, "e-census-": {"min_face_mm2": 0.5}}}
+        self.assertEqual(fc.config_for_file(config, "e-census-05.step")["min_face_mm2"], 0.5)
+        self.assertEqual(fc.config_for_file(config, "e-other.step")["min_face_mm2"], 1.0)
+        self.assertEqual(fc.config_for_file(config, "d-part__ours.step")["min_face_mm2"], 4.0)
+        self.assertEqual(fc.config_for_file({"min_face_mm2": 4.0}, "x.step")["min_face_mm2"], 4.0)
+
 
 if __name__ == "__main__":
     unittest.main()

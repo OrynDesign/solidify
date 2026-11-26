@@ -1112,13 +1112,14 @@ fn contact_curves(
                 continue;
             };
             let miss = |p: [f64; 3]| own.at(p).map_or(f64::INFINITY, |(d, _)| d.abs());
-            let Some(mut curve) = BSpline::thinned(&through, &miss, tolerance / 4.0, None) else {
+            let Some(mut curve) = BSpline::thinned(&through, &miss, tolerance / 4.0, [None; 2])
+            else {
                 continue;
             };
             curve.set_ends(
                 brep.points[nodes[0] as usize],
                 brep.points[nodes[1] as usize],
-                None,
+                [None; 2],
             );
             // the face has the chain backwards in a row in a loop of its own, or the edges could not be told apart
             let back: Vec<Oriented> = chords
@@ -1476,7 +1477,7 @@ fn curved_run(
     let moved = spline.set_ends(
         brep.points[nodes[0] as usize],
         brep.points[nodes[1] as usize],
-        None,
+        [None; 2],
     );
     (moved <= options.tolerance).then_some(Curved {
         chords,

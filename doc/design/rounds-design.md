@@ -170,9 +170,10 @@ Decisions and rules to remember:
   ends now go along the cross of the two normals at the corner (`meeting_ends`, from `crossing_curve` and `intersection_curve`, and
   `BSpline::set_ends` moves the control point next to an end with it and turns it to that direction): on the 14 parts the joints of a
   spline with a line or an arc that were over a thousandth of a degree are 0 where they were 12 (`part-28`), 8 (`part-41`),
-  40 (`part-33`) and 20 (`part-09`). The surfaces must cross at more than ten degrees (`GRAZING_SINE`): the normals of
-  fitted surfaces are a twentieth of a degree off, which at a shallower crossing is no direction (at a hundredth of a sine 194 of the
-  265 cylinders of a model of twelve thousand faces went back to triangles). What is left is not in the curve: two splines that meet at a
+  40 (`part-33`) and 20 (`part-09`). The surfaces must cross at more than ten degrees (`GRAZING_SINE`) at an end for
+  it to have its direction (each end on its own): the normals of fitted surfaces are a twentieth of a degree off, which at a
+  shallower crossing is no direction (at a hundredth of a sine 194 of the 265 cylinders of a model of twelve thousand faces went
+  back to triangles). What is left is not in the curve: two splines that meet at a
   corner of surfaces that `align` left a twentieth of a degree off one another (0.04 to 0.12 degrees), and a crossing of two cylinders
   that all but touch (0.03 degrees).
 - **Surfaces that are tangent in the design touch exactly (`contact.rs`, `brep::made_exact`, the writer).** In Fusion, Press/Pull of a face succeeds
@@ -305,6 +306,66 @@ left out: on one truth mesh (a part of 76 mm at the medium mesh) it declared 1.7
 the straight edges of the cones nor the chords are where it comes from (not found). (c) A torus cut by a slot whose floor is above its
 foot has three rings and is refused: a torus of many rings is the fragments of several fillets in the real models. (d) Two truth
 meshes at the medium mesh have 1.5% more faces: small cylinders (radius 0.25 and 1) go to a group that `brep` gives back as triangles.
+
+## What three public CAD parts lost (part-33, part-35 a and b)
+
+`scripts/truth_bench.py` said which faces of the original STEP files the file did not have, and traces of the search (not kept)
+why. At the medium mesh, the one of the Fusion kit, 95 of the 634 true faces of the three parts were lost: 27 found whole and
+given back to triangles by `brep`, 23 found in pieces, 40 never found (strips of a cone 0.02 mm wide, fillets of 0.4 mm: the mesh
+does not tell), five free-form blends (`--nurbs`). Over the 46 parts of the bench at that mesh 1,653 faces are lost: 1,051 never
+found (347 of them cylinders), 283 in pieces, 188 or more found whole and given back for the sag of their chords. Two causes were
+rules of noise and none of shape:
+
+- **A corner that slid.** Where a slot ends in a hole whose wall is tangent to the fillet the slot cuts, three surfaces are tangent
+  at one vertex, and the point of the curve between the two curved ones that is nearest to a corner that is off them by a tenth of
+  a micron is a millimetre along them (the sine of their angle there is 1e-4): the end of the spline came out 0.1 to 3 mm from its
+  vertex and `brep` gave both faces up (`give_up`: nine cylinders of the skirt, and with them the pieces of its R 11 fillet). A
+  corner that is within the budget of both surfaces stays where it is (`corner_on`; the search without fitting, whose budget is
+  infinite, moves every corner as before).
+- **A curve that grazes at one end had no direction at the other.** `meeting_ends` gave the ends of a crossing curve their direction
+  (the cross of the two normals) only where the surfaces crossed at more than ten degrees at both of them; the saddle curves that the
+  first rule keeps graze at one end, and the other went without it, 0.25 to 0.30 degrees off the edge it goes on with. Each end has
+  its own now (`[Option<_>; 2]` through `meeting_ends`, `BSpline::thinned`, `interpolate_ending` and `set_ends`).
+
+Measured on the 46 parts at the medium mesh, the two rules recover 9 true faces more (4,732 to 4,741 of 6,385) and take 406 faces
+out of the files (253,126 to 252,720); two parts change, the skirt (184 to 191 of 202, 2,484 to 2,148 faces) and part-35 (233 to 235 of 268, 1,694 to 1,624), five more in the control points of a spline end, the other 39 files are the same,
+every file is valid. At the fine mesh only the skirt changes in what it recovers (179 to 185, 6,485 to 5,650 faces), at the coarse
+one none. The seven models give the same files, also with `--nurbs` for the four smaller ones; of the 34 models of the dev corpus
+31 do, two are refused as before and one (corpus-42) goes from 819 to 725 faces with the same deviation and uncertainty. The joints
+that `check_exactness.py` counts (the seven parts whose file changes): 1,060 to 1,076, those over a thousandth of a degree 242 to
+231 and over 1e-5 degree 635 to 643 (59.9% and 59.8%); the worst joint of the skirt is the 0.12 degrees it had (0.30 without the
+second rule). The skirt, part-35 and part-36 turned and in two sizes give valid files of as many faces or fewer, with the same
+deviation and uncertainty; the plates of rounded corners and edges that `truth_bench.py` makes of OpenCASCADE (a ring, a horn, a
+spindle, a sphere, a box, three corners of a radius under that of the edge) give the same files at three meshes but one, 15 faces
+fewer.
+
+What was tried and is not in the program, and what is not solved, from the same data:
+
+- **A torus ending against loose triangles that lie on it** (`march_pass` refuses a torus with a loose triangle across an edge that
+  is neither a ring nor its profile when that triangle lies on the torus; without that clause the middle of the edge only has to be
+  within `chord_limit`). It makes part-36 1,561 to 863 faces and part-23 4,757 to 2,783 at the medium mesh, and finds 72 faces
+  more of the part-18 wrench at the fine one, but it is not safe. A copy of part-36 turned by 23, 41 and 67 degrees comes out with a
+  plane whose loop is reversed (area -232 mm2, the file 7.6% short of the mesh's area, the shape valid: `verify_step.py` fails the
+  area), and at the fine mesh of part-20 four fillet tori go back to triangles (4,333 faces become 5,717): a torus fragment of
+  six to twelve facets is taken beside the big torus, which the old clause left to be absorbed into it, and `brep` gives both up at
+  the chord check.
+- **Giving up the smaller of two curved faces whose chord is too far from them** (`attempt` gives up both: a fragment of a few
+  facets takes the big face with it). At the medium mesh it recovers 13 faces more over the 46 parts and takes the skirt from 2,484
+  to 1,487 faces, with none of the parts worse, and on the dev corpus three models lose 3 to 14% of their faces; but one of them
+  (corpus-44) declares 0.152 mm where it declared 0.00004, above 3e-4 of its diagonal: nine cones that were given back are kept, a
+  sliver of them of 0.02 mm2 with its edge 0.04 mm from the mesh. The error of those cones has to be capped under the gate first.
+- **The nodes of a ring** are off the circle by more than four tolerances at an edge (`boundary_with` asks no more of the chords of
+  a ring): allowing the limit of the boundary found 11 cones more of part-35 at the fine mesh and cut 67 faces of
+  part-36, and left the joints of the new faces up to 0.45 degrees off tangent (0.04 before). Not done.
+- **Faces that end in chords against loose triangles at the medium mesh.** The sag of the facets (1e-4 of the diagonal) is above
+  the cap of two limits of the boundary, which the declared uncertainty (3e-4 of the diagonal) fixes. The way out is an exact
+  edge, that is, to recognise what lies across.
+- **A vertex blend that is a B-spline** (a plate whose corner radius is under its edge radius: 18 faces in the original, 563,
+  2,874 and 11,600 here at the three meshes): the cylinders beside it are lost with it.
+- **A cone strip whose corners are nearly all edge nodes** has a profile that is no line to within the limit, is fitted by a circle
+  of a radius of hundreds and refused (`march_pass`: its centre is on the other side of the axis); so is a spindle or a horn torus.
+- **A box with every edge rounded, at the finest mesh** (13,978 faces for 26): a facet of a strip has a sliver of the sphere in its
+  region and one triangle of its core is left, where a trim needs two.
 
 ## Limits and what is not solved
 

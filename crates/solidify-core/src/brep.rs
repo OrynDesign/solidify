@@ -1284,14 +1284,16 @@ const MEETING_SINE: f64 = GRAZING_SINE;
 /// The directions in which the curve where `sides` meet leaves its first and its last point: the cross of the
 /// two normals there. An edge that goes on from the end of the curve, tangent to it (the line and the arc of a
 /// fillet's chain), has this direction, and the three points that a curve through corners is tied down by at
-/// its end are a tenth of a degree off it. `None` where the surfaces nearly touch at either end.
-fn meeting_ends(sides: &[Side; 2], through: &[[f64; 3]]) -> Option<[[f64; 3]; 2]> {
-    let direction = |at: [f64; 3]| {
+/// its end are a tenth of a degree off it. `None` at an end where the surfaces nearly touch: the other end
+/// has its direction all the same.
+fn meeting_ends(sides: &[Side; 2], through: &[[f64; 3]]) -> [Option<[f64; 3]>; 2] {
+    let direction = |at: Option<&[f64; 3]>| {
+        let at = *at?;
         let t = cross(sides[0].normal(at)?, sides[1].normal(at)?);
         let length = norm(t);
         (length >= MEETING_SINE).then(|| t.map(|x| x / length))
     };
-    Some([direction(*through.first()?)?, direction(*through.last()?)?])
+    [direction(through.first()), direction(through.last())]
 }
 
 /// Do the two sides graze one another along the chain: the angle between their normals is under ten
@@ -1360,6 +1362,31 @@ fn project_onto(
         .chain(surfaces.iter().map(|s| s.distance(p).abs()))
         .fold(0.0, f64::max);
     (worst <= 1e-3 * tolerance).then_some(p)
+}
+
+/// The corner `p` of a chain that two `sides` meet along, taken onto both ([`project_onto`]). Where the sides graze
+/// one another at it (the wall of a slot tangent to the hole that ends it and to the fillet it cuts: three surfaces
+/// tangent at one vertex) the nearest point of the curve to a corner that is off them by the noise is far along
+/// them (a ten thousandth of a sine and a ten thousandth of a millimetre off make a millimetre), and the curve
+/// would end there, short of the vertex that the faces share. A corner already within `limit` of both stays where
+/// it is; the search without fitting, whose `limit` is infinite, moves every corner as it always did.
+fn corner_on(
+    p: [f64; 3],
+    sides: &[Side; 2],
+    (planes, surfaces): (&[Plane], &[&Curved]),
+    (tolerance, limit): (f64, f64),
+) -> Option<[f64; 3]> {
+    let stays = || {
+        let normals = sides[0].normal(p).zip(sides[1].normal(p));
+        limit.is_finite()
+            && normals.is_some_and(|(a, b)| norm(cross(a, b)) < GRAZING_SINE)
+            && sides.iter().all(|side| side.distance(p).abs() <= limit)
+    };
+    match project_onto(p, planes, surfaces, tolerance) {
+        Some(q) if norm(sub(q, p)) <= limit || !stays() => Some(q),
+        None if !stays() => None,
+        _ => Some(p),
+    }
 }
 
 /// How many times a closed curve goes round the axis of `surface`.
@@ -1440,9 +1467,11 @@ fn crossing_curve(
             .map(|s| s.distance(p).abs())
             .fold(0.0, f64::max)
     };
-    let ends = (through.first() != through.last())
-        .then(|| meeting_ends(sides, &through))
-        .flatten();
+    let ends = if through.first() != through.last() {
+        meeting_ends(sides, &through)
+    } else {
+        [None; 2]
+    };
     for round in 0.. {
         // Thinned to a quarter of the tolerance: the file declares four times the largest distance
         // of anything from its surface, and the curves are most of what it has to say.
@@ -1495,7 +1524,8 @@ fn crossing_segment(
     // Every corner of the chain, on both surfaces.
     let mut ring: Vec<[f64; 3]> = Vec::with_capacity(count - 1);
     for &v in &chain.vertices[..count - 1] {
-        let Some(p) = project_onto(cx.positions[v as usize], &planes, &surfaces, tolerance) else {
+        let at = cx.positions[v as usize];
+        let Some(p) = corner_on(at, &sides, (&planes, &surfaces), (tolerance, limit)) else {
             return false;
         };
         ring.push(p);
@@ -1603,7 +1633,8 @@ fn open_crossing_segment(
     }
     let mut through: Vec<[f64; 3]> = Vec::with_capacity(count);
     for &v in &chain.vertices {
-        let Some(p) = project_onto(cx.positions[v as usize], &planes, &surfaces, tolerance) else {
+        let at = cx.positions[v as usize];
+        let Some(p) = corner_on(at, &sides, (&planes, &surfaces), (tolerance, limit)) else {
             return false;
         };
         through.push(p);
@@ -2310,7 +2341,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                     };
                     [Side::Curved(regions.curved(c)), other]
                 });
-                let aim = aim.and_then(|sides| meeting_ends(&sides, &[start, end]));
+                let aim = aim.map_or([None; 2], |sides| meeting_ends(&sides, &[start, end]));
                 let moved = segments.splines[k as usize].set_ends(start, end, aim);
                 give_up(segment, moved);
                 deviation = deviation.max(moved);
@@ -4779,6 +4810,90 @@ mod tests {
         assert!(project_onto([3.0, 0.0, 5.0], &[], &[&pin, &parallel], tolerance).is_none());
     }
 
+    #[test]
+    fn a_corner_where_two_surfaces_graze_stays_and_is_not_slid_along_them() {
+        use crate::cylinder::Cylinder;
+        use crate::testutil::turn_by;
+        // A hole of radius 1 along z and a fillet of radius 11 along x, both touching the wall y = 0 (the first
+        // along a line across z, the second along a line across x), 8 micrometres apart: their curve is a hyperbola
+        // whose nearest point to the corner where the two touch is 0.4 mm away, and the corner is within the limit
+        // of both, so it stays. The same at a tenth of the size and ten times it, and turned.
+        for scale in [0.1, 1.0, 10.0] {
+            for angles in [[0.0; 3], [0.4, -0.9, 1.3]] {
+                let place = |v: [f64; 3]| turn_by(angles, v.map(|x| x * scale));
+                let turn = |v: [f64; 3]| turn_by(angles, v);
+                let hole = Curved::Cylinder(Cylinder {
+                    origin: place([0.0, -1.0, 0.0]),
+                    axis: turn([0.0, 0.0, 1.0]),
+                    ref_dir: turn([0.0, 1.0, 0.0]),
+                    radius: scale,
+                    concave: true,
+                });
+                let fillet = Curved::Cylinder(Cylinder {
+                    origin: place([0.0, -11.0 + 0.008, 0.0]),
+                    axis: turn([1.0, 0.0, 0.0]),
+                    ref_dir: turn([0.0, 0.0, 1.0]),
+                    radius: 11.0 * scale,
+                    concave: true,
+                });
+                let (tolerance, limit) = (1e-4 * scale, 1e-2 * scale);
+                let corner = place([0.0; 3]);
+                let sides = [Side::Curved(&hole), Side::Curved(&fillet)];
+                let both = [&hole, &fillet];
+                let slid = project_onto(corner, &[], &both, tolerance);
+                assert!(
+                    slid.is_none_or(|q| norm(sub(q, corner)) > limit),
+                    "x{scale}, turned {angles:?}: the nearest point of the curve is {slid:?}"
+                );
+                let at = corner_on(corner, &sides, (&[], &both), (tolerance, limit));
+                assert_eq!(at, Some(corner), "x{scale}, turned {angles:?}");
+                // With no limit (the search without fitting) every corner is taken onto both, as it always was.
+                let always = corner_on(corner, &sides, (&[], &both), (tolerance, f64::INFINITY));
+                assert_eq!(always, slid, "x{scale}, turned {angles:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_curve_whose_surfaces_graze_at_one_end_has_its_direction_at_the_other() {
+        use crate::cylinder::Cylinder;
+        use crate::testutil::turn_by;
+        // The plane z = 0 and a hole of radius 1 along y whose axis is 0.9 above it: where the wall is at x = 0.44
+        // they cross at 26 degrees and the curve leaves along y; where it is at x = 0.05 they meet at three degrees
+        // and no direction is known. At a tenth of the size and ten times it, and turned.
+        for scale in [0.1, 1.0, 10.0] {
+            for angles in [[0.0; 3], [0.4, -0.9, 1.3]] {
+                let place = |v: [f64; 3]| turn_by(angles, v.map(|x| x * scale));
+                let turn = |v: [f64; 3]| turn_by(angles, v);
+                let plane = Plane {
+                    normal: turn([0.0, 0.0, 1.0]),
+                    offset: 0.0,
+                };
+                let hole = Curved::Cylinder(Cylinder {
+                    origin: place([0.0, 0.0, 0.9]),
+                    axis: turn([0.0, 1.0, 0.0]),
+                    ref_dir: turn([1.0, 0.0, 0.0]),
+                    radius: scale,
+                    concave: true,
+                });
+                let sides = [Side::Plane(&plane), Side::Curved(&hole)];
+                let (crossing, grazing) = ([0.44, 0.0, 0.0], [0.05, 5.0, 0.0]);
+                let ends = meeting_ends(&sides, &[place(crossing), place(grazing)]);
+                let first = ends[0].expect("they cross at the first end");
+                assert!(
+                    norm(cross(first, turn([0.0, 1.0, 0.0]))) < 1e-9,
+                    "x{scale}, turned {angles:?}"
+                );
+                assert!(ends[1].is_none(), "x{scale}, turned {angles:?}");
+                let ends = meeting_ends(&sides, &[place(grazing), place(crossing)]);
+                assert!(
+                    ends[0].is_none() && ends[1].is_some(),
+                    "x{scale}, turned {angles:?}"
+                );
+            }
+        }
+    }
+
     /// The distance between the axes of two cylinders of regions that touch, less the sum of their radii (the
     /// difference if they are on one side), after `tangent_cylinders`; `None` if they were left alone. `off` is
     /// how far the second is from tangent before, `scale` the size of the part.
@@ -4983,7 +5098,7 @@ mod tests {
                 .map(|s| s.distance(p).abs())
                 .fold(0.0, f64::max)
         };
-        let thinned = BSpline::thinned(&corners, &miss, tolerance / 4.0, None);
+        let thinned = BSpline::thinned(&corners, &miss, tolerance / 4.0, [None; 2]);
         let plain = thinned.expect("a curve");
         assert!(
             off_curve(&plain, &sides) > tolerance,

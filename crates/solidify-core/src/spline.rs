@@ -59,16 +59,16 @@ impl BSpline {
     /// last are the same. `None` when there are fewer than [`MIN_POINTS`] of them, two
     /// consecutive ones are the same, or the system cannot be solved.
     pub(crate) fn interpolate(through: &[[f64; 3]]) -> Option<BSpline> {
-        BSpline::interpolate_ending(through, None)
+        BSpline::interpolate_ending(through, [None; 2])
     }
 
-    /// [`BSpline::interpolate`] of an open curve whose directions at its two ends are known (the surfaces it
-    /// runs along say them): the unit directions, forward at both ends, take the place of the ones that the
-    /// first and last three points suggest, with the length of those (a bend of a tenth of a degree is
-    /// what three points of a curve that turns give, and the edge that goes on from the end has the true one).
+    /// [`BSpline::interpolate`] of an open curve whose direction at an end is known, at one end or at both (the
+    /// surfaces it runs along say it): the unit direction, forward, takes the place of the one that the first
+    /// or last three points suggest, with the length of that (a bend of a tenth of a degree is what three
+    /// points of a curve that turns give, and the edge that goes on from the end has the true one).
     pub(crate) fn interpolate_ending(
         through: &[[f64; 3]],
-        ends: Option<[[f64; 3]; 2]>,
+        ends: [Option<[f64; 3]>; 2],
     ) -> Option<BSpline> {
         let count = through.len();
         if count < MIN_POINTS {
@@ -121,10 +121,11 @@ impl BSpline {
                 };
                 known.map(|x| x * side * norm(estimate))
             };
-            match ends {
-                Some([first, last]) => (along(first, d0), along(last, dn)),
-                None => (d0, dn),
-            }
+            let [first, last] = ends;
+            (
+                first.map_or(d0, |known| along(known, d0)),
+                last.map_or(dn, |known| along(known, dn)),
+            )
         };
 
         // The knots: the first and last four, and the averages of three parameters.
@@ -178,7 +179,7 @@ impl BSpline {
         through: &[[f64; 3]],
         miss: &dyn Fn([f64; 3]) -> f64,
         limit: f64,
-        ends: Option<[[f64; 3]; 2]>,
+        ends: [Option<[f64; 3]>; 2],
     ) -> Option<BSpline> {
         let last = through.len().checked_sub(1)?;
         for step in [16usize, 8, 6, 4, 3, 2] {
@@ -329,7 +330,7 @@ impl BSpline {
         &mut self,
         start: [f64; 3],
         end: [f64; 3],
-        directions: Option<[[f64; 3]; 2]>,
+        directions: [Option<[f64; 3]>; 2],
     ) -> f64 {
         let last = self.points.len() - 1;
         let (by_start, by_end) = (sub(start, self.points[0]), sub(end, self.points[last]));
@@ -341,17 +342,15 @@ impl BSpline {
         ] {
             self.points[k] = std::array::from_fn(|i| self.points[k][i] + by[i]);
         }
-        // Where the surfaces it runs along say which way the curve leaves its ends (the corner is not
+        // Where the surfaces it runs along say which way the curve leaves an end (the corner is not
         // where the curve was made to end, and the direction there is not quite that of the end it had),
-        // the control point next to each end is turned about it to that direction.
-        if let Some([first, last_direction]) = directions {
-            for (end_point, next, known) in [(0, 1, first), (last, last - 1, last_direction)] {
-                let leg = sub(self.points[next], self.points[end_point]);
-                let side = if dot(known, leg) < 0.0 { -1.0 } else { 1.0 };
-                self.points[next] = std::array::from_fn(|i| {
-                    self.points[end_point][i] + known[i] * side * norm(leg)
-                });
-            }
+        // the control point next to that end is turned about it to that direction.
+        for (end_point, next, known) in [(0, 1, directions[0]), (last, last - 1, directions[1])] {
+            let Some(known) = known else { continue };
+            let leg = sub(self.points[next], self.points[end_point]);
+            let side = if dot(known, leg) < 0.0 { -1.0 } else { 1.0 };
+            self.points[next] =
+                std::array::from_fn(|i| self.points[end_point][i] + known[i] * side * norm(leg));
         }
         self.samples = Samples::default();
         norm(by_start).max(norm(by_end))
@@ -747,7 +746,7 @@ mod tests {
                 ],
             );
             let mut kept = curve.clone();
-            let moved = kept.set_ends(start, end, None);
+            let moved = kept.set_ends(start, end, [None; 2]);
             assert!((moved - 3.2e-3 * radius).abs() < 3e-4 * radius, "{moved:e}");
             assert!(distance(kept.point(0.0), start) < 1e-12 * radius);
             assert!(distance(kept.point(1.0), end) < 1e-12 * radius);
@@ -758,10 +757,19 @@ mod tests {
             let (a, b) = ([0.3, 0.9, 0.1], [-0.8, -0.2, 0.4]);
             let unit = |v: [f64; 3]| v.map(|x| x / norm(v));
             let mut aimed = curve.clone();
-            aimed.set_ends(start, end, Some([unit(a), unit(b)]));
+            aimed.set_ends(start, end, [Some(unit(a)), Some(unit(b))]);
             assert!(distance(aimed.point(0.0), start) < 1e-12 * radius);
             assert!(off_direction(&aimed, 0.0, a) < 1e-12 && off_direction(&aimed, 1.0, b) < 1e-12);
             assert!(dot(aimed.tangent(0.0), first) > 0.0 && dot(aimed.tangent(1.0), last) > 0.0);
+            // Given at one end only, the other end has the one it had (the surfaces graze there).
+            let mut one = curve.clone();
+            one.set_ends(start, end, [None, Some(unit(b))]);
+            assert!(off_direction(&one, 0.0, first) < 1e-12 && off_direction(&one, 1.0, b) < 1e-12);
+            let from =
+                BSpline::interpolate_ending(&points, [Some(unit(a)), None]).expect("a curve");
+            assert!(
+                off_direction(&from, 0.0, a) < 1e-12 && off_direction(&from, 1.0, last) < 1e-12
+            );
         }
     }
 }
