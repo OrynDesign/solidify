@@ -143,13 +143,15 @@ impl Solid {
         align: bool,
         turn_cavities: bool,
     ) -> std::result::Result<Brep, String> {
-        self.brep_all(
+        let mut brep = self.brep_all(
             merge_planes,
             cylinders,
             align,
             turn_cavities,
             (true, crate::fit::BY_DEFAULT),
-        )
+        )?;
+        brep.smooth_chords();
+        Ok(brep)
     }
 
     /// The faces of the solid. With `merge_planes`, neighbouring triangles in
@@ -177,10 +179,15 @@ impl Solid {
         chords: bool,
         fit: bool,
     ) -> std::result::Result<Brep, String> {
-        self.brep_all(merge_planes, cylinders, align, true, (chords, fit))
+        let mut brep = self.brep_all(merge_planes, cylinders, align, true, (chords, fit))?;
+        if chords {
+            brep.smooth_chords();
+        }
+        Ok(brep)
     }
 
-    fn brep_all(
+    /// The faces before the runs of chords are smoothed ([`Brep::smooth_chords`]), which `brep_chords` does.
+    pub(crate) fn brep_all(
         &self,
         merge_planes: bool,
         cylinders: bool,

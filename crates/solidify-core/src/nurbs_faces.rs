@@ -1988,6 +1988,7 @@ fn rebuild(brep: &Brep, replacements: &[Replacement]) -> Brep {
         nurbs_faces: brep.nurbs_faces + replacements.len(),
         splines,
         deviation: brep.deviation,
+        tolerance: brep.tolerance,
         exact_deviation: brep.exact_deviation,
         fitted: brep.fitted,
         max_distance: f64::from(largest),

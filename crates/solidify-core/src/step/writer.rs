@@ -44,7 +44,7 @@ use crate::validate::{norm, sub};
 /// `Precision::Confusion`), a property of the reader and not of the part, and below it a reader merges points
 /// whatever the file says. A part whose corners are exact (the declared uncertainty is four times their distance
 /// from the surfaces, zero) is the only one that gets it.
-const MIN_UNCERTAINTY: f64 = 1e-7;
+pub(crate) const MIN_UNCERTAINTY: f64 = 1e-7;
 /// The uncertainty is this many times the largest distance of a vertex from what it should lie on:
 /// the surfaces of its faces ([`Brep::deviation`]) and the curves of its edges ([`edge_mismatch`]).
 pub(crate) const UNCERTAINTY_MARGIN: f64 = 4.0;

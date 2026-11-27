@@ -780,6 +780,49 @@ fn face_outwards(triangles: &mut [Tri], inside: [f64; 3]) {
     }
 }
 
+/// A wedge of a cone (a slice of `angle` radians, its apex `2 * radius` above the origin and its foot a circle of
+/// `radius` on z = 0) cut by the plane `z = height + slope * x`, which is no plane square to the axis: the wall is
+/// a cone that ends against the cut along an arc of an ellipse, and against the two straight sides, planes through
+/// the axis, along lines. `steps` facets of the wall along the arc; each is two coplanar triangles.
+pub fn cone_wedge_cut_by_a_tilted_plane(
+    (radius, angle, height): (f64, f64, f64),
+    slope: f64,
+    steps: usize,
+) -> Vec<Tri> {
+    let apex = 2.0 * radius;
+    let p3 = |x: f64, y: f64, z: f64| -> [f32; 3] { [x as f32, y as f32, z as f32] };
+    // The generator of the cone at angle `t` meets the plane at the height where the radius of the cone
+    // at that height, times the slope, reaches it.
+    let rim = |t: f64| {
+        let c = slope * radius * t.cos();
+        let z = (height + c) / (1.0 + c / apex);
+        let rho = radius * (1.0 - z / apex);
+        p3(rho * t.cos(), rho * t.sin(), z)
+    };
+    let foot = |t: f64| p3(radius * t.cos(), radius * t.sin(), 0.0);
+    let (origin, axis_top) = (p3(0.0, 0.0, 0.0), p3(0.0, 0.0, height));
+    let theta = |k: usize| angle * k as f64 / steps as f64;
+    let mut triangles: Vec<Tri> = Vec::new();
+    for k in 0..steps {
+        let (a, b) = (theta(k), theta(k + 1));
+        triangles.push([origin, foot(a), foot(b)]);
+        triangles.push([axis_top, rim(a), rim(b)]);
+        triangles.push([foot(a), foot(b), rim(b)]);
+        triangles.push([foot(a), rim(b), rim(a)]);
+    }
+    for end in [0.0, angle] {
+        triangles.push([origin, foot(end), rim(end)]);
+        triangles.push([origin, rim(end), axis_top]);
+    }
+    let inside = [
+        0.3 * radius * (angle / 2.0).cos(),
+        0.3 * radius * (angle / 2.0).sin(),
+        height / 3.0,
+    ];
+    face_outwards(&mut triangles, inside);
+    triangles
+}
+
 /// A circular sector (a slice of a disc: its two straight sides meet at the origin, its arc
 /// has `radius`) of `angle` radians, standing on z = 0 and `height` tall, the corners at its
 /// ends (where the arc meets a straight side at a right angle) and at the origin sharp.

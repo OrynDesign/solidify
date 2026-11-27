@@ -201,6 +201,8 @@ pub(crate) struct Brep {
     /// The distance of every vertex of the mesh from the result (the numbers
     /// [`vertex_distances`] reduces to `max_distance` and `mean_distance`).
     pub vertex_distance: Vec<f32>,
+    /// The tolerance that the faces were found with (`Regions::tolerance`): what curves made afterwards are judged by.
+    pub tolerance: f64,
     /// The vertex of the B-rep that every vertex of the mesh became (`u32::MAX` for a vertex that is no corner):
     /// what a curve found on the mesh needs to find its ends here.
     pub node_of: Vec<u32>,
@@ -694,6 +696,570 @@ impl Brep {
             volumes[k as usize] -= CHORD_MEAN * sign * surface.distance(middle) * area;
         }
         volumes
+    }
+}
+
+/// Two edges of a run go on from one another where they turn by no more than this cosine (fifteen degrees). A mesh of
+/// a smooth curve turns by what its angular deflection says between two edges (a tenth of a radian, six degrees, is
+/// the usual setting, and an edge may turn by up to twice that); the chains of the truth bench turn by
+/// 10 degrees at most where they are smooth, and by 15 or more where the part has a corner, so that a joint above it ends
+/// the run.
+const SMOOTH_COSINE: f64 = 0.9659;
+/// A curve through the corners of a smooth run is no longer than its chords by more than this share: a cubic through
+/// corners that turn by fifteen degrees is under half a per cent longer, and one that is ten times that has gone where
+/// the mesh does not (two chords between two surfaces that nearly touch, and a curve six times as long).
+const SMOOTH_LENGTH: f64 = 1.05;
+/// How many pieces a curve is cut in to measure its length.
+const SAMPLES: usize = 64;
+
+/// Do two edges that leave a corner, in the unit directions `a` and `b`, go on from one another within [`SMOOTH_COSINE`]?
+fn goes_on(a: [f64; 3], b: [f64; 3]) -> bool {
+    dot(a, b) <= -SMOOTH_COSINE
+}
+
+/// Is `curve` no longer than the chords of `points` by more than [`SMOOTH_LENGTH`]?
+fn is_no_longer(curve: &BSpline, points: &[[f64; 3]]) -> bool {
+    let arc: f64 = (0..SAMPLES)
+        .map(|k| {
+            let (a, b) = (k as f64 / SAMPLES as f64, (k + 1) as f64 / SAMPLES as f64);
+            norm(sub(curve.point(b), curve.point(a)))
+        })
+        .sum();
+    let chords: f64 = points.windows(2).map(|w| norm(sub(w[1], w[0]))).sum();
+    arc <= SMOOTH_LENGTH * chords
+}
+
+/// Does `curve` pass within `limit` of every one of `points`, in the order that they come?
+fn passes_in_order(curve: &BSpline, points: &[[f64; 3]], limit: f64) -> bool {
+    let mut at = 0.0f64;
+    points.iter().all(|&p| {
+        let (t, q) = curve.closest(p);
+        let ok = t >= at && norm(sub(q, p)) <= limit;
+        at = t;
+        ok
+    })
+}
+
+/// A run of chords that one spline takes the place of: its edges (each with whether the run goes along it from its first
+/// vertex to its second), its vertices, the spline and how far it is from the two surfaces.
+struct Smoothed {
+    run: Vec<(usize, bool)>,
+    vertices: Vec<u32>,
+    faces: [u32; 2],
+    curve: BSpline,
+    worst: f64,
+}
+
+impl Brep {
+    /// Every run of chords between the same two faces (or of the short conics that took their place where a plane cuts
+    /// a cone) that is smooth (the joints between them turn by [`SMOOTH_COSINE`] or less and belong to no other edge)
+    /// becomes one B-spline edge, if the spline lies no farther from both surfaces than the file declares already, goes
+    /// where the chords go and leaves the outlines of the two faces (of at most [`MAX_TOUCH_NODES`] points) clear of
+    /// themselves. The faces are the
+    /// same; the run has fewer vertices and edges. A run that does not pass stays as it is. It is made once the faces
+    /// are chosen, since the uncertainty that it lowers is what chooses them.
+    pub(crate) fn smooth_chords(&mut self) {
+        self.smooth_chords_within(MAX_TOUCH_NODES);
+    }
+
+    /// [`Brep::smooth_chords`] for outlines of at most `max_nodes` points (the longer ones cannot be judged: their
+    /// chords stay).
+    pub(crate) fn smooth_chords_within(&mut self, max_nodes: usize) {
+        let tolerance = self.tolerance;
+        let (vertices, count) = (self.points.len(), self.edges.len());
+        // The two faces of every edge, the faces whose seam runs along an edge twice, and the faces too small to
+        // be a surface (a facet of a fillet, a triangle): their chords are the edge.
+        let mut faces_of = vec![[NONE; 2]; count];
+        let mut seam = vec![false; self.faces.len()];
+        for (f, face) in self.faces.iter().enumerate() {
+            for o in self.loops_of(face).iter().flat_map(|l| self.edges_of(l)) {
+                let slot = &mut faces_of[o.edge as usize];
+                if slot[0] == NONE {
+                    slot[0] = f as u32;
+                } else if slot[0] == f as u32 || slot[1] != NONE {
+                    seam[f] = true;
+                } else {
+                    slot[1] = f as u32;
+                }
+            }
+        }
+        let mut triangles = vec![0u32; self.faces.len()];
+        for &f in &self.triangle_face {
+            triangles[f as usize] += 1;
+        }
+        let plane = |f: u32| Plane {
+            normal: self.faces[f as usize].normal,
+            offset: self.faces[f as usize].offset,
+        };
+        let usable = |f: u32| {
+            let face = &self.faces[f as usize];
+            face.merged
+                && !seam[f as usize]
+                && match face.surface {
+                    Surface::Plane => triangles[f as usize] > MAX_FACET_TRIANGLES,
+                    Surface::Curved(k) => self.curved[k as usize].kind() != Kind::Extrusion,
+                    Surface::Nurbs(_) => false,
+                }
+        };
+        let curved_face = |f: u32| matches!(self.faces[f as usize].surface, Surface::Curved(_));
+        let candidate = |e: usize| {
+            let [a, b] = faces_of[e];
+            matches!(self.curves[e], Curve::Line | Curve::Spline(_))
+                && self.edges[e][0] != self.edges[e][1]
+                && a != NONE
+                && b != NONE
+                && usable(a)
+                && usable(b)
+                && (curved_face(a) || curved_face(b))
+        };
+        let mut incident: Vec<Vec<u32>> = vec![Vec::new(); vertices];
+        for (e, ends) in self.edges.iter().enumerate() {
+            for &v in ends {
+                incident[v as usize].push(e as u32);
+            }
+        }
+        // The unit direction in which edge `e` leaves its end `v`.
+        let leaving = |e: usize, v: u32| -> Option<[f64; 3]> {
+            let [a, b] = self.edges[e];
+            let unit = |d: [f64; 3]| (norm(d) > 0.0).then(|| d.map(|x| x / norm(d)));
+            let forward = |d: [f64; 3]| if a == v { unit(d) } else { unit(d.map(|x| -x)) };
+            match self.curves[e] {
+                _ if a == b => None,
+                Curve::Line => unit(sub(
+                    self.points[(if a == v { b } else { a }) as usize],
+                    self.points[v as usize],
+                )),
+                Curve::Spline(i) => {
+                    let curve = &self.splines[i as usize];
+                    forward(curve.tangent(if a == v { 0.0 } else { 1.0 }))
+                }
+                Curve::Circle { centre, axis, .. } => {
+                    forward(cross(axis, sub(self.points[v as usize], centre)))
+                }
+            }
+        };
+        // The edge that goes on from `e` through its end `v`: the only other edge at `v`, between the same two faces,
+        // turning smoothly.
+        let beyond = |v: u32, e: usize| -> Option<usize> {
+            let [x, y] = incident[v as usize][..] else {
+                return None;
+            };
+            let n = if x as usize == e { y } else { x } as usize;
+            (n != e
+                && faces_of[n] == faces_of[e]
+                && candidate(n)
+                && goes_on(leaving(e, v)?, leaving(n, v)?))
+            .then_some(n)
+        };
+        // How far the middle of an edge is from the surfaces of its two faces.
+        let off = |e: usize| -> f64 {
+            let middle = self.edge_points(e, 2)[1];
+            faces_of[e]
+                .iter()
+                .filter(|&&f| f != NONE)
+                .map(|&f| match self.faces[f as usize].surface {
+                    Surface::Curved(k) => self.curved[k as usize].distance(middle).abs(),
+                    _ => plane(f).distance(middle).abs(),
+                })
+                .fold(0.0, f64::max)
+        };
+        // The smallest deviation that the uncertainty a file declares can tell from none.
+        let floor = crate::step::MIN_UNCERTAINTY / crate::step::UNCERTAINTY_MARGIN;
+        let mut taken = vec![false; count];
+        let mut smoothed: Vec<Smoothed> = Vec::new();
+        for first in 0..count {
+            if taken[first] || !candidate(first) {
+                continue;
+            }
+            taken[first] = true;
+            let [from, to] = self.edges[first];
+            let mut run = vec![(first, true)];
+            let (mut v, mut e) = (to, first);
+            while let Some(n) = beyond(v, e).filter(|&n| !taken[n]) {
+                taken[n] = true;
+                let [a, b] = self.edges[n];
+                run.push((n, a == v));
+                (v, e) = (if a == v { b } else { a }, n);
+            }
+            let mut behind = Vec::new();
+            let (mut v, mut e) = (from, first);
+            while let Some(n) = beyond(v, e).filter(|&n| !taken[n]) {
+                taken[n] = true;
+                let [a, b] = self.edges[n];
+                behind.push((n, b == v));
+                (v, e) = (if a == v { b } else { a }, n);
+            }
+            behind.reverse();
+            behind.extend(run);
+            let run = behind;
+            let mut ends: Vec<u32> = Vec::with_capacity(run.len() + 1);
+            for &(e, along) in &run {
+                let [a, b] = self.edges[e];
+                if ends.is_empty() {
+                    ends.push(if along { a } else { b });
+                }
+                ends.push(if along { b } else { a });
+            }
+            if run.len() < 2 || ends[0] == ends[ends.len() - 1] {
+                continue;
+            }
+            let faces = faces_of[run[0].0];
+            let planes: Vec<Plane> = faces
+                .iter()
+                .filter(|&&f| !curved_face(f))
+                .map(|&f| plane(f))
+                .collect();
+            let surfaces: Vec<&Curved> = faces
+                .iter()
+                .filter_map(|&f| match self.faces[f as usize].surface {
+                    Surface::Curved(k) => Some(&self.curved[k as usize]),
+                    _ => None,
+                })
+                .collect();
+            let (mut next_plane, mut next_surface) = (planes.iter(), surfaces.iter());
+            let sides: [Side; 2] = faces.map(|f| {
+                if curved_face(f) {
+                    Side::Curved(next_surface.next().expect("a curved face has its surface"))
+                } else {
+                    Side::Plane(next_plane.next().expect("a flat face has its plane"))
+                }
+            });
+            let points: Vec<[f64; 3]> = ends.iter().map(|&v| self.points[v as usize]).collect();
+            // The curve is made as near the surfaces as the chords of the run and its corners are, or as the file can tell.
+            let limit = run
+                .iter()
+                .map(|&(e, _)| off(e))
+                .chain(
+                    points
+                        .iter()
+                        .flat_map(|&p| sides.iter().map(move |s| s.distance(p).abs())),
+                )
+                .fold(floor, f64::max);
+            let mut through = points.clone();
+            for _ in 0..MIDPOINT_ROUNDS {
+                if through.len() >= spline::MIN_POINTS {
+                    break;
+                }
+                through = with_midpoints(&through, &planes, &surfaces, tolerance);
+            }
+            if through.len() < spline::MIN_POINTS {
+                continue;
+            }
+            // (a curve is thinned to a quarter of the tolerance it is given, here four times the limit)
+            let Some((mut curve, mut worst)) =
+                crossing_curve(through, (&planes, &surfaces), &sides, (4.0 * limit, limit))
+            else {
+                continue;
+            };
+            // Where an edge goes on from an end of the curve within a couple of degrees (`TANGENT_COSINE`), the curve
+            // leaves that end the way the edge arrives, as a CAD kernel takes the two for a chain of tangent edges.
+            let into = [curve.tangent(0.0), curve.tangent(1.0).map(|x| -x)];
+            let aim = [0, 1].map(|k| {
+                let (v, own) = if k == 0 {
+                    (ends[0], run[0].0)
+                } else {
+                    (ends[ends.len() - 1], run[run.len() - 1].0)
+                };
+                let into = into[k].map(|x| x / norm(into[k]));
+                incident[v as usize]
+                    .iter()
+                    .map(|&e| e as usize)
+                    .filter(|&e| e != own)
+                    .filter_map(|e| leaving(e, v))
+                    .map(|d| (dot(d, into), d))
+                    .filter(|&(c, _)| c <= -TANGENT_COSINE)
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, d)| d)
+            });
+            if aim.iter().any(Option::is_some) {
+                curve.set_ends(points[0], points[points.len() - 1], aim);
+                worst = self.off_faces(&curve, faces);
+            }
+            // It raises no more than what the file declares, passes by every corner it replaces and goes through them
+            // in order.
+            let in_order = is_no_longer(&curve, &points) && passes_in_order(&curve, &points, limit);
+            if worst <= self.deviation.max(floor) && in_order {
+                smoothed.push(Smoothed {
+                    run,
+                    vertices: ends,
+                    faces,
+                    curve,
+                    worst,
+                });
+            }
+        }
+        // A face whose outline touches itself with the curves in place (a thin face, a curve that bows across the
+        // edge beside it) keeps its chords: the wire would cross itself for OpenCASCADE.
+        let mut run_of: Vec<Option<(usize, bool)>> = vec![None; count];
+        loop {
+            if smoothed.is_empty() {
+                return;
+            }
+            run_of.fill(None);
+            for (r, s) in smoothed.iter().enumerate() {
+                for &(e, along) in &s.run {
+                    run_of[e] = Some((r, along));
+                }
+            }
+            let mut touching = vec![false; self.faces.len()];
+            for s in &smoothed {
+                for f in faces_of[s.run[0].0] {
+                    if !touching[f as usize] {
+                        touching[f as usize] = self.outline_touches_itself(
+                            f as usize,
+                            &run_of,
+                            &smoothed,
+                            (tolerance, max_nodes),
+                        );
+                    }
+                }
+            }
+            let before = smoothed.len();
+            smoothed.retain(|s| faces_of[s.run[0].0].iter().all(|&f| !touching[f as usize]));
+            if smoothed.len() == before {
+                break;
+            }
+        }
+        // Two new curves that go on from one another at a corner within a couple of degrees go on exactly: both leave it
+        // along the mean of the two directions, if that keeps them as near the surfaces as before.
+        let mut at: Vec<(u32, usize, usize)> = Vec::new();
+        for (r, s) in smoothed.iter().enumerate() {
+            at.extend([
+                (s.vertices[0], r, 0),
+                (s.vertices[s.vertices.len() - 1], r, 1),
+            ]);
+        }
+        at.sort_unstable();
+        let into = |s: &Smoothed, k: usize| {
+            let t = if k == 0 {
+                s.curve.tangent(0.0)
+            } else {
+                s.curve.tangent(1.0).map(|x| -x)
+            };
+            t.map(|x| x / norm(t))
+        };
+        for (i, &(v, r0, k0)) in at.iter().enumerate() {
+            let Some(&(w, r1, k1)) = at.get(i + 1) else {
+                break;
+            };
+            let alone = i == 0 || at[i - 1].0 != v;
+            let pair = alone && w == v && at.get(i + 2).is_none_or(|e| e.0 != v);
+            if !pair || r0 == r1 {
+                continue;
+            }
+            let (d0, d1) = (into(&smoothed[r0], k0), into(&smoothed[r1], k1));
+            if dot(d0, d1) > -TANGENT_COSINE {
+                continue;
+            }
+            let mean = sub(d0, d1);
+            let mean = mean.map(|x| x / norm(mean));
+            let aligned = [(r0, k0, mean), (r1, k1, mean.map(|x| -x))].map(|(r, k, d)| {
+                let mut curve = smoothed[r].curve.clone();
+                let (first, last) = (curve.points[0], curve.points[curve.points.len() - 1]);
+                curve.set_ends(
+                    first,
+                    last,
+                    if k == 0 {
+                        [Some(d), None]
+                    } else {
+                        [None, Some(d)]
+                    },
+                );
+                let worst = self.off_faces(&curve, smoothed[r].faces);
+                (r, curve, worst)
+            });
+            if aligned.iter().all(|a| a.2 <= self.deviation.max(floor)) {
+                for (r, curve, worst) in aligned {
+                    (smoothed[r].curve, smoothed[r].worst) = (curve, worst);
+                }
+            }
+        }
+        // What is left of the chords sets what the file declares with the new curves and the corners.
+        run_of.fill(None);
+        let mut gone = vec![false; vertices];
+        for (r, s) in smoothed.iter().enumerate() {
+            for &(e, along) in &s.run {
+                run_of[e] = Some((r, along));
+            }
+            for &v in &s.vertices[1..s.vertices.len() - 1] {
+                gone[v as usize] = true;
+            }
+        }
+        let chords_left = (0..count)
+            .filter(|&e| {
+                run_of[e].is_none()
+                    && matches!(self.curves[e], Curve::Line)
+                    && faces_of[e].iter().any(|&f| f != NONE && curved_face(f))
+            })
+            .map(off)
+            .fold(0.0, f64::max);
+        let deviation = smoothed
+            .iter()
+            .map(|s| s.worst)
+            .fold(self.exact_deviation.max(chords_left), f64::max);
+        // The vertices and edges that stay, then the new edges; the faces' loops go along the new ones.
+        let mut vertex_map = vec![NONE; vertices];
+        let mut kept = 0u32;
+        for v in 0..vertices {
+            if !gone[v] {
+                vertex_map[v] = kept;
+                kept += 1;
+            }
+        }
+        let mut edge_map = vec![NONE; count];
+        let mut edges: Vec<[u32; 2]> = Vec::new();
+        let mut curves: Vec<Curve> = Vec::new();
+        for e in 0..count {
+            if run_of[e].is_none() {
+                edge_map[e] = edges.len() as u32;
+                edges.push(self.edges[e].map(|v| vertex_map[v as usize]));
+                curves.push(self.curves[e]);
+            }
+        }
+        let new_edge = |r: usize| (edges.len() + r) as u32;
+        let mut loops: Vec<Loop> = Vec::with_capacity(self.loops.len());
+        let mut oriented: Vec<Oriented> = Vec::with_capacity(self.oriented.len());
+        let mut first_loop = Vec::with_capacity(self.faces.len());
+        for face in &self.faces {
+            first_loop.push(loops.len() as u32);
+            for l in self.loops_of(face) {
+                let start = oriented.len();
+                let mut done: Vec<usize> = Vec::new();
+                for o in self.edges_of(l) {
+                    match run_of[o.edge as usize] {
+                        None => oriented.push(Oriented {
+                            edge: edge_map[o.edge as usize],
+                            forward: o.forward,
+                        }),
+                        Some((r, along)) if !done.contains(&r) => {
+                            done.push(r);
+                            oriented.push(Oriented {
+                                edge: new_edge(r),
+                                forward: o.forward == along,
+                            });
+                        }
+                        Some(_) => {}
+                    }
+                }
+                loops.push(Loop {
+                    first: start as u32,
+                    len: (oriented.len() - start) as u32,
+                });
+            }
+        }
+        for s in &smoothed {
+            let (from, to) = (s.vertices[0], s.vertices[s.vertices.len() - 1]);
+            edges.push([from, to].map(|v| vertex_map[v as usize]));
+            curves.push(Curve::Spline(self.splines.len() as u32));
+            self.splines.push(s.curve.clone());
+        }
+        for (face, first) in self.faces.iter_mut().zip(first_loop) {
+            face.first_loop = first;
+            face.origin = match vertex_map[face.origin as usize] {
+                NONE => {
+                    let o = oriented[loops[first as usize].first as usize];
+                    edges[o.edge as usize][usize::from(!o.forward)]
+                }
+                v => v,
+            };
+        }
+        let mut flags = gone.iter();
+        self.points.retain(|_| flags.next().is_some_and(|&g| !g));
+        let mut flags = gone.iter();
+        self.moved.retain(|_| flags.next().is_some_and(|&g| !g));
+        for n in &mut self.node_of {
+            if *n != NONE {
+                *n = vertex_map[*n as usize];
+            }
+        }
+        (self.edges, self.curves) = (edges, curves);
+        (self.loops, self.oriented) = (loops, oriented);
+        // A file that had chords keeps the digits of one that has (`step/writer.rs`), whatever is left of them.
+        let kept = if self.deviation > self.exact_deviation {
+            deviation.max(self.exact_deviation.next_up())
+        } else {
+            deviation
+        };
+        self.deviation = kept.min(self.deviation);
+    }
+
+    /// How far `curve` is from the surfaces of the two `faces` it runs between.
+    fn off_faces(&self, curve: &BSpline, faces: [u32; 2]) -> f64 {
+        let planes = faces.map(|f| Plane {
+            normal: self.faces[f as usize].normal,
+            offset: self.faces[f as usize].offset,
+        });
+        let sides: [Side; 2] =
+            std::array::from_fn(|i| match self.faces[faces[i] as usize].surface {
+                Surface::Curved(k) => Side::Curved(&self.curved[k as usize]),
+                _ => Side::Plane(&planes[i]),
+            });
+        off_curve(curve, &sides)
+    }
+
+    /// Does the outline of face `f` touch itself with the runs of `smoothed` (as `run_of` says which edge is part of
+    /// which) in the place of their chords? Every edge is taken as the polyline of a few points of it.
+    fn outline_touches_itself(
+        &self,
+        f: usize,
+        run_of: &[Option<(usize, bool)>],
+        smoothed: &[Smoothed],
+        (tolerance, max_nodes): (f64, usize),
+    ) -> bool {
+        let face = &self.faces[f];
+        for l in self.loops_of(face) {
+            let mut nodes: Vec<[f64; 3]> = Vec::new();
+            let mut ids: Vec<Option<u32>> = Vec::new();
+            let mut done: Vec<usize> = Vec::new();
+            for o in self.edges_of(l) {
+                let (id, mut points) = match run_of[o.edge as usize] {
+                    Some((r, along)) => {
+                        if done.contains(&r) {
+                            continue;
+                        }
+                        done.push(r);
+                        let curve = &smoothed[r].curve;
+                        let n = 2 * curve.points.len();
+                        let points: Vec<[f64; 3]> =
+                            (0..=n).map(|k| curve.point(k as f64 / n as f64)).collect();
+                        let forward = o.forward == along;
+                        (
+                            (self.edges.len() + r) as u32,
+                            if forward {
+                                points
+                            } else {
+                                points.into_iter().rev().collect()
+                            },
+                        )
+                    }
+                    None => {
+                        let e = o.edge as usize;
+                        let n = match self.curves[e] {
+                            Curve::Line => 1,
+                            Curve::Spline(i) => 2 * self.splines[i as usize].points.len(),
+                            Curve::Circle { .. } => 16,
+                        };
+                        let points = self.edge_points(e, n);
+                        (
+                            o.edge,
+                            if o.forward {
+                                points
+                            } else {
+                                points.into_iter().rev().collect()
+                            },
+                        )
+                    }
+                };
+                points.pop();
+                ids.extend(points.iter().map(|_| Some(id)));
+                nodes.extend(points);
+            }
+            // (a loop too long for `loop_touches_itself` to judge is not judged clear)
+            if nodes.len() > max_nodes || loop_touches_itself(&nodes, &ids, tolerance) {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -3095,6 +3661,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         max_distance,
         mean_distance,
         fitted: regions.fit,
+        tolerance,
         triangle_face,
         vertex_distance,
         node_of: brep_id[..vertices].to_vec(),
@@ -3498,8 +4065,9 @@ mod tests {
     use crate::MeshBuilder;
     use crate::planar::grow;
     use crate::testutil::{
-        arc, cube, holed_prism, polygon, prism, revolution, rounded_box, rounded_square,
-        slab_with_top_edge, square_with_round_hole, turn_by, uv_sphere, voxels,
+        arc, cube, holed_prism, model_of, polygon, prism, revolution, rounded_box, rounded_sector,
+        rounded_square, slab_with_top_edge, square_with_round_hole, turn_by, turned, uv_sphere,
+        voxels,
     };
 
     fn brep_of(triangles: &[[[f32; 3]; 3]], merge: bool) -> Brep {
@@ -5935,6 +6503,147 @@ mod tests {
                     let off = off_direction(&curve, t, along);
                     assert!(off < 1e-9, "scale {scale}, turn {angle}, end {t}: {off:e}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn two_edges_go_on_from_one_another_within_fifteen_degrees() {
+        // Two edges leave a corner in directions that are opposite where the curve goes straight on and turn by
+        // the angle between them and that.
+        let leave = |degrees: f64| {
+            let t = degrees.to_radians();
+            ([-1.0, 0.0, 0.0], [t.cos(), t.sin(), 0.0])
+        };
+        for degrees in [0.0, 0.01, 5.0, 10.0, 14.5] {
+            let (a, b) = leave(degrees);
+            assert!(goes_on(a, b), "{degrees} degrees");
+        }
+        for degrees in [15.5, 20.0, 45.0, 90.0, 180.0] {
+            let (a, b) = leave(degrees);
+            assert!(!goes_on(a, b), "{degrees} degrees");
+        }
+    }
+
+    #[test]
+    fn a_curve_that_wanders_off_its_chords_is_longer_than_they_are_and_is_not_kept() {
+        // Five corners on an arc of a circle of any size, each 7 degrees from the next: the cubic through them is
+        // the arc, a fraction of a per cent longer than the chords. Through the corners of a straight line it goes
+        // out and back between them (here by six times the length) and is no curve of these chords.
+        for scale in [0.1, 1.0, 10.0] {
+            let arc: Vec<[f64; 3]> = (0..5)
+                .map(|k| {
+                    let t = (7.0 * k as f64).to_radians();
+                    [scale * t.cos(), scale * t.sin(), 0.0]
+                })
+                .collect();
+            assert!(
+                is_no_longer(&BSpline::interpolate(&arc).unwrap(), &arc),
+                "arc, x{scale}"
+            );
+            let line: Vec<[f64; 3]> = (0..5)
+                .map(|k| [scale * 0.01 * k as f64, 0.0, 0.0])
+                .collect();
+            let wander: Vec<[f64; 3]> = (0..5)
+                .map(|k| {
+                    [
+                        scale * 0.01 * k as f64,
+                        scale * 0.04 * ((k % 2) as f64),
+                        0.0,
+                    ]
+                })
+                .collect();
+            let curve = BSpline::interpolate(&wander).unwrap();
+            assert!(!is_no_longer(&curve, &line), "wander, x{scale}");
+            assert!(
+                is_no_longer(&BSpline::interpolate(&line).unwrap(), &line),
+                "line, x{scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_curve_passes_by_every_corner_in_order_or_it_is_not_kept() {
+        for scale in [0.1, 1.0, 10.0] {
+            let corners: Vec<[f64; 3]> = (0..6)
+                .map(|k| [scale * k as f64, scale * (k * k) as f64 * 0.1, 0.0])
+                .collect();
+            let curve = BSpline::interpolate(&corners).unwrap();
+            let limit = 1e-6 * scale;
+            assert!(
+                passes_in_order(&curve, &corners, limit),
+                "in order, x{scale}"
+            );
+            let mut swapped = corners.clone();
+            swapped.swap(2, 3);
+            assert!(
+                !passes_in_order(&curve, &swapped, limit),
+                "swapped, x{scale}"
+            );
+            let mut off = corners.clone();
+            off[3][2] += 1e-3 * scale;
+            assert!(
+                !passes_in_order(&curve, &off, limit),
+                "off by a thousandth of the size, x{scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_outline_whose_curve_runs_through_another_edge_touches_itself_and_one_too_long_is_not_judged_clear()
+     {
+        use std::f64::consts::FRAC_PI_2;
+        for scale in [0.1, 1.0, 10.0] {
+            for angles in [[0.0; 3], [0.5, -0.9, 1.3]] {
+                let sector =
+                    rounded_sector((20.0 * scale, FRAC_PI_2, 10.0 * scale), scale, (36, 24));
+                let solid =
+                    crate::solid::prepare(&model_of(&turned(&sector, angles, [0.0; 3]))).unwrap();
+                let mut brep = solid.brep_chords(true, true, true, true, false).unwrap();
+                let at = format!("x{scale}, turned {angles:?}");
+                let none = vec![None; brep.edges.len()];
+                let spline = brep
+                    .curves
+                    .iter()
+                    .position(|c| matches!(c, Curve::Spline(_)))
+                    .expect("a spline edge");
+                let Curve::Spline(curve) = brep.curves[spline] else {
+                    unreachable!()
+                };
+                let faces: Vec<usize> = (0..brep.faces.len())
+                    .filter(|&f| {
+                        brep.loops_of(&brep.faces[f])
+                            .iter()
+                            .flat_map(|l| brep.edges_of(l))
+                            .any(|o| o.edge as usize == spline)
+                    })
+                    .collect();
+                assert_eq!(faces.len(), 2, "{at}");
+                let judge = |brep: &Brep, f: usize, limit: usize| {
+                    brep.outline_touches_itself(f, &none, &[], (brep.tolerance, limit))
+                };
+                for &f in &faces {
+                    assert!(!judge(&brep, f, MAX_TOUCH_NODES), "{at}: face {f} as it is");
+                    assert!(
+                        judge(&brep, f, 3),
+                        "{at}: face {f}, an outline over the limit"
+                    );
+                }
+                // The curve bent through a corner of the edge across the outline from it.
+                let ring = brep
+                    .edges_of(&brep.loops_of(&brep.faces[faces[0]])[0])
+                    .to_vec();
+                let at_spline = ring.iter().position(|o| o.edge as usize == spline).unwrap();
+                let across = ring[(at_spline + ring.len() / 2) % ring.len()];
+                let corner = brep.points
+                    [brep.edges[across.edge as usize][usize::from(!across.forward)] as usize];
+                let points = &mut brep.splines[curve as usize].points;
+                let last = points.len() - 2;
+                points[2..last].fill(corner);
+                assert!(
+                    judge(&brep, faces[0], MAX_TOUCH_NODES),
+                    "{at}: the curve runs through an edge"
+                );
             }
         }
     }
