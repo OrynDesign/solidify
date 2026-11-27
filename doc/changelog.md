@@ -14,6 +14,14 @@ in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadm
   nothing reads (the nearest point of the surface for the points that cannot raise the two numbers that the check reads, the plane of a seed that nothing joined, the plane fitted again to the same triangles) is
   no longer computed, and a few loops are written out. What takes the time now: the search for blends (`--nurbs`, a fifth to two thirds of a conversion on the parts with fillets)
   and the fit of the surfaces.
+- **Cylinders that touch each other, and the flat faces beside them, are exactly tangent.** Two cylinders that continue one another (the two sides of a slot, a pin
+  and its hole, an S) used to be left a hairline apart, which lost the flat faces made tangent to the first one, and a joint 0.01 degrees off is where Press/Pull in
+  Fusion works 12% of the time instead of 73%. They now move together by the least that closes every gap, and the end of a slot takes the radius of its walls. On the 46 CAD parts
+  of the truth bench (medium mesh) the faces beside a joint that is a hundredth of a degree off or more go from 201 to 164, the share of faces expected to work in Press/Pull
+  from 56.0% to 56.9%; 14 files change, none with more faces. Not tried in Fusion. See [the note](design/rounds-design.md).
+- **A search that finds nothing stops sooner.** The search by fitting gives up after ten million evaluations with no face found and keeps what it had, where it used to spend
+  its whole limit on a model with no surface to find: the model A and the model B take 0.81 and 0.76 of the CPU, the seven real models 0.89 and the dev half of the corpus 0.85,
+  with the same files; the 138 meshes of the truth bench are the same files at 0.97 to 1.00 of the CPU.
 - **The pieces of one cylinder or torus become one face.** When the search finds a cylinder or a torus in two pieces that touch and one surface fits the
   corners of both, the program now writes one face (after the faces are made exact, and only where that leaves fewer faces), and the arcs of a step at the
   top of a peg count as one end of the cylinder, so that a peg with a stepped top is no longer refused. On the 46 CAD parts of the truth bench (medium mesh)

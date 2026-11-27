@@ -13,12 +13,17 @@ and (optionally, with ADSK_STUBS_DIR) that every API name the script uses exists
     ADSK_STUBS_DIR=/path/to/adsk-package/adsk python3 -m unittest scripts/test_fusion_probe_flow.py   (names against the stubs)
 """
 import ast
+import gc
+import glob
 import importlib.util
 import json
 import os
 import sys
+import shutil
 import tempfile
+import types
 import unittest
+import warnings
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -79,7 +84,38 @@ class FlowCase(unittest.TestCase):
 
     def progress(self):
         with open(os.path.join(self.out, "fusion_progress.jsonl"), encoding="utf-8") as f:
-            return [json.loads(line) for line in f]
+            return [json.loads(line) for line in f if line.strip()]  # a resumed run starts on a new line
+
+    def fake_time(self):
+        """The seconds of the tests and the real time of the log on the fake clock (only what a feature adds moves it)."""
+        patch = mock.patch.object(self.probe, "time", types.SimpleNamespace(perf_counter=lambda: fake.CLOCK["now"], time=lambda: 1.7e9 + fake.CLOCK["now"]))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def die_when(self, name, die):
+        """The first run of `name.step` stops as if Fusion had hung and been closed: when `die(kind, size_mm, entity)` is true the call
+        never returns, and the files of the output folder stay as they were at that moment (a dead process writes nothing more)."""
+        fake.STATE["scenarios"][name] = fake.Scenario(die=die)
+        saved = os.path.join(self.tmp.name, "at-death")
+
+        def freeze():
+            shutil.rmtree(saved, ignore_errors=True)
+            shutil.copytree(self.out, saved)
+
+        fake.STATE["on_death"] = freeze
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)  # the dead run never closed its progress file
+            with self.assertRaises(fake.ProcessDied):
+                self.probe.run({})
+            gc.collect()
+        shutil.rmtree(self.out)
+        shutil.copytree(saved, self.out)
+
+    def restart_fusion(self):
+        """A new Fusion, the same folders and files; the fake clock goes on (the maintainer took his time)."""
+        now = fake.CLOCK["now"]
+        fake.x_reset(folder=self.steps, scenarios={})
+        fake.CLOCK["now"] = now + 5000.0
 
     def assertClean(self):
         self.assertEqual(fake.STATE["documents"], [], "a document was left open")
@@ -199,7 +235,9 @@ class FullRunTests(FlowCase):
             if label.split("#")[0] not in firsts:
                 firsts.append(label.split("#")[0])
         self.assertEqual(firsts, ["cerchio", "segmento", "cilindro", "piano"])
-        self.assertTrue(all(label.endswith("#1") for label in order[: 6 + 6 + 2 + 2]))  # the first target of every class comes first
+        self.assertTrue(all(label.endswith("#1") for label in order[: 6 + 6]))  # the first target of every edge class comes first
+        edges = len([1 for label in order if label.split("#")[0] in ("cerchio", "segmento")])
+        self.assertTrue(all(label.split("#")[0] in ("cilindro", "piano") for label in order[edges:]))  # then the faces: a Press/Pull that hangs costs the least
 
     def test_a_chain_and_a_scan_that_skips_edges(self):
         self.add_models("big.step")
@@ -335,7 +373,7 @@ class RobustnessTests(FlowCase):
         self.assertTrue(all(t.get("reopened") for t in pulls[:3]))
         self.assertIn("gave_up", pulls[3])
         self.assertEqual(m["summary"]["dirty"], 4)
-        self.assertEqual(sum(len(e["tests"]) for e in m["sample"]["edges"]), 12)  # cerchio#1 and segmento#1 came before the first face
+        self.assertEqual(sum(len(e["tests"]) for e in m["sample"]["edges"]), 60)  # every edge test comes before the first face
         self.assertEqual(len([ln for ln in self.progress() if ln["event"] == "reopen"]), 4)
         self.assertClean()
 
@@ -522,6 +560,385 @@ class HardeningTests(FlowCase):
         self.assertEqual(r["control"]["design_intent_after"], "part")
 
 
+CYLINDER_PULL = lambda kind, size, entity: kind == "pull" and size > 0 and entity.x_spec["s"] == "cylinder"
+
+
+class SlowTests(FlowCase):
+    def test_a_slow_face_and_then_a_slow_model_skip_the_tests_that_would_follow(self):
+        self.add_models("good.step")
+        fake.STATE["scenarios"] = {"good.step": fake.Scenario(delay=lambda kind, size, entity: 20.0 if kind == "pull" and size > 0 else 0.0)}
+        self.fake_time()
+        self.go(time_limit_s=3600)
+        m = self.report()["models"][0]
+        faces = {f["id"]: f["tests"] for f in m["sample"]["faces"]}
+        self.assertEqual(faces["cilindro#1"]["pull+0.1"]["seconds"], 20.0)
+        for face in ("cilindro#1", "piano#1", "piano#2"):  # slow on the first test: the second one is not tried
+            self.assertEqual(faces[face]["pull-0.1"], {"skipped": "lenta"})
+        for face in ("piano#3", "piano#4"):  # three slow tests in the model: no more Press/Pull
+            self.assertEqual(faces[face], {"pull+0.1": {"skipped": "modello lento"}, "pull-0.1": {"skipped": "modello lento"}})
+        edges = [t for e in m["sample"]["edges"] for t in e["tests"].values()]
+        self.assertEqual((len(edges), any("skipped" in t for t in edges)), (60, False))  # the edge tests are all done, and came first
+        s = m["summary"]
+        self.assertEqual((s["tried"], s["skipped"], s["not_run"], m["status"]), (63, 7, 0, "ok"))
+        lines = self.progress()
+        ops = [(ln["op"], ln["target"]) for ln in lines if ln["event"] == "op_start" and ln["model"] == "good.step"]
+        self.assertEqual(len(ops), 63)
+        self.assertTrue(all(label.split("#")[0] in ("cerchio", "segmento") for _, label in ops[:60]))
+
+    def test_slow_s_and_slow_max_are_the_kits_to_set_per_file(self):
+        self.add_models("a-fast.step", "b-slow.step")
+        slow = lambda kind, size, entity: 20.0 if kind == "pull" else 0.0
+        fake.STATE["scenarios"] = {"a-fast.step": fake.Scenario(delay=slow), "b-slow.step": fake.Scenario(delay=slow)}
+        self.fake_time()
+        self.go(time_limit_s=3600, files={"a-": {"slow_s": 30}, "b-": {"slow_max": 1}})
+        a, b = self.report()["models"]
+        self.assertEqual(a["summary"]["skipped"], 0)  # 20 s is not slow when the limit is 30
+        self.assertEqual(b["summary"]["skipped"], 9)  # one slow test is enough: cilindro#1 pull-0.1 (same face), then the 4 planes x 2 pulls (slow model)
+
+    def test_a_run_without_slow_tests_is_as_before(self):
+        self.add_models("good.step")
+        self.go()
+        s = self.report()["models"][0]["summary"]
+        self.assertEqual((s["skipped"], s["hangs"], s["tried"]), (0, 0, 70))
+        self.assertEqual(self.report()["hangs"], [])
+
+
+class BlockTests(FlowCase):
+    """Fusion hangs inside a call and the maintainer closes it: the second run on the same folder resumes."""
+
+    def reference(self):
+        """The report of the same two models without any block."""
+        self.add_models("a.step", "b.step")
+        fake.STATE["scenarios"] = {}
+        self.go()
+        reference = self.report()
+        fake.x_reset(folder=self.steps, scenarios={})
+        return reference
+
+    def blocked_run(self, name="a.step"):
+        fake.STATE["scenarios"] = {}
+        self.fake_time()
+        self.die_when(name, CYLINDER_PULL)
+        r = self.report()
+        self.assertEqual(r["status"], "in_corso")  # what Fusion left: the plan and every test done, and no run_end
+        self.assertNotEqual(self.progress()[-1]["event"], "run_end")
+        self.assertEqual(self.progress()[-1]["event"], "op_start")
+        self.restart_fusion()
+
+    def test_the_second_run_resumes_records_the_block_and_redoes_nothing(self):
+        reference = self.reference()
+        self.blocked_run()
+        self.go()
+        r = self.report()
+        self.assertEqual(len(fake.STATE["questions"]), 1)  # asked, and yes is the default
+        self.assertEqual((r["status"], [m["status"] for m in r["models"]]), ("completo", ["ok", "ok"]))
+        self.assertEqual(r["hangs"], [{"model": "a.step", "where": "op_start", "op": "pull+0.1", "target": "cilindro#1", "seconds": 5000.0, "by": "manuale"}])
+        a = r["models"][0]
+        cyl = next(f for f in a["sample"]["faces"] if f["id"] == "cilindro#1")
+        self.assertEqual(cyl["tests"], {"pull+0.1": {"ok": False, "hang": True, "error": L.HANG_TEXT, "seconds": 5000.0}, "pull-0.1": {"skipped": "lenta"}})
+        self.assertEqual((a["summary"]["hangs"], a["summary"]["skipped"], a["summary"]["tried"]), (1, 1, 60 + 1 + 8))  # the block counts as tried and failed
+        # no test was done twice: the control (4), the four planes of a.step (8) and the 70 of b.step
+        self.assertEqual(len(fake.STATE["feature_calls"]), 4 + 8 + 70)
+        done = [(ln["model"], ln["op"], ln["target"]) for ln in self.progress() if ln["event"] == "op_start" and ln["model"] in ("a.step", "b.step")]
+        self.assertEqual(len(done), len(set(done)))  # the log of both runs: no test started twice
+        self.assertEqual([ln["event"] for ln in self.progress()].count("model_resume"), 1)
+        resume = next(ln for ln in self.progress() if ln["event"] == "resume")
+        self.assertEqual((resume["model"], resume["op"], resume["target"]), ("a.step", "pull+0.1", "cilindro#1"))
+        times = [ln["t"] for ln in self.progress()]
+        self.assertEqual(times, sorted(times))  # the clock of the log goes on across the two runs
+        # the results are those of a run with no block, but for the test that hung and the one skipped after it
+        for model, ref in zip(r["models"], reference["models"]):
+            for kind in ("edges", "faces"):
+                for rec, ref_rec in zip(model["sample"][kind], ref["sample"][kind]):
+                    for oid, t in rec["tests"].items():
+                        if not (t.get("hang") or t.get("skipped")):
+                            self.assertEqual((t["ok"], t.get("error")), (ref_rec["tests"][oid]["ok"], ref_rec["tests"][oid].get("error")), (rec["id"], oid))
+        with open(os.path.join(self.out, "fusion_report.md"), encoding="utf-8") as f:
+            md = f.read()
+        self.assertIn("**BLOCCHI DI FUSION: 1.**", md)
+        self.assertIn("prova pull+0.1 su cilindro#1", md)
+        self.assertIn("BLOCCHI DI FUSION: 1", fake.STATE["messages"][-1])
+        self.assertClean()
+
+    def test_no_answers_resume_false_and_a_different_kit_start_again(self):
+        self.add_models("a.step", "b.step")
+        self.blocked_run()
+        fake.STATE["answer"] = fake.DialogResults.DialogNo
+        self.go()
+        r = self.report()
+        self.assertEqual((len(fake.STATE["questions"]), r["hangs"], r["status"]), (1, [], "completo"))
+        self.assertEqual(len(fake.STATE["feature_calls"]), 4 + 70 + 70)  # all again
+        self.blocked_run()
+        self.go(resume=False)  # answered in advance: no question
+        self.assertEqual(fake.STATE.get("questions", []), [])
+        self.assertEqual((self.report()["hangs"], len(fake.STATE["feature_calls"])), ([], 4 + 70 + 70))
+        self.blocked_run()
+        self.go(resume=True)
+        self.assertEqual((fake.STATE.get("questions", []), len(self.report()["hangs"])), ([], 1))
+        self.blocked_run()
+        self.add_models("c.step")  # another kit: the report found is not of these files
+        self.go()
+        self.assertEqual((fake.STATE.get("questions", []), self.report()["hangs"]), ([], []))
+
+    def old_files(self):
+        return sorted(os.path.basename(p) for p in glob.glob(os.path.join(self.out, "*.old-*")))
+
+    def test_a_question_closed_with_the_x_resumes(self):
+        self.add_models("a.step", "b.step")
+        for closed in (fake.DialogResults.DialogCancel, fake.DialogResults.DialogError):  # whatever the window gives back that is not No
+            self.blocked_run()
+            fake.STATE["answer"] = closed
+            self.go()
+            self.assertEqual(len(self.report()["hangs"]), 1, closed)
+            self.assertEqual(self.old_files(), [])  # resumed: nothing set aside
+            fake.x_reset(folder=self.steps, scenarios={})
+
+    def test_a_file_replaced_after_the_block_is_another_kit_and_the_old_report_is_set_aside(self):
+        self.add_models("a.step", "b.step")
+        self.blocked_run("b.step")  # a.step is finished, b.step is the one in progress
+        with open(os.path.join(self.steps, "a.step"), "wb") as f:
+            f.write(b"ISO-10303-21; not the file that was there")  # same name, another size
+        self.go()
+        r = self.report()
+        self.assertEqual(fake.STATE.get("questions", []), [])  # no question: not the same kit
+        self.assertEqual((r["hangs"], r["status"], len(fake.STATE["feature_calls"])), ([], "completo", 4 + 70 + 70))
+        old = self.old_files()
+        self.assertEqual([n.split(".old-")[0] for n in old], ["fusion_progress.jsonl", "fusion_report.json", "fusion_report.md"])
+        with open(os.path.join(self.out, [n for n in old if n.startswith("fusion_report.json")][0]), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["status"], "in_corso")  # the unfinished report, whole
+        self.assertEqual(sorted(r["set_aside"]), old)
+        self.assertIn("messa da parte", self.markdown())
+        self.assertIn(old[0], fake.STATE["messages"][-1])
+
+    def test_a_file_that_was_not_started_can_change_without_stopping_the_resume(self):
+        self.add_models("a.step", "b.step")
+        self.blocked_run()  # stopped in a.step: b.step has not been touched
+        with open(os.path.join(self.steps, "b.step"), "wb") as f:
+            f.write(b"ISO-10303-21; another one")
+        self.go()
+        self.assertEqual((len(fake.STATE["questions"]), len(self.report()["hangs"]), self.old_files()), (1, 1, []))
+
+    def test_every_way_of_starting_again_over_an_unfinished_report_sets_it_aside(self):
+        self.add_models("a.step", "b.step")
+        self.blocked_run()
+        fake.STATE["answer"] = fake.DialogResults.DialogNo  # the answer No
+        self.go()
+        self.assertEqual(len(self.old_files()), 3)
+        self.blocked_run()
+        self.go(resume=False)  # `resume` false
+        self.assertEqual(len(self.old_files()), 6)
+        self.blocked_run()
+        self.go(resume=True)  # resumed: nothing new aside
+        self.assertEqual(len(self.old_files()), 6)
+        self.go(resume=False)  # a finished report is replaced as always
+        self.assertEqual(len(self.old_files()), 6)
+        self.assertNotIn("set_aside", self.report())
+
+    def test_the_plan_is_in_the_report_before_the_first_test_and_a_block_in_the_first_test_resumes(self):
+        self.add_models("a.step")
+        fake.STATE["scenarios"] = {}
+        self.fake_time()
+        self.die_when("a.step", lambda kind, size, entity: True)  # the very first test never returns
+        m = self.report()["models"][0]
+        self.assertEqual((m["status"], m["sample"]["planned_tests"]), ("in_corso", 70))
+        self.assertEqual((len(m["sample"]["edges"]), len(m["sample"]["faces"])), (10, 5))
+        self.assertEqual([t for rec in m["sample"]["edges"] + m["sample"]["faces"] for t in rec["tests"]], [])
+        self.restart_fusion()
+        self.go()
+        r = self.report()
+        self.assertEqual([(h["op"], h["target"]) for h in r["hangs"]], [("chamfer1", "cerchio#1")])
+        self.assertEqual((r["status"], r["models"][0]["summary"]["hangs"], r["models"][0]["summary"]["skipped"]), ("completo", 1, 5))  # the other five tests of that edge are skipped
+        self.assertEqual(len(fake.STATE["feature_calls"]), 4 + 70 - 1 - 5)
+
+    def test_a_stop_outside_a_test_ends_that_model_and_the_run_goes_on(self):
+        self.add_models("a.step", "b.step")
+        self.blocked_run()
+        path = os.path.join(self.out, "fusion_progress.jsonl")
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        with open(path, "w", encoding="utf-8") as f:  # the process died in the scan of a second import, not in a test
+            f.write("\n".join(lines[:-1] + ['{"t": 99.0, "event": "scan_start", "model": "a.step"}', '{"t": 99.5, "ev']) + "\n")  # and the last line is cut
+        self.go()
+        r = self.report()
+        a, b = r["models"]
+        self.assertEqual((a["status"], b["status"], r["status"]), ("parziale", "ok", "parziale"))
+        self.assertIn("fuori da una prova (ultimo evento: scan_start)", a["partial_reason"])
+        self.assertEqual((r["hangs"][0]["op"], r["hangs"][0]["where"]), (None, "scan_start"))
+        self.assertIn("fermo fuori da una prova", self.markdown())
+        self.assertClean()
+
+    def markdown(self):
+        with open(os.path.join(self.out, "fusion_report.md"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_outside_control_closes_fusion_and_its_line_gives_the_time(self):
+        self.add_models("a.step", "b.step")
+        self.blocked_run()
+        path = os.path.join(self.out, "fusion_progress.jsonl")
+        with open(path, encoding="utf-8") as f:
+            wall = json.loads(f.read().splitlines()[-1])["wall"]
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"event": "watchdog_kill", "wall": wall + 245.0}) + "\n")
+        self.go()
+        h = self.report()["hangs"][0]
+        self.assertEqual((h["op"], h["seconds"], h["by"]), ("pull+0.1", 245.0, "watchdog"))
+
+    def test_a_second_block_in_the_resumed_run_is_resumed_in_its_turn(self):
+        self.add_models("a.step", "b.step")
+        self.blocked_run()
+        self.die_when("b.step", lambda kind, size, entity: kind == "pull" and size < 0 and entity.x_spec["s"] == "plane")
+        self.restart_fusion()
+        self.go()
+        r = self.report()
+        self.assertEqual([(h["model"], h["op"]) for h in r["hangs"]], [("a.step", "pull+0.1"), ("b.step", "pull-0.1")])
+        self.assertEqual((r["status"], [m["status"] for m in r["models"]]), ("completo", ["ok", "ok"]))
+
+
+class TargetTests(FlowCase):
+    """The targets of the kit: `targets/NAME.json` beside the config.json, or the file that a `files` entry names."""
+
+    def write_targets(self, rel, faces=(), edges=()):
+        path = os.path.join(self.steps, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"schema": "solidify-probe-targets", "version": 1, "file": "good.step", "frame": "step", "faces": list(faces), "edges": list(edges)}, f)
+
+    FACES = [
+        {"point_mm": [3, 3, 10], "kind": "plane", "area_mm2": 300.0, "why": "top face"},
+        {"point_mm": [13, 10, 5], "kind": "cylinder", "why": "wall of the hole"},
+        {"point_mm": [10, 10, 5], "kind": "plane", "why": "inside the hole: no face there"},
+        {"point_mm": [3, 3, 10], "kind": "cone", "why": "a plane where a cone was asked"},
+        {"point_mm": [10, -5, 0], "kind": "plane", "why": "turned: Fusion's (10, 0, 5) is on the front face"},
+    ]
+
+    def test_the_convention_finds_by_position_in_both_frames_and_counts_what_is_not_found(self):
+        self.add_models("good.step", "other.step")
+        self.write_targets("targets/good.json", faces=self.FACES)
+        self.go()
+        good, other = self.report()["models"]
+        t = good["targets"]
+        self.assertEqual((t["source"], t["path"], t["only"], t["total"], t["found"], t["not_found"], t["notes"]), ("convenzione", "targets/good.json", True, 5, 3, 2, []))
+        faces = good["sample"]["faces"]
+        self.assertEqual([f["id"] for f in faces], ["bersaglio-faccia#%d" % k for k in range(1, 6)])
+        self.assertEqual([f["target"]["found"] for f in faces], [True, True, False, False, True])
+        self.assertEqual([f["target"].get("turned") for f in faces], [False, False, None, None, True])
+        self.assertEqual((faces[0]["class"], faces[1]["class"], faces[4]["class"]), ("piano", "cilindro", "piano"))
+        self.assertEqual(faces[2]["target"]["reason"], "nessuna faccia nel punto")
+        self.assertEqual(faces[3]["target"]["reason"], "tipo diverso (trovato: plane)")
+        self.assertEqual(faces[3]["tests"], {})  # not found: not tried
+        self.assertEqual((faces[0]["target"]["index"], faces[0]["target"]["why"]), (1, "top face"))
+        self.assertEqual(sorted(faces[1]["tests"]), ["pull+0.1", "pull-0.1"])
+        self.assertEqual(faces[1]["radius_mm"], 3.0)
+        self.assertEqual(good["sample"]["edges"], [])  # only the targets: no random sample
+        self.assertEqual((good["sample"]["planned_tests"], good["summary"]["tried"], good["status"]), (6, 6, "ok"))
+        self.assertEqual(sorted(good["summary"]["by_class"]), ["bersaglio"])
+        self.assertNotIn("targets", other)  # a file with no list of its own: the random sample, the report as ever
+        self.assertGreater(len(other["sample"]["edges"]), 0)
+        md = self.markdown()
+        self.assertIn("Bersagli (da convenzione, `targets/good.json`, solo i bersagli): trovati 3 su 5", md)
+        self.assertIn("| bersagli del kit |", md)
+        self.assertIn("bersagli trovati/totali", md)
+        self.assertClean()
+
+    def markdown(self):
+        with open(os.path.join(self.out, "fusion_report.md"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_entry_of_files_can_add_the_random_sample_or_name_another_file(self):
+        self.add_models("good.step")
+        self.go()
+        sampled = next(f for f in self.report()["models"][0]["sample"]["faces"] if f["class"] == "piano")  # a face that the random sample takes
+        top = {"point_mm": sampled["point_mm"], "kind": "plane", "why": "a face that is also sampled"}
+        fake.x_reset(folder=self.steps)
+        self.write_targets("targets/good.json", faces=[top])
+        self.go(files={"good": {"targets_only": False}})
+        m = self.report()["models"][0]
+        self.assertEqual((m["targets"]["only"], m["targets"]["source"]), (False, "convenzione"))
+        indexes = [f["index"] for f in m["sample"]["faces"]]
+        self.assertEqual(len(indexes), len(set(indexes)))  # no face twice: the target took the place of the sampled one
+        self.assertEqual(m["sample"]["faces"][0]["id"], "bersaglio-faccia#1")  # the targets first
+        self.assertEqual(len(m["sample"]["faces"]), 1 + 5)  # the target, and the usual sample of four planes and a cylinder without it
+        self.assertGreater(len(m["sample"]["edges"]), 0)
+        fake.x_reset(folder=self.steps)
+        self.write_targets("elsewhere/list.json", faces=[top])
+        self.go(files={"good": {"targets": "elsewhere/list.json"}})
+        m = self.report()["models"][0]
+        self.assertEqual((m["targets"]["source"], m["targets"]["path"], m["targets"]["only"], m["targets"]["found"]), ("config", "elsewhere/list.json", False, 1))  # a named file: the sample too, unless targets_only
+        fake.x_reset(folder=self.steps)
+        self.go(files={"good": {"targets": "elsewhere/list.json", "targets_only": True}})
+        self.assertEqual(self.report()["models"][0]["sample"]["edges"], [])
+
+    def test_a_list_that_is_missing_or_does_not_read_is_said_and_the_random_sample_is_used(self):
+        self.add_models("good.step")
+        self.go(files={"good": {"targets": "nope.json"}})
+        m = self.report()["models"][0]
+        self.assertIn("non si legge", m["targets"]["error"])
+        self.assertEqual(m["targets"]["only"], False)
+        self.assertGreater(len(m["sample"]["edges"]), 0)
+        self.assertTrue(any("nope.json" in w for w in self.report()["config_warnings"]))
+        self.assertIn("NON USATI", self.markdown())
+        os.makedirs(os.path.join(self.steps, "targets"))
+        with open(os.path.join(self.steps, "targets", "good.json"), "w", encoding="utf-8") as f:
+            f.write("{not json")
+        fake.x_reset(folder=self.steps)
+        self.go()
+        self.assertIn("non si legge", self.report()["models"][0]["targets"]["error"])
+        self.assertGreater(len(self.report()["models"][0]["sample"]["edges"]), 0)
+
+    def test_targets_only_without_any_list_is_said_and_samples(self):
+        self.add_models("good.step")
+        self.go(files={"good": {"targets_only": True}})
+        m = self.report()["models"][0]
+        self.assertEqual(m["targets"]["error"], "targets_only senza file di bersagli")
+        self.assertGreater(len(m["sample"]["edges"]), 0)
+
+    def test_an_edge_target_is_tried_even_where_the_sample_would_not_take_it(self):
+        self.add_models("good.step")
+        self.write_targets("targets/good.json", edges=[{"mid_mm": [13, 10, 10], "length_mm": 18.85, "kind": "circle", "why": "rim of the hole"}, {"mid_mm": [10, 10, 10], "kind": "line", "why": "nothing there"}])
+        self.go()
+        m = self.report()["models"][0]
+        edge = m["sample"]["edges"][0]
+        self.assertEqual((edge["id"], edge["class"], edge["target"]["found"]), ("bersaglio-spigolo#1", "cerchio", True))
+        self.assertEqual(sorted(edge["tests"]), sorted(o["id"] for o in L.edge_ops(L.DEFAULTS)))
+        self.assertEqual(edge["faces"][0]["type"], "piano")
+        self.assertEqual(m["sample"]["edges"][1]["target"]["reason"], "nessuno spigolo nel punto")
+        self.assertEqual((m["targets"]["total"], m["targets"]["found"], m["summary"]["tried"]), (2, 1, 6))
+
+    def test_the_search_by_position_is_asked_in_centimetres(self):
+        self.add_models("good.step")
+        self.write_targets("targets/good.json", faces=[self.FACES[0]])  # the point is [3, 3, 10] mm
+        self.go()
+        point, tolerance = fake.STATE["finds"][0]
+        self.assertEqual(tuple(round(v, 9) for v in point), (0.3, 0.3, 1.0))  # the API speaks cm
+        self.assertAlmostEqual(tolerance, 1e-4 * 3.0, places=12)  # 1e-4 of the diagonal of the 20 x 20 x 10 mm block, 3 cm
+
+    def test_what_the_component_finds_in_another_body_is_not_a_target_of_the_main_one(self):
+        self.add_models("good.step")
+        fake.STATE["scenarios"] = {"good.step": fake.Scenario(second_body=3.0)}  # a second block 30 mm to the side, with the same tempIds
+        self.write_targets("targets/good.json", faces=[{"point_mm": [33, 3, 10], "kind": "plane", "why": "top of the other body"}, {"point_mm": [3, 3, 10], "kind": "plane", "why": "top of the main body"}])
+        self.go()
+        faces = self.report()["models"][0]["sample"]["faces"]
+        self.assertEqual([f["target"]["found"] for f in faces], [False, True])
+        self.assertEqual(faces[0]["target"]["reason"], "nessuna faccia nel punto")
+        self.assertEqual(faces[1]["index"], 0)
+
+    def test_when_the_search_by_position_fails_on_every_target_the_model_gets_the_random_sample(self):
+        self.add_models("good.step")
+        self.write_targets("targets/good.json", faces=self.FACES[:2])
+
+        def broken(self, *args):
+            raise AttributeError("no such method")
+
+        with mock.patch.object(fake.Component, "findBRepUsingPoint", broken):
+            self.go()
+        m = self.report()["models"][0]
+        self.assertEqual((m["targets"]["found"], m["targets"]["only"]), (0, False))
+        self.assertIn("errore su tutti i bersagli", m["targets"]["notes"][-1])
+        self.assertTrue(all("AttributeError" in f["target"]["reason"] for f in m["sample"]["faces"][:2]))
+        self.assertGreater(m["summary"]["tried"], 0)  # the random sample was tried: the run was not wasted
+        self.assertEqual(len(m["sample"]["edges"]), 10)
+
+
 # ---------------------------------------------------------------------------------------------- the names of the API
 
 # every member of Fusion's API that SolidifyProbe.py and the fake use: {class: members}; the names marked in NEWER are
@@ -556,7 +973,7 @@ API_USED = {
     "core.SurfaceEvaluator": ["getNormalAtPoint"],
     "fusion.Design": ["rootComponent", "allComponents", "timeline", "designType", "designIntent", "unitsManager"],
     "fusion.Components": ["count", "item"],
-    "fusion.Component": ["bRepBodies", "features", "sketches", "xYConstructionPlane", "entityToken"],
+    "fusion.Component": ["bRepBodies", "features", "sketches", "xYConstructionPlane", "entityToken", "findBRepUsingPoint"],
     "fusion.BRepBodies": ["count", "item"],
     "fusion.BRepBody": ["faces", "edges", "volume", "area", "isSolid", "isValid", "name", "parentComponent", "preciseBoundingBox", "boundingBox"],
     "fusion.BRepFaces": ["count", "item"],
@@ -594,12 +1011,13 @@ ENUMS = {
     "core.SurfaceTypes": ["PlaneSurfaceType", "CylinderSurfaceType", "ConeSurfaceType", "SphereSurfaceType", "TorusSurfaceType", "NurbsSurfaceType", "EllipticalCylinderSurfaceType", "EllipticalConeSurfaceType"],
     "core.Curve3DTypes": ["Line3DCurveType", "Arc3DCurveType", "Circle3DCurveType", "NurbsCurve3DCurveType", "Ellipse3DCurveType", "EllipticalArc3DCurveType", "InfiniteLine3DCurveType"],
     "core.DocumentTypes": ["FusionDesignDocumentType"],
-    "core.DialogResults": ["DialogOK"],
-    "core.MessageBoxButtonTypes": ["OKButtonType"],
+    "core.DialogResults": ["DialogOK", "DialogNo"],
+    "core.MessageBoxButtonTypes": ["OKButtonType", "YesNoButtonType"],
     "core.MessageBoxIconTypes": ["InformationIconType", "WarningIconType"],
     "fusion.FeatureHealthStates": ["HealthyFeatureHealthState", "WarningFeatureHealthState", "ErrorFeatureHealthState", "SuppressedFeatureHealthState", "RolledBackFeatureHealthState", "UnknownFeatureHealthState"],
     "fusion.DesignTypes": ["DirectDesignType", "ParametricDesignType"],
     "fusion.FeatureOperations": ["NewBodyFeatureOperation", "CutFeatureOperation"],
+    "fusion.BRepEntityTypes": ["BRepFaceEntityType", "BRepEdgeEntityType"],
 }
 ENUMS_NEWER = {("core.Curve3DTypes", "Polyline3DCurveType"), ("fusion.DesignIntentTypes", "PartDesignIntentType"), ("fusion.DesignIntentTypes", "AssemblyDesignIntentType"), ("fusion.DesignIntentTypes", "HybridDesignIntentType")}
 # attribute names that are not API: methods of dict, list, str, file and the standard library modules the script imports

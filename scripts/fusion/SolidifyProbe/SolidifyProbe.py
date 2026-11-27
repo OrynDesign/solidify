@@ -9,6 +9,7 @@ You pick a folder; for every *.step / *.stp in it the script imports the file in
 did by hand (chamfer, fillet, Press/Pull, each undone afterwards), closes the document WITHOUT saving, and writes
 fusion_report.json and fusion_report.md (plus fusion_progress.jsonl, one line before every operation).
 Nothing of yours is modified or saved and nothing is sent anywhere. Install and run: doc/building.md, "Fusion probe".
+If Fusion hangs and is closed, running the script again on the same folders resumes the run (the test that hung is recorded as a block).
 
 Every length of the Fusion API is in centimetres; here everything that is written is in millimetres.
 The logic that needs no Fusion (sample, grouping, reports) is in probe_logic.py.
@@ -361,20 +362,42 @@ class ModelCtx:
 
 
 class Run:
-    def __init__(self, app, ui, config, config_warnings, input_dir, output_dir, files):
+    def __init__(self, app, ui, config, config_warnings, input_dir, output_dir, files, resume=None, aside=()):
+        """`resume`: (report, progress events) of an unfinished run of the same kit in `output_dir` (`L.find_unfinished`): this run
+        goes on with it: what is done is not done again, the test that Fusion did not return from is recorded as a block.
+        `aside`: the names that an unfinished report in the folder was renamed to (`L.set_aside`), said in the report."""
         self.app, self.ui, self.cfg = app, ui, config
-        self.output_dir = output_dir
+        self.input_dir, self.output_dir = input_dir, output_dir
         self.files = files
         self.json_path = os.path.join(output_dir, "fusion_report.json")
         self.md_path = os.path.join(output_dir, "fusion_report.md")
-        self.log = L.ProgressLog(os.path.join(output_dir, "fusion_progress.jsonl"))
+        log_path = os.path.join(output_dir, "fusion_progress.jsonl")
         started = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
-        self.report = L.new_report(config, config_warnings, safe_text(lambda: app.version), system_text(), sys.version.split()[0], input_dir, output_dir, files, started)
+        self.stop = None  # where the run that is resumed stopped (`L.interruption`)
+        if resume is None:
+            self.log = L.ProgressLog(log_path, wall=time.time)
+            self.report = L.new_report(config, config_warnings, safe_text(lambda: app.version), system_text(), sys.version.split()[0], input_dir, output_dir, files, started)
+            if aside:
+                self.report["set_aside"] = list(aside)
+        else:
+            self.report, events = resume
+            self.stop = L.interruption(self.report, events, time.time())
+            offset = max([e["t"] for e in events if isinstance(e.get("t"), (int, float))] or [0.0])
+            self.log = L.ProgressLog(log_path, wall=time.time, append=True, offset=offset)
+            self.report.update(config=config, config_warnings=config_warnings, status="in_corso", status_note="", finished=None, fusion_version=safe_text(lambda: app.version), os=system_text(), python=sys.version.split()[0])
+            self.report.setdefault("resumes", []).append(started)
+            self.report.setdefault("hangs", [])
+            if self.stop is not None:
+                self.report["hangs"].append(dict(self.stop))
+            self.log.write("resume", **(self.stop or {}))  # also tells the outside control that the run is alive again
+        self.done = {m["file"] for m in self.report["models"] if m["status"] != "in_corso"}  # of the run that is resumed
+        self.partial = {m["file"]: m for m in self.report["models"] if m["status"] == "in_corso"}
         self.progress = None
         self.first_import_done = False
         self.open_docs = []
         self.unavailable = set()  # kinds of test that the control found unusable ("chamfer", "fillet", "pull")
         self.write_errors = []
+        self.next_checkpoint = 0.0
 
     # --- reports and progress
 
@@ -386,6 +409,14 @@ class Run:
                 L.atomic_write(path, render(self.report))
             except Exception as ex:  # a full disk must not stop the tests; the progress file is still being written
                 self.write_errors.append("%s: %s" % (os.path.basename(path), ex))
+
+    def checkpoint_soon(self):
+        """After a test: the report on disk, so that a block loses nothing, but no more often than ten times its own cost (a long run's
+        report is megabytes: that is a few seconds at most)."""
+        if time.perf_counter() >= self.next_checkpoint:
+            started = time.perf_counter()
+            self.checkpoint()
+            self.next_checkpoint = time.perf_counter() + 10 * (time.perf_counter() - started)
 
     def open_progress(self):
         """Show the progress window. If Fusion refuses it the run goes on without (no Cancel button), and the report says so."""
@@ -454,8 +485,11 @@ class Run:
             base = self.cfg
             for index, path in enumerate(self.files):
                 self.check_cancel()
-                self.cfg = L.config_for_file(base, os.path.basename(path))
-                self.process_model(index, path)
+                name = os.path.basename(path)
+                if name in self.done:
+                    continue  # finished before the block that this run resumes
+                self.cfg = L.config_for_file(base, name)
+                self.process_model(index, path, self.partial.get(name))
             self.cfg = base
         except Cancelled:
             cancelled = True
@@ -495,6 +529,10 @@ class Run:
             lines.append(r["status_note"])
         if r["status"] == "errore_script":
             lines.append("Questo e' un " + SCRIPT_BUG + ": mandare comunque il rapporto.")
+        if r.get("set_aside"):
+            lines += ["", "Una prova interrotta che stava nella cartella e' stata messa da parte: " + ", ".join(r["set_aside"])]
+        if r.get("hangs"):
+            lines += ["", "BLOCCHI DI FUSION: %d (dettaglio in cima al rapporto .md)." % len(r["hangs"])]
         lines += [
             "",
             "Modelli: %d su %d importati." % (imported, len(r["files"])),
@@ -642,27 +680,40 @@ class Run:
 
     # --- one model
 
-    def process_model(self, index, path):
+    def process_model(self, index, path, resumed=None):
+        """One model, from its import to the close of its document. `resumed`: the report of a model that a block interrupted: it is
+        imported again (the first import stays in the report) and goes on with the first test that the report does not have."""
         name = os.path.basename(path)
-        model = {"file": name, "bytes": os.path.getsize(path), "status": "in_corso", "partial_reason": None, "import": {}, "geometry": {}, "sample": {"edges": [], "faces": [], "skipped": {}, "planned_tests": 0}}
-        self.report["models"].append(model)
-        self.log.write("model_start", model=name, index=index + 1, of=len(self.files))
+        model = resumed or {"file": name, "bytes": os.path.getsize(path), "status": "in_corso", "partial_reason": None, "import": {}, "geometry": {}, "sample": {"edges": [], "faces": [], "skipped": {}, "planned_tests": 0}}
+        if resumed is None:
+            self.report["models"].append(model)
+            self.log.write("model_start", model=name, index=index + 1, of=len(self.files))
+        else:
+            self.log.write("model_resume", model=name, index=index + 1, of=len(self.files))
         self.set_progress(index, 0.0, "Modello %d di %d: %s (importazione)" % (index + 1, len(self.files), name))
         self.checkpoint()
         ctx = doc = None
         try:
+            if resumed is not None and (self.stop is None or self.stop["op"] is None or not model["sample"]["planned_tests"]):
+                # the process stopped in the import, the scan or between two tests: importing again could stop it again, so the model ends here
+                raise ModelAbort("blocco: Fusion si e' fermato fuori da una prova (ultimo evento: %s): il resto del modello e' saltato" % (self.stop or {}).get("where"))
             self.log.write("import_start", model=name)
             first, self.first_import_done = not self.first_import_done, True
-            doc, design = self.import_model(path, model["import"])
-            if doc is None and first and self.progress is not None:
+            again = {}  # a resumed model: the second import is only the way back to the model
+            doc, design = self.import_model(path, again if resumed else model["import"])
+            if doc is None and first and self.progress is not None and resumed is None:
                 doc, design = self.import_without_progress(path, model)
-            self.log.write("import_end", model=name, ok=model["import"]["ok"], seconds=model["import"]["seconds"])
+            info = again if resumed else model["import"]
+            self.log.write("import_end", model=name, ok=info["ok"], seconds=info["seconds"])
             if doc is None:
+                if resumed is not None:
+                    raise ModelAbort("il modello non si riapre dopo il blocco: il resto e' saltato")
                 model["status"] = "errore_importazione"
                 return
             deadline = L.Deadline(self.cfg["time_limit_s"])  # from here on: the scan and the tests
-            ensure_parametric(design, model["import"])
-            self.describe_import(design, model["import"])
+            ensure_parametric(design, {} if resumed else model["import"])
+            if resumed is None:
+                self.describe_import(design, model["import"])
             main = self.pick_main(design)
             if main is None:
                 empty = not model["import"]["bodies"]
@@ -670,7 +721,11 @@ class Run:
                 return
             ctx = ModelCtx(name, doc, design, main, lambda: self.reopen(ctx, path))
             ctx.blocked = model["import"].get("modeling_blocked")
-            targets = self.scan_and_sample(ctx, model, deadline)
+            if resumed is None:
+                targets = self.scan_and_sample(ctx, model, deadline)
+                self.checkpoint()  # the plan is on disk before the first test: a run that Fusion stops can resume from it
+            else:
+                targets = self.resume_plan(model)
             if model["status"] == "in_corso":
                 self.run_tests(ctx, model, targets, deadline, index)
             if model["status"] == "in_corso" and ctx.blocked:
@@ -690,6 +745,23 @@ class Run:
                 self.close_doc(ctx.doc if ctx is not None else doc)
             self.log.write("model_end", model=name, status=model["status"])
             self.checkpoint()
+
+    def target_of(self, kind, rec):
+        """The way the tests reach the edge or face of a record of the sample (its position, to find it again after each undo)."""
+        if kind == "edge":
+            ref = {"index": rec["index"], "length_mm": rec["length_mm"], "point_mm": rec["point_mm"]}
+        else:
+            ref = {"index": rec["index"], "area_mm2": rec["area_mm2"], "point_mm": rec["point_mm"]}
+        return {"type": kind, "label": rec["id"], "ref": ref, "record": rec}
+
+    def resume_plan(self, model):
+        """The targets of a model that a block interrupted, in the order of its plan, from the report (it is the only place that has
+        the plan); the test that Fusion did not return from is recorded as a block: no result, and the face is slow for the others."""
+        targets = [self.target_of(kind, rec) for kind in ("edge", "face") for rec in model["sample"][kind + "s"] if L.testable(rec)]
+        for t in targets:
+            if t["label"] == self.stop["target"] and self.stop["op"] not in t["record"]["tests"]:
+                t["record"]["tests"][self.stop["op"]] = {"ok": False, "hang": True, "error": L.HANG_TEXT, "seconds": self.stop["seconds"]}
+        return targets
 
     def describe_import(self, design, info):
         """The data of the import: bodies, solid or not, volume, area, box, units, warnings."""
@@ -865,46 +937,151 @@ class Run:
         return {"type": "face", "label": label, "ref": {"index": index, "area_mm2": L.cm2_to_mm2(f.area), "point_mm": pt_mm(f.pointOnFace)}, "class": cls}
 
     def choose_sample(self, ctx, model, body, pool_e, pool_f, chain_of):
+        """The sample and the plan: the targets of the kit, then the random sample (round robin over the classes, so that a time limit cuts
+        evenly), edges before faces (a Fusion that hangs does it on Press/Pull: let it cost the least)."""
         cfg = self.cfg
         sample, skipped = model["sample"], model["sample"]["skipped"]
-        per_class = []
-        for cls in L.EDGE_CLASSES:
+        fixed_e, fixed_f, only = self.resolve_targets(ctx, model, body, chain_of)
+        used_e, used_f = {r["index"] for r in fixed_e}, {r["index"] for r in fixed_f}  # a target is not sampled twice
+        per_e, per_f = [], []
+        for cls in () if only else L.EDGE_CLASSES:
             picked = []
             ordered = L.sample_order(pool_e[cls], lambda c: L.edge_key(c["point_mm"], c["length_mm"]))
             for cand in ordered[: cfg["max_candidates_per_class"]]:
                 if len(picked) >= cfg["edges_per_class"]:
                     break
+                if cand["index"] in used_e:
+                    continue
                 record, reason = self.describe_edge(ctx, body, cand, cls, chain_of, "%s#%d" % (cls, len(picked) + 1))
                 if record is None:
                     skipped[cls + ": " + reason] = skipped.get(cls + ": " + reason, 0) + 1
                 else:
                     picked.append(record)
-            per_class.append(picked)
-        for cls in L.FACE_CLASSES if self.ops_for("face") else ():
+            per_e.append(picked)
+        for cls in () if only or not self.ops_for("face") else L.FACE_CLASSES:
             picked = []
-            for cand in L.sample_order(pool_f[cls], lambda c: L.edge_key(c["point_mm"], c["area_mm2"]))[: cfg["faces_per_class"]]:
+            for cand in [c for c in L.sample_order(pool_f[cls], lambda c: L.edge_key(c["point_mm"], c["area_mm2"])) if c["index"] not in used_f][: cfg["faces_per_class"]]:
                 f = body.faces.item(cand["index"])
                 info = face_surface_info(f.geometry)
                 rec = {"id": "%s#%d" % (cls, len(picked) + 1), "class": cls, "index": cand["index"], "point_mm": cand["point_mm"], "area_mm2": cand["area_mm2"], "edges": cand["edges"], "tests": {}}
                 if "radius_mm" in info:
                     rec["radius_mm"] = info["radius_mm"]
                 picked.append(rec)
-            per_class.append(picked)
-        # round robin over the classes: the first of each class, then the second of each...
+            per_f.append(picked)
         targets = []
-        for k in range(max([len(p) for p in per_class] + [0])):
-            for picked in per_class:
-                if k < len(picked):
-                    rec = picked[k]
-                    is_edge = "length_mm" in rec
-                    sample["edges" if is_edge else "faces"].append(rec)
-                    ref = {"index": rec["index"], "length_mm": rec["length_mm"], "point_mm": rec["point_mm"]} if is_edge else {"index": rec["index"], "area_mm2": rec["area_mm2"], "point_mm": rec["point_mm"]}
-                    targets.append({"type": "edge" if is_edge else "face", "label": rec["id"], "ref": ref, "record": rec})
+        for kind, fixed, per_class in (("edge", fixed_e, per_e), ("face", fixed_f, per_f)):
+            ordered = list(fixed)
+            for k in range(max([len(p) for p in per_class] + [0])):  # the first of each class, then the second of each...
+                ordered += [picked[k] for picked in per_class if k < len(picked)]
+            for rec in ordered:
+                sample[kind + "s"].append(rec)
+                if L.testable(rec):
+                    targets.append(self.target_of(kind, rec))
         sample["planned_tests"] = sum(len(self.ops_for(t["type"])) for t in targets)
         return targets
 
-    def describe_edge(self, ctx, body, cand, cls, chain_of, label):
-        """The record of a candidate edge (where it is, its faces, its chain) or (None, why it is not a good test)."""
+    # --- the targets of the kit
+
+    def resolve_targets(self, ctx, model, body, chain_of):
+        """The targets of this model (the file of `L.targets_path`) found in its body: ([edge records], [face records], only). What was
+        asked and found goes in model["targets"]. A targets file that is missing or does not read is said in the report and the model gets
+        the random sample; so does a model where the search by position fails with an error on every target (the API, not the model)."""
+        cfg, name = self.cfg, ctx.name
+        rel, source = L.targets_path(name, cfg, self.input_dir)
+        if rel is None:
+            if cfg["targets_only"]:
+                model["targets"] = {"source": "config", "path": "-", "only": False, "error": "targets_only senza file di bersagli"}
+            return [], [], False
+        info = model["targets"] = {"source": source, "path": rel, "only": False}
+        try:
+            asked, notes = L.load_targets(os.path.join(self.input_dir, rel))
+        except ValueError as ex:
+            info["error"] = L.clip(str(ex))
+            self.report["config_warnings"].append("%s: bersagli %s non usati, campione a caso: %s" % (name, rel, info["error"]))
+            return [], [], False
+        only = cfg["targets_only"] if cfg["targets_only"] is not None else source == "convenzione"
+        box = bbox_mm(body)
+        tol_cm = L.mm_to_cm(1e-4 * math.dist(box["min"], box["max"])) if box else -1.0  # the point is on the face within 1e-4 of the diagonal (the kit's notes)
+        found, errors, total = {"edge": [], "face": []}, 0, 0
+        for kind in ("edge", "face"):
+            if not self.ops_for(kind):
+                continue
+            collection = body.edges if kind == "edge" else body.faces
+            index_of = {collection.item(i).tempId: i for i in range(collection.count)}
+            for k, want in enumerate(asked[kind + "s"], 1):
+                total += 1
+                rec_id = "bersaglio-%s#%d" % ("spigolo" if kind == "edge" else "faccia", k)
+                try:
+                    entity, turned, why = self.find_at(body, collection, index_of, want, kind, tol_cm)
+                    rec = None if entity is None else self.target_record(ctx, body, entity, index_of[entity.tempId], kind, rec_id, chain_of)
+                except Exception as ex:
+                    rec, why, errors = None, "errore: %s: %s" % (type(ex).__name__, L.clip(str(ex), 200)), errors + 1
+                if rec is None:
+                    rec = {"id": rec_id, "class": L.CLASS_OF_KIND[want["kind"]], "index": None, "point_mm": want["point_mm"], "tests": {}, "target": {"found": False, "reason": why}}
+                    rec.update({"length_mm": want["length_mm"], "mid_mm": want["point_mm"]} if kind == "edge" else {"area_mm2": want["area_mm2"]})
+                else:
+                    rec["target"] = dict(rec.get("target", {}), found=True, turned=turned)
+                rec["target"].update(index=k, why=want["why"])
+                found[kind].append(rec)
+        if only and total and errors == total:
+            only = False
+            notes.append("la ricerca per posizione ha dato errore su tutti i bersagli: campione a caso")
+        n_found = sum(1 for recs in found.values() for r in recs if r["target"]["found"])
+        info.update(only=only, total=total, found=n_found, not_found=total - n_found, notes=notes)
+        return found["edge"], found["face"], only
+
+    def find_at(self, body, collection, index_of, want, kind, tol_cm):
+        """The face (or edge) of `body` at the point of a target and of its kind, tried in the frame of the file and turned the way
+        Fusion turns a file whose axis up is Y (x, y, z of the file are x, z, -y in Fusion): (entity, turned, why not). The search is
+        the component's, so what it finds in another body is left out: a tempId is only unique within its body, hence the check
+        that the entity of the main body with that tempId is in the same place."""
+        is_edge = kind == "edge"
+        entity_type = adsk.fusion.BRepEntityTypes.BRepEdgeEntityType if is_edge else adsk.fusion.BRepEntityTypes.BRepFaceEntityType
+        x, y, z = want["point_mm"]
+        size = want["length_mm" if is_edge else "area_mm2"]
+        actual = (lambda e: L.cm_to_mm(e.length)) if is_edge else (lambda e: L.cm2_to_mm2(e.area))
+        place = (lambda e: pt_mm(e.pointOnEdge)) if is_edge else (lambda e: pt_mm(e.pointOnFace))
+        other_kinds = set()
+        for turned, p in enumerate(([x, y, z], [x, z, -y])):
+            hits = body.parentComponent.findBRepUsingPoint(adsk.core.Point3D.create(*[L.mm_to_cm(v) for v in p]), entity_type, tol_cm, False)  # False: not only what is visible
+            right = []
+            for i in range(hits.count if hits is not None else 0):
+                e = _cast(adsk.fusion.BRepEdge if is_edge else adsk.fusion.BRepFace, hits.item(i))
+                mine = collection.item(index_of[e.tempId]) if e.tempId in index_of else None
+                if mine is None or abs(actual(mine) - actual(e)) > 1e-4 * actual(e) + 1e-6 or math.dist(place(mine), place(e)) > 1e-3:
+                    continue
+                name = curve_info(e.geometry)[0] if is_edge else SURFACE.get(e.geometry.surfaceType, "altro")
+                found_kind = (L.EDGE_KIND_OF if is_edge else L.FACE_KIND_OF).get(name, "other")
+                if found_kind == want["kind"]:
+                    right.append(e)
+                else:
+                    other_kinds.add(found_kind)
+            if right:  # on a joint of several: the one nearest in size
+                return min(right, key=lambda e: abs(actual(e) - size) if size else 0.0), bool(turned), ""
+        if other_kinds:
+            return None, False, "tipo diverso (trovato: %s)" % ", ".join(sorted(other_kinds))
+        return None, False, "nessuno spigolo nel punto" if is_edge else "nessuna faccia nel punto"
+
+    def target_record(self, ctx, body, e, index, kind, rec_id, chain_of):
+        """The record of the sample for a target found as `e` (the entity number `index` of the main body), like the random sample's, so that the
+        tools that pair by position work on it. An edge that cannot take the test (one face, a seam) is `unfit`, said and not tried."""
+        if kind == "face":
+            info = face_surface_info(e.geometry)
+            rec = {"id": rec_id, "class": SURFACE.get(e.geometry.surfaceType, "altro"), "index": index, "point_mm": pt_mm(e.pointOnFace), "area_mm2": L.cm2_to_mm2(e.area), "edges": e.edges.count, "tests": {}}
+            if "radius_mm" in info:
+                rec["radius_mm"] = info["radius_mm"]
+            return rec
+        name, degree = curve_info(e.geometry)
+        cls = L.edge_class(name, degree)
+        cand = {"index": index, "length_mm": L.cm_to_mm(e.length), "point_mm": pt_mm(e.pointOnEdge), "tid": e.tempId, "curve": name, "degree": degree}
+        rec, reason = self.describe_edge(ctx, body, cand, cls, chain_of, rec_id, strict=False)
+        if rec is None:
+            rec = {"id": rec_id, "class": cls, "index": index, "point_mm": cand["point_mm"], "length_mm": cand["length_mm"], "tests": {}, "target": {"unfit": reason}}
+        return rec
+
+    def describe_edge(self, ctx, body, cand, cls, chain_of, label, strict=True):
+        """The record of a candidate edge (where it is, its faces, its chain) or (None, why it is not a good test). `strict` False (an edge
+        that the kit asked for) keeps the edges whose faces are nearly tangent or are not planes: those are the point of some targets."""
         cfg = self.cfg
         e = ctx.edge(body, {"index": cand["index"], "length_mm": cand["length_mm"], "point_mm": cand["point_mm"]})
         if e is None:
@@ -926,10 +1103,10 @@ class Run:
         ok1, n1 = surfaces[0].evaluator.getNormalAtPoint(mid)
         ok2, n2 = surfaces[1].evaluator.getNormalAtPoint(mid)
         dev = L.dihedral_deviation_deg(vec(n1), vec(n2)) if ok1 and ok2 else None
-        if dev is None or dev < cfg["min_angle_deg"]:
+        if strict and (dev is None or dev < cfg["min_angle_deg"]):
             return None, "facce quasi tangenti (angolo sotto %g gradi)" % cfg["min_angle_deg"]
         infos = [face_surface_info(s) for s in surfaces]
-        if cls in ("segmento", "polilinea") and not all(i["type"] == "piano" for i in infos):
+        if strict and cls in ("segmento", "polilinea") and not all(i["type"] == "piano" for i in infos):
             return None, "non sta tra due facce piane"
         ok, start, end = evaluator.getEndPoints()
         record = {
@@ -945,7 +1122,7 @@ class Run:
             "tolerant": bool(e.isTolerant),
             "tolerance_mm": L.cm_to_mm(e.tolerance) if e.isTolerant else 0.0,
             "chain": chain_of.get(cand["tid"]),
-            "dihedral_deg": round(dev, 3),
+            "dihedral_deg": None if dev is None else round(dev, 3),
             "faces": [dict(info, area_mm2=L.cm2_to_mm2(f.area), edges=f.edges.count) for info, f in zip(infos, (f1, f2))],
             "tests": {},
         }
@@ -978,17 +1155,30 @@ class Run:
         return [o for o in ops if o["kind"] not in self.unavailable]
 
     def run_tests(self, ctx, model, targets, deadline, index):
+        """The tests of the plan, in order. A test that the report already has (a run that resumes) is not done again; a slow face or
+        model (`slow_s`, `slow_max`) leaves the tests that would follow as {"skipped": ...}. The report is saved after every test."""
         cfg = self.cfg
-        planned, done = max(1, model["sample"]["planned_tests"]), 0
+        recs = model["sample"]["edges"] + model["sample"]["faces"]
+        planned = max(1, model["sample"]["planned_tests"])
+        done = sum(len(t["record"]["tests"]) for t in targets)
         for target in targets:
+            tests = target["record"]["tests"]
             for op in self.ops_for(target["type"]):
+                if op["id"] in tests:
+                    continue
+                why_not = L.skip_reason(recs, target["record"], op, cfg["slow_s"], cfg["slow_max"])
+                if why_not:
+                    tests[op["id"]] = {"skipped": why_not}
+                    done += 1
+                    continue
                 if deadline.expired():
                     model["status"], model["partial_reason"] = "parziale", "limite di tempo (%d s): prove saltate" % cfg["time_limit_s"]
                     return
                 self.set_progress(index, done / float(planned), "Modello %d di %d: %s, prova %d di %d. Non toccare Fusion." % (index + 1, len(self.files), ctx.name, done + 1, planned))
                 rec = self.trial(ctx, op, target)
-                target["record"]["tests"][op["id"]] = rec
+                tests[op["id"]] = rec
                 done += 1
+                self.checkpoint_soon()
                 if "gave_up" in rec:
                     raise ModelAbort(rec["gave_up"])
             self.checkpoint()
@@ -1128,6 +1318,22 @@ def choose_input(ui, config, warnings):
     return dialog.folder
 
 
+def ask_resume(ui, config, unfinished):
+    """True to resume the unfinished run of this kit that lies in the report folder: the `resume` of config.json answers in advance,
+    else a yes/no question with yes as the default (the first button)."""
+    if config["resume"] is not None:
+        return config["resume"]
+    report, events = unfinished
+    stop = L.interruption(report, events, time.time()) or {}
+    done = sum(1 for m in report["models"] if m["status"] != "in_corso")
+    text = "Nella cartella del rapporto c'e' una prova interrotta di questi stessi file (finiti %d modelli su %d; si era fermata su %s, %s).\n\nRiprendere la prova interrotta?\n\nSi': riprende da dove si era fermata e non rifa quello che e' gia' fatto.\nNo: ricomincia da capo e mette da parte il rapporto vecchio (nomi .old-data)." % (done, len(report["files"]), stop.get("model", "-"), stop.get("op") or stop.get("where") or "-")
+    try:
+        answer = ui.messageBox(text, TITLE, adsk.core.MessageBoxButtonTypes.YesNoButtonType, adsk.core.MessageBoxIconTypes.InformationIconType)
+    except Exception:  # shortcut: a question that cannot be asked is answered yes (nothing is lost by resuming), no way to ask again
+        return True
+    return answer != adsk.core.DialogResults.DialogNo
+
+
 def run(context):
     app = ui = None
     try:
@@ -1149,7 +1355,9 @@ def run(context):
         except OSError as ex:
             ui.messageBox("Non riesco a creare la cartella del rapporto:\n%s\n%s" % (output_dir, ex), TITLE)
             return
-        probe = Run(app, ui, config, warnings, input_dir, output_dir, files)
+        unfinished = L.find_unfinished(output_dir, input_dir, files)
+        resume = unfinished if unfinished and ask_resume(ui, config, unfinished) else None
+        probe = Run(app, ui, config, warnings, input_dir, output_dir, files, resume, [] if resume else L.set_aside(output_dir, time.time()))
         status = probe.execute()
         icon = adsk.core.MessageBoxIconTypes.InformationIconType if status == "completo" else adsk.core.MessageBoxIconTypes.WarningIconType
         ui.messageBox(probe.summary_text(), TITLE, adsk.core.MessageBoxButtonTypes.OKButtonType, icon)

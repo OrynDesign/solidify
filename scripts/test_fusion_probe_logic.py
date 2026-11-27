@@ -13,7 +13,9 @@ import math
 import os
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "fusion", "SolidifyProbe"))
@@ -307,6 +309,41 @@ class InfrastructureTests(unittest.TestCase):
             self.assertEqual(os.listdir(d), ["r.json"])
 
 
+class AtomicWriteTests(unittest.TestCase):
+    def test_a_write_that_dies_before_the_rename_leaves_the_old_file_whole(self):
+        class Died(BaseException):
+            pass
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "r.json")
+            L.atomic_write(path, "one")
+            with mock.patch.object(os, "replace", side_effect=Died), self.assertRaises(Died):  # the process dies between the temporary file and the rename
+                L.atomic_write(path, "two")
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "one")  # the report of before is whole
+            with open(path + ".tmp", encoding="utf-8") as f:
+                self.assertEqual(f.read(), "two")
+
+    def test_a_rename_that_fails_for_a_moment_is_tried_again_and_then_the_error_stays(self):
+        real, calls, waits = os.replace, [], []
+
+        def flaky(source, target):
+            calls.append(1)
+            if len(calls) < 3:
+                raise PermissionError("a preview has the file")
+            return real(source, target)
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "r.json")
+            with mock.patch.object(os, "replace", flaky):
+                L.atomic_write(path, "x", sleep=waits.append)
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual((len(calls), waits, f.read()), (3, [0.2, 0.2], "x"))
+            with mock.patch.object(os, "replace", side_effect=PermissionError("in use")) as stuck, self.assertRaises(PermissionError):
+                L.atomic_write(path, "y", sleep=waits.append)
+            self.assertEqual(stuck.call_count, 3)  # three tries, then the error (the run records it and goes on)
+
+
 class ReportTests(unittest.TestCase):
     def make(self):
         config, warnings = L.load_config(None)
@@ -361,6 +398,219 @@ class ReportTests(unittest.TestCase):
         report["models"] = [json.loads(json.dumps(model)) for _ in range(7)]
         self.assertLess(len(L.render_json(report)), 3 * 1024 * 1024)
         self.assertLess(len(L.render_markdown(report)), 100 * 1024)
+
+
+class NewKeysTests(unittest.TestCase):
+    def test_slow_resume_and_targets_keys(self):
+        config, warnings = L.load_config(None)
+        self.assertEqual((config["slow_s"], config["slow_max"], config["resume"], config["targets"], config["targets_only"]), (10, 3, None, "", None))
+        with tempfile.TemporaryDirectory() as d:
+            files = {"a-": {"slow_s": 30, "resume": False, "targets": "t/a.json", "targets_only": True}}
+            config, warnings = L.load_config(write(d, "config.json", json.dumps({"resume": True, "slow_s": 0, "slow_max": 2.5, "targets_only": None, "files": files})))
+            self.assertEqual((config["resume"], config["slow_s"], config["slow_max"], config["targets_only"]), (True, 10, 3, None))
+            self.assertEqual(len(warnings), 3)  # slow_s 0, slow_max 2.5 and a resume that is not for one file
+            self.assertEqual(config["files"]["a-"], {"slow_s": 30, "targets": "t/a.json", "targets_only": True})
+            self.assertEqual(L.config_for_file(config, "a-x.step")["slow_s"], 30)
+            config, warnings = L.load_config(write(d, "null.json", json.dumps({"resume": None})))
+            self.assertEqual((config["resume"], warnings), (None, []))
+            config, warnings = L.load_config(write(d, "bad.json", json.dumps({"resume": "yes"})))
+            self.assertEqual((config["resume"], len(warnings)), (None, 1))
+
+
+class TargetFileTests(unittest.TestCase):
+    def targets(self, d, **parts):
+        data = dict({"schema": "solidify-probe-targets", "version": 1, "file": "a.step", "frame": "step", "faces": [], "edges": []}, **parts)
+        return write(d, "t.json", json.dumps(data))
+
+    def test_the_faces_and_edges_of_a_list(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = self.targets(d, faces=[{"point_mm": [1, 2, 3], "kind": "plane", "area_mm2": 12.3, "why": "S -> Xs"}, {"point_mm": [1, 2, 3], "kind": "cylinder"}], edges=[{"mid_mm": [4, 5, 6], "length_mm": 4.2, "kind": "line"}])
+            found, notes = L.load_targets(path)
+        self.assertEqual(notes, [])
+        self.assertEqual(found["faces"], [{"point_mm": [1.0, 2.0, 3.0], "kind": "plane", "area_mm2": 12.3, "why": "S -> Xs"}, {"point_mm": [1.0, 2.0, 3.0], "kind": "cylinder", "area_mm2": None, "why": ""}])
+        self.assertEqual(found["edges"], [{"point_mm": [4.0, 5.0, 6.0], "kind": "line", "length_mm": 4.2, "why": ""}])  # the point of an edge is its `mid_mm`
+
+    def test_the_kinds_that_kit_targets_writes_are_all_accepted(self):
+        faces = [{"point_mm": [0, 0, 0], "kind": k} for k in ("plane", "cylinder", "cone", "torus", "sphere", "bspline", "other")]
+        edges = [{"mid_mm": [0, 0, 0], "kind": k} for k in ("line", "circle", "arc", "bspline", "other")]
+        with tempfile.TemporaryDirectory() as d:
+            found, notes = L.load_targets(self.targets(d, faces=faces, edges=edges))
+        self.assertEqual((len(found["faces"]), len(found["edges"]), notes), (7, 5, []))
+        self.assertEqual([L.FACE_KIND_OF.get(n, "other") for n in ("piano", "cilindro", "cono", "toro", "sfera", "nurbs", "altro")], ["plane", "cylinder", "cone", "torus", "sphere", "bspline", "other"])
+        self.assertEqual([L.EDGE_KIND_OF.get(n, "other") for n in ("line", "circle", "arc", "nurbs", "polyline", "other")], ["line", "circle", "arc", "bspline", "bspline", "other"])
+        self.assertEqual({L.CLASS_OF_KIND[k] for k in ("bspline", "other")}, {"nurbs", "altro"})
+
+    def test_a_bad_entry_is_left_out_and_said_and_a_bad_file_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            bad = [{"point_mm": [1, 2], "kind": "plane"}, {"point_mm": [1, 2, 3], "kind": "disc"}, {"point_mm": [1, 2, 3], "kind": "plane", "area_mm2": -1}, "x", {"point_mm": [1, 2, 3], "kind": "plane"}]
+            found, notes = L.load_targets(self.targets(d, faces=bad))
+            self.assertEqual((len(found["faces"]), len(notes)), (1, 4))
+            for text in ("{not json", json.dumps({"schema": "other", "version": 1}), json.dumps({"schema": L.TARGETS_SCHEMA, "version": 2}), json.dumps({"schema": L.TARGETS_SCHEMA, "version": 1, "frame": "fusion"}), "[]"):
+                with self.assertRaises(ValueError):
+                    L.load_targets(write(d, "x.json", text))
+            with self.assertRaises(ValueError):
+                L.load_targets(os.path.join(d, "missing.json"))
+
+    def test_where_the_list_of_a_file_is(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "targets"))
+            write(os.path.join(d, "targets"), "a.json", "{}")
+            self.assertEqual(L.targets_path("a.step", L.DEFAULTS, d), ("targets/a.json", "convenzione"))
+            self.assertEqual(L.targets_path("a__ours.STP", L.DEFAULTS, d), (None, None))  # no list for this file
+            self.assertEqual(L.targets_path("a.step", dict(L.DEFAULTS, targets="x/y.json"), d), ("x/y.json", "config"))  # the entry of `files` wins
+
+    def test_a_target_that_has_nothing_to_try(self):
+        self.assertTrue(L.testable({"id": "piano#1"}))
+        self.assertTrue(L.testable({"target": {"found": True}}))
+        self.assertFalse(L.testable({"target": {"found": False}}))
+        self.assertFalse(L.testable({"target": {"found": True, "unfit": "cucitura"}}))
+
+
+class SlowAndBlockTests(unittest.TestCase):
+    OP_PULL, OP_EDGE = {"kind": "pull"}, {"kind": "chamfer"}
+
+    def test_is_slow(self):
+        self.assertFalse(L.is_slow({"ok": True, "seconds": 10.0}, 10))
+        self.assertTrue(L.is_slow({"ok": True, "seconds": 10.1}, 10))
+        self.assertTrue(L.is_slow({"ok": False, "hang": True, "seconds": None}, 10))
+        self.assertFalse(L.is_slow({"skipped": "lenta"}, 10))
+
+    def test_the_rule_by_target_and_by_model(self):
+        fast, slow = {"seconds": 0.2}, {"seconds": 15.0}
+        mine = {"tests": {"a": slow}}
+        self.assertEqual(L.skip_reason([mine], mine, self.OP_EDGE, 10, 3), "lenta")  # the same target, whatever the test
+        other = {"tests": {"a": fast}}
+        self.assertIsNone(L.skip_reason([mine, other], other, self.OP_PULL, 10, 3))  # one slow test in the model of three allowed
+        three = [{"tests": {"a": slow}}, {"tests": {"a": slow, "b": {"skipped": "lenta"}}}, {"tests": {"a": {"hang": True}}}]
+        self.assertEqual(L.skip_reason(three + [other], other, self.OP_PULL, 10, 3), "modello lento")
+        self.assertIsNone(L.skip_reason(three + [other], other, self.OP_EDGE, 10, 3))  # edges are still tried: only the Press/Pull stop
+
+    def test_the_progress_log_goes_on_across_a_block_and_keeps_the_time(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "p.jsonl")
+            now = [100.0]
+            log = L.ProgressLog(path, clock=lambda: now[0], wall=lambda: 1700000000.04)
+            now[0] = 105.0
+            log.write("op_start", model="a.step", op="pull+0.1", target="cilindro#1")
+            log.file.write('{"t": 6, "ev')  # the process died in the middle of a line
+            log.close()
+            now[0] = 9000.0  # a new process: the clock starts somewhere else
+            log = L.ProgressLog(path, clock=lambda: now[0], wall=lambda: 1700000999.0, append=True, offset=5.0)
+            log.write("model_resume", model="a.step")
+            log.close()
+            events = L.read_log(path)
+        self.assertEqual([e["event"] for e in events], ["op_start", "model_resume"])  # the cut line is dropped, the new one is not glued to it
+        self.assertEqual((events[0]["t"], events[0]["wall"], events[1]["t"], events[1]["wall"]), (5.0, 1700000000.0, 5.0, 1700000999.0))
+        self.assertEqual(L.read_log(os.path.join(d, "none.jsonl")), [])
+
+    def report(self, status="in_corso", files=("a.step", "b.step"), models=("ok", "in_corso")):
+        config, warnings = L.load_config(None)
+        report = L.new_report(config, warnings, "x", "y", "3", "C:/kit", "C:/out", ["C:/kit/" + f for f in files], "t")
+        report["status"] = status
+        report["models"] = [{"file": f, "bytes": 5 + 2 * i, "status": st, "sample": {"edges": [], "faces": [], "planned_tests": 0}} for i, (f, st) in enumerate(zip(files, models))]
+        return report
+
+    def test_an_unfinished_run_of_the_same_kit(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as kit:
+            files = [write(kit, "a.step", "12345"), write(kit, "b.step", "1234567")]  # the sizes that report() gives its models
+
+            def put(report):
+                write(d, "fusion_report.json", json.dumps(report))
+
+            self.assertIsNone(L.find_unfinished(d, "C:/kit", files))  # nothing there
+            put(self.report())
+            write(d, "fusion_progress.jsonl", '{"t": 1, "event": "model_start"}\n')
+            report, events = L.find_unfinished(d, "C:/kit", files)
+            self.assertEqual((report["status"], [e["event"] for e in events]), ("in_corso", ["model_start"]))
+            self.assertIsNotNone(L.find_unfinished(d, "C:/kit/", files))  # the same folder spelt another way
+            self.assertIsNone(L.find_unfinished(d, "C:/other", files))
+            self.assertIsNone(L.find_unfinished(d, "C:/kit", files[:1]))  # not the same files
+            write(kit, "b.step", "12345678")  # a file with the name of one of the report, replaced after the block: another kit
+            self.assertIsNone(L.find_unfinished(d, "C:/kit", files))
+            write(kit, "b.step", "1234567")
+            self.assertIsNotNone(L.find_unfinished(d, "C:/kit", files))
+            os.remove(files[1])  # a file that is gone
+            self.assertIsNone(L.find_unfinished(d, "C:/kit", files))
+            write(kit, "b.step", "1234567")
+            put(self.report(status="completo"))
+            self.assertIsNone(L.find_unfinished(d, "C:/kit", files))
+            put(dict(self.report(), models=[]))  # it stopped in the control: nothing to resume
+            self.assertIsNone(L.find_unfinished(d, "C:/kit", files))
+            put(dict(self.report(), schema="other"))
+            self.assertIsNone(L.find_unfinished(d, "C:/kit", files))
+            write(d, "fusion_report.json", "{cut")
+            self.assertIsNone(L.find_unfinished(d, "C:/kit", files))
+
+    def test_a_report_that_did_not_finish_is_set_aside_and_not_wiped(self):
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(1700000000))
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(L.set_aside(d, 1700000000), [])  # nothing there
+            write(d, "fusion_report.json", json.dumps(self.report()))
+            write(d, "fusion_report.md", "md")
+            write(d, "fusion_progress.jsonl", "log\n")
+            moved = L.set_aside(d, 1700000000)
+            self.assertEqual(moved, [n + ".old-" + stamp for n in ("fusion_report.json", "fusion_report.md", "fusion_progress.jsonl")])
+            self.assertEqual(sorted(os.listdir(d)), sorted(moved))
+            with open(os.path.join(d, "fusion_report.md.old-" + stamp), encoding="utf-8") as f:
+                self.assertEqual(f.read(), "md")
+            write(d, "fusion_report.json", json.dumps(self.report()))  # another one in the same second: the first set is not overwritten
+            write(d, "fusion_progress.jsonl", "second\n")
+            again = L.set_aside(d, 1700000000)
+            self.assertEqual(again, ["fusion_report.json.old-%s-2" % stamp, "fusion_progress.jsonl.old-%s-2" % stamp])
+            with open(os.path.join(d, "fusion_progress.jsonl.old-" + stamp), encoding="utf-8") as f:
+                self.assertEqual(f.read(), "log\n")
+            write(d, "fusion_report.json", json.dumps(self.report(status="completo")))  # a finished report is replaced as ever
+            self.assertEqual(L.set_aside(d, 1700000001), [])
+            write(d, "fusion_report.json", "{cut")  # and one that does not read is left alone
+            self.assertEqual(L.set_aside(d, 1700000001), [])
+            self.assertTrue(os.path.exists(os.path.join(d, "fusion_report.json")))
+
+    def test_where_an_unfinished_run_stopped(self):
+        report = self.report()
+        start = {"t": 9.0, "wall": 1000.0, "event": "op_start", "model": "b.step", "op": "pull+0.1", "target": "cilindro#2"}
+        self.assertEqual(L.interruption(report, [{"event": "scan_end"}, start], 1500.0), {"model": "b.step", "where": "op_start", "op": "pull+0.1", "target": "cilindro#2", "seconds": 500.0, "by": "manuale"})
+        kill = {"event": "watchdog_kill", "wall": 1245.0}
+        stop = L.interruption(report, [start, kill], 99999.0)  # the outside control closed Fusion at 1245: that is when the test ended
+        self.assertEqual((stop["op"], stop["seconds"], stop["by"]), ("pull+0.1", 245.0, "watchdog"))
+        stop = L.interruption(report, [start, {"event": "op_end", "model": "b.step"}, {"event": "scan_start", "model": "b.step"}], 1500.0)
+        self.assertEqual((stop["op"], stop["where"], stop["seconds"]), (None, "scan_start", None))  # stopped somewhere else
+        self.assertEqual(L.interruption(report, [], 1.0)["where"], None)
+        self.assertIsNone(L.interruption(self.report(models=("ok", "ok")), [start], 1500.0))  # between two models
+        self.assertIsNone(L.interruption(report, [dict(start, model="a.step")], 1500.0)["op"])  # the last test is not of the model in progress
+
+
+class BlockReportTests(unittest.TestCase):
+    def test_the_summary_counts_skipped_blocks_and_targets_apart_from_the_sample(self):
+        model = test_model()
+        model["sample"]["faces"].append({"id": "bersaglio-faccia#1", "class": "piano", "target": {"found": True}, "tests": {"pull+0.1": {"ok": False, "hang": True, "error": L.HANG_TEXT, "seconds": 9.0}, "pull-0.1": {"skipped": "lenta"}}})
+        model["sample"]["faces"].append({"id": "bersaglio-faccia#2", "class": "piano", "target": {"found": False, "reason": "x"}, "tests": {}})
+        model["sample"]["planned_tests"] = 16
+        s = L.summarize_model(model)
+        self.assertEqual((s["tried"], s["ok"], s["hangs"], s["skipped"], s["not_run"]), (9, 5, 1, 1, 6))
+        self.assertEqual(s["by_class"]["bersaglio"], {"pull+0.1": {"tried": 1, "ok": 0}})
+        self.assertNotIn("piano", s["by_class"])
+        self.assertEqual(s["top_errors"][0], {"text": "3 : Cannot create at size 1", "count": 2})
+
+    def test_markdown_says_the_blocks_at_the_top_and_the_targets_of_a_model(self):
+        report = ReportTests.make(ReportTests())
+        report["hangs"] = [{"model": "model-g.step", "where": "op_start", "op": "pull+0.1", "target": "cilindro#2", "seconds": 1081.0, "by": "watchdog"}, {"model": "b.step", "where": "scan_start", "op": None, "target": None, "seconds": None, "by": "manuale"}]
+        m = report["models"][0]
+        m["targets"] = {"source": "convenzione", "path": "targets/model-g.json", "only": True, "total": 3, "found": 2, "not_found": 1, "notes": []}
+        m["sample"]["faces"][0]["target"] = {"found": True}
+        m["sample"]["faces"][0]["tests"]["pull+0.1"] = {"ok": False, "hang": True, "error": L.HANG_TEXT, "seconds": 1081.0}
+        m["sample"]["faces"][0]["tests"]["pull-0.1"] = {"skipped": "lenta"}
+        m["summary"] = L.summarize_model(m)
+        text = L.render_markdown(report)
+        top, rest = text.split("## Riepilogo")[0], text.split("## Riepilogo")[1]
+        self.assertIn("**BLOCCHI DI FUSION: 2.**", top)  # before the table of the models: it must be seen
+        self.assertIn("- `model-g.step`: prova pull+0.1 su cilindro#2, 1081 s, watchdog", top)
+        self.assertIn("fermo fuori da una prova (ultimo evento: scan_start)", top)
+        self.assertIn("bersagli trovati/totali |", rest)
+        self.assertIn("Bersagli (da convenzione, `targets/model-g.json`, solo i bersagli): trovati 2 su 3", rest)
+        self.assertIn("Prove senza risposta di Fusion (blocco): 1.", rest)
+        self.assertIn("Prove saltate perche' lente", rest)
+        self.assertNotIn("BLOCCHI", L.render_markdown(ReportTests.make(ReportTests())))  # a run without blocks reads as before
+        self.assertNotIn("bersagli", L.render_markdown(ReportTests.make(ReportTests())))
 
 
 if __name__ == "__main__":

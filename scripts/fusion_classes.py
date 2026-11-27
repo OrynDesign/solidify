@@ -86,6 +86,7 @@ class Step:
     """A shape read with OpenCASCADE: its faces, which of them share an edge, where each one is and what is around it."""
 
     def __init__(self, shape):
+        self.shape = shape
         faces = ShapeMap()
         TopExp.MapShapes_s(shape, TopAbs_FACE, faces)
         self.faces = [TopoDS.Face(faces.FindKey(n)) for n in range(1, faces.Extent() + 1)]
@@ -132,6 +133,16 @@ class Step:
                         found.setdefault(j, edge)
             self._memo[("n", i)] = found
         return self._memo[("n", i)]
+
+    def edges(self):
+        """[(edge, i, j)] for every edge between two different faces i < j (a seam, a free edge and a degenerate edge are none)."""
+        found = []
+        for n in range(1, self._ancestors.Extent() + 1):
+            edge = TopoDS.Edge(self._ancestors.FindKey(n))
+            sides = sorted({self._index.FindIndex(f) - 1 for f in self._ancestors.FindFromIndex(n)})
+            if len(sides) == 2 and not BRep_Tool.Degenerated_s(edge):
+                found.append((edge, *sides))
+        return found
 
     def normal(self, i, point):
         """The outward normal of face i at the point of it nearest to `point`."""

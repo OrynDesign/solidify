@@ -177,12 +177,14 @@ class Shapes(unittest.TestCase):
                 tests = {"pull+0.1": {"ok": not fail, "error": "3 : x // ASM_REBL_GRAPH_FAILED - y" if fail else None}}
                 return {"class": "piano", "point_mm": point, "area_mm2": ours.area(i), "edges": 4, "tests": tests}
 
-            report = {"config": {}, "models": [{"file": "part__ours.step", "sample": {"edges": [], "faces": [probed(cap, True), probed(facet, False)]}},
+            hung = probed(cap, False)  # a test that hung Fusion is a failure of its own code, one that was skipped is not counted
+            hung["tests"] = {"pull+0.1": {"ok": False, "hang": True}, "pull-0.1": {"skipped": "lenta"}}
+            report = {"config": {}, "models": [{"file": "part__ours.step", "sample": {"edges": [], "faces": [probed(cap, True), probed(facet, False), hung]}},
                                               {"file": "lone__ours.step", "sample": {"edges": [], "faces": []}}]}
             self.write(self.prism(24, 5.0, 10.0), os.path.join(kit, "part__ours-nurbs.step"))  # a variant of ours has the original of its part
             report["models"].append({"file": "part__ours-nurbs.step", "sample": {"edges": [], "faces": [probed(cap, False)]}})
             tests, population, missing, probed = fc.classes(report, kit)
-            self.assertEqual(sorted((t[2], t[3], t[4]) for t in tests), [("Fa", False, "ASM_REBL_GRAPH_FAILED"), ("Fa", True, None), ("Fa", True, None)])
+            self.assertEqual(sorted((t[2], t[3], t[4]) for t in tests), [("Fa", False, "ASM_REBL_GRAPH_FAILED"), ("Fa", False, "HANG"), ("Fa", True, None), ("Fa", True, None)])
             self.assertEqual(sorted(population), ["part__ours-nurbs.step", "part__ours.step"])
             self.assertEqual(population["part__ours.step"].count(("plane", "Fa")), 26)  # the two caps and the 24 facets, all of 4 mm2 and over
             self.assertEqual(missing, ["lone__ours.step"])

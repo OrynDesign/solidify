@@ -127,10 +127,16 @@ const MAX_FACET_COS: f64 = 0.866_025_403_784_438_6;
 /// The most that the fits of one search may cost, in distance evaluations (counted and not timed, so
 /// that the same input is searched as far on every run): about four seconds. It is the only limit of
 /// the search, whatever the number of triangles: a part is searched seed after seed, the likeliest
-/// first, until the work is spent or the seeds are; the same part meshed finer is neither refused nor
-/// given less to look at than it needs (the work of a search goes with the surfaces near what is not
-/// recognised: a mesh of 3.4 times the triangles asked for twice the work, not 3.4 times).
+/// first, until the work is spent, the seeds are, or [`STALL_WORK`] goes by with no face found; the
+/// same part meshed finer is neither refused nor given less to look at than it needs (the work of a
+/// search goes with the surfaces near what is not recognised: a mesh of 3.4 times the triangles asked
+/// for twice the work, not 3.4 times).
 const MAX_WORK: u64 = 30_000_000;
+/// A search that has found nothing for this much work stops, keeping what it found. A seed that fails
+/// costs some thirty thousand evaluations, so this is about three hundred of them; a search that goes on
+/// finding (a hull of a hundred thousand triangles that gives eleven hundred faces) has gone at most a
+/// third of it between two finds.
+const STALL_WORK: u64 = 10_000_000;
 /// A search that is out of work before it has been through this share of its seeds is dropped as a
 /// whole: what it found is a sample of the surfaces, the likeliest ones, and a mesh a little finer
 /// would be cut at another place and give another sample (a hull of a hundred thousand triangles, which
@@ -1060,6 +1066,8 @@ struct Search<'a> {
     /// surface to find (a free-form hull of a hundred thousand triangles) is given up after this
     /// much.
     budget: u64,
+    /// The work that may go by with no face found, from the start of a round or the last face found: the round stops after it.
+    stall: u64,
     work: u64,
     /// The units that a surface of this search has taken.
     done: Vec<bool>,
@@ -1085,11 +1093,19 @@ pub(crate) fn candidates(cx: &Context, limit: f64, taken: &mut [bool]) -> Vec<Fo
 /// [`candidates`] with the families that are bits of `closed` (see [`Family::bit`]) closed to every
 /// seed from the start.
 fn find(cx: &Context, limit: f64, taken: &mut [bool], closed: u8) -> Vec<Found> {
-    find_with(cx, limit, taken, closed, MAX_WORK)
+    find_with(cx, limit, taken, closed, MAX_WORK, STALL_WORK).0
 }
 
-/// [`find`] with `budget` distance evaluations to spend and not [`MAX_WORK`].
-fn find_with(cx: &Context, limit: f64, taken: &mut [bool], closed: u8, budget: u64) -> Vec<Found> {
+/// [`find`] with `budget` distance evaluations to spend and not [`MAX_WORK`], and a stop after `stall` with
+/// no face found and not [`STALL_WORK`]; the work it spent comes with what it found.
+fn find_with(
+    cx: &Context,
+    limit: f64,
+    taken: &mut [bool],
+    closed: u8,
+    budget: u64,
+    stall: u64,
+) -> (Vec<Found>, u64) {
     let before = taken.to_vec();
     let planar = cx.regions.planes.len() as u32;
     let units = Units { cx, planar };
@@ -1102,6 +1118,7 @@ fn find_with(cx: &Context, limit: f64, taken: &mut [bool], closed: u8, budget: u
         around: &around,
         limit,
         budget,
+        stall,
         work: 0,
         done: vec![false; count],
         found: Vec::new(),
@@ -1138,9 +1155,9 @@ fn find_with(cx: &Context, limit: f64, taken: &mut [bool], closed: u8, budget: u
     }
     if search.cut_short {
         taken.copy_from_slice(&before);
-        return Vec::new();
+        return (Vec::new(), search.work);
     }
-    search.found
+    (search.found, search.work)
 }
 
 /// One round of seeds: every unit that is not taken in the first, only the `seeds` after it.
@@ -1148,7 +1165,13 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>) {
     let units = search.units;
     let cx = units.cx;
     let planar = units.planar;
-    let (ok, around, limit, budget) = (search.ok, search.around, search.limit, search.budget);
+    let (ok, around, limit, budget, stall) = (
+        search.ok,
+        search.around,
+        search.limit,
+        search.budget,
+        search.stall,
+    );
     let (done, found, work, refused, cut_short) = (
         &mut search.done,
         &mut search.found,
@@ -1211,9 +1234,13 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>) {
         }
     }
     order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut last_find = *work;
     for (index, &(_, seed)) in order.iter().enumerate() {
         if done[seed as usize] || tried[seed as usize] {
             continue;
+        }
+        if *work - last_find > stall {
+            break;
         }
         if *work > budget {
             // Only the first round, which has every seed, can tell how far the search got.
@@ -1319,6 +1346,7 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>) {
                     taken[(planar + t) as usize] = true;
                 }
                 found.push(group);
+                last_find = *work;
             }
             None => {
                 // A surface was there, and it is not one that can be a face: the units that took
@@ -2770,6 +2798,74 @@ mod tests {
         (t.major / scale, t.minor / scale, torus.1)
     }
 
+    /// What a search of `triangles` turned by `angles` finds, and what it spends of a `budget` of work with a `stall`.
+    fn searched(
+        triangles: &[crate::testutil::Tri],
+        angles: [f64; 3],
+        (budget, stall): (u64, u64),
+    ) -> (usize, u64) {
+        let part = part(&crate::testutil::turned(triangles, angles, [0.0; 3]));
+        let regions = grow(&part.mesh, &part.topology);
+        let cx = build_context(
+            &part.mesh,
+            &part.topology,
+            &part.positions,
+            &regions,
+            regions.tolerance,
+        );
+        let units = regions.planes.len() + part.mesh.triangles.len();
+        let mut taken = vec![false; units];
+        let (found, work) = find_with(
+            &cx,
+            regions.boundary_tolerance,
+            &mut taken,
+            0,
+            budget,
+            stall,
+        );
+        (found.len(), work)
+    }
+
+    #[test]
+    fn a_search_stops_when_it_has_found_nothing_for_a_stretch_of_work_and_goes_on_while_it_finds() {
+        use crate::testutil::{ellipse, prism, rounded_box};
+        let scaled = |t: &[crate::testutil::Tri], scale: f64| -> Vec<crate::testutil::Tri> {
+            t.iter()
+                .map(|tri| tri.map(|v| v.map(|x| (f64::from(x) * scale) as f32)))
+                .collect()
+        };
+        // Work and stall that nothing reaches, to see what a search costs when nothing stops it.
+        let free = (1 << 40, 1 << 40);
+        for scale in [0.1, 1.0, 10.0] {
+            for angles in [[0.0; 3], [0.4, -0.7, 1.1], [2.1, 0.4, -2.6]] {
+                // A wall that is an oval, no surface that fitting knows: every seed on it fails.
+                for facets in [60, 120] {
+                    let wall = scaled(
+                        &prism(&ellipse(facets, 30.0, 15.0, [0.0, 0.0], 0.0), 0.0, 12.0),
+                        scale,
+                    );
+                    let (found, all) = searched(&wall, angles, free);
+                    assert_eq!(found, 0, "scale {scale}, {facets} facets");
+                    // A tenth of the work of all the seeds is a stretch that stops it, the whole of it is not.
+                    let (_, stopped) = searched(&wall, angles, (free.0, all / 10));
+                    assert!(
+                        stopped < all / 2,
+                        "scale {scale}, {facets} facets: {stopped} of {all}"
+                    );
+                    let (_, whole) = searched(&wall, angles, (free.0, all));
+                    assert_eq!(whole, all, "scale {scale}, {facets} facets");
+                }
+                // Twenty surfaces that it finds one after another: a stretch of the fifth of its work is never gone
+                // by without one, and it is not stopped.
+                let part = scaled(&rounded_box((40.0, 30.0, 20.0), 4.0, 8), scale);
+                let (found, all) = searched(&part, angles, free);
+                assert_eq!(found, 20, "scale {scale}");
+                let (found, spent) = searched(&part, angles, (free.0, all / 5));
+                assert_eq!((found, spent), (20, all), "scale {scale}");
+            }
+        }
+    }
+
     #[test]
     fn a_search_that_is_out_of_work_before_half_its_seeds_is_dropped_whole() {
         // Twelve strips of a cylinder and eight patches of a sphere: twenty surfaces to start from.
@@ -2786,12 +2882,12 @@ mod tests {
         let limit = regions.boundary_tolerance;
         // Enough work: all of them are found and taken.
         let mut taken = vec![false; units];
-        let found = find_with(&cx, limit, &mut taken, 0, MAX_WORK);
+        let found = find_with(&cx, limit, &mut taken, 0, MAX_WORK, STALL_WORK).0;
         assert_eq!(found.len(), 20);
         assert!(taken.iter().any(|&t| t));
         // A little work, which the first seed spends: nothing is kept and nothing is left taken.
         let mut taken = vec![false; units];
-        let found = find_with(&cx, limit, &mut taken, 0, 1_000);
+        let found = find_with(&cx, limit, &mut taken, 0, 1_000, STALL_WORK).0;
         assert!(found.is_empty(), "{} surfaces", found.len());
         assert!(taken.iter().all(|&t| !t), "units left taken");
     }

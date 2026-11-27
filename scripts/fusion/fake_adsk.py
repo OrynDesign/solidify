@@ -29,6 +29,11 @@ def x_reset(**kw):
     CLOCK.update({"now": 0.0, "per_feature": 0.0})
 
 
+class ProcessDied(BaseException):
+    """Fusion stopped answering and the maintainer closed it: raised from inside a feature call, it goes through the script's
+    `except Exception` and ends the run. Not an Exception on purpose: the script's own handlers must not catch it."""
+
+
 class Scenario:
     """How a model behaves: `fail(kind, size_mm, curve, length_mm)` gives the error text of a chamfer or fillet that cannot
     be made (or None); `pull_untracked`: Press/Pull changes the body and leaves no feature (the undo cannot work);
@@ -36,10 +41,14 @@ class Scenario:
     the chamfer code raises AttributeError (a mistake of the script, not Fusion's verdict); `error_type`: the class of the
     exception a failing chamfer or fillet raises; `intent`: the design intent of the imported document (a DesignIntentTypes
     value, Part if None) and `intent_fixable`: False if setting it raises; `parametric_error`: switching to a parametric
-    design raises; `unreadable_body`: the imported body exists but its volume raises. A feature in an assembly design raises, as in Fusion."""
+    design raises; `unreadable_body`: the imported body exists but its volume raises. A feature in an assembly design raises, as in Fusion.
+    `delay(kind, size_mm, entity)`: the seconds that this feature takes on the fake clock, besides CLOCK["per_feature"];
+    `second_body`: x offset in cm of a copy of the block that is a second body of the document (same tempIds as the first);
+    `die(kind, size_mm, entity)`: True makes the call never return: ProcessDied, after `STATE["on_death"]()` (the test saves the
+    files as they are at that moment, since a process that dies writes nothing more)."""
 
-    def __init__(self, fail=None, pull_untracked=False, import_error=None, extra_edges=0, attribute_error=False, health=None, error_type=RuntimeError, intent=None, intent_fixable=True, parametric_error=False, unreadable_body=False):
-        self.unreadable_body = unreadable_body
+    def __init__(self, fail=None, pull_untracked=False, import_error=None, extra_edges=0, attribute_error=False, health=None, error_type=RuntimeError, intent=None, intent_fixable=True, parametric_error=False, unreadable_body=False, delay=None, die=None, second_body=None):
+        self.unreadable_body, self.delay, self.die, self.second_body = unreadable_body, delay, die, second_body
         self.fail, self.pull_untracked, self.import_error = fail, pull_untracked, import_error
         self.extra_edges, self.attribute_error, self.health, self.error_type = extra_edges, attribute_error, health, error_type
         self.intent, self.intent_fixable, self.parametric_error = intent, intent_fixable, parametric_error
@@ -80,6 +89,12 @@ def _block_with_hole(extra_edges=0):
     return {"faces": faces, "edges": edges, "volume": 4 - math.pi * 0.09, "area": 2 * (4 - math.pi * 0.09) + 8 + 2 * math.pi * 0.3}
 
 
+def _shifted(data, dx):
+    """The same body moved by dx cm along x: only the points that the script reads (pointOnFace, pointOnEdge) and the place where
+    the search finds it move; the rest of the geometry stays as it was, which the tests do not look at."""
+    return dict(data, faces=[dict(s, pt=(s["pt"][0] + dx,) + tuple(s["pt"][1:]), dx=dx) for s in data["faces"]], edges=[dict(s, pt=(s["pt"][0] + dx,) + tuple(s["pt"][1:]), dx=dx) for s in data["edges"]])
+
+
 # ---------------------------------------------------------------------------------------------- enums and values
 
 
@@ -104,11 +119,11 @@ class DocumentTypes:
 
 
 class DialogResults:
-    DialogError, DialogOK, DialogCancel = -1, 0, 1
+    DialogError, DialogOK, DialogCancel, DialogYes, DialogNo = -1, 0, 1, 2, 3
 
 
 class MessageBoxButtonTypes:
-    OKButtonType = 0
+    OKButtonType, OKCancelButtonType, RetryCancelButtonType, YesNoButtonType = 0, 1, 2, 3
 
 
 class MessageBoxIconTypes:
@@ -125,6 +140,10 @@ class DesignTypes:
 
 class DesignIntentTypes:
     PartDesignIntentType, AssemblyDesignIntentType, HybridDesignIntentType = 0, 1, 2
+
+
+class BRepEntityTypes:
+    BRepBodyEntityType, BRepFaceEntityType, BRepEdgeEntityType, BRepVertexEntityType = range(4)
 
 
 class FeatureOperations:
@@ -360,6 +379,31 @@ class BRepEdges(BRepFaces):
         return BRepEdge(self.x_body, min(i, len(self.x_body.x_data["edges"]) - 1))
 
 
+_BOX = (2.0, 2.0, 1.0)  # cm: the block of the fake
+
+
+def _on_face(spec, p, tol):
+    p = (p[0] - spec.get("dx", 0.0),) + tuple(p[1:])
+    x, y, z = p
+    inside = all(-tol <= v <= m + tol for v, m in zip(p, _BOX))
+    if spec["s"] == "cylinder":
+        return inside and abs(math.hypot(x - spec["o"][0], y - spec["o"][1]) - spec["r"]) <= tol
+    on_plane = abs(sum(n * (v - o) for n, v, o in zip(spec["n"], p, spec["o"]))) <= tol
+    return on_plane and inside and not (spec["n"][2] != 0 and math.hypot(x - 1, y - 1) < 0.3 - tol)  # the hole is not part of the top and bottom faces
+
+
+def _on_edge(spec, p, tol):
+    p = (p[0] - spec.get("dx", 0.0),) + tuple(p[1:])
+    if spec["c"] == "line":
+        a, b = spec["a"], spec["b"]
+        ab = [q - r for q, r in zip(b, a)]
+        t = max(0.0, min(1.0, sum((v - r) * d for v, r, d in zip(p, a, ab)) / sum(d * d for d in ab)))
+        return math.dist(p, [r + t * d for r, d in zip(a, ab)]) <= tol
+    if spec["c"] == "circle":
+        return abs(math.hypot(p[0] - spec["center"][0], p[1] - spec["center"][1]) - spec["r"]) <= tol and abs(p[2] - spec["center"][2]) <= tol
+    return math.dist(p, spec["pt"]) <= tol
+
+
 class BRepBody(Base):
     def __init__(self, doc, component, data):
         self.x_doc, self.x_data, self.parentComponent, self.name, self.isSolid = doc, data, component, "Body1", True
@@ -417,7 +461,10 @@ class _FeatureCollection(Base):
     def x_apply(self, scenario, volume_cm3, dfaces, dedges, curve="", length_mm=0.0, size_mm=0.0, entity=None):
         doc = self.x_component.x_doc
         STATE["feature_calls"].append((self.x_kind, size_mm))
-        CLOCK["now"] += CLOCK["per_feature"]
+        CLOCK["now"] += CLOCK["per_feature"] + (scenario.delay(self.x_kind, size_mm, entity) if scenario.delay else 0.0)
+        if scenario.die and scenario.die(self.x_kind, size_mm, entity):
+            STATE["on_death"]()
+            raise ProcessDied()
         if doc.x_design.designIntent == DesignIntentTypes.AssemblyDesignIntentType:
             STATE["last_error"] = (3, "modelling is not allowed in an assembly design")
             raise RuntimeError("3 : modelling is not allowed in an assembly design")
@@ -463,7 +510,7 @@ class ChamferFeatures(_FeatureCollection):
     def add(self, feature_input):
         edge = feature_input.edges.item(0)
         mm = feature_input.size_cm * 10
-        return self.x_apply(self.x_component.x_doc.x_scenario, -0.5 * feature_input.size_cm**2 * edge.length, 1, 2, edge.x_spec["c"], edge.length * 10, mm)
+        return self.x_apply(self.x_component.x_doc.x_scenario, -0.5 * feature_input.size_cm**2 * edge.length, 1, 2, edge.x_spec["c"], edge.length * 10, mm, edge)
 
 
 class FilletFeatures(_FeatureCollection):
@@ -473,7 +520,7 @@ class FilletFeatures(_FeatureCollection):
     def add(self, feature_input):
         edge = feature_input.edges.item(0)
         mm = feature_input.size_cm * 10
-        return self.x_apply(self.x_component.x_doc.x_scenario, -(1 - math.pi / 4) * feature_input.size_cm**2 * edge.length, 1, 2, edge.x_spec["c"], edge.length * 10, mm)
+        return self.x_apply(self.x_component.x_doc.x_scenario, -(1 - math.pi / 4) * feature_input.size_cm**2 * edge.length, 1, 2, edge.x_spec["c"], edge.length * 10, mm, edge)
 
 
 class OffsetFacesFeatures(_FeatureCollection):
@@ -484,7 +531,7 @@ class OffsetFacesFeatures(_FeatureCollection):
 
     def add(self, feature_input):
         face = feature_input.edges.item(0)
-        return self.x_apply(self.x_component.x_doc.x_scenario, face.area * feature_input.size_cm, 0, 0, size_mm=feature_input.size_cm * 10)
+        return self.x_apply(self.x_component.x_doc.x_scenario, face.area * feature_input.size_cm, 0, 0, size_mm=feature_input.size_cm * 10, entity=face)
 
 
 class ExtrudeFeatures(Base):
@@ -537,6 +584,24 @@ class Sketches(Base):
 class Component(Base):
     def __init__(self, doc):
         self.x_doc, self.entityToken, self.features, self.sketches, self.xYConstructionPlane = doc, "root", Features(self), Sketches(), object()
+
+    def findBRepUsingPoint(self, point, entityType, proximityTolerance=-1.0, visibleEntitiesOnly=False):
+        """The faces or edges of every body of the component at the point (cm) within the tolerance."""
+        tol = proximityTolerance if proximityTolerance > 0 else 1e-4
+        p = (point.x, point.y, point.z)
+        STATE.setdefault("finds", []).append((p, proximityTolerance))  # what the script asked, in cm: a test looks at the units
+        found = ObjectCollection()
+        for data in self.x_doc.x_bodies:
+            body = BRepBody(self.x_doc, self, data)
+            if entityType == BRepEntityTypes.BRepFaceEntityType:
+                for i, spec in enumerate(data["faces"]):
+                    if _on_face(spec, p, tol):
+                        found.add(BRepFace(body, i))
+            else:
+                for i, spec in enumerate(data["edges"]):
+                    if _on_edge(spec, p, tol):
+                        found.add(BRepEdge(body, i))
+        return found
 
     @property
     def bRepBodies(self):
@@ -703,6 +768,8 @@ class ImportManager(Base):
             STATE["last_error"] = (3, scenario.import_error)
             raise RuntimeError("3 : " + scenario.import_error)
         doc = Document(name, scenario, _block_with_hole(scenario.extra_edges))
+        if scenario.second_body:
+            doc.x_bodies.append(_shifted(_block_with_hole(scenario.extra_edges), scenario.second_body))
         STATE["documents"].append(doc)
         STATE["active"] = doc
         return doc
@@ -740,6 +807,9 @@ class ProgressDialog(Base):
 class UserInterface(Base):
     def messageBox(self, text, title="", buttons=0, icon=0):
         STATE["messages"].append(text)
+        if buttons == MessageBoxButtonTypes.YesNoButtonType:
+            STATE.setdefault("questions", []).append(text)
+            return STATE.get("answer", DialogResults.DialogYes)  # a test sets STATE["answer"] to No
         return DialogResults.DialogOK
 
     def createFolderDialog(self):
@@ -780,7 +850,7 @@ def install():
     here = sys.modules[__name__]
     for name in ("Application", "SurfaceTypes", "Curve3DTypes", "DocumentTypes", "DialogResults", "MessageBoxButtonTypes", "MessageBoxIconTypes", "Point3D", "Vector3D", "ValueInput", "ObjectCollection", "BoundingBox3D", "Circle3D", "Arc3D", "Line3D", "NurbsCurve3D", "Plane", "Cylinder", "Cone", "Sphere", "Torus", "CurveEvaluator3D", "SurfaceEvaluator", "UserInterface", "FolderDialog", "ProgressDialog", "ImportManager", "STEPImportOptions", "Documents", "Document", "Curve3D", "Surface", "Base"):
         setattr(core, name, getattr(here, name))
-    for name in ("FeatureHealthStates", "DesignTypes", "DesignIntentTypes", "FeatureOperations", "Design", "Component", "Components", "BRepBody", "BRepBodies", "BRepFace", "BRepFaces", "BRepEdge", "BRepEdges", "Feature", "Features", "ChamferFeatures", "FilletFeatures", "OffsetFacesFeatures", "ExtrudeFeatures", "Timeline", "TimelineObject", "Sketch", "Sketches"):
+    for name in ("FeatureHealthStates", "DesignTypes", "DesignIntentTypes", "FeatureOperations", "BRepEntityTypes", "Design", "Component", "Components", "BRepBody", "BRepBodies", "BRepFace", "BRepFaces", "BRepEdge", "BRepEdges", "Feature", "Features", "ChamferFeatures", "FilletFeatures", "OffsetFacesFeatures", "ExtrudeFeatures", "Timeline", "TimelineObject", "Sketch", "Sketches"):
         setattr(fusion, name, getattr(here, name))
     adsk.core, adsk.fusion = core, fusion
     adsk.doEvents = lambda: STATE.__setitem__("events", STATE["events"] + 1)

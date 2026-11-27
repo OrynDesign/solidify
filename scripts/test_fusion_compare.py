@@ -87,6 +87,38 @@ class FusionCompare(unittest.TestCase):
         self.assertIn("what differs where only ours failed (3 tests)", text)
         self.assertIn("chain 52 edges against 54", text)
 
+    def test_a_skipped_test_is_left_out_and_a_hang_is_a_failure_counted_apart_in_the_pairs_and_the_variants(self):
+        skipped, hang = {"skipped": "lenta"}, {"ok": False, "hang": True, "error": "Fusion non risponde"}
+        report = {"models": [
+            model("p__original.step", [edge([0, 0, 0], 10.0, 1, fillet1=True), edge([5, 0, 0], 10.0, 1, fillet1=True)], [face([0, 0, 0], 20.0, 4, **{"pull+0.1": True})]),
+            model("p__ours.step", [edge([0, 0, 0], 10.0, 1, fillet1=True, chamfer1=True), edge([5, 0, 0], 10.0, 1, fillet1=False)], [face([0, 0, 0], 20.0, 4, **{"pull+0.1": True})]),
+        ]}
+        ours = report["models"][1]["sample"]
+        ours["edges"][0]["tests"]["chamfer1"] = skipped  # skipped on ours: no result
+        report["models"][0]["sample"]["edges"][1]["tests"]["chamfer1"] = skipped  # skipped on the original: ours has no pair for it
+        ours["edges"][1]["tests"]["chamfer1"] = hang  # a hang of ours, the original skipped: a failure with no pair, and a block
+        ours["faces"][0]["tests"]["pull-0.1"] = skipped
+        ours["faces"][0]["tests"]["pull+0.2"] = hang  # no counterpart in the original
+        table, ours_only, alone = fc.compare(report, tolerance=0.1)
+        self.assertNotIn(("faces", "pull-0.1"), table)
+        self.assertEqual({k: v for k, v in table[("edges", "chamfer1")].items() if v}, {"ours failed, no pair": 1, "blocked": 1})
+        self.assertEqual({k: v for k, v in table[("faces", "pull+0.2")].items() if v}, {"ours failed, no pair": 1, "blocked": 1})
+        self.assertEqual(table[("edges", "fillet1")]["blocked"], 0)
+        self.assertEqual(table[("edges", "fillet1")]["only ours failed"], 1)
+        self.assertEqual([t[3] for t in alone], ["chamfer1", "pull+0.2"])
+        text = fc.render(table, ours_only, alone)
+        self.assertIn("blocked", text)
+        # a hang against a hang is a pair that both failed, and a block
+        report["models"][0]["sample"]["edges"][1]["tests"]["chamfer1"] = hang
+        table, _, _ = fc.compare(report, tolerance=0.1)
+        self.assertEqual({k: v for k, v in table[("edges", "chamfer1")].items() if v}, {"both failed": 1, "blocked": 1})
+        # the faces of a variant: a skipped test of either is not a pair
+        base = [(face([0, 0, 0], 20.0, 4, **{"pull+0.1": True, "pull-0.1": True}), "S")]
+        variant = [face([0, 0, 0.1], 20.0, 4, **{"pull+0.1": False, "pull-0.1": False})]
+        variant[0]["tests"]["pull-0.1"] = skipped
+        out = fc.variants({"part__ours.step": base, "part__ours-nurbs.step": [(variant[0], "S")]})
+        self.assertEqual(out["part__ours-nurbs.step"]["S"], {"both ok": 0, "only ours failed": 0, "only the variant failed": 1, "both failed": 0})
+
     def test_the_code_of_a_failure_is_the_asm_word_of_the_text_and_the_settings_of_a_file_are_those_of_its_longest_prefix(self):
         self.assertEqual(fc.error_code("3 : Raccordo3 / Calcolo non riuscito. // ASM_REBL_REMOVE_FAILED -   Impossibile"), "ASM_REBL_REMOVE_FAILED")
         self.assertEqual(fc.error_code("il corpo non e' valido dopo la prova"), "other")

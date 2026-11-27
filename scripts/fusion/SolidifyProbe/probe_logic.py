@@ -19,7 +19,7 @@ import zlib
 
 SCHEMA = "solidify-fusion-probe"
 SCHEMA_VERSION = 1
-SCRIPT_VERSION = "1.0"
+SCRIPT_VERSION = "1.1"
 
 # ---------------------------------------------------------------------------------------------- units
 
@@ -59,6 +59,11 @@ DEFAULTS = {
     "max_scan_edges": 20000,
     "max_scan_faces": 20000,
     "max_reopens": 3,  # how many times a model may be re-imported because a test left it dirty
+    "slow_s": 10,  # a test that takes longer is slow: the other tests on the same face or edge are skipped (Fusion may hang on the next)
+    "slow_max": 3,  # slow tests in a model after which the Press/Pull still to do in it are skipped (the edge tests come first and stay)
+    "resume": None,  # an interrupted run of the same kit in the output folder: true resumes, false starts again, null (the default) asks
+    "targets": "",  # per file (`files`): the targets file, relative to the folder of the STEP files; empty: `targets/NAME.json` if it exists
+    "targets_only": None,  # per file: true tests only the targets; null: true if the targets come from `targets/NAME.json`, else false
     "files": {},  # {name prefix: {key: value}}: settings of the files whose name starts with the prefix (a kit that mixes tests)
 }
 
@@ -80,7 +85,13 @@ _SPEC = {
     "max_scan_edges": ("int", 100, 1000000),
     "max_scan_faces": ("int", 100, 1000000),
     "max_reopens": ("int", 0, 50),
+    "slow_s": ("num", 0.5, 3600),
+    "slow_max": ("int", 1, 1000),
+    "resume": ("bool",),
+    "targets": ("str",),
+    "targets_only": ("bool",),
 }
+_NULLABLE = ("resume", "targets_only")  # null is a value of its own: "ask" and "decide by where the targets come from"
 
 
 def _is_number(v):
@@ -88,6 +99,8 @@ def _is_number(v):
 
 
 def _check(key, value):
+    if value is None and key in _NULLABLE:
+        return None
     spec = _SPEC[key]
     kind = spec[0]
     if kind == "str":
@@ -110,7 +123,7 @@ def _check(key, value):
     return list(values)
 
 
-_NOT_PER_FILE = ("input_dir", "output_dir", "show_progress")
+_NOT_PER_FILE = ("input_dir", "output_dir", "show_progress", "resume")
 
 
 def _overrides(files, warnings):
@@ -187,6 +200,168 @@ def list_step_files(folder):
     return [os.path.join(folder, n) for n in sorted(names, key=lambda n: (n.lower(), n))]
 
 
+# ---------------------------------------------------------------------------------------------- targets
+
+TARGETS_SCHEMA = "solidify-probe-targets"
+FACE_KINDS = ("plane", "cylinder", "cone", "torus", "sphere", "bspline", "other")  # kit_targets.py writes "bspline" for a free-form face
+EDGE_KINDS = ("line", "circle", "arc", "bspline", "other")
+# the names of the probe (surface and curve types of Fusion) -> the `kind` of a targets file; anything else is "other"
+FACE_KIND_OF = {"piano": "plane", "cilindro": "cylinder", "cono": "cone", "toro": "torus", "sfera": "sphere", "nurbs": "bspline"}
+EDGE_KIND_OF = {"line": "line", "circle": "circle", "arc": "arc", "nurbs": "bspline", "polyline": "bspline"}
+CLASS_OF_KIND = {"plane": "piano", "cylinder": "cilindro", "cone": "cono", "torus": "toro", "sphere": "sfera", "other": "altro", "line": "segmento", "circle": "cerchio", "arc": "arco", "bspline": "nurbs"}
+
+
+def targets_path(name, cfg, input_dir):
+    """(path relative to the folder of the STEP files, source) of the targets of a model: the file that its `files` entry names
+    ("config"), else `targets/NAME.json` if it exists there ("convenzione"), else (None, None)."""
+    if cfg["targets"]:
+        return cfg["targets"], "config"
+    rel = "targets/" + os.path.splitext(name)[0] + ".json"
+    return (rel, "convenzione") if os.path.isfile(os.path.join(input_dir, rel)) else (None, None)
+
+
+def _point(value):
+    return isinstance(value, list) and len(value) == 3 and all(_is_number(v) for v in value)
+
+
+def load_targets(path):
+    """({"faces": [...], "edges": [...]}, notes) of a targets file (the format is in doc/building.md, "Fusion probe"); every entry is
+    {"point_mm", "kind", "area_mm2" or "length_mm" (or None), "why"}. Raises ValueError with the reason if the file cannot be used
+    at all; an entry that is not valid is left out and noted."""
+    try:
+        with io.open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as ex:
+        raise ValueError("non si legge (%s)" % ex)
+    if not isinstance(data, dict) or data.get("schema") != TARGETS_SCHEMA or data.get("version") != 1:
+        raise ValueError("non e' un file di bersagli (schema %s, versione 1)" % TARGETS_SCHEMA)
+    if data.get("frame", "step") != "step":
+        raise ValueError("le coordinate non sono quelle del file STEP (frame %r)" % data["frame"])
+    found, notes = {"faces": [], "edges": []}, []
+    for key, point_key, kinds, size_key in (("faces", "point_mm", FACE_KINDS, "area_mm2"), ("edges", "mid_mm", EDGE_KINDS, "length_mm")):
+        entries = data.get(key, [])
+        if not isinstance(entries, list):
+            notes.append("%s non e' un elenco (ignorato)" % key)
+            continue
+        for i, e in enumerate(entries):
+            size = e.get(size_key) if isinstance(e, dict) else None
+            if not (isinstance(e, dict) and _point(e.get(point_key)) and e.get("kind") in kinds and (size is None or (_is_number(size) and size > 0))):
+                notes.append("%s[%d] non valido (ignorato)" % (key, i))
+                continue
+            found[key].append({"point_mm": [float(v) for v in e[point_key]], "kind": e["kind"], size_key: size, "why": clip(str(e.get("why", "")), 200)})
+    return found, notes[:5]
+
+
+def testable(rec):
+    """False for a target that has nothing to try: not found, or found on an edge that cannot take the test."""
+    t = rec.get("target")
+    return not t or (t.get("found") and not t.get("unfit"))
+
+
+# ---------------------------------------------------------------------------------------------- slow tests and blocks
+
+HANG_TEXT = "Fusion non ha risposto (blocco): chiuso a mano o dal controllo esterno"
+
+
+def is_slow(test, slow_s):
+    """A test that hung, or took longer than `slow_s` seconds (a skipped one took none)."""
+    return bool(test.get("hang")) or (test.get("seconds") or 0) > slow_s
+
+
+def skip_reason(model_recs, rec, op, slow_s, slow_max):
+    """Why the test `op` of the target `rec` is not tried, or None. The tests of the other targets are in `model_recs`: another test
+    of the same target already slow ("lenta"); `slow_max` slow tests in the model and a Press/Pull to do ("modello lento")."""
+    if any(is_slow(t, slow_s) for t in rec["tests"].values()):
+        return "lenta"
+    if op["kind"] == "pull" and sum(is_slow(t, slow_s) for r in model_recs for t in r["tests"].values()) >= slow_max:
+        return "modello lento"
+    return None
+
+
+def read_log(path):
+    """The events of a progress file in order; a line that does not parse (the last one, cut by a crash) is left out."""
+    events = []
+    try:
+        with io.open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict):
+                    events.append(event)
+    except OSError:
+        pass
+    return events
+
+
+def find_unfinished(output_dir, input_dir, files):
+    """(report, events) of a run of this kit that did not finish and lies in `output_dir`, else None: the report says `in_corso`,
+    has models, and was made for the same folder and the same files, each of the size it had then (a file replaced after the block
+    by another of the same name would mix old results and new)."""
+    names = [os.path.basename(f) for f in files]
+    try:
+        with io.open(os.path.join(output_dir, "fusion_report.json"), encoding="utf-8") as f:
+            report = json.load(f)
+        sizes = {os.path.basename(f): os.path.getsize(f) for f in files}
+    except (OSError, ValueError):
+        return None
+    if not isinstance(report, dict):
+        return None
+    where = lambda path: os.path.normcase(os.path.normpath(str(path)))
+    if not (report.get("schema") == SCHEMA and report.get("status") == "in_corso" and report.get("models") and report.get("files") == names and where(report.get("input_dir", "")) == where(input_dir)):
+        return None
+    if any(m.get("bytes") != sizes.get(m.get("file")) for m in report["models"]):
+        return None
+    return report, read_log(os.path.join(output_dir, "fusion_progress.jsonl"))
+
+
+def set_aside(output_dir, now):
+    """A new run over the report of a run that did not finish (another kit, `resume` false, the answer No) must not wipe it: the
+    report, its markdown and its progress file are renamed to `NAME.old-YYYYMMDD-HHMMSS` (a number after it if that is taken).
+    Returns the new names, or a note for a file that would not move; [] if the folder holds no unfinished report."""
+    try:
+        with io.open(os.path.join(output_dir, "fusion_report.json"), encoding="utf-8") as f:
+            report = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(report, dict) or report.get("status") != "in_corso":
+        return []
+    paths = [p for p in (os.path.join(output_dir, n) for n in ("fusion_report.json", "fusion_report.md", "fusion_progress.jsonl")) if os.path.exists(p)]
+    suffix, k = ".old-" + time.strftime("%Y%m%d-%H%M%S", time.localtime(now)), 1
+    while any(os.path.exists(p + suffix) for p in paths):
+        k += 1
+        suffix = ".old-%s-%d" % (time.strftime("%Y%m%d-%H%M%S", time.localtime(now)), k)
+    moved = []
+    for path in paths:
+        try:
+            os.replace(path, path + suffix)
+            moved.append(os.path.basename(path) + suffix)
+        except OSError as ex:  # the new run will write over it: say so
+            moved.append("%s: NON spostato (%s)" % (os.path.basename(path), ex))
+    return moved
+
+
+def interruption(report, events, now):
+    """Where an unfinished run stopped, for the model that was in progress (None if none was): {"model", "where" (the last event),
+    "op" and "target" (None unless the last thing was the start of a test), "seconds" (from that start to the line of the outside
+    control, `watchdog_kill`, or else to `now`: then it includes the wait), "by" ("watchdog" or "manuale")}."""
+    model = next((m for m in reversed(report["models"]) if m.get("status") == "in_corso"), None)
+    if model is None:
+        return None
+    tail, kill = list(events), None
+    while tail and tail[-1].get("event") == "watchdog_kill":
+        kill = tail.pop()
+    last = tail[-1] if tail else {}
+    stop = {"model": model["file"], "where": last.get("event"), "op": None, "target": None, "seconds": None, "by": "watchdog" if kill else "manuale"}
+    if last.get("event") == "op_start" and last.get("model") == model["file"]:
+        stop.update(op=last.get("op"), target=last.get("target"))
+        end = kill.get("wall") if kill else now
+        if isinstance(end, (int, float)) and isinstance(last.get("wall"), (int, float)):
+            stop["seconds"] = round(max(0.0, end - last["wall"]), 1)
+    return stop
+
+
 # ---------------------------------------------------------------------------------------------- operations
 
 EDGE_CLASSES = ("cerchio", "arco", "segmento", "nurbs", "polilinea")
@@ -199,6 +374,7 @@ CLASS_LABEL = {
     "polilinea": "polilinea (NURBS di grado 1)",
     "cilindro": "faccia cilindrica",
     "piano": "faccia piana",
+    "bersaglio": "bersagli del kit",
 }
 
 
@@ -381,13 +557,17 @@ def tests_of(record):
 
 def summarize_model(model):
     """From the sampled edges and faces of a model: by class and operation how many were tried and how many worked,
-    the 3 most frequent error texts, and the counts that say how far the run got."""
+    the 3 most frequent error texts, and the counts that say how far the run got. A skipped test (a slow face) is neither tried nor
+    not run; the targets of the kit are one class of their own, "bersaglio", so that they do not mix with the random sample."""
     by_class = {}
     errors = []
-    tried = ok = script_errors = dirty = 0
+    tried = ok = script_errors = dirty = hangs = skipped = 0
     for rec in model.get("sample", {}).get("edges", []) + model.get("sample", {}).get("faces", []):
-        cell = by_class.setdefault(rec["class"], {})
+        cell = by_class.setdefault("bersaglio" if rec.get("target") else rec["class"], {})
         for oid, t in tests_of(rec).items():
+            if t.get("skipped"):
+                skipped += 1
+                continue
             c = cell.setdefault(oid, {"tried": 0, "ok": 0})
             c["tried"] += 1
             tried += 1
@@ -395,6 +575,8 @@ def summarize_model(model):
                 script_errors += 1
             if t.get("dirty"):
                 dirty += 1
+            if t.get("hang"):
+                hangs += 1
             if t.get("ok"):
                 c["ok"] += 1
                 ok += 1
@@ -406,7 +588,9 @@ def summarize_model(model):
         "tried": tried,
         "ok": ok,
         "planned": planned,
-        "not_run": max(0, planned - tried),
+        "not_run": max(0, planned - tried - skipped),
+        "skipped": skipped,
+        "hangs": hangs,
         "script_errors": script_errors,
         "dirty": dirty,
         "top_errors": [{"text": t, "count": c} for t, c in top_errors(errors)],
@@ -429,12 +613,18 @@ class Deadline:
 class ProgressLog:
     """JSON lines, one per event, flushed at once: after a crash or a hang the last line says what Fusion was doing."""
 
-    def __init__(self, path, clock=time.monotonic):
-        self.clock, self.start = clock, clock()
-        self.file = io.open(path, "w", encoding="utf-8")
+    def __init__(self, path, clock=time.monotonic, wall=None, append=False, offset=0.0):
+        """`wall` (a clock of real time, e.g. time.time) adds the key "wall" to every line: the outside control and a resumed run
+        measure a block with it. `append`: go on with the file of an interrupted run, its `t` going on from `offset`."""
+        self.clock, self.wall, self.start = clock, wall, clock() - offset
+        self.file = io.open(path, "a" if append else "w", encoding="utf-8")
+        if append:
+            self.file.write("\n")  # the last line of a run that died may be cut: do not glue the first of ours to it
 
     def write(self, event, **fields):
         line = {"t": round(self.clock() - self.start, 3), "event": event}
+        if self.wall:
+            line["wall"] = round(self.wall(), 1)
         line.update(fields)
         self.file.write(json.dumps(line, ensure_ascii=False) + "\n")
         self.file.flush()
@@ -443,12 +633,20 @@ class ProgressLog:
         self.file.close()
 
 
-def atomic_write(path, text):
-    """Write the file whole or not at all (the old report stays if the process dies in the middle)."""
+def atomic_write(path, text, tries=3, wait=0.2, sleep=time.sleep):
+    """Write the file whole or not at all (the old report stays if the process dies in the middle). On Windows the rename can fail
+    for a moment (a preview, the antivirus, a sync client has the file): `tries` times with `wait` seconds between, then the error."""
     tmp = path + ".tmp"
     with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
-    os.replace(tmp, path)
+    for attempt in range(tries):
+        try:
+            os.replace(tmp, path)
+            return
+        except OSError:
+            if attempt == tries - 1:
+                raise
+            sleep(wait)
 
 
 # ---------------------------------------------------------------------------------------------- reports
@@ -474,6 +672,7 @@ def new_report(config, config_warnings, fusion_version, os_name, python_version,
         "config_warnings": config_warnings,
         "control": None,
         "progress_note": "",  # why the progress window is off, if it is
+        "hangs": [],  # the tests that Fusion did not return from, found when the run resumed: {"model", "op", "target", "seconds", "by"}
         "models": [],
     }
 
@@ -526,6 +725,14 @@ def render_markdown(report):
     if report.get("progress_note"):
         w("")
         w(report["progress_note"])
+    if report.get("set_aside"):
+        w("")
+        w("Una prova interrotta che stava in questa cartella e' stata messa da parte, non cancellata: " + ", ".join("`%s`" % n for n in report["set_aside"]) + ".")
+    if report.get("hangs"):
+        w("")
+        w("**BLOCCHI DI FUSION: %d.** Fusion non ha risposto durante una prova e la corsa e' stata ripresa (la prova rimasta a meta' e' un risultato `hang`; il tempo e' fino alla chiusura di Fusion, o fino alla ripresa se e' stato chiuso a mano):" % len(report["hangs"]))
+        for h in report["hangs"]:
+            w("- `%s`: %s" % (h["model"], ("prova %s su %s, %s s, %s" % (h["op"], h["target"], _n(h.get("seconds"), 0), h.get("by"))) if h.get("op") else "fermo fuori da una prova (ultimo evento: %s), il resto del modello e' saltato" % h.get("where")))
     ctl = report.get("control")
     if ctl:
         w("")
@@ -540,12 +747,14 @@ def render_markdown(report):
         w("")
         w("## Riepilogo")
         w("")
-        w("| modello | importazione | corpi | volume mm3 | facce | spigoli | prove riuscite/provate | non eseguite | errori dello script |")
-        w("|---|---|---|---|---|---|---|---|---|")
+        with_targets = any(m.get("targets") for m in models)  # the column exists only for a kit with targets
+        w("| modello | importazione | corpi | volume mm3 | facce | spigoli | prove riuscite/provate | non eseguite | errori dello script |" + (" bersagli trovati/totali |" if with_targets else ""))
+        w("|---|---|---|---|---|---|---|---|---|" + ("---|" if with_targets else ""))
         for m in models:
             imp, geo, s = m.get("import", {}), m.get("geometry", {}), m.get("summary", {})
+            t = m.get("targets") or {}
             w(
-                "| %s | %s | %s | %s | %s | %s | %s | %s | %s |"
+                "| %s | %s | %s | %s | %s | %s | %s | %s | %s |%s"
                 % (
                     m["file"],
                     ("ok %.1f s" % imp["seconds"] if imp.get("ok") else "ERRORE") if imp else "in corso",
@@ -556,6 +765,7 @@ def render_markdown(report):
                     "%s/%s" % (s.get("ok", 0), s.get("tried", 0)),
                     s.get("not_run", 0),
                     s.get("script_errors", 0),
+                    (" %s/%s |" % (t.get("found", "-"), t.get("total", "-"))) if with_targets else "",
                 )
             )
         for m in models:
@@ -594,6 +804,13 @@ def render_markdown(report):
             if geo.get("scan_note"):
                 w("")
                 w("Nota: " + geo["scan_note"])
+            t = m.get("targets")
+            if t:
+                w("")
+                w(
+                    "Bersagli (da %s, `%s`%s): %s%s"
+                    % (t["source"], t["path"], ", solo i bersagli" if t.get("only") else ", piu' il campione a caso", ("trovati %d su %d" % (t["found"], t["total"])) if "found" in t else "NON USATI: " + _md_text(t.get("error", "")), ("; " + _md_text("; ".join(t["notes"]))) if t.get("notes") else "")
+                )
             by_class = s.get("by_class", {})
             if by_class:
                 w("")
@@ -601,15 +818,15 @@ def render_markdown(report):
                 w("")
                 w("| classe | " + " | ".join(ops_e) + " |")
                 w("|---|" + "---|" * len(ops_e))
-                for cls in EDGE_CLASSES:
-                    if cls in by_class:
+                for cls in EDGE_CLASSES + ("bersaglio",):
+                    if cls in by_class and (cls != "bersaglio" or any(o in by_class[cls] for o in ops_e)):
                         w("| %s | " % CLASS_LABEL[cls] + " | ".join(_cell(by_class, cls, o) for o in ops_e) + " |")
-                if any(c in by_class for c in FACE_CLASSES):
+                if any(c in by_class for c in FACE_CLASSES) or any(o in by_class.get("bersaglio", {}) for o in ops_f):
                     w("")
                     w("| facce (premi/tira) | " + " | ".join(ops_f) + " |")
                     w("|---|" + "---|" * len(ops_f))
-                    for cls in FACE_CLASSES:
-                        if cls in by_class:
+                    for cls in FACE_CLASSES + ("bersaglio",):
+                        if cls in by_class and (cls != "bersaglio" or any(o in by_class[cls] for o in ops_f)):
                             w("| %s | " % CLASS_LABEL[cls] + " | ".join(_cell(by_class, cls, o) for o in ops_f) + " |")
             if s.get("top_errors"):
                 w("")
@@ -622,6 +839,12 @@ def render_markdown(report):
             if s.get("script_errors"):
                 w("")
                 w("ATTENZIONE: %d prove sono finite con un errore dello script, non di Fusion: vedere il JSON." % s["script_errors"])
+            if s.get("hangs"):
+                w("")
+                w("Prove senza risposta di Fusion (blocco): %d." % s["hangs"])
+            if s.get("skipped"):
+                w("")
+                w("Prove saltate perche' lente (`skipped`): %d. Vedi `slow_s` e `slow_max` in config.json." % s["skipped"])
             if s.get("not_run"):
                 w("")
                 w("Prove non eseguite per il limite di tempo: %d su %d." % (s["not_run"], s["planned"]))

@@ -1,5 +1,5 @@
 {
-    "_note": "Tutte le voci sono facoltative: quelle assenti hanno il valore predefinito. Lunghezze in mm, tempi in secondi.",
+    "_note": "Tutte le voci sono facoltative: quelle assenti hanno il valore predefinito. Lunghezze in mm, tempi in secondi. slow_s e slow_max: una prova piu' lunga di slow_s secondi salta le altre sulla stessa faccia, e slow_max prove lente in un modello saltano i Premi/Tira rimasti. resume: true o false risponde in anticipo a «Riprendere la prova interrotta?» (null: chiede).",
     "input_dir": "",
     "output_dir": "",
     "show_progress": true,
@@ -10,5 +10,8 @@
     "fillet_mm": [1, 0.2],
     "pull_mm": [0.1, -0.1],
     "min_edge_mm": 2.0,
-    "min_angle_deg": 20.0
+    "min_angle_deg": 20.0,
+    "slow_s": 10,
+    "slow_max": 3,
+    "resume": null
 }

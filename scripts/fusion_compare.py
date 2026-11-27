@@ -70,7 +70,8 @@ def why(kind, ours, original, many_edges):
 
 
 def compare(report, tolerance=0.02, many_edges=10):
-    """{(kind, test): counts} and the list of the failures of ours, from a report (the dict of `fusion_report.json`)."""
+    """{(kind, test): counts} and the list of the failures of ours, from a report (the dict of `fusion_report.json`). A test that the probe
+    skipped (`{"skipped": ...}`, no `ok`) is left out; one that hung Fusion (`"hang": true`) is a failure, counted as such and in the column `blocked`."""
     models = {m["file"]: m for m in report["models"]}
     table, ours_only, alone = {}, [], []
     for name, model in models.items():
@@ -81,15 +82,17 @@ def compare(report, tolerance=0.02, many_edges=10):
             for item in model["sample"][kind]:
                 twin = partner(item, other["sample"][kind], tolerance)
                 for test, result in item["tests"].items():
-                    if test.endswith("_single"):
+                    if test.endswith("_single") or "ok" not in result:
                         continue
-                    row = table.setdefault((kind, test), {"both ok": 0, "only ours failed": 0, "only the original failed": 0, "both failed": 0, "ours failed, no pair": 0})
-                    if twin is None or test not in twin["tests"]:
+                    row = table.setdefault((kind, test), {"both ok": 0, "only ours failed": 0, "only the original failed": 0, "both failed": 0, "ours failed, no pair": 0, "blocked": 0})
+                    there = twin["tests"].get(test, {}) if twin is not None else {}
+                    row["blocked"] += bool(result.get("hang") or there.get("hang"))
+                    if "ok" not in there:
                         row["ours failed, no pair"] += not result["ok"]
                         if not result["ok"]:
                             alone.append((name, kind, item["class"], test))
                         continue
-                    ok_here, ok_there = result["ok"], twin["tests"][test]["ok"]
+                    ok_here, ok_there = result["ok"], there["ok"]
                     row["both ok" if ok_here and ok_there else "both failed" if not ok_here and not ok_there else "only ours failed" if ok_there else "only the original failed"] += 1
                     if ok_there and not ok_here:
                         ours_only.append((name, kind, item["class"], test, why(kind, item, twin, many_edges)))
@@ -97,9 +100,10 @@ def compare(report, tolerance=0.02, many_edges=10):
 
 
 def render(table, ours_only, alone):
-    lines = ["pairs of the same edge or face in both files, by test:", "%-16s %8s %16s %26s %12s %20s" % ("test", "both ok", "only ours failed", "only the original failed", "both failed", "ours failed, no pair")]
+    lines = ["pairs of the same edge or face in both files, by test (blocked: a test that hung Fusion, in the other columns too):",
+             "%-16s %8s %16s %26s %12s %20s %8s" % ("test", "both ok", "only ours failed", "only the original failed", "both failed", "ours failed, no pair", "blocked")]
     for (kind, test), row in sorted(table.items()):
-        lines.append("%-16s %8d %16d %26d %12d %20d" % ("%s %s" % (kind[:-1], test), *row.values()))
+        lines.append("%-16s %8d %16d %26d %12d %20d %8d" % ("%s %s" % (kind[:-1], test), *row.values()))
     reasons = {}
     for _, kind, _, test, reason in ours_only:
         reasons[(kind, reason)] = reasons.get((kind, reason), 0) + 1
@@ -168,7 +172,7 @@ def classes(report, kit, min_area=None):
             if i is not None:
                 c = label(step.facts(i, original))
                 probed.setdefault(name, []).append((face, c))
-                tests += [(name, face["class"], c, t["ok"], None if t["ok"] else error_code(t.get("error"))) for t in face["tests"].values()]
+                tests += [(name, face["class"], c, t["ok"], None if t["ok"] else "HANG" if t.get("hang") else error_code(t.get("error"))) for t in face["tests"].values() if "ok" in t]
         if ours:
             smallest = min_area if min_area is not None else config_for_file(report.get("config", {}), name).get("min_face_mm2", 4.0)
             population[name] = [(step.kind(i), label(step.facts(i, original))) for i in range(len(step.faces))
@@ -196,7 +200,7 @@ def variants(probed, tolerance=0.5):
             if twin is not None:
                 kind = next(c for f, c in base if f is twin)[0]
                 for test, result in face["tests"].items():
-                    if test in twin["tests"]:
+                    if "ok" in result and "ok" in twin["tests"].get(test, {}):
                         row = rows.setdefault(kind, dict.fromkeys(OUTCOMES.values(), 0))
                         row[OUTCOMES[result["ok"], twin["tests"][test]["ok"]]] += 1
     return out
