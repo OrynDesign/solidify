@@ -119,6 +119,42 @@ reaches the box and is 70 to 190 deviations across. The thermistor holder scaled
 finds. The part-15 of the truth bench has no analytic face left: it keeps as triangles one free-form face of 44 mm2 (2,876 triangles at the
 medium mesh) and six extruded walls of free-form profile, which only `--nurbs` writes.
 
+### A smooth run of chords between the same two faces is one spline edge
+
+Fusion does much worse on an edge written as chords than on a true one (chamfer of 0.2 mm on a sharp edge with a curved face beside it: 47% against
+94%, rounds 4 to 6), so where a curved face ends against another face along a chain of chords, the chain is one cubic B-spline edge
+(`Brep::smooth_chords` in `brep.rs`, run in `Solid::brep_all` once the faces are chosen: the faces cannot change, and the uncertainty that it lowers
+is not what chooses them). A run is the straight edges (or the short conics where a plane cuts a cone) between the same two faces, joined at vertices
+that belong to no other edge, whose joints turn by 15 degrees or less (`SMOOTH_COSINE`: at the medium mesh the 46 parts of the truth bench have 1,800
+such joints that turn by 0.01 to 10 degrees, two by 10 to 15 and 102 by 15 or more, which are corners of the part and end a run). Both faces are
+regions of their own and have no seam (a flat face of two triangles or fewer is taken for a facet of a curved face and is never an end of a run,
+which is a limit: a true plane that small keeps its chords; so does a face that goes all round, with its seam). The spline goes through the vertices of the run, with
+points halfway taken onto both surfaces where the corners alone leave it farther than the chords were, and is kept when it lies no farther from the
+two surfaces than the declared uncertainty allows, passes every corner in order, is no longer than 1.05 times the chords (`SMOOTH_LENGTH`: a cubic
+through corners that turn by 15 degrees is under half a per cent longer; two chords a hundredth of a millimetre long between two surfaces that
+nearly touch had come out as a curve of a sixth of a millimetre), and leaves the outline of both faces clear of itself (the same test as for the loops of
+chords, on points along every edge, two for each control point of a curve). **That test cannot judge an outline of more than 1,024 points
+(`MAX_TOUCH_NODES`): a run keeps its chords when either of its two faces has such an outline**. Two spline pieces of a run (the conics where a plane cuts a cone) are judged by their tangents at the joint, the straight ones by their chords. An end leaves along the edge that goes on from it if that is within 2 degrees (`TANGENT_COSINE`), and two new
+curves that meet at a corner leave it along the mean; that is what keeps the joints of tangent edges as exact as they were (`check_exactness.py`). Anything
+else stays as it was.
+
+Measured on the 46 parts at three meshes (137 files): the faces and their kinds are the same in all of them, the declared uncertainty is not higher in any
+(lower in 3), 52 files change (6 coarse, 19 medium, 27 fine) and all are valid in OpenCASCADE, edges -0.5% and bytes -0.4% at the medium mesh, CPU
++0.2% (median; the seven real models at most +1.5%). The chains between the same two faces (with turns up to 15 degrees) at the medium mesh go from 210 (2,014
+chords, 15 parts) to 21 (49 chords); `fusion_metrics.py` counts 251 fusible chains and 2,100 edges before, 62 and 135 after. Of the seven real models only the
+model F has chains (122 with 353 chords, and one in the model C): 46 of the 123 become one edge (3,087 edges to 2,976). The exactness of the 14 parts that
+`check_exactness.py` looks at is not worse (faces with normals over 1e-5 degrees apart along an edge 356 to 270; the largest joint of one part 5.3e-4 to 5.6e-4
+degrees, under the 1e-3 that counts). Without the test of the outline and the one of the length three fine-mesh files were invalid in OpenCASCADE, each by a thin curved face (0.012 mm
+across at an uncertainty of 0.005 mm) whose wire crossed itself once an edge was a curve; with them all are valid, and a minimum length of a run was not needed.
+
+What stays chords, and why: of 353 runs looked at, 85 are not kept and 83 of them lie between two surfaces that graze one another (under 10 degrees:
+the pieces of one fillet that fitting found, where the curve is not determined by the surfaces and the points taken onto both slide along it);
+the isolated straight edges (4,205 at the medium mesh, with the exact lines among them) are no chain; and 95% of the chord pieces of the 46 parts lie between two flat
+faces that nothing recognised, which no spline can mend. **The gain in OpenCASCADE is marginal**: a chamfer on the whole chain before (every chord
+selected) and on its spline after, on 139 chains of 19 parts, goes through 2 to 3 times at 1 mm and 11 to 13 at 0.2 mm, none lost; what stops the others is
+the ends of the edge and the faces beside it, which this does not touch. What it does for Fusion was not measured: the shares behind this (47% against 94%)
+are observations, not a proof, and `fusion_metrics.py` does not see it (its expected shares are by class: 56.86% to 56.84%).
+
 ## The search by fitting (`fit.rs`, on by default; `--no-fit` turns it off)
 
 `crates/solidify-core/src/fit.rs` finds cylinders, cones, spheres and tori in the units that nothing took, **without a circle to

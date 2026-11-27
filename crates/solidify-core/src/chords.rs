@@ -66,10 +66,16 @@ pub(crate) fn chord_limit_over(boundary: f64, base: f64, sag: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::brep::{Brep, Curve, Oriented, Surface};
     use crate::solid::prepare;
     use crate::step::testkit::{StepFile, verify};
     use crate::step::{StepOptions, write_step};
-    use crate::testutil::{Tri, model_of, on_the_plate, revolution, rounded_sector, turned};
+    use crate::testutil::{
+        Tri, cone_wedge_cut_by_a_tilted_plane, mitre_block, model_of, on_the_plate,
+        pin_with_cross_hole, revolution, rounded_box, rounded_sector, slab_with_top_edge,
+        slanted_pin, turned,
+    };
+    use crate::validate::{dot, norm, sub};
     use std::f64::consts::{FRAC_PI_2, PI};
 
     #[test]
@@ -377,5 +383,466 @@ mod tests {
             found.volume,
             volume
         );
+    }
+
+    /// How many edges of the curved faces of `brep` are straight, B-splines and circles, and the largest distance
+    /// from the surfaces of its two faces of a point of a B-spline edge (a tenth of the way along, and so on).
+    fn edges_of_the_curved_faces(brep: &Brep) -> ([usize; 3], f64) {
+        let mut counts = [0; 3];
+        let mut worst = 0.0f64;
+        let mut seen = vec![false; brep.edges.len()];
+        for face in brep
+            .faces
+            .iter()
+            .filter(|f| matches!(f.surface, Surface::Curved(_)))
+        {
+            for o in brep.loops_of(face).iter().flat_map(|l| brep.edges_of(l)) {
+                let e = o.edge as usize;
+                if std::mem::replace(&mut seen[e], true) {
+                    continue;
+                }
+                match brep.curves[e] {
+                    Curve::Line => counts[0] += 1,
+                    Curve::Spline(_) => {
+                        counts[1] += 1;
+                        let faces: Vec<&crate::brep::Face> = brep
+                            .faces
+                            .iter()
+                            .filter(|f| {
+                                brep.loops_of(f)
+                                    .iter()
+                                    .flat_map(|l| brep.edges_of(l))
+                                    .any(|o| o.edge as usize == e)
+                            })
+                            .collect();
+                        for p in brep.edge_points(e, 40) {
+                            for f in &faces {
+                                worst = worst.max(match f.surface {
+                                    Surface::Curved(k) => brep.curved[k as usize].distance(p).abs(),
+                                    _ => (dot(f.normal, p) - f.offset).abs(),
+                                });
+                            }
+                        }
+                    }
+                    Curve::Circle { .. } => counts[2] += 1,
+                }
+            }
+        }
+        (counts, worst)
+    }
+
+    /// What the file declares as its uncertainty, at least a tenth of a micron (the writer's floor).
+    fn declared(brep: &Brep) -> f64 {
+        crate::step::UNCERTAINTY_MARGIN * brep.deviation.max(1e-7 / crate::step::UNCERTAINTY_MARGIN)
+    }
+
+    #[test]
+    fn a_run_of_chords_between_two_faces_is_one_spline_edge_within_what_the_file_declares() {
+        // The torus of the rounded sector ends against the two flat sides along its profile, a run of chords that is
+        // one edge of two: the faces of the sector have two splines (and not a run of chords each), the two straight
+        // edges of the wall against the sides and three circles, at every size, turned or not, at three meshes, and
+        // the splines lie as near the surfaces as the file says.
+        for steps in [(24, 16), (36, 24), (54, 36)] {
+            for scale in [0.1, 1.0, 10.0] {
+                for (angles, shift) in [
+                    ([0.0; 3], [0.0; 3]),
+                    ([0.5, -0.9, 1.3], [0.0; 3]),
+                    ([0.0; 3], [100.0 * scale; 3]),
+                ] {
+                    let sector =
+                        rounded_sector((20.0 * scale, FRAC_PI_2, 10.0 * scale), scale, steps);
+                    let solid = prepare(&model_of(&turned(&sector, angles, shift))).unwrap();
+                    let brep = solid.brep_chords(true, true, true, true, false).unwrap();
+                    let (counts, worst) = edges_of_the_curved_faces(&brep);
+                    let at = format!("{steps:?}, x{scale}, turned {angles:?}, moved {shift:?}");
+                    assert_eq!(brep.toroidal_faces, 1, "{at}");
+                    assert_eq!(counts, [2, 2, 3], "{at}: lines, splines, circles");
+                    assert!(worst <= declared(&brep), "{at}: {worst} off");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_plane_that_cuts_a_cone_leaves_one_spline_edge_not_a_curve_in_pieces() {
+        // A wedge of a cone cut by a tilted plane: the cut is one arc of an ellipse, an edge of two faces, whatever
+        // the mesh makes of it (a chain of conic pieces, or of chords where the conic is no farther than a
+        // tolerance off its chord). One spline, two straight edges (the wall against the planes through its
+        // axis) and a circle, at every size, turned or not, at three meshes.
+        for steps in [12, 18, 24] {
+            for scale in [0.1, 1.0, 10.0] {
+                for angles in [[0.0; 3], [0.5, -0.9, 1.3]] {
+                    let wedge = cone_wedge_cut_by_a_tilted_plane(
+                        (20.0 * scale, FRAC_PI_2, 12.0 * scale),
+                        0.25,
+                        steps,
+                    );
+                    let part = turned(&on_the_plate(&wedge), angles, [0.0; 3]);
+                    let solid = prepare(&model_of(&part)).unwrap();
+                    let brep = solid.brep_chords(true, true, true, true, false).unwrap();
+                    let (counts, worst) = edges_of_the_curved_faces(&brep);
+                    let at = format!("{steps} facets, x{scale}, turned {angles:?}");
+                    assert_eq!(brep.conical_faces, 1, "{at}");
+                    assert_eq!(counts, [2, 1, 1], "{at}: lines, splines, circles");
+                    assert!(worst <= declared(&brep), "{at}: {worst} off");
+                }
+            }
+        }
+    }
+
+    /// What the B-rep must be after its runs of chords are smoothed, whatever the shape: every loop a chain of edges,
+    /// every edge used twice and the two ways, no vertex or edge left over, every spline from vertex to vertex, the
+    /// start of every face a vertex of its outer loop, and the vertex of every vertex of the mesh a vertex.
+    fn assert_a_closed_brep(brep: &Brep, at: &str) {
+        let n = brep.points.len() as u32;
+        let mut uses = vec![[0u32; 2]; brep.edges.len()];
+        let mut used_vertex = vec![false; brep.points.len()];
+        assert_eq!(brep.curves.len(), brep.edges.len(), "{at}");
+        for (e, ends) in brep.edges.iter().enumerate() {
+            for &v in ends {
+                assert!(v < n, "{at}: edge {e} has the vertex {v} of {n}");
+                used_vertex[v as usize] = true;
+            }
+        }
+        assert!(
+            used_vertex.iter().all(|&u| u),
+            "{at}: a vertex that no edge has"
+        );
+        let start = |o: &Oriented| brep.edges[o.edge as usize][usize::from(!o.forward)];
+        let end = |o: &Oriented| brep.edges[o.edge as usize][usize::from(o.forward)];
+        for (f, face) in brep.faces.iter().enumerate() {
+            for (k, l) in brep.loops_of(face).iter().enumerate() {
+                let edges = brep.edges_of(l);
+                assert!(!edges.is_empty(), "{at}: an empty loop in face {f}");
+                for (i, o) in edges.iter().enumerate() {
+                    assert_eq!(
+                        end(o),
+                        start(&edges[(i + 1) % edges.len()]),
+                        "{at}: face {f} is no chain at {i}"
+                    );
+                    uses[o.edge as usize][usize::from(o.forward)] += 1;
+                }
+                if k == 0 {
+                    assert!(
+                        edges.iter().any(|o| start(o) == face.origin),
+                        "{at}: the start of face {f} is not in its outer loop"
+                    );
+                }
+            }
+        }
+        for (e, u) in uses.iter().enumerate() {
+            assert_eq!(
+                *u,
+                [1, 1],
+                "{at}: edge {e} is used {u:?} (backward, forward)"
+            );
+            if let Curve::Spline(i) = brep.curves[e] {
+                let curve = &brep.splines[i as usize];
+                let [a, b] = brep.edges[e];
+                let size = norm(brep.points[a as usize]).max(1.0);
+                for (t, v) in [(0.0, a), (1.0, b)] {
+                    assert!(
+                        norm(sub(curve.point(t), brep.points[v as usize])) < 1e-6 * size,
+                        "{at}: spline {e} is off its vertex"
+                    );
+                }
+            }
+        }
+        assert!(
+            brep.node_of.iter().all(|&x| x == u32::MAX || x < n),
+            "{at}: a node of the mesh that is no vertex"
+        );
+    }
+
+    /// The faces of every edge of `brep` (two, or one twice) and the faces with an edge along their seam.
+    fn faces_of_the_edges(brep: &Brep) -> (Vec<Vec<usize>>, Vec<bool>) {
+        let mut of = vec![Vec::new(); brep.edges.len()];
+        let mut seam = vec![false; brep.faces.len()];
+        for (f, face) in brep.faces.iter().enumerate() {
+            for o in brep.loops_of(face).iter().flat_map(|l| brep.edges_of(l)) {
+                if of[o.edge as usize].contains(&f) {
+                    seam[f] = true;
+                }
+                of[o.edge as usize].push(f);
+            }
+        }
+        (of, seam)
+    }
+
+    #[test]
+    fn the_brep_with_its_runs_smoothed_is_a_closed_one_with_the_same_faces_and_only_corners_of_two_edges_gone()
+     {
+        let mut shapes: Vec<(String, Vec<Tri>)> = Vec::new();
+        for s in [1.0, 10.0] {
+            for steps in [(12, 8), (24, 16), (40, 30)] {
+                shapes.push((
+                    format!("sector {steps:?} x{s}"),
+                    rounded_sector((20.0 * s, FRAC_PI_2, 10.0 * s), s, steps),
+                ));
+            }
+            for steps in [6usize, 12, 30] {
+                for slope in [0.25, 0.9] {
+                    let wedge = cone_wedge_cut_by_a_tilted_plane(
+                        (20.0 * s, FRAC_PI_2, 12.0 * s),
+                        slope,
+                        steps,
+                    );
+                    shapes.push((
+                        format!("cone wedge {steps} slope {slope} x{s}"),
+                        on_the_plate(&wedge),
+                    ));
+                }
+            }
+            for steps in [3usize, 8] {
+                shapes.push((
+                    format!("rounded box {steps} x{s}"),
+                    rounded_box((40.0 * s, 30.0 * s, 20.0 * s), 4.0 * s, steps),
+                ));
+                shapes.push((
+                    format!("mitre block {steps} x{s}"),
+                    mitre_block((40.0 * s, 30.0 * s, 20.0 * s), 4.0 * s, steps),
+                ));
+            }
+            for sides in [24usize, 96] {
+                shapes.push((
+                    format!("slanted pin {sides} x{s}"),
+                    slanted_pin(6.0 * s, 20.0 * s, 0.4, sides),
+                ));
+            }
+            for (columns, nodes) in [(48usize, 8usize), (96, 8)] {
+                shapes.push((
+                    format!("cross hole {columns},{nodes} x{s}"),
+                    pin_with_cross_hole(6.0 * s, 30.0 * s, 2.5 * s, 15.0 * s, columns, nodes, true),
+                ));
+            }
+            for round in [true, false] {
+                shapes.push((
+                    format!("slab top edge round={round} x{s}"),
+                    slab_with_top_edge(
+                        (60.0 * s, 40.0 * s, 10.0 * s),
+                        6.0 * s,
+                        2.0 * s,
+                        round,
+                        (8, 8),
+                    ),
+                ));
+            }
+        }
+        let (mut cases, mut merged, mut removed_total) = (0, 0, 0);
+        for (name, shape) in &shapes {
+            for angles in [[0.0; 3], [0.5, -0.9, 1.3]] {
+                for fit in [false, true] {
+                    let Ok(solid) = prepare(&model_of(&turned(shape, angles, [0.0; 3]))) else {
+                        continue;
+                    };
+                    let Ok(before) = solid.brep_all(true, true, true, true, (true, fit)) else {
+                        continue;
+                    };
+                    let at = format!("{name} turned {angles:?} fit {fit}");
+                    let mut after = before.clone();
+                    after.smooth_chords();
+                    assert_a_closed_brep(&after, &at);
+                    // An end of a spline that a straight edge goes on from within 2 degrees leaves along that edge.
+                    for (e, curve) in after.curves.iter().enumerate() {
+                        let Curve::Spline(i) = curve else { continue };
+                        let spline = &after.splines[*i as usize];
+                        let [a, b] = after.edges[e];
+                        for (v, into) in [
+                            (a, spline.tangent(0.0)),
+                            (b, spline.tangent(1.0).map(|x| -x)),
+                        ] {
+                            for (n, ends) in after.edges.iter().enumerate() {
+                                if n == e
+                                    || !matches!(after.curves[n], Curve::Line)
+                                    || !ends.contains(&v)
+                                {
+                                    continue;
+                                }
+                                let other = after.points
+                                    [(if ends[0] == v { ends[1] } else { ends[0] }) as usize];
+                                let away = sub(other, after.points[v as usize]);
+                                let cosine = dot(into, away) / (norm(into) * norm(away));
+                                if cosine <= -0.9994 {
+                                    assert!(
+                                        cosine <= -1.0 + 1e-9,
+                                        "{at}: a curve leaves a straight edge by {cosine}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    // The same faces on the same surfaces, no more declared, no more edges.
+                    assert_eq!(before.faces.len(), after.faces.len(), "{at}");
+                    for (a, b) in before.faces.iter().zip(&after.faces) {
+                        assert_eq!(
+                            (a.surface, a.same_sense, a.merged),
+                            (b.surface, b.same_sense, b.merged),
+                            "{at}"
+                        );
+                    }
+                    assert!(after.deviation <= before.deviation, "{at}");
+                    // ...and covers what is left of the chords: the middle of every straight edge beside a curved face.
+                    let (faces_after, _) = faces_of_the_edges(&after);
+                    for (e, faces) in faces_after.iter().enumerate() {
+                        let curved =
+                            |f: &usize| matches!(after.faces[*f].surface, Surface::Curved(_));
+                        if !matches!(after.curves[e], Curve::Line) || !faces.iter().any(curved) {
+                            continue;
+                        }
+                        let middle = after.edge_points(e, 2)[1];
+                        for f in faces {
+                            let off = match after.faces[*f].surface {
+                                Surface::Curved(k) => {
+                                    after.curved[k as usize].distance(middle).abs()
+                                }
+                                _ => (dot(after.faces[*f].normal, middle) - after.faces[*f].offset)
+                                    .abs(),
+                            };
+                            assert!(
+                                off <= after.deviation * (1.0 + 1e-9) + 1e-12,
+                                "{at}: a chord is off by {off} of {}",
+                                after.deviation
+                            );
+                        }
+                    }
+                    assert!(after.edges.len() <= before.edges.len(), "{at}");
+                    // A vertex that is gone had two edges, of the same two faces, which are no facets: no seam of
+                    // a face, and the two edges, if they were straight, turned by fifteen degrees or less.
+                    let kept: std::collections::HashSet<[u64; 3]> =
+                        after.points.iter().map(|p| p.map(f64::to_bits)).collect();
+                    let (faces_of, seam) = faces_of_the_edges(&before);
+                    let mut at_vertex = vec![Vec::new(); before.points.len()];
+                    for (e, ends) in before.edges.iter().enumerate() {
+                        for &v in ends {
+                            at_vertex[v as usize].push(e);
+                        }
+                    }
+                    for (v, p) in before.points.iter().enumerate() {
+                        if kept.contains(&p.map(f64::to_bits)) {
+                            continue;
+                        }
+                        removed_total += 1;
+                        let [a, b] = at_vertex[v][..] else {
+                            panic!("{at}: a vertex of {} edges is gone", at_vertex[v].len());
+                        };
+                        assert_eq!(
+                            faces_of[a], faces_of[b],
+                            "{at}: a vertex between edges of different faces is gone"
+                        );
+                        assert!(
+                            faces_of[a].iter().all(|&f| !seam[f]),
+                            "{at}: a vertex beside a seam is gone"
+                        );
+                        if let [Curve::Line, Curve::Line] = [before.curves[a], before.curves[b]] {
+                            let away = |e: usize| {
+                                let [x, y] = before.edges[e];
+                                let other = if x as usize == v { y } else { x };
+                                sub(before.points[other as usize], *p)
+                            };
+                            let (u, w) = (away(a), away(b));
+                            assert!(
+                                dot(u, w) <= -0.9659 * norm(u) * norm(w),
+                                "{at}: a corner is gone"
+                            );
+                        }
+                    }
+                    cases += 1;
+                    merged += before.edges.len() - after.edges.len();
+                }
+            }
+        }
+        assert!(
+            cases > 60 && removed_total > 100 && merged > 100,
+            "{cases} cases, {removed_total} vertices gone, {merged} edges"
+        );
+    }
+
+    #[test]
+    fn an_outline_too_long_to_judge_keeps_its_chords_and_a_shorter_limit_is_the_only_difference() {
+        // The torus of the rounded sector has an outline of a few dozen points once its edges are cut in pieces: with
+        // a limit under that the runs of chords stay as they are, with the limit of the program they are two splines.
+        for scale in [0.1, 1.0, 10.0] {
+            for angles in [[0.0; 3], [0.5, -0.9, 1.3]] {
+                let sector =
+                    rounded_sector((20.0 * scale, FRAC_PI_2, 10.0 * scale), scale, (36, 24));
+                let solid = prepare(&model_of(&turned(&sector, angles, [0.0; 3]))).unwrap();
+                let before = solid
+                    .brep_all(true, true, true, true, (true, false))
+                    .unwrap();
+                let at = format!("x{scale}, turned {angles:?}");
+                let mut short = before.clone();
+                short.smooth_chords_within(20);
+                assert_eq!(
+                    edges_of_the_curved_faces(&short).0,
+                    edges_of_the_curved_faces(&before).0,
+                    "{at}"
+                );
+                assert_eq!(short.edges.len(), before.edges.len(), "{at}");
+                let mut long = before.clone();
+                long.smooth_chords();
+                assert_eq!(edges_of_the_curved_faces(&long).0, [2, 2, 3], "{at}");
+                assert!(
+                    edges_of_the_curved_faces(&before).0[0] > 20,
+                    "{at}: chords to begin with"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_face_that_starts_at_a_vertex_that_goes_starts_at_another_of_its_outer_loop() {
+        // The start of the torus of the rounded sector is moved to a vertex in the middle of a run of chords (where a
+        // loop may begin): smoothed, the vertex is gone and the face starts at one of its outer loop.
+        for scale in [0.1, 1.0, 10.0] {
+            for angles in [[0.0; 3], [0.5, -0.9, 1.3]] {
+                let sector =
+                    rounded_sector((20.0 * scale, FRAC_PI_2, 10.0 * scale), scale, (36, 24));
+                let solid = prepare(&model_of(&turned(&sector, angles, [0.0; 3]))).unwrap();
+                let before = solid
+                    .brep_all(true, true, true, true, (true, false))
+                    .unwrap();
+                let at = format!("x{scale}, turned {angles:?}");
+                let mut once = before.clone();
+                once.smooth_chords();
+                let kept: std::collections::HashSet<[u64; 3]> =
+                    once.points.iter().map(|p| p.map(f64::to_bits)).collect();
+                let torus = before
+                    .faces
+                    .iter()
+                    .position(|f| matches!(f.surface, Surface::Curved(k) if before.curved[k as usize].kind() == crate::curved::Kind::Torus))
+                    .expect("a torus");
+                let outer = &before.loops_of(&before.faces[torus])[0];
+                let gone = before
+                    .edges_of(outer)
+                    .iter()
+                    .map(|o| before.edges[o.edge as usize][usize::from(!o.forward)])
+                    .find(|&v| !kept.contains(&before.points[v as usize].map(f64::to_bits)))
+                    .expect("a vertex of the torus that goes");
+                let mut moved = before.clone();
+                moved.faces[torus].origin = gone;
+                moved.smooth_chords();
+                assert_a_closed_brep(&moved, &at);
+            }
+        }
+    }
+
+    #[test]
+    fn a_curve_farther_from_the_surfaces_than_the_file_declares_is_not_kept() {
+        // The rounded sector with the uncertainty of its file taken down to nothing: the splines that would stand for
+        // its runs of chords are a hair off the surfaces all the same, which that does not allow, so the chords stay.
+        for scale in [1.0, 10.0] {
+            let sector = rounded_sector((20.0 * scale, FRAC_PI_2, 10.0 * scale), scale, (36, 24));
+            let solid = prepare(&model_of(&turned(&sector, [0.5, -0.9, 1.3], [0.0; 3]))).unwrap();
+            let before = solid
+                .brep_all(true, true, true, true, (true, false))
+                .unwrap();
+            let mut exact = before.clone();
+            (exact.deviation, exact.exact_deviation) = (0.0, 0.0);
+            exact.smooth_chords();
+            assert_eq!(exact.edges.len(), before.edges.len(), "x{scale}");
+            let mut declared = before.clone();
+            declared.smooth_chords();
+            assert!(declared.edges.len() < before.edges.len(), "x{scale}");
+        }
     }
 }

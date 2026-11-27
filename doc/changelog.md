@@ -3,6 +3,15 @@
 One short entry per result, newest first: what is new for whoever uses the program. How well each part is verified is
 in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadmap).
 
+## 2026-11-27
+
+- **A smooth edge between two curved faces is one B-spline, not a chain of chords.** Where a torus, cone or cylinder ends against another face along a run of
+  straight chords that turn by 15 degrees or less, the run is now one cubic B-spline through its corners, kept only if it lies as near the surfaces as the file
+  declares, is no longer than the chords by more than 5%, and leaves the outlines of both faces clear of themselves. On the 46 CAD parts of the truth bench (three
+  meshes, 137 files) the faces are the same in every file, the declared uncertainty is not higher in any, and the 52 files that change are all valid in OpenCASCADE;
+  at the medium mesh the runs go from 210 to 21 and the edges fall by 0.5%. Of the seven real models only the model F changes (46 of its 123 runs, 3,087 edges to 2,976).
+  A chamfer in OpenCASCADE goes through only a little more often (139 chains: 2 to 3 at 1 mm, 11 to 13 at 0.2 mm); whether Fusion does better is not measured. See [the note](design/rounds-design.md).
+
 ## 2026-11-26
 
 - **The conversion is faster, with the same files.** On the 88 models that were measured (the seven real ones, 35 of the dev half of the corpus and the 46 CAD
