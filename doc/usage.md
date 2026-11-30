@@ -172,6 +172,8 @@ solidify convert model.stl --planar       merge flat areas but keep cylinders as
 solidify convert model.stl --triangles    one face per triangle, without merging flat areas
 solidify convert model.stl --nurbs[=TOL]  replace the free-form patches that a bicubic B-spline surface follows to
                                          within TOL (default 0.001, in the unit of the model) by faces on such surfaces
+solidify convert model.stl --blends       like --nurbs, but only the strips that one ball radius explains (fillets and
+                                         rounds between two recognised faces), as faces on the exact surface of their tube
 solidify convert model.stl --no-fit       do not look for cylinders, cones, spheres and tori in the triangles that no
                                          other search took
 solidify convert model.stl --no-compact   write a LINE for every straight edge and a reference direction for every plane
@@ -184,6 +186,12 @@ solidify convert a.stl b.3mf models/ -r   several files and folders: a batch (se
   largest distance of an edge). Where a flat face cuts a patch the edge is a B-spline curve, elsewhere the straight edges of
   the mesh; a patch whose edges are more than ten times TOL from its surface, or whose surface leaves the facets between
   the vertices, stays triangles (the program says why, patch by patch).
+- **`--blends`** (opt-in, as `--nurbs`, which it implies; `--nurbs=TOL` with it gives the tolerance) writes no patch fitted to the
+  vertices: only the strips between two recognised faces that a ball of one radius rolls along, each as one face on the surface of
+  its tube, with the contact curve of the ball as its edge where it meets one of the two faces. A tube is taken only where its
+  outline is no farther from it than the file already declares and only where the file gets smaller, so the declared uncertainty and
+  the largest deviation are those of the plain conversion; a model with no such strip is written byte for byte as the plain
+  conversion. It takes more CPU than the plain one (1.25 times at the median over 46 parts, 4.4 at most).
 - **`fit`** (the search for cylinders, cones, spheres and tori in loose triangles) is on by default: it is kept only where it
   leaves fewer faces and no more uncertainty. A batch, `--report` and `info --report` take `--no-fit` too.
 - **`--no-compact`**: the default writes a `POLYLINE` through the two end points of a straight edge and leaves the

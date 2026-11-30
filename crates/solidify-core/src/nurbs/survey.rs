@@ -504,13 +504,23 @@ pub fn survey(analysis: &Analysis, options: &StudyOptions) -> Result<Survey, Str
         ..SurveyTotals::default()
     };
     let planes = plane_faces(analysis, options);
+    // Without the fit the study stops at its first test (fewer triangles than this are not fitted), so no patch is fitted; the
+    // layout above has used the real value.
+    let fitting = StudyOptions {
+        min_triangles: if options.fit_patches {
+            options.min_triangles
+        } else {
+            usize::MAX
+        },
+        ..*options
+    };
     let mut patches = Vec::new();
     for (index, piece) in pieces {
         let faces = faces_of(analysis, &piece);
         totals.candidate_faces += faces;
         let study = {
             let across = faces_across(analysis, &topology, &piece, &planes);
-            study_patch_across(mesh, &piece, faces, options, Some(&across))
+            study_patch_across(mesh, &piece, faces, &fitting, Some(&across))
         };
         let mut low = [f64::INFINITY; 3];
         let mut high = [f64::NEG_INFINITY; 3];

@@ -370,6 +370,10 @@ class WithKernel(unittest.TestCase):
         self.assertEqual(made["binary"], other)
         with open(os.path.join(work, "p1", "coarse-nurbs-x.step.arguments")) as f:
             self.assertIn("--nurbs", f.read())
+        args.modes, args.mode_bin = ["blends"], {"blends": other}
+        tb.run_part({"id": "p1"}, args, say=lambda text: None)
+        with open(os.path.join(work, "p1", "coarse-blends.step.arguments")) as f:
+            self.assertIn("--blends", f.read())
         args.max_triangles, args.force, args.qualities, args.modes, args.mode_bin = 10, True, ["coarse", "fine"], ["default"], {}
         # a mesh of more triangles than the limit is not converted: the case says so
         tb.run_part({"id": "p1"}, args, say=lambda text: None)

@@ -98,6 +98,9 @@ struct Convert {
     /// Replace the free-form patches that fit within this distance (in the unit of the model) by faces on
     /// B-spline surfaces (`convert` of a single model only).
     nurbs: Option<f64>,
+    /// With `nurbs`: write only the strips that one ball radius explains, as faces on the surface of their tubes, and
+    /// not the patches fitted to their vertices.
+    blends: bool,
     /// Where to write what every face became (JSON, or CSV when the name ends in `.csv`).
     report: Option<PathBuf>,
     /// What only a batch has.
@@ -191,7 +194,10 @@ fn parse_info(args: Vec<OsString>) -> Result<Command, String> {
         );
     }
     if options.nurbs.is_some() {
-        return Err("`--nurbs` is for `convert`: `info` and the face report do not have it".into());
+        return Err(
+            "`--nurbs` and `--blends` are for `convert`: `info` and the face report do not have them"
+                .into(),
+        );
     }
     let others = options.unit.is_some()
         || options.overwrite
@@ -223,6 +229,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
     let mut no_fit = false;
     let mut no_compact = false;
     let mut nurbs = None;
+    let mut blends = false;
     let mut report = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -267,6 +274,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
                     return Err("`--nurbs` given more than once".into());
                 }
             }
+            Some("--blends") => blends = true,
             Some("--report") => {
                 let value = args.next().ok_or("`--report` needs a file name")?;
                 if report.replace(PathBuf::from(value)).is_some() {
@@ -339,6 +347,9 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
             "`--report` is for one model and `--report-dir` for several: use one of them".into(),
         );
     }
+    if blends && nurbs.is_none() {
+        nurbs = Some(StudyOptions::default().tolerance);
+    }
     Ok(Convert {
         inputs,
         batch,
@@ -352,6 +363,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
         no_fit,
         no_compact,
         nurbs,
+        blends,
         report,
     })
 }
@@ -535,7 +547,7 @@ fn is_single(convert: &Convert) -> bool {
 fn run_convert(convert: Convert) -> Result<ExitCode, Failure> {
     if convert.nurbs.is_some() && (!is_single(&convert) || convert.report.is_some()) {
         return Err(Failure::Usage(
-            "`--nurbs` is experimental: it is for a single model, with no `--report` and no batch"
+            "`--nurbs` and `--blends` are experimental: they are for a single model, with no `--report` and no batch"
                 .into(),
         ));
     }
@@ -601,6 +613,7 @@ fn run_single(convert: Convert) -> Result<(), String> {
             let analysis = analyse_with_fit(&model, faces, fit).map_err(explain)?;
             let study = StudyOptions {
                 tolerance: convert.nurbs.unwrap_or_default(),
+                fit_patches: !convert.blends,
                 ..StudyOptions::default()
             };
             let (report, found) = analysis
@@ -864,6 +877,11 @@ fn help() -> String {
          \x20                         the fitting off). Where a flat face cuts a patch the edge is a B-spline\n\
          \x20                         curve; elsewhere it is the straight edges of the mesh, and a patch that is\n\
          \x20                         farther than ten times TOL from its surface stays triangles\n\
+         \x20       --blends          EXPERIMENTAL, off by default: with --nurbs (alone it means --nurbs)\n\
+         \x20                         write only the strips between two faces that one ball radius\n\
+         \x20                         explains, as faces on the exact surface of the ball's tube, and\n\
+         \x20                         leave every other patch as it is in the plain conversion; the\n\
+         \x20                         file declares no more uncertainty than the plain one\n\
          \x20       --no-fit          do not look for the cylinders, cones, spheres and tori that\n\
          \x20                         no circle leads to (a fillet round a tilted hole, a chamfer\n\
          \x20                         cut by another surface) by fitting the loose triangles: that\n\
@@ -950,6 +968,7 @@ mod tests {
             no_fit: false,
             no_compact: false,
             nurbs: None,
+            blends: false,
             report: None,
         }
     }
@@ -1105,10 +1124,25 @@ mod tests {
                 "{refused}"
             );
         }
+        let tubes = |list: &[&str], tolerance| {
+            assert_eq!(
+                nurbs(list),
+                Ok(Command::Convert(Convert {
+                    nurbs: Some(tolerance),
+                    blends: true,
+                    ..convert("a.stl")
+                }))
+            );
+        };
+        tubes(&["a.stl", "--blends"], 0.001);
+        tubes(&["a.stl", "--blends", "--nurbs=0.002"], 0.002);
         let twice = nurbs(&["a.stl", "--nurbs", "--nurbs=0.1"]).unwrap_err();
         assert!(twice.contains("more than once"), "{twice}");
         let refused = nurbs(&["info", "a.stl", "--report", "f.json", "--nurbs"]).unwrap_err();
-        assert!(refused.contains("`--nurbs` is for `convert`"), "{refused}");
+        assert!(
+            refused.contains("`--nurbs` and `--blends` are for `convert`"),
+            "{refused}"
+        );
     }
 
     #[test]
