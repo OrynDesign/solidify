@@ -69,7 +69,7 @@ const MAX_SEED_SIZE: usize = 24 * SEED_GROWTH * SEED_GROWTH * SEED_GROWTH;
 /// this share of the size of the patch.
 const PRESCREEN: f64 = 0.15;
 /// A surface must take at least this many triangles to be one.
-const MIN_TRIANGLES: usize = 8;
+pub(crate) const MIN_TRIANGLES: usize = 8;
 /// A facet lies inside its surface by at most this fraction of the radius (the sag of a facet
 /// that spans about sixty degrees; `bands.rs` takes a fourth for its cylinders). The volume of a
 /// face is that of the true surface and not that of its facets: three tori of 24 facets each and

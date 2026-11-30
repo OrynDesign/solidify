@@ -75,7 +75,7 @@ mod tests {
         pin_with_cross_hole, revolution, rounded_box, rounded_sector, slab_with_top_edge,
         slanted_pin, turned,
     };
-    use crate::validate::{dot, norm, sub};
+    use crate::validate::{cross, dot, norm, sub};
     use std::f64::consts::{FRAC_PI_2, PI};
 
     #[test]
@@ -352,6 +352,102 @@ mod tests {
                     "{sides} sides, x{scale}, turned {angles:?}"
                 );
                 assert_eq!(brep.conical_faces, 0, "the chamfer is no cone");
+            }
+        }
+    }
+
+    /// The pin of [`pin_with_a_wobbling_chamfer`] with its wall in `fine` facets over one half of the way round and `coarse`
+    /// over the other, with its axis through `(x, 0)`: the ring of the wall has chords that are as near its surface as the
+    /// facets are on the first half and farther on the second.
+    fn pin_in_two_meshes(fine: usize, coarse: usize, x: f64) -> Vec<Tri> {
+        let angles: Vec<f64> = (0..fine)
+            .map(|k| PI * k as f64 / fine as f64)
+            .chain((0..coarse).map(|k| PI * (1.0 + k as f64 / coarse as f64)))
+            .collect();
+        let n = angles.len();
+        let ring = |radius: f64, z: f64, k: usize| {
+            let a = angles[k % n];
+            // The upper ring of the chamfer wobbles off any cone.
+            let wobble = if z == 12.0 {
+                1.0 + 0.05 * (5.0 * a).sin()
+            } else {
+                1.0
+            };
+            [x + radius * wobble * a.cos(), radius * wobble * a.sin(), z]
+        };
+        let mut triangles: Vec<Tri> = Vec::new();
+        let mut push = |t: [[f64; 3]; 3]| {
+            // Outward from a point on the axis: the pin is star-shaped about it.
+            let normal = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+            let out = sub(t[0], [x, 0.0, 6.0]);
+            let t = if dot(normal, out) < 0.0 {
+                [t[0], t[2], t[1]]
+            } else {
+                t
+            };
+            triangles.push(t.map(|v| v.map(|c| c as f32)));
+        };
+        for k in 0..n {
+            let (a, b) = (ring(5.0, 0.0, k), ring(5.0, 0.0, k + 1));
+            let (c, d) = (ring(5.0, 11.0, k + 1), ring(5.0, 11.0, k));
+            let (e, f) = (ring(4.0, 12.0, k), ring(4.0, 12.0, k + 1));
+            push([a, b, c]);
+            push([a, c, d]);
+            push([d, c, f]);
+            push([d, f, e]);
+            push([[x, 0.0, 0.0], b, a]);
+            push([[x, 0.0, 12.0], e, f]);
+        }
+        triangles
+    }
+
+    #[test]
+    fn a_wall_with_chords_off_along_part_of_its_rim_keeps_the_rest_within_what_the_file_declares() {
+        // Two pins whose walls end against a chamfer that is no surface, along chords: the first is meshed evenly, its
+        // chords are within the limit, and the file declares what they sag by; the second has its wall in fine facets over
+        // one half of the way round and coarse ones over the other, chords far off. The wall of the second used to go back
+        // to triangles as a whole; it gives back the facets beside the chords that are off and keeps the half whose chords
+        // sag by no more than the file declares anyway, so two cylinders. Where the half that is kept would sag by more
+        // than the file declares without it (the pin on its own, the first pin coarser), nothing is left of it, as before.
+        // At every size, turned about a skew axis and moved.
+        for (scale, angles, shift) in [
+            (1.0, [0.0; 3], [0.0; 3]),
+            (0.1, [0.0; 3], [0.0; 3]),
+            (10.0, [0.0; 3], [0.0; 3]),
+            (1.0, [0.5, -0.9, 1.3], [40.0, -25.0, 10.0]),
+            (0.1, [0.5, -0.9, 1.3], [40.0, -25.0, 10.0]),
+            (10.0, [0.5, -0.9, 1.3], [40.0, -25.0, 10.0]),
+        ] {
+            // (facets of the first pin, fine and coarse facets of the second, cylinders expected, whether a wall keeps
+            // only some of its units: it saves the faces that its units would have been had it gone back whole)
+            for (first, fine, coarse, cylinders, partial) in [
+                (128, 192, 24, 2, true),
+                (128, 256, 16, 2, true),
+                (0, 192, 24, 0, false),
+                (128, 128, 128, 2, false),
+            ] {
+                let mut part = if first > 0 {
+                    pin_in_two_meshes(first, first, 0.0)
+                } else {
+                    Vec::new()
+                };
+                part.extend(pin_in_two_meshes(fine, coarse, 20.0));
+                let part: Vec<Tri> = on_the_plate(&part)
+                    .iter()
+                    .map(|t| t.map(|v| v.map(|c| (f64::from(c) * scale) as f32)))
+                    .collect();
+                let moved = turned(&part, angles, shift.map(|c: f64| c * scale));
+                let solid = prepare(&model_of(&moved)).expect("a valid solid");
+                let brep = solid.brep_chords(true, true, true, true, false).unwrap();
+                assert_eq!(
+                    brep.cylindrical_faces, cylinders,
+                    "{first}, then {fine} and {coarse} facets, x{scale}, turned {angles:?}"
+                );
+                assert_eq!(
+                    brep.units_saved > 0,
+                    partial,
+                    "{first}, then {fine} and {coarse} facets, x{scale}, turned {angles:?}"
+                );
             }
         }
     }

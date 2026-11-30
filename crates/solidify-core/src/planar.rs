@@ -146,6 +146,16 @@ pub(crate) struct Regions {
     /// curved face too thin for the uncertainty that the file would declare ([`chords::THIN_DEVIATIONS`]), and keeps
     /// the build with fewer faces unless that declares more than a share of the size of the part.
     pub wide_chords: bool,
+    /// Whether a chord beyond its cap takes back the units beside it (a flat region or a loose triangle: see
+    /// [`Regions::demote_units`]) and the face keeps the rest, or takes back the whole face, as it did: `brep::build_with`
+    /// judges the first against the second.
+    pub chord_units: bool,
+    /// The faces that have given units back for a chord that was off (`brep::build_with` keeps it between its rounds), and
+    /// the most that a chord of such a face may be off its surface from then on: what the file declares without the chords
+    /// of those faces, so that keeping part of a face does not raise it: the lowest of what it was at each round that gave
+    /// units back, since the faces that go back whole in between take their chords out of it (`f64::INFINITY` until then).
+    pub held: Vec<bool>,
+    pub held_to: f64,
     /// How far from its surface a corner can lie only because of the rounding of its numbers
     /// (see [`noise`]): what tells noise from geometry, which the tolerance, a multiple of
     /// it, does not.
@@ -169,6 +179,9 @@ impl Regions {
             boundary_tolerance: 0.0,
             chord_base: 0.0,
             wide_chords: false,
+            chord_units: false,
+            held: Vec::new(),
+            held_to: f64::INFINITY,
             noise: 0.0,
         }
     }
@@ -211,6 +224,63 @@ impl Regions {
 
     /// Gives up the marked regions: a planar region turns back into free
     /// triangles, a curved surface into the planar regions it was made of.
+    /// Gives back the units of the curved faces that hold `triangles` (the flat region that a triangle was taken from,
+    /// or the triangle alone if it was loose): the rest of each face stays, unless it is left with fewer triangles than
+    /// a surface needs ([`crate::fit::MIN_TRIANGLES`]), when it goes back whole.
+    pub(crate) fn demote_units(&mut self, triangles: &[u32]) {
+        let planar = self.planes.len();
+        let (mut back, mut touched) = (vec![false; planar], vec![false; self.count()]);
+        for &t in triangles {
+            let r = self.region_of[t as usize];
+            if r == FREE || (r as usize) < planar {
+                continue;
+            }
+            touched[r as usize] = true;
+            match self.original[t as usize] {
+                FREE => self.region_of[t as usize] = FREE,
+                o => back[o as usize] = true,
+            }
+        }
+        let mut left = vec![0usize; self.count()];
+        for (t, region) in self.region_of.iter_mut().enumerate() {
+            if *region != FREE && *region as usize >= planar {
+                let o = self.original[t];
+                if o != FREE && back[o as usize] {
+                    *region = o;
+                }
+            }
+            if *region != FREE {
+                left[*region as usize] += 1;
+            }
+        }
+        let gone: Vec<bool> = (0..self.count())
+            .map(|r| touched[r] && left[r] < crate::fit::MIN_TRIANGLES)
+            .collect();
+        self.demote(&gone);
+    }
+
+    /// How many faces the curved faces that gave units back (`held`) have fewer than they would going back whole: each keeps
+    /// its units as one face, so it saves all of them but one.
+    pub(crate) fn units_saved(&self) -> usize {
+        let planar = self.planes.len();
+        let mut units: Vec<std::collections::HashSet<(bool, u32)>> =
+            vec![Default::default(); self.count()];
+        for (t, &r) in self.region_of.iter().enumerate() {
+            if r != FREE
+                && r as usize >= planar
+                && self.held.get(r as usize).copied().unwrap_or(false)
+            {
+                // A loose triangle is a unit of its own, a flat region one for all its triangles.
+                units[r as usize].insert(if self.original[t] == FREE {
+                    (false, t as u32)
+                } else {
+                    (true, self.original[t])
+                });
+            }
+        }
+        units.iter().map(|u| u.len().saturating_sub(1)).sum()
+    }
+
     pub(crate) fn demote(&mut self, bad: &[bool]) {
         let planar = self.planes.len();
         for (t, region) in self.region_of.iter_mut().enumerate() {
@@ -296,6 +366,9 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
             0.0
         },
         wide_chords: true,
+        chord_units: true,
+        held: Vec::new(),
+        held_to: f64::INFINITY,
         noise: noise(mesh),
     };
     if count == 0 || tolerance <= 0.0 {
