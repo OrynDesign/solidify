@@ -24,7 +24,7 @@ STATE = {}
 
 def x_reset(**kw):
     STATE.clear()
-    STATE.update({"folder": None, "cancel_after": None, "cancel_reads": 0, "events": 0, "messages": [], "saved": 0, "last_error": (0, ""), "documents": [], "active": None, "scenarios": {}, "feature_calls": [], "reads": {"faces": 0, "edges": 0}})
+    STATE.update({"folder": None, "cancel_after": None, "cancel_reads": 0, "events": 0, "messages": [], "saved": 0, "last_error": (0, ""), "documents": [], "active": None, "scenarios": {}, "feature_calls": [], "reads": {"faces": 0, "edges": 0}, "missing": set(), "distance_cm": 0.001, "measured": []})
     STATE.update(kw)
     CLOCK.update({"now": 0.0, "per_feature": 0.0, "per_item": 0.0, "per_find": 0.0})
 
@@ -45,9 +45,13 @@ class Scenario:
     `delay(kind, size_mm, entity)`: the seconds that this feature takes on the fake clock, besides CLOCK["per_feature"];
     `second_body`: x offset in cm of a copy of the block that is a second body of the document (same tempIds as the first);
     `die(kind, size_mm, entity)`: True makes the call never return: ProcessDied, after `STATE["on_death"]()` (the test saves the
-    files as they are at that moment, since a process that dies writes nothing more)."""
+    files as they are at that moment, since a process that dies writes nothing more).
+    1.4: `STATE["missing"]` is a set of member names that raise AttributeError on every fake object, as a Fusion without them does;
+    `face_chains`: {face index: [indices of its tangent neighbours]} for `tangentiallyConnectedFaces`; `volume_cm3`: the volume of
+    the body (the twin file of a pair gets its own, so that the booleans differ); `fail(kind, ...)` also fails the battery kinds."""
 
-    def __init__(self, fail=None, pull_untracked=False, import_error=None, extra_edges=0, attribute_error=False, health=None, error_type=RuntimeError, intent=None, intent_fixable=True, parametric_error=False, unreadable_body=False, delay=None, die=None, second_body=None):
+    def __init__(self, fail=None, pull_untracked=False, import_error=None, extra_edges=0, attribute_error=False, health=None, error_type=RuntimeError, intent=None, intent_fixable=True, parametric_error=False, unreadable_body=False, delay=None, die=None, second_body=None, face_chains=None, volume_cm3=None):
+        self.face_chains, self.volume_cm3 = face_chains or {}, volume_cm3
         self.unreadable_body, self.delay, self.die, self.second_body = unreadable_body, delay, die, second_body
         self.fail, self.pull_untracked, self.import_error = fail, pull_untracked, import_error
         self.extra_edges, self.attribute_error, self.health, self.error_type = extra_edges, attribute_error, health, error_type
@@ -57,7 +61,7 @@ class Scenario:
 # ---------------------------------------------------------------------------------------------- the model's geometry (cm)
 
 
-def _block_with_hole(extra_edges=0):
+def _block_with_hole(extra_edges=0, volume=None):
     faces = [
         {"s": "plane", "n": (0, 0, 1), "o": (0, 0, 1), "area": 4 - math.pi * 0.09, "pt": (0.2, 0.2, 1), "ne": 5},
         {"s": "plane", "n": (0, 0, -1), "o": (0, 0, 0), "area": 4 - math.pi * 0.09, "pt": (0.2, 0.2, 0), "ne": 5},
@@ -86,7 +90,7 @@ def _block_with_hole(extra_edges=0):
         edges.append({"c": "circle", "center": (1, 1, z), "r": 0.3, "len": 2 * math.pi * 0.3, "pt": (1.3, 1, z), "f": f})
     for k in range(extra_edges):
         edges.append({"c": "nurbs", "deg": 1, "len": 1.0 + k * 0.001, "pt": (0.5 + k * 0.001, 0.0, 0.5), "f": (0, 2)})
-    return {"faces": faces, "edges": edges, "volume": 4 - math.pi * 0.09, "area": 2 * (4 - math.pi * 0.09) + 8 + 2 * math.pi * 0.3}
+    return {"faces": faces, "edges": edges, "volume": 4 - math.pi * 0.09 if volume is None else volume, "area": 2 * (4 - math.pi * 0.09) + 8 + 2 * math.pi * 0.3}
 
 
 def _shifted(data, dx):
@@ -100,6 +104,11 @@ def _shifted(data, dx):
 
 class Base:
     isValid = True
+
+    def __getattribute__(self, name):
+        if name in STATE.get("missing", ()):  # a Fusion that does not have this member
+            raise AttributeError("'%s' object has no attribute '%s'" % (type(self).__name__, name))
+        return object.__getattribute__(self, name)
 
     @property
     def objectType(self):
@@ -144,6 +153,14 @@ class DesignTypes:
 
 class DesignIntentTypes:
     PartDesignIntentType, AssemblyDesignIntentType, HybridDesignIntentType = 0, 1, 2
+
+
+class CalculationAccuracy:
+    LowCalculationAccuracy, MediumCalculationAccuracy, HighCalculationAccuracy, VeryHighCalculationAccuracy = range(4)
+
+
+class BooleanTypes:
+    DifferenceBooleanType, IntersectionBooleanType, UnionBooleanType = range(3)
 
 
 class BRepEntityTypes:
@@ -306,11 +323,15 @@ class BRepFace(Base):
         self.x_body, self.x_index, self.x_spec = body, index, body.x_data["faces"][index]
         self.tempId = index + 1
         self.area = self.x_spec["area"]
-        self.pointOnFace = Point3D(*self.x_spec["pt"])
+        self.pointOnFace = self.centroid = Point3D(*self.x_spec["pt"])
 
     @property
     def geometry(self):
         return Plane(self.x_spec) if self.x_spec["s"] == "plane" else Cylinder(self.x_spec)
+
+    @property
+    def tangentiallyConnectedFaces(self):
+        return _List([BRepFace(self.x_body, j) for j in self.x_body.x_doc.x_scenario.face_chains.get(self.x_index, [])])
 
     @property
     def edges(self):
@@ -438,6 +459,38 @@ class BRepBody(Base):
     def preciseBoundingBox(self):
         return BoundingBox3D((0, 0, 0), (2, 2, 1))
 
+    @property
+    def shells(self):
+        return _List([BRepShell()])
+
+    @property
+    def lumps(self):
+        return _List([object()])
+
+    @property
+    def vertices(self):
+        return _List([BRepVertex(x, y, z) for x in (0, 2) for y in (0, 2) for z in (0, 1)])
+
+    def getPhysicalProperties(self, accuracy=CalculationAccuracy.LowCalculationAccuracy):
+        return PhysicalProperties(self.volume, self.area, accuracy)
+
+
+class BRepShell(Base):
+    isClosed = True
+
+
+class BRepVertex(Base):
+    def __init__(self, x, y, z):
+        self.geometry, self.tempId = Point3D(x, y, z), int(x * 100 + y * 10 + z)
+
+
+class PhysicalProperties(Base):
+    def __init__(self, volume, area, accuracy):
+        self.volume, self.area, self.accuracy, self.centerOfMass = volume, area, accuracy, Point3D(1, 1, 0.5)
+
+    def getPrincipalMomentsOfInertia(self):
+        return True, 1.0, 2.0, 3.0
+
 
 class BRepBodies(_List):
     def __init__(self, component):
@@ -445,15 +498,16 @@ class BRepBodies(_List):
 
     @property
     def count(self):
-        return len(self.x_component.x_doc.x_bodies)
+        return len(self.x_component.x_doc.x_bodies) + self.x_component.x_doc.x_delta("bodies")
 
     def item(self, i):
-        return BRepBody(self.x_component.x_doc, self.x_component, self.x_component.x_doc.x_bodies[i])
+        bodies = self.x_component.x_doc.x_bodies
+        return BRepBody(self.x_component.x_doc, self.x_component, bodies[min(i, len(bodies) - 1)])
 
 
 class Feature(Base):
-    def __init__(self, doc, kind, dvol, dfaces, dedges, health, message):
-        self.x_doc, self.x_kind, self.x_delta = doc, kind, {"volume": dvol, "faces": dfaces, "edges": dedges}
+    def __init__(self, doc, kind, dvol, dfaces, dedges, health, message, dbodies=0):
+        self.x_doc, self.x_kind, self.x_delta = doc, kind, {"volume": dvol, "faces": dfaces, "edges": dedges, "bodies": dbodies}
         self.name, self.healthState, self.errorOrWarningMessage = kind + "1", health, message
 
     def deleteMe(self):
@@ -466,11 +520,12 @@ class _FeatureCollection(Base):
     def __init__(self, component, kind):
         self.x_component, self.x_kind = component, kind
 
-    def x_apply(self, scenario, volume_cm3, dfaces, dedges, curve="", length_mm=0.0, size_mm=0.0, entity=None):
+    def x_apply(self, scenario, volume_cm3, dfaces, dedges, curve="", length_mm=0.0, size_mm=0.0, entity=None, kind=None, dbodies=0):
         doc = self.x_component.x_doc
-        STATE["feature_calls"].append((self.x_kind, size_mm))
-        CLOCK["now"] += CLOCK["per_feature"] + (scenario.delay(self.x_kind, size_mm, entity) if scenario.delay else 0.0)
-        if scenario.die and scenario.die(self.x_kind, size_mm, entity):
+        kind = kind or self.x_kind
+        STATE["feature_calls"].append((kind, size_mm))
+        CLOCK["now"] += CLOCK["per_feature"] + (scenario.delay(kind, size_mm, entity) if scenario.delay else 0.0)
+        if scenario.die and scenario.die(kind, size_mm, entity):
             STATE["on_death"]()
             raise ProcessDied()
         if doc.x_design.designIntent == DesignIntentTypes.AssemblyDesignIntentType:
@@ -478,12 +533,12 @@ class _FeatureCollection(Base):
             raise RuntimeError("3 : modelling is not allowed in an assembly design")
         if scenario.attribute_error and self.x_kind == "chamfer":
             raise AttributeError("'NoneType' object has no attribute 'chamferEdgeSets'")
-        message = scenario.fail(self.x_kind, size_mm, curve, length_mm) if scenario.fail and self.x_kind != "pull" else None
+        message = scenario.fail(kind, size_mm, curve, length_mm) if scenario.fail and kind != "pull" else None
         if message:
             STATE["last_error"] = (3, message)
             raise scenario.error_type("3 : " + message)
-        feature = Feature(doc, self.x_kind, volume_cm3, dfaces, dedges, scenario.health if scenario.health is not None else FeatureHealthStates.HealthyFeatureHealthState, "")
-        if self.x_kind == "pull" and scenario.pull_untracked:
+        feature = (ExtrudeFeature if kind in ("hole", "box") else Feature)(doc, kind, volume_cm3, dfaces, dedges, scenario.health if scenario.health is not None else FeatureHealthStates.HealthyFeatureHealthState, "", dbodies)
+        if kind == "pull" and scenario.pull_untracked:
             doc.x_untracked.append(feature)  # changes the body, and nothing in the timeline can take it back
             return None
         doc.x_features.append(feature)
@@ -542,6 +597,52 @@ class OffsetFacesFeatures(_FeatureCollection):
         return self.x_apply(self.x_component.x_doc.x_scenario, face.area * feature_input.size_cm, 0, 0, size_mm=feature_input.size_cm * 10, entity=face)
 
 
+class ExtrudeFeature(Feature):
+    @property
+    def bodies(self):
+        return _List([self.x_doc.x_root.bRepBodies.item(0)])
+
+
+class _Input(Base):
+    """The input of a battery feature or of an extrusion: it keeps what the script gives it and says yes to what is set."""
+
+    def __init__(self, kind, *args):
+        self.x_kind, self.x_args = kind, args
+
+    def setSingleAngle(self, isSymmetric, angle):
+        return True
+
+    def setToNonUniform(self, xScale, yScale, zScale):
+        self.x_scale = (xScale.realValue, yScale.realValue, zScale.realValue)
+        return True
+
+    def defineAsTranslateXYZ(self, xDistance, yDistance, zDistance, isDesignSpace):
+        return True
+
+    def setSymmetricExtent(self, distance, isFullLength):
+        return True
+
+
+# kind: (volume change in cm3 as a fraction of the body's, faces, edges, bodies): what the fake says that each operation of the battery does
+_BATTERY = {"shell": (-0.3, 1, 4, 0), "draft": (0.0, 0, 0, 0), "split_face": (0.0, 1, 1, 0), "hole": (-0.05, 2, 2, 0), "move_face": (0.1, 0, 0, 0), "scale": (0.0, 0, 0, 0), "mirror": (0.0, 0, 0, 1), "split_body": (-0.5, 0, 0, 1), "box": (0.0, 0, 0, 0), "combine_cut": (-0.2, 2, 4, 0), "combine_join": (0.15, 2, 4, 0), "combine_intersect": (-0.8, 2, 4, 0)}
+
+
+class _BatteryFeatures(_FeatureCollection):
+    def createInput(self, *args):
+        return _Input(self.x_kind, *args)
+
+    def createInput2(self, *args):
+        return _Input(self.x_kind, *args)
+
+    def add(self, feature_input):
+        kind = self.x_kind
+        if kind == "combine":
+            kind = {FeatureOperations.CutFeatureOperation: "combine_cut", FeatureOperations.JoinFeatureOperation: "combine_join", FeatureOperations.IntersectFeatureOperation: "combine_intersect"}[feature_input.operation]
+        fraction, dfaces, dedges, dbodies = _BATTERY[kind]
+        doc = self.x_component.x_doc
+        return self.x_apply(doc.x_scenario, fraction * doc.x_bodies[0]["volume"], dfaces, dedges, kind=kind, dbodies=dbodies)
+
+
 class ExtrudeFeatures(Base):
     def __init__(self, component):
         self.x_component = component
@@ -554,6 +655,15 @@ class ExtrudeFeatures(Base):
             doc.x_bodies = [_block_with_hole()]
         return Feature(doc, "extrude", 0.0, 0, 0, FeatureHealthStates.HealthyFeatureHealthState, "")
 
+    def createInput(self, profile, operation):
+        feature_input = _Input("extrude", profile, operation)
+        feature_input.operation = operation
+        return feature_input
+
+    def add(self, feature_input):
+        kind = "box" if feature_input.operation == FeatureOperations.NewBodyFeatureOperation else "hole"
+        return _BatteryFeatures(self.x_component, kind).add(feature_input)
+
 
 class Features(Base):
     def __init__(self, component):
@@ -561,6 +671,8 @@ class Features(Base):
         self.filletFeatures = FilletFeatures(component, "fillet")
         self.offsetFacesFeatures = OffsetFacesFeatures(component, "pull")
         self.extrudeFeatures = ExtrudeFeatures(component)
+        for name, kind in (("shellFeatures", "shell"), ("draftFeatures", "draft"), ("splitFaceFeatures", "split_face"), ("splitBodyFeatures", "split_body"), ("combineFeatures", "combine"), ("moveFeatures", "move_face"), ("scaleFeatures", "scale"), ("mirrorFeatures", "mirror")):
+            setattr(self, name, _BatteryFeatures(component, kind))
 
 
 class _Profiles:
@@ -579,9 +691,35 @@ class _SketchCurves:
         return None
 
 
+class SketchLine(Base):
+    pass
+
+
+class SketchCircle(Base):
+    pass
+
+
 class Sketch(Base):
     def __init__(self):
         self.sketchCurves, self.profiles = _SketchCurves(), _Profiles()
+
+    def modelToSketchSpace(self, modelCoordinate):
+        return modelCoordinate
+
+    def intersectWithSketchPlane(self, entities):
+        return [SketchLine(), SketchLine(), SketchLine(), SketchLine(), SketchCircle()]  # a block with a hole, cut across
+
+    def projectCutEdges(self, body):
+        c = ObjectCollection()
+        for e in (SketchLine(), SketchLine(), SketchLine(), SketchLine(), SketchCircle()):
+            c.add(e)
+        return c
+
+    def project2(self, entities, isLinked):
+        return [SketchCircle(), SketchCircle()]  # the two rims of the hole
+
+    def project(self, entity):
+        return [SketchCircle(), SketchCircle()]
 
 
 class Sketches(Base):
@@ -589,9 +727,40 @@ class Sketches(Base):
         return Sketch()
 
 
+class ConstructionPlane(Base):
+    def __init__(self, origin, normal):
+        self.geometry = _PlaneGeometry(origin, normal)
+
+
+class _PlaneGeometry(Plane):
+    def __init__(self, origin, normal):
+        self.surfaceType, self.origin, self.normal = SurfaceTypes.PlaneSurfaceType, Point3D(*origin), Vector3D(*normal)
+
+
+class ConstructionPlanes(Base):
+    def __init__(self, component):
+        self.x_component = component
+
+    def createInput(self, occurrence=None):
+        return _PlaneInput()
+
+    def add(self, plane_input):
+        doc = self.x_component.x_doc
+        doc.x_features.append(Feature(doc, "plane", 0.0, 0, 0, FeatureHealthStates.HealthyFeatureHealthState, ""))
+        n = plane_input.base.geometry.normal
+        return ConstructionPlane(tuple(c * plane_input.offset for c in (n.x, n.y, n.z)), (n.x, n.y, n.z))
+
+
+class _PlaneInput(Base):
+    def setByOffset(self, planarEntity, offset):
+        self.base, self.offset = planarEntity, offset.realValue
+        return True
+
+
 class Component(Base):
     def __init__(self, doc):
-        self.x_doc, self.entityToken, self.features, self.sketches, self.xYConstructionPlane = doc, "root", Features(self), Sketches(), object()
+        self.x_doc, self.entityToken, self.features, self.sketches, self.xYConstructionPlane = doc, "root", Features(self), Sketches(), ConstructionPlane((0, 0, 0), (0, 0, 1))
+        self.yZConstructionPlane, self.xZConstructionPlane, self.constructionPlanes = ConstructionPlane((0, 0, 0), (1, 0, 0)), ConstructionPlane((0, 0, 0), (0, -1, 0)), ConstructionPlanes(self)
 
     def findBRepUsingPoint(self, point, entityType, proximityTolerance=-1.0, visibleEntitiesOnly=False):
         """The faces or edges of every body of the component at the point (cm) within the tolerance."""
@@ -695,6 +864,84 @@ class Design(Base):
             raise RuntimeError("no timeline in a direct design")
         return doc_timeline(self.x_doc)
 
+    @property
+    def exportManager(self):
+        return ExportManager(self.x_doc)
+
+    def createInterferenceInput(self, entities):
+        return _Input("interference", entities)
+
+    def analyzeInterference(self, input):
+        volumes = [min(input.x_args[0].item(i).volume for i in range(input.x_args[0].count))]
+        return InterferenceResults([InterferenceResult(TempBody(v, 6)) for v in volumes])
+
+
+class InterferenceResult(Base):
+    def __init__(self, body):
+        self.interferenceBody = body
+
+
+class InterferenceResults(_List):
+    pass
+
+
+class TempBody(Base):
+    """A temporary body (TemporaryBRepManager): a volume, an area, and the counts that the checks read."""
+
+    def __init__(self, volume, faces, area=1.0):
+        self.volume, self.area, self.faces, self.lumps = volume, area, _Count(faces), _Count(1)
+
+
+class TemporaryBRepManager(Base):
+    @staticmethod
+    def get():
+        return TemporaryBRepManager()
+
+    def copy(self, body):
+        return TempBody(body.volume, body.faces.count, body.area)
+
+    def booleanOperation(self, targetBody, toolBody, booleanType):
+        a, b = targetBody.volume, toolBody.volume
+        targetBody.volume = {BooleanTypes.IntersectionBooleanType: min(a, b), BooleanTypes.DifferenceBooleanType: max(a - b, 0.0), BooleanTypes.UnionBooleanType: max(a, b)}[booleanType]
+        return True
+
+
+class ExportManager(Base):
+    def __init__(self, doc):
+        self.x_doc = doc
+
+    def createSTEPExportOptions(self, filename, geometry=None):
+        return _Input("export", filename)
+
+    def execute(self, exportOptions):
+        STATE.setdefault("exports", []).append(len(self.x_doc.x_features))  # what the export carries away: the features that the document has when it runs
+        if STATE.get("export_fails"):
+            return False
+        with open(exportOptions.x_args[0], "wb") as f:
+            f.write(b"ISO-10303-21;")
+        return True
+
+
+class MeasureResults(Base):
+    def __init__(self, value):
+        self.value = value
+
+
+class MeasureManager(Base):
+    def measureMinimumDistance(self, geometryOne, geometryTwo):
+        STATE["measured"].append((type(geometryOne).__name__, type(geometryTwo).__name__))
+        return MeasureResults(STATE["distance_cm"])
+
+
+class Occurrence(Base):
+    def __init__(self, doc, bodies):
+        self.x_doc, self.bRepBodies, self.x_feature = doc, _List(bodies), Feature(doc, "import", 0.0, 0, 0, FeatureHealthStates.HealthyFeatureHealthState, "")
+        doc.x_features.append(self.x_feature)
+
+    def deleteMe(self):
+        self.x_feature.deleteMe()
+        return True
+
 
 def doc_timeline(doc):
     if not hasattr(doc, "x_timeline"):
@@ -767,6 +1014,19 @@ class ImportManager(Base):
     def createSTEPImportOptions(self, filename):
         return STEPImportOptions(filename)
 
+    def importToTarget2(self, importOptions, target):
+        """The file next to the model in the same document, as an occurrence with its own body (a block with the volume that the scenario of the file says)."""
+        name = os.path.basename(importOptions.filename)
+        scenario = STATE["scenarios"].get(name, Scenario())
+        if scenario.import_error:
+            STATE["last_error"] = (3, scenario.import_error)
+            raise RuntimeError("3 : " + scenario.import_error)
+        doc = target.x_doc
+        body = BRepBody(doc, target, _block_with_hole(scenario.extra_edges, scenario.volume_cm3))
+        c = ObjectCollection()
+        c.add(Occurrence(doc, [body]))
+        return c
+
     def importToNewDocument(self, importOptions):
         name = os.path.basename(importOptions.filename)
         scenario = STATE["scenarios"].get(name, Scenario())
@@ -776,7 +1036,7 @@ class ImportManager(Base):
         if scenario.import_error:
             STATE["last_error"] = (3, scenario.import_error)
             raise RuntimeError("3 : " + scenario.import_error)
-        doc = Document(name, scenario, _block_with_hole(scenario.extra_edges))
+        doc = Document(name, scenario, _block_with_hole(scenario.extra_edges, scenario.volume_cm3))
         if scenario.second_body:
             doc.x_bodies.append(_shifted(_block_with_hole(scenario.extra_edges), scenario.second_body))
         STATE["documents"].append(doc)
@@ -842,7 +1102,7 @@ class Application(Base):
     x_instance = None
 
     def __init__(self):
-        self.userInterface, self.importManager, self.documents = UserInterface(), ImportManager(), Documents()
+        self.userInterface, self.importManager, self.documents, self.measureManager = UserInterface(), ImportManager(), Documents(), MeasureManager()
 
     @staticmethod
     def get():
@@ -866,9 +1126,9 @@ def install():
     adsk = types.ModuleType("adsk")
     core, fusion = types.ModuleType("adsk.core"), types.ModuleType("adsk.fusion")
     here = sys.modules[__name__]
-    for name in ("Application", "SurfaceTypes", "Curve3DTypes", "DocumentTypes", "DialogResults", "MessageBoxButtonTypes", "MessageBoxIconTypes", "Point3D", "Vector3D", "ValueInput", "ObjectCollection", "BoundingBox3D", "Circle3D", "Arc3D", "Line3D", "NurbsCurve3D", "Plane", "Cylinder", "Cone", "Sphere", "Torus", "CurveEvaluator3D", "SurfaceEvaluator", "UserInterface", "FolderDialog", "ProgressDialog", "ImportManager", "STEPImportOptions", "Documents", "Document", "Curve3D", "Surface", "Base"):
+    for name in ("Application", "SurfaceTypes", "Curve3DTypes", "DocumentTypes", "DialogResults", "MessageBoxButtonTypes", "MessageBoxIconTypes", "Point3D", "Vector3D", "ValueInput", "ObjectCollection", "BoundingBox3D", "Circle3D", "Arc3D", "Line3D", "NurbsCurve3D", "Plane", "Cylinder", "Cone", "Sphere", "Torus", "CurveEvaluator3D", "SurfaceEvaluator", "UserInterface", "FolderDialog", "ProgressDialog", "ImportManager", "STEPImportOptions", "Documents", "Document", "Curve3D", "Surface", "Base", "MeasureManager", "MeasureResults"):
         setattr(core, name, getattr(here, name))
-    for name in ("FeatureHealthStates", "DesignTypes", "DesignIntentTypes", "FeatureOperations", "BRepEntityTypes", "Design", "Component", "Components", "BRepBody", "BRepBodies", "BRepFace", "BRepFaces", "BRepEdge", "BRepEdges", "Feature", "Features", "ChamferFeatures", "FilletFeatures", "OffsetFacesFeatures", "ExtrudeFeatures", "Timeline", "TimelineObject", "Sketch", "Sketches"):
+    for name in ("FeatureHealthStates", "DesignTypes", "DesignIntentTypes", "FeatureOperations", "BRepEntityTypes", "Design", "Component", "Components", "BRepBody", "BRepBodies", "BRepFace", "BRepFaces", "BRepEdge", "BRepEdges", "Feature", "Features", "ChamferFeatures", "FilletFeatures", "OffsetFacesFeatures", "ExtrudeFeatures", "Timeline", "TimelineObject", "Sketch", "Sketches", "CalculationAccuracy", "BooleanTypes", "BRepShell", "BRepVertex", "PhysicalProperties", "TemporaryBRepManager", "ExportManager", "InterferenceResult", "InterferenceResults", "Occurrence", "ConstructionPlane", "ConstructionPlanes", "ExtrudeFeature", "SketchLine", "SketchCircle"):
         setattr(fusion, name, getattr(here, name))
     adsk.core, adsk.fusion = core, fusion
     adsk.doEvents = lambda: STATE.__setitem__("events", STATE["events"] + 1)

@@ -1948,13 +1948,24 @@ pub fn staggered_ring(
     steps: usize,
     heights: &[f64],
 ) -> Vec<Tri> {
+    staggered_ring_phased(outer, hole, steps, heights, &|j| (0.37 * j as f64).fract())
+}
+
+/// [`staggered_ring`] with the phase of row `j` (the shift of its nodes, in steps) given.
+pub fn staggered_ring_phased(
+    outer: &dyn Fn(f64) -> [f64; 2],
+    hole: Option<&dyn Fn(f64) -> [f64; 2]>,
+    steps: usize,
+    heights: &[f64],
+    phase_of: &dyn Fn(usize) -> f64,
+) -> Vec<Tri> {
     let rows_of = |curve: &dyn Fn(f64) -> [f64; 2], steps: usize| -> Vec<Vec<(f64, [f32; 3])>> {
         heights
             .iter()
             .enumerate()
             .map(|(j, &z)| {
                 let end = j == 0 || j == heights.len() - 1;
-                let phase = if end { 0.0 } else { (0.37 * j as f64).fract() };
+                let phase = if end { 0.0 } else { phase_of(j) };
                 curve_row(curve, steps, phase, z)
             })
             .collect()

@@ -19,7 +19,7 @@ import zlib
 
 SCHEMA = "solidify-fusion-probe"
 SCHEMA_VERSION = 1
-SCRIPT_VERSION = "1.3"
+SCRIPT_VERSION = "1.4"
 
 # ---------------------------------------------------------------------------------------------- units
 
@@ -64,8 +64,27 @@ DEFAULTS = {
     "resume": None,  # an interrupted run of the same kit in the output folder: true resumes, false starts again, null (the default) asks
     "targets": "",  # per file (`files`): the targets file, relative to the folder of the STEP files; empty: `targets/NAME.json` if it exists
     "targets_only": None,  # per file: true tests only the targets; null: true if the targets come from `targets/NAME.json`, else false
+    "survey": [],  # the checks that only read the model (SURVEY_CHECKS), each of its own: none is the 1.3 run
+    "survey_limit_s": 900,  # per model: the survey is cut at this (a check that Fusion does not return from is the watch's, `slow_s` does not reach it)
+    "survey_sample": 8,  # faces projected on a sketch by the check `projection`
+    "hausdorff_points": 200,  # points of each body measured against the other by `hausdorff` (vertices and points of faces spread by area)
+    "pair": "",  # per file (`files`): the file of the same part to import next to this one for the checks that need two (the original CAD), relative to the kit
+    "battery": [],  # the operations of the battery (BATTERY), each on a sample of the targets (the faces) or on the whole body
+    "battery_targets": 8,  # faces of the plan that get the battery of faces
+    "battery_big_faces": 5000,  # a body with more faces than this gets `battery_targets_big` of them: a new operation may block Fusion and the bigger the file the later
+    "battery_targets_big": 2,
+    "shell_mm": [0.5],  # wall of the shell that removes the face (mm)
+    "draft_deg": [2],  # draft angle on a face, pull direction z (degrees)
+    "move_mm": [1, -1],  # distance that a flat face is moved along its normal (mm)
     "files": {},  # {name prefix: {key: value}}: settings of the files whose name starts with the prefix (a kit that mixes tests)
 }
+
+# the checks of the survey in the order they run: the most precious first, so that a block loses the least (`booleans`, `interference`, `hausdorff` need `pair`)
+SURVEY_CHECKS = ("census", "chains", "physical", "booleans", "interference", "hausdorff", "roundtrip", "sections", "projection")
+BATTERY_FACE = ("shell", "draft", "split_face", "hole", "move_face")  # on a face of the plan
+BATTERY_BODY = ("scale", "mirror", "split_body", "combine_cut", "combine_join", "combine_intersect")  # on the main body
+BATTERY = BATTERY_FACE + BATTERY_BODY
+PLANE_ONLY = ("shell", "draft", "hole", "move_face")  # a cylinder has no single normal to remove, draft, drill or move along
 
 # key: (kind, low, high); a "list" holds numbers whose absolute value lies in [low, high]
 _SPEC = {
@@ -90,6 +109,18 @@ _SPEC = {
     "resume": ("bool",),
     "targets": ("str",),
     "targets_only": ("bool",),
+    "survey": ("names", SURVEY_CHECKS),
+    "survey_limit_s": ("num", 5, 86400),
+    "survey_sample": ("int", 0, 200),
+    "hausdorff_points": ("int", 0, 100000),
+    "pair": ("str",),
+    "battery": ("names", BATTERY),
+    "battery_targets": ("int", 0, 200),
+    "battery_big_faces": ("int", 0, 10000000),
+    "battery_targets_big": ("int", 0, 200),
+    "shell_mm": ("list", 0.001, 100),
+    "draft_deg": ("list", 0.01, 45),
+    "move_mm": ("list", 0.001, 100),
 }
 _NULLABLE = ("resume", "targets_only")  # null is a value of its own: "ask" and "decide by where the targets come from"
 
@@ -107,6 +138,11 @@ def _check(key, value):
         if not isinstance(value, str):
             raise ValueError("deve essere un testo")
         return value.strip()
+    if kind == "names":  # a list of names of `spec[1]`, kept in the order of `spec[1]` (the order the checks run in)
+        names = value if isinstance(value, list) else [value]
+        if not all(n in spec[1] for n in names):
+            raise ValueError("deve essere un elenco di nomi tra: " + ", ".join(spec[1]))
+        return [n for n in spec[1] if n in names]
     if kind == "bool":
         if not isinstance(value, bool):
             raise ValueError("deve essere true o false")
@@ -271,10 +307,10 @@ def is_slow(test, slow_s):
 
 def skip_reason(model_recs, rec, op, slow_s, slow_max):
     """Why the test `op` of the target `rec` is not tried, or None. The tests of the other targets are in `model_recs`: another test
-    of the same target already slow ("lenta"); `slow_max` slow tests in the model and a Press/Pull to do ("modello lento")."""
+    of the same target already slow ("lenta"); `slow_max` slow tests in the model and a test of a face or of the body to do ("modello lento")."""
     if any(is_slow(t, slow_s) for t in rec["tests"].values()):
         return "lenta"
-    if op["kind"] == "pull" and sum(is_slow(t, slow_s) for r in model_recs for t in r["tests"].values()) >= slow_max:
+    if op["kind"] not in ("chamfer", "fillet") and sum(is_slow(t, slow_s) for r in model_recs for t in r["tests"].values()) >= slow_max:
         return "modello lento"
     return None
 
@@ -345,7 +381,7 @@ def set_aside(output_dir, now):
 
 def interruption(report, events, now):
     """Where an unfinished run stopped, for the model that was in progress (None if none was): {"model", "where" (the last event),
-    "op" and "target" (None unless the last thing was the start of a test), "seconds" (from that start to the line of the outside
+    "op" and "target" (None unless the last thing was the start of a test or a sign of life of a check of the survey), "seconds" (from that start to the line of the outside
     control, `watchdog_kill`, or else to `now`: then it includes the wait), "by" ("watchdog" or "manuale")}."""
     model = next((m for m in reversed(report["models"]) if m.get("status") == "in_corso"), None)
     if model is None:
@@ -355,7 +391,7 @@ def interruption(report, events, now):
         kill = tail.pop()
     last = tail[-1] if tail else {}
     stop = {"model": model["file"], "where": last.get("event"), "op": None, "target": None, "seconds": None, "by": "watchdog" if kill else "manuale"}
-    if last.get("event") == "op_start" and last.get("model") == model["file"]:
+    if last.get("event") in ("op_start", "survey_progress") and last.get("model") == model["file"] and last.get("op"):  # a line of the survey's loop names its check: a block there is that check
         stop.update(op=last.get("op"), target=last.get("target"))
         end = kill.get("wall") if kill else now
         if isinstance(end, (int, float)) and isinstance(last.get("wall"), (int, float)):
@@ -376,6 +412,7 @@ CLASS_LABEL = {
     "cilindro": "faccia cilindrica",
     "piano": "faccia piana",
     "bersaglio": "bersagli del kit",
+    "corpo": "corpo intero (batteria)",
 }
 
 
@@ -402,7 +439,23 @@ def edge_ops(config):
 
 
 def face_ops(config):
-    return [{"id": op_id("pull", d), "kind": "pull", "size_mm": d, "tangent": False} for d in config["pull_mm"]]
+    """The tests of one face: Press/Pull, then the battery's (`shell`, `draft`, `split_face`, `hole`, `move_face`) that the config asks for."""
+    ops = [{"id": op_id("pull", d), "kind": "pull", "size_mm": d, "tangent": False} for d in config["pull_mm"]]
+    on = config["battery"]
+    ops += [{"id": "shell%g" % t, "kind": "shell", "size_mm": t, "tangent": False} for t in config["shell_mm"] if "shell" in on]
+    ops += [{"id": "draft%g" % a, "kind": "draft", "deg": a, "tangent": False} for a in config["draft_deg"] if "draft" in on]
+    ops += [{"id": k, "kind": k, "tangent": False} for k in ("split_face", "hole") if k in on]
+    return ops + [{"id": "move_face%+g" % d, "kind": "move_face", "size_mm": d, "tangent": False} for d in config["move_mm"] if "move_face" in on]
+
+
+def body_ops(config):
+    """The tests of the body as a whole (once for the model): the battery's `scale`, `mirror`, `split_body` and the three `combine_*`."""
+    return [{"id": k, "kind": k, "tangent": False} for k in BATTERY_BODY if k in config["battery"]]
+
+
+def applies(op, rec):
+    """False for a battery test that makes no sense on this face: those of PLANE_ONLY on anything but a plane."""
+    return op["kind"] not in PLANE_ONLY or rec.get("class") == "piano"
 
 
 # ---------------------------------------------------------------------------------------------- classification and sample
@@ -480,6 +533,83 @@ def find_again(ref_length, ref_point, candidates, tol_mm=1e-3):
             if d <= tol_mm and (best_d is None or d < best_d):
                 best, best_d = index, d
     return best
+
+
+# ---------------------------------------------------------------------------------------------- the survey: pure parts
+
+_MISSING = re.compile(r"'([\w.:]+)' object has no attribute '(\w+)'")
+
+
+def api_missing(ex):
+    """'BRepFace.tangentiallyConnectedFaces' for the AttributeError of a name that this Fusion does not have (the class without its namespace), else None."""
+    m = _MISSING.search(str(ex)) if isinstance(ex, AttributeError) else None
+    return None if m is None else "%s.%s" % (re.split(r"[.:]+", m.group(1))[-1], m.group(2))
+
+
+def check_status(ex):
+    """The matrix of the API: what an exception of a check says. ('api_missing', name) | ('error', text)."""
+    name = api_missing(ex)
+    return ("api_missing", name) if name else ("error", clip("%s: %s" % (type(ex).__name__, ex)))
+
+
+def components(ids, links):
+    """Size of the connected component of each id (union-find): `links` are (id, id) pairs, a chain that Fusion gives as lists of neighbours
+    is one component however it lists them (`tangentiallyConnectedFaces` may be the neighbours only or the whole chain)."""
+    parent = {i: i for i in ids}
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for a, b in links:
+        if a in parent and b in parent:
+            parent[find(a)] = find(b)
+    count = {}
+    for i in ids:
+        count[find(i)] = count.get(find(i), 0) + 1
+    return {i: count[find(i)] for i in ids}
+
+
+def pick_by_area(areas, k):
+    """Indices of at most `k` different faces spread by area: the cumulative area cut in `k` equal parts, the face that holds the middle of each
+    part (systematic sampling: a face of twice the area is twice as likely and the same input gives the same pick)."""
+    total = sum(areas)
+    if k <= 0 or total <= 0:
+        return []
+    picked, acc, want = [], 0.0, 0
+    for i, a in enumerate(areas):
+        acc += a
+        while want < k and (want + 0.5) * total / k <= acc:
+            if not picked or picked[-1] != i:
+                picked.append(i)
+            want += 1
+    return picked
+
+
+def percentiles(values, points=(50, 95, 100)):
+    """{"p50": .., "p95": .., "max": ..} of a list (nearest rank, no interpolation: a value that was measured); {} for an empty list."""
+    v = sorted(values)
+    if not v:
+        return {}
+    return {("max" if p == 100 else "p%d" % p): v[min(len(v) - 1, max(0, math.ceil(p / 100.0 * len(v)) - 1))] for p in points}
+
+
+def type_census(rows, total_area):
+    """Faces by type from rows (index, kind, area_mm2): {"types": {kind: {"count", "area_mm2"}}, "smallest": the 20 smallest [area, kind, index],
+    "slivers": faces smaller than a fraction of the body's area (scale-free thresholds)}."""
+    types = {}
+    for _, kind, area in rows:
+        cell = types.setdefault(kind, {"count": 0, "area_mm2": 0.0})
+        cell["count"] += 1
+        cell["area_mm2"] += area
+    small = sorted(rows, key=lambda r: (r[2], r[0]))[:20]
+    return {
+        "types": types,
+        "smallest": [[round(a, 6), k, i] for i, k, a in small],
+        "slivers": {"%g" % f: sum(1 for _, _, a in rows if a < f * total_area) for f in (1e-6, 1e-5, 1e-4, 1e-3)},
+    }
 
 
 # ---------------------------------------------------------------------------------------------- statistics
@@ -563,7 +693,8 @@ def summarize_model(model):
     by_class = {}
     errors = []
     tried = ok = script_errors = dirty = hangs = skipped = 0
-    for rec in model.get("sample", {}).get("edges", []) + model.get("sample", {}).get("faces", []):
+    sample = model.get("sample", {})
+    for rec in sample.get("edges", []) + sample.get("faces", []) + sample.get("bodies", []):
         cell = by_class.setdefault("bersaglio" if rec.get("target") else rec["class"], {})
         for oid, t in tests_of(rec).items():
             if t.get("skipped"):
@@ -672,6 +803,7 @@ def new_report(config, config_warnings, fusion_version, os_name, python_version,
         "config": config,
         "config_warnings": config_warnings,
         "control": None,
+        "api_matrix": {},  # what each check and each battery test gave over the run: `api_matrix`
         "progress_note": "",  # why the progress window is off, if it is
         "hangs": [],  # the tests that Fusion did not return from, found when the run resumed: {"model", "op", "target", "seconds", "by"}
         "models": [],
@@ -690,6 +822,76 @@ def report_status(report, cancelled=False, script_error=None):
         if m.get("status") not in ("ok",):
             notes.append("%s: %s" % (m["file"], m.get("status")))
     return ("completo", "") if not notes else ("parziale", "; ".join(notes))
+
+
+def status_of(t):
+    """'ok' | 'api_missing' | 'error' | 'skipped' | 'hang' of a test of the sample or of a check of the survey."""
+    if t.get("skipped") or t.get("status") == "skipped":
+        return "skipped"
+    if t.get("hang") or t.get("status") == "hang":
+        return "hang"
+    if t.get("api_missing") or t.get("status") == "api_missing":
+        return "api_missing"
+    return "ok" if t.get("ok") or t.get("status") == "ok" else "error"
+
+
+def api_matrix(report):
+    """{id: {"ok", "error", "skipped", "hang", "api_missing": {name: how many}, "example"}} over all the models, for each check of the survey and
+    each test of the sample: the matrix of the API of THIS Fusion (what exists, what fails and how), the first thing to read in a first run."""
+    out = {}
+    for m in report["models"]:
+        s = m.get("sample", {})
+        found = list(m.get("survey", {}).items()) + [(oid, t) for r in s.get("edges", []) + s.get("faces", []) + s.get("bodies", []) for oid, t in r.get("tests", {}).items()]
+        for oid, t in found:
+            cell = out.setdefault(oid, {"ok": 0, "error": 0, "skipped": 0, "hang": 0, "api_missing": {}})
+            state = status_of(t)
+            if state == "api_missing":
+                name = t.get("api_missing") or "?"
+                cell["api_missing"][name] = cell["api_missing"].get(name, 0) + 1
+            else:
+                cell[state] += 1
+            if state in ("error", "api_missing") and "example" not in cell:
+                cell["example"] = clip(t.get("error") or t.get("message") or t.get("script_error") or "", 160)
+    return out
+
+
+def survey_lines(survey):
+    """The survey of one model for a person: one line for the status of each check, one for what it measured."""
+    out = []
+    if not survey:
+        return out
+    out.append("Survey: " + "; ".join("%s %s%s" % (k, v.get("status"), (" %.1f s" % v["seconds"]) if isinstance(v.get("seconds"), (int, float)) else "") for k, v in survey.items()) + ".")
+    for k, v in survey.items():
+        if v.get("status") != "ok":
+            out.append("- `%s`: %s" % (k, _md_text(v.get("api_missing") or v.get("error") or v.get("skipped") or v.get("status"))))
+    d = lambda k: survey.get(k, {}).get("data") or {}
+    c, ch, ph = d("census"), d("chains"), d("physical")
+    if c:
+        out.append("- tipi di faccia: " + ", ".join("%s %d" % (t, v["count"]) for t, v in c["faces"]["types"].items()) + "; facce sotto una frazione dell'area (1e-6, 1e-5, 1e-4, 1e-3): " + "/".join(str(n) for n in c["faces"]["slivers"].values()) + ". Spigoli: " + ", ".join("%s %d" % (t, v["count"]) for t, v in c["edges"]["types"].items()) + ".")
+    if ch:
+        h = ch["components"]
+        out.append("- catene tangenti di facce (le liste dei vicini di Fusion unite in catene; catene per numero di facce): %s; facce curve isolate %s, in catena %s; elenco grezzo di Fusion (vicini per faccia): %s. Catene di spigoli: %s." % (", ".join("%s: %d" % (k, v) for k, v in h["chains_by_size"].items() if v), ch["curved_isolated"], ch["curved_chained"], ", ".join("%s: %d" % (k, v) for k, v in sorted(ch["raw"].items(), key=lambda kv: int(kv[0]))[:8]), ", ".join("%s: %d" % (k, v) for k, v in ch["edges"]["chains_by_size"].items() if v)))
+    for b in ph.get("bodies", []):
+        out.append("- corpo `%s`: volume %s mm3 (corpo %s), area %s mm2, solido %s, valido %s, shell %s (chiusi %s), lump %s." % (_md_text(str(b.get("name"))), _n(b.get("volume_mm3")), _n(b.get("body_volume_mm3")), _n(b.get("area_mm2")), b.get("solid"), b.get("valid"), b.get("shells"), b.get("closed_shells"), b.get("lumps")))
+    bo = d("booleans")
+    if bo:
+        out.append("- booleane con l'originale: ours %s mm3, originale %s mm3, intersezione %s, ours-orig %s, orig-ours %s; deviazione media fuori %s mm, dentro %s mm; origine dei due corpi: scarto %s mm." % tuple(_n(bo.get(k)) for k in ("ours_mm3", "original_mm3", "intersection_mm3", "ours_minus_original_mm3", "original_minus_ours_mm3", "mean_out_mm", "mean_in_mm", "bbox_shift_mm")))
+    if d("interference"):
+        out.append("- interferenza: %s volumi, totale %s mm3." % (d("interference").get("count"), _n(d("interference").get("volume_mm3"))))
+    hd = d("hausdorff")
+    if hd:
+        side = lambda k: "/".join(_n(hd.get(k, {}).get(q)) for q in ("p50", "p95", "max"))
+        out.append("- distanza misurata da Fusion (mm), p50/p95/max: nostro verso originale %s, originale verso nostro %s; distanza minima tra i corpi %s." % (side("ours_to_original"), side("original_to_ours"), _n(hd.get("min_mm"))))
+    rt = d("roundtrip")
+    if rt:
+        out.append("- andata e ritorno STEP: facce %s -> %s, spigoli %s -> %s, volume %s -> %s mm3." % (rt["faces"][0], rt["faces"][1], rt["edges"][0], rt["edges"][1], _n(rt["volume_mm3"][0]), _n(rt["volume_mm3"][1])))
+    se = d("sections")
+    if se:
+        out.append("- sezioni (piani per il baricentro): " + "; ".join("%s: %d curve (%s)" % (p["axis"], p["entities"], ", ".join("%s %d" % (t.split("::")[-1], n) for t, n in p["types"].items()) or "-") for p in se["planes"]) + ".")
+    pr = d("projection")
+    if pr:
+        out.append("- proiezione di facce su uno sketch: " + "; ".join("%s %d curve" % (f["type"], f["entities"]) for f in pr["faces"]) + ".")
+    return out
 
 
 def render_json(report):
@@ -741,10 +943,20 @@ def render_markdown(report):
     for warn in report.get("config_warnings", []):
         w("")
         w("Avviso di configurazione: " + warn)
+    matrix = {k: v for k, v in (report.get("api_matrix") or {}).items() if not k.startswith(("chamfer", "fillet", "pull"))}
+    if matrix:
+        w("")
+        w("## Matrice delle API (controlli del survey e prove della batteria, su tutti i modelli)")
+        w("")
+        w("| controllo | riusciti | api_missing | errori | saltati | blocchi | esempio |")
+        w("|---|---|---|---|---|---|---|")
+        for k, v in matrix.items():
+            w("| %s | %d | %s | %d | %d | %d | %s |" % (k, v["ok"], ", ".join("%s (%d)" % kv for kv in v["api_missing"].items()) or "-", v["error"], v["skipped"], v["hang"], _md_text(v.get("example", "")) or "-"))
     models = report["models"]
     if models:
         ops_e = [o["id"] for o in edge_ops(report["config"])]
         ops_f = [o["id"] for o in face_ops(report["config"])]
+        ops_b = [o["id"] for o in body_ops(report["config"])]
         w("")
         w("## Riepilogo")
         w("")
@@ -805,6 +1017,10 @@ def render_markdown(report):
             if geo.get("scan_note"):
                 w("")
                 w("Nota: " + geo["scan_note"])
+            if m.get("survey"):
+                w("")
+                for line in survey_lines(m["survey"]):
+                    w(line)
             t = m.get("targets")
             if t:
                 w("")
@@ -829,6 +1045,11 @@ def render_markdown(report):
                     for cls in FACE_CLASSES + ("bersaglio",):
                         if cls in by_class and (cls != "bersaglio" or any(o in by_class[cls] for o in ops_f)):
                             w("| %s | " % CLASS_LABEL[cls] + " | ".join(_cell(by_class, cls, o) for o in ops_f) + " |")
+            if ops_b and "corpo" in by_class:
+                w("")
+                w("| corpo intero | " + " | ".join(ops_b) + " |")
+                w("|---|" + "---|" * len(ops_b))
+                w("| %s | " % CLASS_LABEL["corpo"] + " | ".join(_cell(by_class, "corpo", o) for o in ops_b) + " |")
             if s.get("top_errors"):
                 w("")
                 w("Errori piu' frequenti:")

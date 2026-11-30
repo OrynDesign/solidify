@@ -45,7 +45,16 @@ Exit status 1 if any is bad.
 
 The faces and edges that a change of the program touched, in the same places of the old and of the new file of a part: see `paired`.
 
-OpenCASCADE and numpy: `venv/bin/pip install cadquery-ocp numpy` (doc/building.md). Exit status 0 (`check-edges`: 1 if a target is bad).
+    config   kit_targets.py config KIT --profile smoke|survey-all|full [--parts 2] [--out DIR]
+
+The `config.json` of a kit for the probe 1.4 (its survey, its battery and the fidelity with the original: doc/building.md, "Fusion probe"), built on the
+`config.json` that KIT already has (the chamfers, fillets and pulls of the kit stay unless the profile says), and the twin of each file for the checks that
+need two: `NAME__ours.step` and `NAME__nurbs.step` (any `NAME__VARIANT.step`) get `"pair": "NAME__original.step"` in `files` when that file is in the kit.
+`smoke`: the `--parts` smallest parts of the kit (all their files, and their `targets/`) copied to the new folder `--out` with EVERY check on, to read the
+matrix of the API in under 20 minutes before the long run; `survey-all`: the survey and the fidelity on every file, no operation; `full`: survey,
+battery and fidelity on every file, with the battery on fewer faces of the big files. Written to `KIT/config.json` (`smoke`: to `OUT/config.json`).
+
+OpenCASCADE and numpy: `venv/bin/pip install cadquery-ocp numpy` (doc/building.md; `config` needs neither). Exit status 0 (`check-edges`: 1 if a target is bad).
 """
 import argparse
 import collections
@@ -53,9 +62,12 @@ import json
 import math
 import os
 import random
+import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fusion", "SolidifyProbe"))
+import probe_logic as pl  # noqa: E402  (the names of the checks and of the battery: one list, the probe's)
 import class_shares as cs  # noqa: E402
 import fusion_classes as fcl  # noqa: E402
 import fusion_compare as fc  # noqa: E402
@@ -670,7 +682,89 @@ def census(a):
         write(os.path.join(a.out, os.path.splitext(os.path.basename(name))[0] + ".json"), os.path.basename(name), faces)
 
 
+PROFILES = {  # what each profile of `config` sets over the kit's own config.json; the rest of the keys stays what the kit (or the probe) has
+    # the battery needs faces: a kit of edges has no face in its targets, so `targets_only` false and a few faces at random (no random edge)
+    "smoke": {"survey": list(pl.SURVEY_CHECKS), "battery": list(pl.BATTERY), "battery_targets": 6, "pull_mm": [0.1, -0.1, 1, -1], "targets_only": False, "edges_per_class": 0, "faces_per_class": 4, "time_limit_s": 600, "survey_limit_s": 600},
+    "survey-all": {"survey": list(pl.SURVEY_CHECKS), "battery": [], "chamfer_mm": [], "fillet_mm": [], "pull_mm": [], "edges_per_class": 0, "faces_per_class": 0, "time_limit_s": 600, "survey_limit_s": 1800},
+    "full": {"survey": list(pl.SURVEY_CHECKS), "battery": list(pl.BATTERY), "battery_targets": 8, "battery_big_faces": 5000, "battery_targets_big": 2, "pull_mm": [0.1, -0.1, 1, -1], "targets_only": False, "edges_per_class": 0, "faces_per_class": 4, "time_limit_s": 1800, "survey_limit_s": 1800},
+}
+NOTES = {
+    "smoke": "Kit smoke: i file piu' piccoli, TUTTI i controlli. Serve a leggere la matrice delle API in cima al rapporto e a correggere i nomi sbagliati prima del giro lungo.",
+    "survey-all": "Kit survey-all: tipi di facce, catene tangenti, proprieta' fisiche, fedelta' con l'originale (booleane, interferenza, distanza), sezioni e andata e ritorno su ogni file; nessuna operazione.",
+    "full": "Kit full: survey, fedelta' e batteria di operazioni su ogni file (la batteria su meno facce nei file grossi). Usare SolidifyWatch.ps1 con -StallSeconds 900.",
+}
+
+
+def kit_files(folder):
+    """The STEP files of a kit folder: {file name: (part, variant)}, the part and the variant being the two sides of the last `__` of the name (`NAME__ours.step`)."""
+    found = {}
+    for name in sorted(os.listdir(folder)):
+        stem, ext = os.path.splitext(name)
+        if ext.lower() in (".step", ".stp") and os.path.isfile(os.path.join(folder, name)):
+            found[name] = tuple(stem.rsplit("__", 1)) if "__" in stem else (stem, "")
+    return found
+
+
+def kit_config(folder, profile, parts=2, out=None):
+    """(config dict, the file names it is for) of the profile over the kit `folder`: its own config.json under the profile's keys and a `pair` for each file that has an original in the kit.
+    `smoke` keeps only the `parts` smallest parts (by the bytes of all their files)."""
+    files = kit_files(folder)
+    if profile == "smoke":
+        size = collections.Counter()
+        for name, (part, _) in files.items():
+            size[part] += os.path.getsize(os.path.join(folder, name))
+        keep = {p for p, _ in sorted(size.items(), key=lambda kv: (kv[1], kv[0]))[:parts]}
+        files = {n: pv for n, pv in files.items() if pv[0] in keep}
+    path = os.path.join(folder, "config.json")
+    config = {}
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8-sig") as f:
+            config = json.load(f)
+    config.update(PROFILES[profile])
+    config["_note"] = NOTES[profile]
+    by_pv = {pv: n for n, pv in files.items()}
+    per_file = dict(config.get("files", {}))
+    for name, (part, variant) in files.items():
+        twin = by_pv.get((part, "original"))
+        if variant not in ("", "original") and twin:
+            per_file[os.path.splitext(name)[0]] = dict(per_file.get(os.path.splitext(name)[0], {}), pair=twin)
+    config["files"] = per_file
+    return config, sorted(files)
+
+
+def make_config(a):
+    if not a.list and (a.profile == "smoke") != bool(a.out):
+        sys.exit("config: --out DIR goes with --profile smoke (a new folder with the smallest parts) and only with it")
+    config, names = kit_config(a.kit, a.profile, a.parts)
+    pairs = sum(1 for v in config["files"].values() if v.get("pair"))
+    if a.list:
+        print("%s: %d files, %d pairs: %s" % (a.profile, len(names), pairs, ", ".join(names)))
+        return
+    target = a.out or a.kit
+    if a.out:
+        if os.path.exists(a.out) and os.listdir(a.out):
+            sys.exit("config: %s is not empty (a new folder, nothing is overwritten)" % a.out)
+        os.makedirs(os.path.join(a.out, "targets"), exist_ok=True)
+        for name in names:
+            shutil.copy2(os.path.join(a.kit, name), os.path.join(a.out, name))
+            one = os.path.join(a.kit, "targets", os.path.splitext(name)[0] + ".json")
+            if os.path.isfile(one):
+                shutil.copy2(one, os.path.join(a.out, "targets", os.path.basename(one)))
+    with open(os.path.join(target, "config.json"), "w", encoding="utf-8", newline="\n") as f:
+        json.dump(config, f, indent=4, ensure_ascii=False)
+        f.write("\n")
+    print("%s: %s/config.json for %d files (%d pairs)" % (a.profile, target, len(names), pairs))
+
+
 def main():
+    if sys.argv[1:2] == ["config"]:  # no OpenCASCADE needed
+        ap = argparse.ArgumentParser(prog="kit_targets.py config", description="the config.json of a kit for the probe 1.4")
+        ap.add_argument("kit", help="the kit folder (STEP files, targets/, config.json)")
+        ap.add_argument("--profile", required=True, choices=sorted(PROFILES))
+        ap.add_argument("--parts", type=int, default=2, help="smoke: how many of the smallest parts (default 2)")
+        ap.add_argument("--out", help="smoke: the new folder to copy them to")
+        ap.add_argument("--list", action="store_true", help="print the files and pairs and write nothing")
+        return make_config(ap.parse_args(sys.argv[2:]))
     if not fcl.HAVE_OCC:
         sys.exit("kit_targets.py needs OpenCASCADE and numpy: venv/bin/pip install cadquery-ocp numpy (doc/building.md)")
     if sys.argv[1:2] == ["census"]:

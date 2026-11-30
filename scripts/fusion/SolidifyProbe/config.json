@@ -1,5 +1,5 @@
 {
-    "_note": "Tutte le voci sono facoltative: quelle assenti hanno il valore predefinito. Lunghezze in mm, tempi in secondi. slow_s e slow_max: una prova piu' lunga di slow_s secondi salta le altre sulla stessa faccia, e slow_max prove lente in un modello saltano i Premi/Tira rimasti. resume: true o false risponde in anticipo a «Riprendere la prova interrotta?» (null: chiede).",
+    "_note": "Tutte le voci sono facoltative: quelle assenti hanno il valore predefinito. Lunghezze in mm, tempi in secondi. slow_s e slow_max: una prova piu' lunga di slow_s secondi salta le altre sulla stessa faccia, e slow_max prove lente in un modello saltano i Premi/Tira rimasti. resume: true o false risponde in anticipo a «Riprendere la prova interrotta?» (null: chiede). 1.4: survey = elenco dei controlli che leggono il modello senza operazioni (census, chains, physical, booleans, interference, hausdorff, roundtrip, sections, projection; booleans, interference e hausdorff vogliono pair, il file gemello, per file in files); battery = elenco delle operazioni nuove (shell, draft, split_face, hole, move_face sulle prime battery_targets facce; scale, mirror, split_body, combine_cut, combine_join, combine_intersect sul corpo); vuoti = come la 1.3. I profili pronti li scrive kit_targets.py config.",
     "input_dir": "",
     "output_dir": "",
     "show_progress": true,
@@ -13,5 +13,17 @@
     "min_angle_deg": 20.0,
     "slow_s": 10,
     "slow_max": 3,
-    "resume": null
+    "resume": null,
+    "survey": [],
+    "survey_limit_s": 900,
+    "survey_sample": 8,
+    "hausdorff_points": 200,
+    "pair": "",
+    "battery": [],
+    "battery_targets": 8,
+    "battery_big_faces": 5000,
+    "battery_targets_big": 2,
+    "shell_mm": [0.5],
+    "draft_deg": [2],
+    "move_mm": [1, -1]
 }

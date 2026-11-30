@@ -1157,6 +1157,9 @@ pub(crate) enum Edges {
     /// chamfer of the straight wall that follows it at an angle (the intersection of
     /// a cone and a plane is a conic, which the mesh has as a short chain of chords).
     Cone,
+    /// As `Cone`, and where the faces are allowed chords it may also end against loose triangles along any edge, as a
+    /// torus does: for a cone that `Cone` does not take (see `bands`).
+    LooseCone,
     /// As `Band`, and a flat face parallel to the axis may be across any edge, not only across
     /// one along the profile: the wall of the slot that opens a bore, whose edge with a wall of
     /// zigzag triangles runs a little slantwise because the rows of nodes are not at the same
@@ -1727,19 +1730,20 @@ fn boundary_with(
                         });
                     }
                 }
-                Edges::Band | Edges::Cone | Edges::Torus | Edges::Strip => {
+                Edges::Band | Edges::Cone | Edges::LooseCone | Edges::Torus | Edges::Strip => {
                     // A chord of the profile: both ends at one angle round the axis.
                     let turn = (azimuth(pa) - azimuth(pb)).abs();
                     let turn = turn.min(std::f64::consts::TAU - turn);
                     let along_profile = rho(pa).max(rho(pb)) * turn <= gap;
-                    // A cone may also end against a flat face along any straight edge, and a torus against loose
-                    // triangles too.
+                    // A cone may also end against a flat face along any straight edge, and a torus (or a cone that
+                    // `Edges::LooseCone` asks for) against loose triangles too.
                     let flat =
                         (cx.regions.region_of[other as usize] as usize) < cx.regions.planes.len();
-                    let loose =
-                        edges == Edges::Torus && cx.regions.region_of[other as usize] == FREE;
+                    let loose = matches!(edges, Edges::Torus | Edges::LooseCone)
+                        && cx.regions.region_of[other as usize] == FREE;
                     let beside_a_wall = edges == Edges::Strip && flat && c <= parallel;
-                    let on_a_face = matches!(edges, Edges::Cone | Edges::Torus) && flat;
+                    let on_a_face =
+                        matches!(edges, Edges::Cone | Edges::LooseCone | Edges::Torus) && flat;
                     if !(along_profile || on_a_face || loose || beside_a_wall) {
                         if cuts {
                             cut_list.push(Cut {

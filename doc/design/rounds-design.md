@@ -370,6 +370,18 @@ the straight edges of the cones nor the chords are where it comes from (not foun
 foot has three rings and is refused: a torus of many rings is the fragments of several fillets in the real models. (d) Two truth
 meshes at the medium mesh have 1.5% more faces: small cylinders (radius 0.25 and 1) go to a group that `brep` gives back as triangles.
 
+## A cone that ends against loose triangles (the chamfers of a rounded pocket)
+
+A chamfer along an arc that ends where the chamfer of a nearly flat wall begins (`part-27`: pockets of arcs of radius 7 against arcs of radius 612, chamfers of
+0.4 mm at 45 degrees) is a cone of 123 units whose two rings, 36 to 40 chords each, `cylinder::boundary` dropped as arcs that go on in a cut: the seam is a chord of the cone, 0.57 mm
+long and 0.6 degrees off its profile, against loose triangles. The neighbour is no tangent face (cosines 0.980 and 0.994 between facets, a crease of 6 to 11 degrees, against the
+0.9994 of `TANGENT_COSINE`), so a tangent rule changes nothing, and the loose end of a torus given to every cone raises one part by 2,398 faces (found, then given back by `brep`). What works is
+`Edges::LooseCone`, tried only for a cone that `Edges::Cone` does not read, with both its rings, its chords within `chord_limit` and the triangle across within `MAX_CHORD_SAG` of its length from
+the cone. That bound is a cliff: scanned from 0.5 to 2 times, `part-27` is the same from 0.7 up, three parts join between 0.7 and 1, two parts gain 47 faces from 1.3, and from 2 `part-14` declares
+0.0204 and not 0.0048 (a right cone that frees a cylinder with wide chords). The 46 parts at the medium mesh lose 889 faces and 861 loose triangles (`part-27` 1,480 to 838, six more of its 31 cones as the CAD has them,
+34 to 42 unique circle edges; `part-45` declares 6% more, 1.6e-4 of its diagonal), at the fine mesh 1,467 and 1,280; at the coarse one only `part-27` changes, 30 faces, and declares 2e-3 where it was exact (chords). The
+interior limit of `settle` is not the lever: its noise is 35 to 52 times below the worst corner of the 15 cones it refuses, and doubling the limit changes 10 parts (`part-34` by 1,214 faces and 2.3 times the deviation).
+
 ## What three public CAD parts lost (part-33, part-35 a and b)
 
 `scripts/truth_bench.py` said which faces of the original STEP files the file did not have, and traces of the search (not kept)
@@ -625,6 +637,9 @@ Tried, and not in the program:
 - **A fillet between two flat faces has its axis turned to the line where they meet (`brep::squared_to_flats`, exact build only)** where the walls are not parallel (a sine of a half or more), the cylinder is within the gap that they allow (two tolerances, or how far its own corners are from it) and square to both within 5e-3 radians: the walls carry far more triangles, and in the
   part-33 their normals are within 2e-4 degrees of the original's while the fitted axes are 0.003 to 0.006 off. Kept if the mean square distance of its corners does not rise by more than 5%. 14 parts: tangent edges over 1e-5 degrees 270 to 257, over a hundredth (class Xb) 120 to 105, joints over a thousandth 84 to 79, faces and declared uncertainty the same (2 parts change); 46 parts at the medium mesh S +4, Xs -5, Xb +1, expected Press/Pull 53.95% to 53.94%.
   It heals about 1 or 2 of the 64 faces that fail with us where the original works, because their chains are cut by strips of curved faces that nothing recognised; and a cone that touches a turned cylinder follows its axis and can lose a joint that was exact (a large plane of the part-33 goes from Xs to Xb): a guard for it needs the joints after `make_tangent`, and refusing the cylinders that touch a curved face leaves no gain.
+- **Touching up two faces so that the joint between them is exact (a generic solve in `contact.rs`, measured on 30 November and not taken).** The 14 parts have 284 tangent edges over 1e-5 degrees (`sw-dev` 257): 110 from 1e-5 to 1e-3 degrees, 46 to 0.01, 46 to 0.1 and 82 to 1; over 1e-3 degrees 174 (153), cylinder-plane 54, cylinder-torus 47, cylinder-cylinder 25, cone-plane 24, plane-torus 10.
+  The least move of one face that makes a joint exact is a shift along its normal of alpha^2 r / 2 (and the turn of its axis), not angle times width (a hundred to a thousand times as much): for the 174 it is under one tolerance in 46%, under the boundary limit in 77% and under a quarter of the declared uncertainty in 78% (46 parts: 641 joints over 1e-3, 54% under the limit). The cost is not what stops it: the CAD original is tangent where ours is for 76% on the 14 parts (133 of 174) and 49% on the 46 (317 of 641), and from 0.1 to 1 degree 265 of 481 are real edges of the original (cylinder against cylinder, 14 of 63 tangent), which the program cannot tell from the others without it.
+  A solve of the numbers of every surface of a chain at once (tangent to its neighbours and to the flat faces, held to its own corners, no face farther from them than the file already has vertices from its result, and the boundary limit) leaves 287 tangent edges over 1e-5 degrees with its guards and 301 to 347 without: 0 to 9 joints repaired and 3 to 65 broken. Half of the chains do not converge (the neighbours are not tangent to one another: it is the consistency of the constraints, not the drift along a chain), a third of the joints cannot be judged (one mesh edge between their regions, or no curvature across them), and `made_exact` goes back to the plain build where a face more appears. Of the 166 joints over 1e-3 degrees with analytic surfaces 34 have surfaces that are tangent to 1e-9 mm already and mostly an edge of two poles whose corners, of 6 to 14 faces, lie off the line of contact (median 1.8e-4 mm); taking the corner onto the line by up to twice the limit of `place_on` repairs 1 and breaks 95. The 110 joints under 1e-3 degrees are gaps of 1e-12 mm: computed numbers written with 15 decimals change none (+1.4% bytes).
 
 ## Why the other faces fail where the original works (round 7: the tangent chain)
 
@@ -698,6 +713,14 @@ inner cones 61 of 433, feet of pegs 47 of 82; 480 of the 655 faces that a free-f
   Not a lack of work: with ten times the work 92 of the 285 faces of those parts that were never reached at the finest mesh are found and the rest fail at a later stage, and the seven parts
   recover 15 true faces more at the medium mesh (326 to 341) and 24 at the fine (293 to 317); the search that is dropped whole when it runs out (`cut_short`) and is kept instead recovers
   none more at the medium mesh and one at the fine.
+- **The triangles that no seed reaches are free-form, and the cap is not the lever** (46 parts, medium mesh: 59,196 of the 185,316 loose triangles, 32%; 66,600 counted as the seeds left untried;
+  instrumented copy, not kept). Five parts hold 92% (`part-30`, `part-32`, `part-24`, `part-13`, `part-31`); under them the original has B-spline faces for 79% (four faces
+  hold 65% of `part-30`), analytic ones for 18% and flat ones for 3%. The search costs 3.1 to 4.6 thousand evaluations per loose triangle, so 30 million cover about seven thousand of them: 1, 8 and 12 of the
+  46 parts hit the cap at the coarse, medium and fine mesh (4.7%, 36% and 62% of the loose triangles never reached). With ten times the work (or 5,000 per loose triangle, which ends every search) 0 to 1% of
+  them end in a face (11% in `part-31`) and 73 to 93% as "no family fits" (in `part-13` half in `settle`, which refuses the cylinders). At twice the work the faces of the 46 parts go from 226,887 to 224,821
+  (minus 0.9%: the part-18 9,823 to 8,649, `part-31` 13,499 to 12,681, no other part over 50), the declared uncertainty is the same, and the CPU is 1.5 to 2.0 times on seven of the eight parts that hit
+  the cap (the part-18 1.2 times for 8,785 faces at a fourth more work); the seven at twice the work (stall too) cost the model A 1.56, the model E 1.28, the model B 1.16, and at 5,000 per loose triangle 8.9, 4.3
+  (73,908 to 64,650 faces, validity not checked) and 10.8. Keeping the search that runs out instead of dropping it gives nothing (the file with it has more faces, and is refused).
 - **Found by fitting and not whole in the file** (183, 4,500): of the 254 defects that some found group covers at all, in the biggest group's way: pieces of one face in several
   groups 46 (2,700 mm2), covered under half 74, covered half to nine tenths 14, whole and then lost in `brep` 22, groups of another kind 86 (almost all a few triangles of a face that
   is mostly unreached), groups mostly of other faces 12. Of the neighbouring pieces that are four fifths one true face, 97% (2,800 pairs at the fine mesh, 850 at the medium, against 78 and 24 joined)
@@ -882,3 +905,11 @@ the B-spline patches of `--nurbs` to keep the free-form region that the new face
 - **The independent reader cannot judge the model F and the model D**, with or without fitting (a cylinder with arcs on three
   circles; a torus with a seam; a circle not exactly in the plane of its face): OpenCASCADE is the judge for them.
 - Files whose numbers were quantised (a lattice) get a coarser boundary limit.
+- **A free-form wall found or not by how the exporter cut it** (30 November). The extruded wall of a plate cut to a spline was found for 4 meshes of 10 (squircle; 7 of 10 for a lobed outline, 5 of 10
+  for a wavy one, the same at scales 0.1 and 10): not the seed limit or the swelling test but `Piece::Off`. The cubic through the corners a gap apart misses the ones it leaves out by 1.7 to 22 tolerances
+  (its own error), and the units taken out leave holes whose oblique edges `boundary` refuses. Now a corner that it misses by less than `ON_CURVE` tolerances and by under `CUBIC_ERROR` = 3% of the sag
+  of its chord (no unit; plates 0.03 to 1.3%, the kinks of the text under the model A 8 to 28%) is a node and the curve is made again: squircle 4 to 8, lobed 7 to 10, wavy 5 to 9 of 10, polygons of arcs and
+  chamfered plates unchanged, the same for 1.5% to 6% (the model A: one wall more at 3% and 6%, none at 1.5%). Without the 3% the model A text joined across its corners (OpenCASCADE's default integral of
+  the planar face off by 4%, volume 1.7e-3). **On real parts it changes little**: the 46 parts at three meshes, the seven models and the dev half give the same files but the model A (192,651 to 192,646 faces,
+  valid), and 200 meshes of the 20 parts with such walls (10 deflections) change once, `part-15` 2,000 to 1,753 faces, valid, never the other way; CPU within 0.05%. Not done: an outline with one edge
+  more than 4 times those beside it (a chord of a flat stretch) is cut there, its wall refused (3 of 10).

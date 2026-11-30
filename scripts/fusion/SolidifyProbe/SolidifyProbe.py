@@ -39,6 +39,10 @@ except Exception:
 TITLE = "SolidifyProbe"
 HEARTBEAT_S = 5.0  # in a long phase (scan, search for the targets) the window and the progress file move at least this often: a window that stays still for minutes is taken for a block
 SCRIPT_BUG = "errore dello script, non dei modelli"
+SAMPLE_KEY = {"edge": "edges", "body": "bodies", "face": "faces"}  # the lists of a model's `sample`, in the order of the plan
+SCALE_XYZ = (1.25, 1.0, 0.8)  # the product is 1: the volume of a non-uniform scale must stay what it was
+PAIR_CHECKS = ("booleans", "interference", "hausdorff")  # the checks that need the twin file in the document; the others see the model alone
+MODELING_CHECKS = ("sections", "projection")  # the checks that make a sketch: not in a document that does not allow modelling
 
 
 # What a mistake of ours looks like in Python. Anything else that Fusion's calls raise (RuntimeError is what the API
@@ -56,6 +60,10 @@ class ScriptError(Exception):
 
 class ModelAbort(Exception):
     """The rest of this model is not worth trying (e.g. it keeps coming back dirty)."""
+
+
+class SurveyTimeout(Exception):
+    """The survey of this model has used its `survey_limit_s`."""
 
 
 # ---------------------------------------------------------------------------------------------- API names
@@ -275,6 +283,13 @@ def rollback_timeline(design, count):
         timeline.deleteAllAfterMarker()
 
 
+def as_list(found):
+    """What Fusion gives back (an array, an ObjectCollection, None) as a list."""
+    if found is None:
+        return []
+    return list(found) if isinstance(found, (list, tuple)) else [found.item(i) for i in range(found.count)]
+
+
 def geometry_type(geometry):
     """The name of the API class of a surface or curve (`adsk::core::NurbsCurve3D`, `Ellipse3D`...): the `altro` and `nurbs` of the report say what it is. None for no geometry."""
     return getattr(geometry, "objectType", None)
@@ -283,8 +298,11 @@ def geometry_type(geometry):
 def face_surface_info(surface):
     kind = SURFACE.get(surface.surfaceType, "altro")
     info = {"type": kind, "geometry_type": geometry_type(surface)}
-    if kind == "cilindro":
-        info["radius_mm"] = L.cm_to_mm(_cast(adsk.core.Cylinder, surface).radius)
+    if kind == "piano":
+        info["normal"] = vec(_cast(adsk.core.Plane, surface).normal)  # the battery moves, drafts and splits along it
+    elif kind == "cilindro":
+        cylinder = _cast(adsk.core.Cylinder, surface)
+        info["radius_mm"], info["axis"] = L.cm_to_mm(cylinder.radius), vec(cylinder.axis)
     elif kind == "cono":
         cone = _cast(adsk.core.Cone, surface)
         info["radius_mm"] = L.cm_to_mm(cone.radius)
@@ -320,6 +338,8 @@ class ModelCtx:
         self.name, self.doc, self.design, self.main, self.reopen_fn = name, doc, design, main, reopen
         self.reopens = 0
         self.blocked = None  # why no feature can be made in this document (an assembly that stays an assembly)
+        self.pair = None  # the twin file imported next to the model for the checks that need two: {"body", "occurrences"} or the exception that the import gave
+        self.survey = None  # the survey record of the model (`model["survey"]`)
 
     def body(self):
         ci, bi = self.main
@@ -407,12 +427,15 @@ class Run:
         self.last_beat = float("-inf")
         self.where = (0, "")  # (index, file name) of the model in progress: the text of the window
         self.edge_index = {}  # tempId -> index of the edges of the main body that the scan has read: the targets do not read them twice
+        self.battery_cap = 0  # faces of the plan that get the battery of faces (`battery_targets`, fewer on a big body)
+        self.check_op = None  # `check:NAME` of the check of the survey in progress
 
     # --- reports and progress
 
     def checkpoint(self):
         for m in self.report["models"]:
             m["summary"] = L.summarize_model(m)
+        self.report["api_matrix"] = L.api_matrix(self.report)
         for path, render in ((self.json_path, L.render_json), (self.md_path, L.render_markdown)):
             try:
                 L.atomic_write(path, render(self.report))
@@ -556,6 +579,9 @@ class Run:
             lines += ["", "Una prova interrotta che stava nella cartella e' stata messa da parte: " + ", ".join(r["set_aside"])]
         if r.get("hangs"):
             lines += ["", "BLOCCHI DI FUSION: %d (dettaglio in cima al rapporto .md)." % len(r["hangs"])]
+        missing = sorted({name for cell in r.get("api_matrix", {}).values() for name in cell["api_missing"]})
+        if missing:
+            lines += ["", "Nomi dell'API che questo Fusion non ha (la matrice e' in cima al rapporto .md): " + ", ".join(missing)]
         lines += [
             "",
             "Modelli: %d su %d importati." % (imported, len(r["files"])),
@@ -708,7 +734,9 @@ class Run:
         imported again (the first import stays in the report) and goes on with the first test that the report does not have."""
         name = os.path.basename(path)
         self.where = (index, name)
-        model = resumed or {"file": name, "bytes": os.path.getsize(path), "status": "in_corso", "partial_reason": None, "import": {}, "geometry": {}, "sample": {"edges": [], "faces": [], "skipped": {}, "planned_tests": 0}}
+        model = resumed or {"file": name, "bytes": os.path.getsize(path), "status": "in_corso", "partial_reason": None, "import": {}, "geometry": {}, "survey": {}, "sample": {"edges": [], "faces": [], "bodies": [], "skipped": {}, "planned_tests": 0}}
+        model.setdefault("survey", {})
+        model["sample"].setdefault("bodies", [])  # a report of 1.3 that is resumed has neither
         if resumed is None:
             self.report["models"].append(model)
             self.log.write("model_start", model=name, index=index + 1, of=len(self.files))
@@ -718,7 +746,9 @@ class Run:
         self.checkpoint()
         ctx = doc = None
         try:
-            if resumed is not None and (self.stop is None or self.stop["op"] is None or not model["sample"]["planned_tests"]):
+            survey_stop = resumed is not None and self.stop is not None and str(self.stop["op"]).startswith("check:")  # Fusion stopped in a check of the survey: the check is the block, the rest goes on
+            plan_exists = resumed is not None and bool(model["sample"]["planned_tests"])
+            if resumed is not None and (self.stop is None or self.stop["op"] is None or not (plan_exists or survey_stop)):
                 # the process stopped in the import, the scan or between two tests: importing again could stop it again, so the model ends here
                 raise ModelAbort("blocco: Fusion si e' fermato fuori da una prova (ultimo evento: %s): il resto del modello e' saltato" % (self.stop or {}).get("where"))
             self.log.write("import_start", model=name)
@@ -734,7 +764,6 @@ class Run:
                     raise ModelAbort("il modello non si riapre dopo il blocco: il resto e' saltato")
                 model["status"] = "errore_importazione"
                 return
-            deadline = L.Deadline(self.cfg["time_limit_s"])  # from here on: the scan and the tests
             ensure_parametric(design, {} if resumed else model["import"])
             if resumed is None:
                 self.describe_import(design, model["import"])
@@ -745,7 +774,13 @@ class Run:
                 return
             ctx = ModelCtx(name, doc, design, main, lambda: self.reopen(ctx, path))
             ctx.blocked = model["import"].get("modeling_blocked")
-            if resumed is None:
+            if survey_stop:
+                hung = self.stop["op"][len("check:") :]
+                model["survey"][hung] = {"status": "hang", "error": L.HANG_TEXT, "seconds": self.stop["seconds"]}
+            if not plan_exists:
+                self.survey(ctx, model)  # first of all: what Fusion makes of the model, with no operation, so that a block further on does not lose it
+            deadline = L.Deadline(self.cfg["time_limit_s"])  # from here on: the scan and the tests
+            if not plan_exists:
                 targets = self.scan_and_sample(ctx, model, deadline)
                 self.checkpoint()  # the plan is on disk before the first test: a run that Fusion stops can resume from it
             else:
@@ -774,6 +809,8 @@ class Run:
         """The way the tests reach the edge or face of a record of the sample (its position, to find it again after each undo)."""
         if kind == "edge":
             ref = {"index": rec["index"], "length_mm": rec["length_mm"], "point_mm": rec["point_mm"]}
+        elif kind == "body":
+            ref = {}
         else:
             ref = {"index": rec["index"], "area_mm2": rec["area_mm2"], "point_mm": rec["point_mm"]}
         return {"type": kind, "label": rec["id"], "ref": ref, "record": rec}
@@ -781,7 +818,8 @@ class Run:
     def resume_plan(self, model):
         """The targets of a model that a block interrupted, in the order of its plan, from the report (it is the only place that has
         the plan); the test that Fusion did not return from is recorded as a block: no result, and the face is slow for the others."""
-        targets = [self.target_of(kind, rec) for kind in ("edge", "face") for rec in model["sample"][kind + "s"] if L.testable(rec)]
+        self.set_battery_cap(model)
+        targets = [self.target_of(kind, rec) for kind in ("edge", "body", "face") for rec in model["sample"][SAMPLE_KEY[kind]] if L.testable(rec)]
         for t in targets:
             if t["label"] == self.stop["target"] and self.stop["op"] not in t["record"]["tests"]:
                 t["record"]["tests"][self.stop["op"]] = {"ok": False, "hang": True, "error": L.HANG_TEXT, "seconds": self.stop["seconds"]}
@@ -971,6 +1009,7 @@ class Run:
         evenly), edges before faces (a Fusion that hangs does it on Press/Pull: let it cost the least)."""
         cfg = self.cfg
         sample, skipped = model["sample"], model["sample"]["skipped"]
+        self.set_battery_cap(model)
         fixed_e, fixed_f, only = self.resolve_targets(ctx, model, body, chain_of)
         used_e, used_f = {r["index"] for r in fixed_e}, {r["index"] for r in fixed_f}  # a target is not sampled twice
         per_e, per_f = [], []
@@ -994,20 +1033,21 @@ class Run:
                 f = body.faces.item(cand["index"])
                 info = face_surface_info(f.geometry)
                 rec = {"id": "%s#%d" % (cls, len(picked) + 1), "class": cls, "geometry_type": info["geometry_type"], "index": cand["index"], "point_mm": cand["point_mm"], "area_mm2": cand["area_mm2"], "edges": cand["edges"], "tests": {}}
-                if "radius_mm" in info:
-                    rec["radius_mm"] = info["radius_mm"]
+                rec.update({k: info[k] for k in ("radius_mm", "normal", "axis") if k in info})
                 picked.append(rec)
             per_f.append(picked)
         targets = []
-        for kind, fixed, per_class in (("edge", fixed_e, per_e), ("face", fixed_f, per_f)):
+        for kind, fixed, per_class in (("edge", fixed_e, per_e), ("body", [], []), ("face", fixed_f, per_f)):
             ordered = list(fixed)
             for k in range(max([len(p) for p in per_class] + [0])):  # the first of each class, then the second of each...
                 ordered += [picked[k] for picked in per_class if k < len(picked)]
+            if kind == "body" and self.ops_for("body"):
+                ordered = [{"id": "corpo", "class": "corpo", "tests": {}}]  # the operations of the whole body, once, after the edges and before the faces (Press/Pull blocks the most)
             for rec in ordered:
-                sample[kind + "s"].append(rec)
+                sample[SAMPLE_KEY[kind]].append(rec)
                 if L.testable(rec):
                     targets.append(self.target_of(kind, rec))
-        sample["planned_tests"] = sum(len(self.ops_for(t["type"])) for t in targets)
+        sample["planned_tests"] = sum(len(ops) for _, _, ops in self.plan(targets))
         return targets
 
     # --- the targets of the kit
@@ -1111,8 +1151,7 @@ class Run:
         if kind == "face":
             info = face_surface_info(e.geometry)
             rec = {"id": rec_id, "class": SURFACE.get(e.geometry.surfaceType, "altro"), "geometry_type": info["geometry_type"], "index": index, "point_mm": pt_mm(e.pointOnFace), "area_mm2": L.cm2_to_mm2(e.area), "edges": e.edges.count, "tests": {}}
-            if "radius_mm" in info:
-                rec["radius_mm"] = info["radius_mm"]
+            rec.update({k: info[k] for k in ("radius_mm", "normal", "axis") if k in info})
             return rec
         name, degree = curve_info(e.geometry)
         cls = L.edge_class(name, degree)
@@ -1191,26 +1230,460 @@ class Run:
             fits.append(dict(fit, surface=kind) if fit else {"surface": kind})
         return fits
 
+    # --- the survey: checks that read the model (a sketch or the twin file that they bring in is taken back), each of its own
+
+    def blocked_ops(self):
+        """The ids of the checks (`check:NAME`) and of the battery tests that Fusion did not return from in this run (the report's `hangs`): they are not tried again."""
+        return {h["op"] for h in self.report.get("hangs", []) if h.get("op")}
+
+    def survey(self, ctx, model):
+        """The checks of `survey` in the config that the model does not have yet (a run that resumes has them), in the order of L.SURVEY_CHECKS. Each check
+        is its own try (`run_check`): what Fusion has and does not have, and what it says, is the result. The twin file and whatever a check
+        left in the timeline are taken back at the end; a model that does not come back as it was is imported again."""
+        todo = [c for c in self.cfg["survey"] if c not in model["survey"]]
+        if not todo:
+            return
+        ctx.survey = model["survey"]
+        deadline = L.Deadline(self.cfg["survey_limit_s"])
+        count, before = timeline_count(ctx.design), measure(ctx.body())
+        for name in todo:
+            model["survey"][name] = self.run_check(ctx, name, deadline)
+            self.checkpoint_soon()
+        self.drop_pair(ctx)
+        try:
+            rollback_timeline(ctx.design, count)
+        except Exception:  # the check that comes next finds the model dirty and imports it again
+            pass
+        again = ctx.body()
+        if before is not None and not L.volume_restored(before, measure(again) if again is not None else None):
+            self.make_clean(ctx, {})
+        self.checkpoint()
+
+    def run_check(self, ctx, name, deadline):
+        """One check: {"status": "ok" | "api_missing" | "error" | "skipped" | "hang", "seconds", "data" or "api_missing" (the name that this Fusion lacks) or "error"}.
+        A line `op_start` with `check:NAME` is written before, so that a block is found where it was."""
+        op, rec = "check:" + name, {}
+        if op in self.blocked_ops():
+            return {"status": "skipped", "skipped": "ha bloccato Fusion in un giro precedente"}
+        if name in PAIR_CHECKS and not self.cfg["pair"]:
+            return {"status": "skipped", "skipped": "nessun file gemello (`pair`)"}
+        if ctx.blocked and name in MODELING_CHECKS:
+            return {"status": "error", "error": ctx.blocked}
+        if deadline.expired():
+            return {"status": "skipped", "skipped": "limite di tempo del survey (%d s)" % self.cfg["survey_limit_s"]}
+        if name not in PAIR_CHECKS:
+            self.drop_pair(ctx)  # the twin file is in the document only for the checks that need it (the export of `roundtrip` would carry it away)
+        self.log.write("op_start", model=ctx.name, op=op, target="corpo")
+        self.check_op = op
+        self.status("survey, controllo %s" % name)  # the window says it before a call that may be long (and Cancel is honoured)
+        count = timeline_count(ctx.design)
+        started = time.perf_counter()
+        try:
+            rec = {"status": "ok", "data": getattr(self, "check_" + name)(ctx, deadline)}
+        except (Cancelled, ModelAbort, ScriptError):
+            raise
+        except Exception as ex:  # Fusion's verdict or a name that this Fusion lacks: both are the result
+            state, detail = L.check_status(ex)
+            rec = {"status": state, ("api_missing" if state == "api_missing" else "error"): detail, "last_error": last_error(self.app)}
+            if isinstance(ex, SCRIPT_BUG_TYPES) and state == "error":
+                rec["script_error"] = L.clip(traceback.format_exc(), 1500)
+        rec["seconds"] = round(time.perf_counter() - started, 3)
+        try:
+            if name not in PAIR_CHECKS:  # these three share the twin file, which `drop_pair` takes out
+                rollback_timeline(ctx.design, count)
+        except Exception as ex:
+            rec["undo_note"] = L.clip("timeline: %s: %s" % (type(ex).__name__, ex))
+        self.log.write("op_end", model=ctx.name, op=op, ok=rec["status"] == "ok", seconds=rec["seconds"], status=rec["status"], **({"api_missing": rec["api_missing"]} if "api_missing" in rec else {}))  # the matrix of the API is in the progress file too
+        return rec
+
+    def tick(self, deadline, what, i, n):
+        """In a loop over all the faces or edges: every 200 items a sign of life (window and progress line), Cancel, and the survey's time limit."""
+        if i % 200 == 0:
+            self.beat("survey_progress", "survey, %s: %d di %d" % (what, i, n), op=self.check_op, target="corpo", what=what, done=i, of=n)  # `op` and `target`: the line says which check a block is in
+            self.check_cancel()
+            if deadline.expired():
+                raise SurveyTimeout("limite di tempo del survey (%d s) a %d di %d (%s)" % (self.cfg["survey_limit_s"], i, n, what))
+
+    def safely(self, info, key, get):
+        """info[key] = get(), or info["errors"][key] = the reason: a part of a check that Fusion cannot give does not take the rest with it."""
+        try:
+            info[key] = get()
+        except (Cancelled, ModelAbort, ScriptError):
+            raise
+        except Exception as ex:
+            state, detail = L.check_status(ex)
+            info.setdefault("errors", {})[key] = ("api_missing: " if state == "api_missing" else "") + detail
+
+    def check_census(self, ctx, deadline):
+        """Every face by type of surface and of API class, every edge by type of curve; the 20 smallest of each, the slivers by fraction of the body's area."""
+        body = ctx.body()
+        faces, edges = body.faces, body.edges
+        rows, geom = [], {}
+        for i in range(faces.count):
+            self.tick(deadline, "tipi di faccia", i, faces.count)
+            f = faces.item(i)
+            surface = f.geometry
+            kind = SURFACE.get(surface.surfaceType, "altro") if surface is not None else "altro"
+            name = geometry_type(surface)
+            geom[name] = geom.get(name, 0) + 1
+            rows.append((i, kind, L.cm2_to_mm2(f.area)))
+        total = sum(r[2] for r in rows)
+        types, degrees, small = {}, {}, []
+        for i in range(edges.count):
+            self.tick(deadline, "tipi di spigolo", i, edges.count)
+            e = edges.item(i)
+            kind, degree = curve_info(e.geometry)
+            length = L.cm_to_mm(e.length)
+            cell = types.setdefault(kind, {"count": 0, "length_mm": 0.0})
+            cell["count"] += 1
+            cell["length_mm"] += length
+            if degree is not None:
+                degrees[str(degree)] = degrees.get(str(degree), 0) + 1
+            small.append((length, kind, i))
+        small.sort()
+        return {
+            "faces_total": faces.count,
+            "edges_total": edges.count,
+            "area_mm2": total,
+            "faces": dict(L.type_census(rows, total), geometry_types=geom),
+            "edges": {"types": types, "nurbs_degrees": degrees, "smallest": [[round(a, 6), k, i] for a, k, i in small[:20]]},
+        }
+
+    def check_chains(self, ctx, deadline):
+        """The tangent chains as Fusion sees them, for ALL the faces (BRepFace.tangentiallyConnectedFaces: its list is kept raw, and the chain is the connected component of the
+        faces that the lists join, so that it is the same whether Fusion lists the neighbours or the whole chain) and for all the edges (once per chain), no operation.
+        `rows`: [face index, chain size, raw list size, type, area mm2, centroid x y z mm]: what lets ours and the original be paired face by face by place."""
+        body = ctx.body()
+        faces, edges = body.faces, body.edges
+        meta, links, raw = [], [], {}
+        for i in range(faces.count):
+            self.tick(deadline, "catene di facce", i, faces.count)
+            f = faces.item(i)
+            tid = f.tempId
+            near = f.tangentiallyConnectedFaces
+            k = near.count if near is not None else 0
+            raw[str(k)] = raw.get(str(k), 0) + 1
+            links += [(tid, _cast(adsk.fusion.BRepFace, near.item(j)).tempId) for j in range(k)]
+            surface = f.geometry
+            kind = SURFACE.get(surface.surfaceType, "altro") if surface is not None else "altro"
+            meta.append((i, tid, k, kind, L.cm2_to_mm2(f.area), pt_mm(f.centroid)))
+        size = L.components([m[1] for m in meta], links)
+        by_type, rows = {}, []
+        for i, tid, k, kind, area, c in meta:
+            cell = by_type.setdefault(kind, {"isolated": 0, "chained": 0})
+            cell["isolated" if size[tid] == 1 else "chained"] += 1
+            rows.append([i, size[tid], k, kind, round(area, 4)] + [round(v, 4) for v in c])
+        counts, sizes = {}, []
+        for v in size.values():
+            counts[v] = counts.get(v, 0) + 1
+        for v, c in counts.items():
+            sizes += [v] * (c // v)  # a chain of v faces is v values of `size`
+        seen, edge_sizes = set(), []
+        for i in range(edges.count):
+            self.tick(deadline, "catene di spigoli", i, edges.count)
+            e = edges.item(i)
+            if e.tempId in seen:
+                continue
+            chain = e.tangentiallyConnectedEdges
+            n = chain.count if chain is not None else 1
+            edge_sizes.append(n)
+            seen.update([e.tempId] + [_cast(adsk.fusion.BRepEdge, chain.item(j)).tempId for j in range(n)])
+        curved = [v for k, v in by_type.items() if k != "piano"]
+        return {
+            "faces_total": faces.count,
+            "components": L.chain_histogram(sizes),
+            "raw": raw,
+            "by_type": by_type,
+            "curved_isolated": sum(v["isolated"] for v in curved),
+            "curved_chained": sum(v["chained"] for v in curved),
+            "edges": L.chain_histogram(edge_sizes),
+            "rows": rows[: self.cfg["max_scan_faces"]],
+        }
+
+    def check_physical(self, ctx, deadline):
+        """Volume, area, centre of mass and principal moments of every body with the high accuracy (+-0.1%), next to what the body itself says, and its health:
+        solid, valid, shells (and how many are closed), lumps, vertices. More than one body, or a shell that is not closed, is a defect of the file."""
+        out = []
+        for n, (ci, bi, body) in enumerate(all_bodies(ctx.design)):
+            if n >= 20:
+                break
+            info = {"component": ci, "index": bi, "name": body.name, "solid": bool(body.isSolid), "valid": bool(body.isValid), "faces": body.faces.count, "edges": body.edges.count}
+            self.safely(info, "body_volume_mm3", lambda: L.cm3_to_mm3(body.volume))
+            self.safely(info, "body_area_mm2", lambda: L.cm2_to_mm2(body.area))
+            props = body.getPhysicalProperties(adsk.fusion.CalculationAccuracy.HighCalculationAccuracy)
+            info.update(volume_mm3=L.cm3_to_mm3(props.volume), area_mm2=L.cm2_to_mm2(props.area), center_mm=pt_mm(props.centerOfMass), accuracy=str(props.accuracy))
+            self.safely(info, "principal_moments_kgcm2", lambda: list(props.getPrincipalMomentsOfInertia()[1:]))
+            self.safely(info, "shells", lambda: body.shells.count)
+            self.safely(info, "closed_shells", lambda: sum(1 for k in range(body.shells.count) if body.shells.item(k).isClosed))
+            self.safely(info, "lumps", lambda: body.lumps.count)
+            self.safely(info, "vertices", lambda: body.vertices.count)
+            out.append(info)
+        return {"bodies": out}
+
+    def ensure_pair(self, ctx):
+        """The twin file (config `pair`: the original CAD of the part) next to the model, in the same document, with its body as Fusion gives it: {"body", "occurrences"}.
+        Imported once for the three checks that need it; what the import gives is the entry `pair_import` of the survey (the exception is kept: the other checks do not try again)."""
+        if isinstance(ctx.pair, Exception):
+            raise ctx.pair
+        if ctx.pair is not None:
+            return ctx.pair
+        started = time.perf_counter()
+        count = timeline_count(ctx.design)
+        try:
+            path = os.path.join(self.input_dir, self.cfg["pair"])
+            if not os.path.isfile(path):
+                raise RuntimeError("il file gemello non c'e': %s" % path)
+            options = self.app.importManager.createSTEPImportOptions(path)
+            options.isViewFit = False
+            imported = self.app.importManager.importToTarget2(options, ctx.design.rootComponent)
+            if imported is None or imported.count == 0:
+                raise RuntimeError("importToTarget2 non ha restituito nulla")
+            items = [imported.item(i) for i in range(imported.count)]
+            bodies = []
+            for item in items:
+                found = getattr(item, "bRepBodies", None)
+                bodies += [found.item(k) for k in range(found.count)] if found is not None else [_cast(adsk.fusion.BRepBody, item)]
+            if not bodies:
+                raise RuntimeError("l'importazione non ha portato corpi")
+            body = max(bodies, key=lambda b: b.faces.count)
+            ctx.pair = {"body": body, "occurrences": items, "timeline": count}
+            ctx.survey["pair_import"] = {"status": "ok", "seconds": round(time.perf_counter() - started, 3), "data": {"objects": len(items), "bodies": len(bodies), "faces": body.faces.count, "volume_mm3": L.cm3_to_mm3(body.volume)}}
+        except (Cancelled, ModelAbort, ScriptError):
+            raise
+        except Exception as ex:
+            state, detail = L.check_status(ex)
+            ctx.survey["pair_import"] = {"status": state, ("api_missing" if state == "api_missing" else "error"): detail, "seconds": round(time.perf_counter() - started, 3)}
+            ctx.pair = ex
+            raise
+        return ctx.pair
+
+    def drop_pair(self, ctx):
+        """The twin file out of the document: its occurrences deleted and the timeline taken back to what it was before the import."""
+        pair = ctx.pair
+        if not isinstance(pair, dict):
+            return
+        ctx.pair = None
+        for occurrence in pair["occurrences"]:
+            try:
+                occurrence.deleteMe()
+            except Exception:
+                pass
+        try:
+            rollback_timeline(ctx.design, pair["timeline"])
+        except Exception:  # the end of the survey finds the model dirty and imports it again
+            pass
+
+    def check_booleans(self, ctx, deadline):
+        """The fidelity measured by the kernel of Fusion: ours and the original as temporary copies (nothing in the document), the volume of the intersection and of the
+        two differences. The hypothesis: the two files are in the same frame (the STEP of ours is made on the original; the mean deviations mean something only if
+        `bbox_shift_mm` is small). mean_out = volume of (ours - original) over our area: the mean distance by which ours stands out of the original; mean_in the other way."""
+        ours, original = ctx.body(), self.ensure_pair(ctx)["body"]
+        manager = adsk.fusion.TemporaryBRepManager.get()
+        a, b = manager.copy(ours), manager.copy(original)
+
+        def result(kind, target, tool):
+            body = manager.copy(target)
+            if not manager.booleanOperation(body, tool, kind):
+                return {"error": "booleanOperation ha restituito False"}
+            return {"volume_mm3": L.cm3_to_mm3(body.volume), "faces": body.faces.count, "lumps": body.lumps.count}
+
+        out = {"ours_mm3": L.cm3_to_mm3(a.volume), "original_mm3": L.cm3_to_mm3(b.volume), "ours_area_mm2": L.cm2_to_mm2(a.area), "original_area_mm2": L.cm2_to_mm2(b.area)}
+        for key, kind, target, tool in (("intersection", adsk.fusion.BooleanTypes.IntersectionBooleanType, a, b), ("ours_minus_original", adsk.fusion.BooleanTypes.DifferenceBooleanType, a, b), ("original_minus_ours", adsk.fusion.BooleanTypes.DifferenceBooleanType, b, a)):
+            self.safely(out, key, lambda: result(kind, target, tool))
+            if isinstance(out.get(key), dict) and "volume_mm3" in out[key]:
+                out[key + "_mm3"] = out[key]["volume_mm3"]
+        if "ours_minus_original_mm3" in out and out["ours_area_mm2"]:
+            out["mean_out_mm"] = out["ours_minus_original_mm3"] / out["ours_area_mm2"]
+        if "original_minus_ours_mm3" in out and out["original_area_mm2"]:
+            out["mean_in_mm"] = out["original_minus_ours_mm3"] / out["original_area_mm2"]
+        box_a, box_b = bbox_mm(ours), bbox_mm(original)
+        if box_a and box_b:
+            out["bbox_shift_mm"] = max(abs(x - y) for key in ("min", "max") for x, y in zip(box_a[key], box_b[key]))
+            out["frame_ok"] = out["bbox_shift_mm"] <= 1e-3 * math.dist(box_a["min"], box_a["max"])
+        return out
+
+    def check_interference(self, ctx, deadline):
+        """Design.analyzeInterference between ours and the original: the volumes of the overlap as Fusion makes them (transient bodies)."""
+        original = self.ensure_pair(ctx)["body"]
+        entities = adsk.core.ObjectCollection.create()
+        entities.add(ctx.body())
+        entities.add(original)
+        feature_input = ctx.design.createInterferenceInput(entities)
+        if feature_input is None:
+            raise RuntimeError("createInterferenceInput ha restituito None")
+        results = ctx.design.analyzeInterference(feature_input)
+        if results is None:
+            raise RuntimeError("analyzeInterference ha restituito None")
+        volumes = [L.cm3_to_mm3(results.item(i).interferenceBody.volume) for i in range(results.count)]
+        return {"count": results.count, "volume_mm3": sum(volumes), "volumes_mm3": volumes[:20]}
+
+    def sample_points(self, body, n, deadline):
+        """At most `n` places on the body to measure from: its vertices (the places where a wrong face shows first) for a half of them and a point of faces spread by area for the rest."""
+        vertices, faces = body.vertices, body.faces
+        picked = [vertices.item(i) for i in L.sample_order(list(range(vertices.count)), lambda i: "v%d" % i)[: n // 2]]
+        areas = []
+        for i in range(faces.count):
+            self.tick(deadline, "aree delle facce", i, faces.count)
+            areas.append(faces.item(i).area)
+        return picked + [faces.item(i).pointOnFace for i in L.pick_by_area(areas, n - len(picked))]
+
+    def check_hausdorff(self, ctx, deadline):
+        """The distance between the two bodies that Fusion measures (MeasureManager.measureMinimumDistance, point to body, on real bodies only): from `hausdorff_points`
+        places of ours to the original and from as many of the original to ours, p50/p95/max in mm: the two one-sided distances of the Hausdorff distance, sampled.
+        `centroid_to_ours_mm` says how Fusion reads a point inside a solid: 0 means that it measures to the solid and a place that is inside the other body reads 0 (only the
+        deviations that stand out are seen); more than 0 means that it measures to the surface. Also `min_mm`, the distance between the two bodies (0 if they overlap)."""
+        ours, original = ctx.body(), self.ensure_pair(ctx)["body"]
+        measure_manager = self.app.measureManager
+        out = {}
+        for key, source, target in (("ours_to_original", ours, original), ("original_to_ours", original, ours)):
+            places = self.sample_points(source, self.cfg["hausdorff_points"], deadline)
+            values = []
+            for i, place in enumerate(places):
+                self.tick(deadline, "distanze " + key, i, len(places))
+                values.append(L.cm_to_mm(measure_manager.measureMinimumDistance(place, target).value))
+            out[key] = dict(L.percentiles(values), n=len(values))
+        self.safely(out, "min_mm", lambda: L.cm_to_mm(measure_manager.measureMinimumDistance(ours, original).value))
+        self.safely(out, "centroid_to_ours_mm", lambda: L.cm_to_mm(measure_manager.measureMinimumDistance(ours.getPhysicalProperties().centerOfMass, ours).value))
+        return out
+
+    def check_roundtrip(self, ctx, deadline):
+        """Export the model to STEP with ExportManager, import the file again in a new document and compare: faces, edges, volume and area (the stability of the file through Fusion)."""
+        path = os.path.join(self.output_dir, "roundtrip-%s" % ctx.name)
+        manager = ctx.design.exportManager
+        options = manager.createSTEPExportOptions(path, ctx.design.rootComponent)
+        if options is None:
+            raise RuntimeError("createSTEPExportOptions ha restituito None")
+        started = time.perf_counter()
+        if not manager.execute(options):
+            raise RuntimeError("execute ha restituito False")
+        out = {"export_s": round(time.perf_counter() - started, 3), "step_bytes": os.path.getsize(path)}
+        info, doc = {}, None
+        try:
+            doc, design = self.import_model(path, info)
+            if doc is None:
+                raise RuntimeError("la reimportazione non riesce: %s" % info.get("error"))
+            main = self.pick_main(design)
+            again = components(design)[main[0]].bRepBodies.item(main[1]) if main else None
+            a, b = measure(ctx.body()), measure(again) if again is not None else None
+            if a is None or b is None:
+                raise RuntimeError("il corpo reimportato non si legge")
+            out.update(import_s=info["seconds"], bodies=[len(all_bodies(ctx.design)), len(all_bodies(design))], faces=[a["faces"], b["faces"]], edges=[a["edges"], b["edges"]], volume_mm3=[a["volume_mm3"], b["volume_mm3"]], area_mm2=[a["area_mm2"], b["area_mm2"]])
+            out["volume_rel"] = abs(b["volume_mm3"] - a["volume_mm3"]) / a["volume_mm3"] if a["volume_mm3"] else None
+        finally:
+            if doc is not None:
+                self.close_doc(doc)
+            try:
+                ctx.doc.activate()
+                os.remove(path)
+            except Exception:
+                pass
+        return out
+
+    def offset_plane(self, comp, base, offset_cm):
+        """A construction plane offset from `base` by `offset_cm` along its normal."""
+        planes = comp.constructionPlanes
+        plane_input = planes.createInput()
+        if plane_input is None:
+            raise RuntimeError("constructionPlanes.createInput ha restituito None")
+        if not plane_input.setByOffset(base, adsk.core.ValueInput.createByReal(offset_cm)):
+            raise RuntimeError("setByOffset ha restituito False")
+        plane = planes.add(plane_input)
+        if plane is None:
+            raise RuntimeError("constructionPlanes.add ha restituito None")
+        return plane
+
+    def plane_through(self, comp, axis, point_mm):
+        """The construction plane normal to the world axis `axis` (0 x, 1 y, 2 z) through a point (mm): the base plane of that axis offset by the distance of the point along ITS normal (the sign of the base planes is Fusion's)."""
+        base = (comp.yZConstructionPlane, comp.xZConstructionPlane, comp.xYConstructionPlane)[axis]
+        plane = _cast(adsk.core.Plane, base.geometry)
+        offset = sum(n * (L.mm_to_cm(p) - o) for n, p, o in zip(vec(plane.normal), point_mm, (plane.origin.x, plane.origin.y, plane.origin.z)))
+        return base if abs(offset) < 1e-9 else self.offset_plane(comp, base, offset)
+
+    def check_sections(self, ctx, deadline):
+        """The section of the body by each of the three planes through the middle of its box: how many sketch curves of which type Fusion makes of it (a circle of the original is one
+        circle; of ours, how many arcs or segments?). The sketch is taken back."""
+        body = ctx.body()
+        comp, box = body.parentComponent, bbox_mm(body)
+        middle = [(a + b) / 2 for a, b in zip(box["min"], box["max"])]
+        planes = []
+        for axis, name in enumerate("XYZ"):  # the plane normal to x is the YZ plane
+            self.tick(deadline, "sezione " + name, 0, 1)
+            sketch = comp.sketches.add(self.plane_through(comp, axis, middle))
+            try:
+                found, api = as_list(sketch.intersectWithSketchPlane([body])), "intersectWithSketchPlane"
+            except AttributeError:  # an older Fusion: the older name of the same thing
+                found, api = as_list(sketch.projectCutEdges(body)), "projectCutEdges"
+            types = {}
+            for e in found:
+                types[e.objectType] = types.get(e.objectType, 0) + 1
+            planes.append({"axis": name, "offset_mm": middle[axis], "entities": len(found), "types": types, "api": api})
+        return {"planes": planes}
+
+    def check_projection(self, ctx, deadline):
+        """A sample of `survey_sample` curved faces (the same ones every run) projected on a sketch of the XY plane: how many sketch curves of which type each gives. The sketch is taken back."""
+        body = ctx.body()
+        comp, faces = body.parentComponent, body.faces
+        pool = []
+        for i in range(faces.count):
+            self.tick(deadline, "facce da proiettare", i, faces.count)
+            f = faces.item(i)
+            surface = f.geometry
+            kind = SURFACE.get(surface.surfaceType, "altro") if surface is not None else "altro"
+            if kind != "piano" and L.cm2_to_mm2(f.area) >= self.cfg["min_face_mm2"]:
+                pool.append((i, kind, L.cm2_to_mm2(f.area), pt_mm(f.pointOnFace)))
+        picks = L.sample_order(pool, lambda c: L.edge_key(c[3], c[2]))[: self.cfg["survey_sample"]]
+        sketch, out = comp.sketches.add(comp.xYConstructionPlane), []
+        for i, kind, area, _ in picks:
+            rec = {"index": i, "type": kind, "area_mm2": area}
+            try:
+                try:
+                    found, rec["api"] = as_list(sketch.project2([faces.item(i)], False)), "project2"
+                except AttributeError:  # a Fusion from before May 2025: the older name
+                    found, rec["api"] = as_list(sketch.project(faces.item(i))), "project"
+                rec["entities"], rec["types"] = len(found), {}
+                for e in found:
+                    rec["types"][e.objectType] = rec["types"].get(e.objectType, 0) + 1
+            except (Cancelled, ModelAbort, ScriptError):
+                raise
+            except Exception as ex:  # one face that Fusion cannot project does not take the others
+                rec["entities"], rec["error"] = 0, L.check_status(ex)[1]
+            out.append(rec)
+        return {"faces": out}
+
     # --- the tests
 
-    def ops_for(self, target_type):
-        """The tests of an edge or a face, without the kinds that the control found unusable."""
-        ops = L.edge_ops(self.cfg) if target_type == "edge" else L.face_ops(self.cfg)
+    def set_battery_cap(self, model):
+        """How many faces of the plan get the battery of faces: `battery_targets`, or `battery_targets_big` for a body of more than `battery_big_faces` faces."""
+        faces = model.get("geometry", {}).get("faces_total", 0)
+        self.battery_cap = self.cfg["battery_targets"] if faces <= self.cfg["battery_big_faces"] else self.cfg["battery_targets_big"]
+
+    def ops_for(self, target_type, rec=None, rank=0):
+        """The tests of an edge, a face or the body, without the kinds that the control found unusable. A face gets the battery only if it is among the first `battery_cap`
+        faces of the plan (`rank`) and the test makes sense on its surface (`rec`); asked without a face (is there any test for faces?) the answer is the whole list."""
+        if target_type == "edge":
+            ops = L.edge_ops(self.cfg)
+        elif target_type == "body":
+            ops = L.body_ops(self.cfg)
+        else:
+            ops = [o for o in L.face_ops(self.cfg) if o["kind"] == "pull" or (rank < self.battery_cap and (rec is None or L.applies(o, rec)))]
         return [o for o in ops if o["kind"] not in self.unavailable]
 
     def run_tests(self, ctx, model, targets, deadline, index):
         """The tests of the plan, in order. A test that the report already has (a run that resumes) is not done again; a slow face or
         model (`slow_s`, `slow_max`) leaves the tests that would follow as {"skipped": ...}. The report is saved after every test."""
         cfg = self.cfg
-        recs = model["sample"]["edges"] + model["sample"]["faces"]
+        recs = model["sample"]["edges"] + model["sample"]["bodies"] + model["sample"]["faces"]
         planned = max(1, model["sample"]["planned_tests"])
         done = sum(len(t["record"]["tests"]) for t in targets)
-        for target in targets:
+        blocked = self.blocked_ops()
+        for target, _, ops in self.plan(targets):
             tests = target["record"]["tests"]
-            for op in self.ops_for(target["type"]):
+            for op in ops:
                 if op["id"] in tests:
                     continue
                 why_not = L.skip_reason(recs, target["record"], op, cfg["slow_s"], cfg["slow_max"])
+                if why_not is None and op["kind"] in L.BATTERY and op["id"] in blocked:
+                    why_not = "ha bloccato Fusion in un giro precedente"
                 if why_not:
                     tests[op["id"]] = {"skipped": why_not}
                     done += 1
@@ -1227,9 +1700,20 @@ class Run:
                     raise ModelAbort(rec["gave_up"])
             self.checkpoint()
 
+    def plan(self, targets):
+        """[(target, rank among the faces, its tests)] in the order of the plan."""
+        faces, out = 0, []
+        for t in targets:
+            rank = faces if t["type"] == "face" else 0
+            faces += t["type"] == "face"
+            out.append((t, rank, self.ops_for(t["type"], t["record"], rank)))
+        return out
+
     def make_feature(self, body, entity, op):
         """The feature of the test, added at the end of the timeline. Raises RuntimeError (Fusion's way) if it cannot."""
         features = body.parentComponent.features
+        if op["kind"] in L.BATTERY:
+            return self.make_battery(body, entity, op)
         value = adsk.core.ValueInput.createByReal(L.mm_to_cm(op["size_mm"]))
         if op["kind"] == "pull":
             collection = features.offsetFacesFeatures
@@ -1255,6 +1739,73 @@ class Run:
             raise RuntimeError("addConstantRadiusEdgeSet ha restituito None")
         return collection.add(feature_input)
 
+    def make_battery(self, body, entity, op):
+        """The operations of the battery (config `battery`), each on its own: `entity` is a face of the plan or, for the operations of the whole body, the body. Whatever they build besides the feature
+        (planes, sketches, a box) stays in the timeline for `trial` to take back. Raises RuntimeError if Fusion says no, AttributeError if this Fusion lacks the name."""
+        comp = body.parentComponent
+        features, kind = comp.features, op["kind"]
+        value = lambda mm: adsk.core.ValueInput.createByReal(L.mm_to_cm(mm))
+        one = adsk.core.ObjectCollection.create()
+        one.add(entity)
+
+        def need(result, what):
+            if not result:
+                raise RuntimeError("%s ha restituito %s" % (what, result))
+            return result
+
+        if kind == "shell":  # the face is taken off and the wall grows inside
+            feature_input = need(features.shellFeatures.createInput(one, False), "shellFeatures.createInput")
+            feature_input.insideThickness = value(op["size_mm"])
+            return features.shellFeatures.add(feature_input)
+        if kind == "draft":  # the pull direction is the z of the world: a face whose normal is along z cannot be drafted, and the refusal is the answer
+            feature_input = need(features.draftFeatures.createInput([entity], comp.xYConstructionPlane, False), "draftFeatures.createInput")
+            need(feature_input.setSingleAngle(False, adsk.core.ValueInput.createByReal(math.radians(op["deg"]))), "setSingleAngle")
+            return features.draftFeatures.add(feature_input)
+        if kind == "split_face":  # a plane normal to the world axis that the face's normal (or the cylinder's axis) is least along, through the face's point: it cuts across the face
+            info = face_surface_info(entity.geometry)
+            direction = info.get("normal") or info.get("axis") or [0, 0, 1]
+            axis = min(range(3), key=lambda i: abs(direction[i])) if "normal" in info else max(range(3), key=lambda i: abs(direction[i]))
+            plane = self.plane_through(comp, axis, pt_mm(entity.pointOnFace))
+            feature_input = need(features.splitFaceFeatures.createInput(one, plane, True), "splitFaceFeatures.createInput")
+            return features.splitFaceFeatures.add(feature_input)
+        if kind == "hole":  # a circle of a fifth of the face's own radius at its point, cut through (both ways from the face: the side with no material cuts nothing)
+            sketch = comp.sketches.add(entity)
+            sketch.sketchCurves.sketchCircles.addByCenterRadius(sketch.modelToSketchSpace(entity.pointOnFace), 0.2 * math.sqrt(entity.area / math.pi))
+            box = bbox_mm(body)
+            extrude = need(features.extrudeFeatures.createInput(need(sketch.profiles.item(0), "profiles.item"), adsk.fusion.FeatureOperations.CutFeatureOperation), "extrudeFeatures.createInput")
+            need(extrude.setSymmetricExtent(value(2 * math.dist(box["min"], box["max"])), True), "setSymmetricExtent")
+            return features.extrudeFeatures.add(extrude)
+        if kind == "move_face":
+            n = face_surface_info(entity.geometry)["normal"]
+            feature_input = need(features.moveFeatures.createInput2(one), "moveFeatures.createInput2")
+            need(feature_input.defineAsTranslateXYZ(*[value(c * op["size_mm"]) for c in n], True), "defineAsTranslateXYZ")
+            return features.moveFeatures.add(feature_input)
+        if kind == "scale":  # the factors multiply to 1: what must stay is the volume
+            feature_input = need(features.scaleFeatures.createInput(one, body.vertices.item(0), adsk.core.ValueInput.createByReal(1.0)), "scaleFeatures.createInput")
+            need(feature_input.setToNonUniform(*[adsk.core.ValueInput.createByReal(f) for f in SCALE_XYZ]), "setToNonUniform")
+            return features.scaleFeatures.add(feature_input)
+        if kind == "mirror":
+            feature_input = need(features.mirrorFeatures.createInput(one, comp.yZConstructionPlane), "mirrorFeatures.createInput")
+            return features.mirrorFeatures.add(feature_input)
+        box = bbox_mm(body)
+        middle = [(a + b) / 2 for a, b in zip(box["min"], box["max"])]
+        if kind == "split_body":
+            feature_input = need(features.splitBodyFeatures.createInput(body, self.plane_through(comp, 0, middle), True), "splitBodyFeatures.createInput")
+            return features.splitBodyFeatures.add(feature_input)
+        # combine_cut, combine_join, combine_intersect: a column through the middle of the body (a fifth of the diagonal to each side, longer than the body), made as a new body
+        diag = math.dist(box["min"], box["max"])
+        sketch = comp.sketches.add(self.plane_through(comp, 2, middle))
+        half = L.mm_to_cm(0.2 * diag)
+        sketch.sketchCurves.sketchLines.addTwoPointRectangle(adsk.core.Point3D.create(L.mm_to_cm(middle[0]) - half, L.mm_to_cm(middle[1]) - half, 0), adsk.core.Point3D.create(L.mm_to_cm(middle[0]) + half, L.mm_to_cm(middle[1]) + half, 0))
+        extrude = need(features.extrudeFeatures.createInput(need(sketch.profiles.item(0), "profiles.item"), adsk.fusion.FeatureOperations.NewBodyFeatureOperation), "extrudeFeatures.createInput")
+        need(extrude.setSymmetricExtent(value(2 * diag), True), "setSymmetricExtent")
+        tool = adsk.core.ObjectCollection.create()
+        tool.add(need(features.extrudeFeatures.add(extrude).bodies.item(0), "extrude.bodies"))
+        feature_input = need(features.combineFeatures.createInput(body, tool), "combineFeatures.createInput")
+        feature_input.operation = {"combine_cut": adsk.fusion.FeatureOperations.CutFeatureOperation, "combine_join": adsk.fusion.FeatureOperations.JoinFeatureOperation, "combine_intersect": adsk.fusion.FeatureOperations.IntersectFeatureOperation}[kind]
+        feature_input.isKeepToolBodies = False
+        return features.combineFeatures.add(feature_input)
+
     def trial(self, ctx, op, target):
         """One test on one edge or face: the feature, what Fusion said, the volume change, then the undo and the proof that
         the model is as before (else: the model is dirty and is imported again). The progress line is written BEFORE."""
@@ -1270,7 +1821,7 @@ class Run:
         entity = None
         try:
             if body is not None:
-                entity = ctx.edge(body, target["ref"]) if target["type"] == "edge" else ctx.face(body, target["ref"])
+                entity = body if target["type"] == "body" else ctx.edge(body, target["ref"]) if target["type"] == "edge" else ctx.face(body, target["ref"])
         except Exception:
             entity = None  # handled below as "not found"
         before = measure(body) if body is not None else None
@@ -1290,8 +1841,12 @@ class Run:
             if feature is None:
                 rec["error"] = "la creazione ha restituito None (nessuna feature)"
                 rec["last_error"] = last_error(self.app)
-        except SCRIPT_BUG_TYPES as ex:  # a mistake of the script, kept apart from the verdicts
-            rec["script_error"] = L.clip("%s: %s\n%s" % (type(ex).__name__, ex, traceback.format_exc()), 1500)
+        except SCRIPT_BUG_TYPES as ex:  # a mistake of the script, kept apart from the verdicts; but a battery test that names something this Fusion lacks is the matrix of the API
+            name = L.api_missing(ex) if op["kind"] in L.BATTERY else None
+            if name:
+                rec["api_missing"], rec["error"] = name, "api_missing: " + name
+            else:
+                rec["script_error"] = L.clip("%s: %s\n%s" % (type(ex).__name__, ex, traceback.format_exc()), 1500)
         except Exception as ex:  # Fusion's verdict: the text is what we are after
             rec["error"] = L.clip(str(ex))
             rec["exception"] = type(ex).__name__
@@ -1309,6 +1864,8 @@ class Run:
             if after is not None:
                 rec["body_valid_after"] = after["solid"] == before["solid"] and (after["volume_mm3"] > 0 or not after["solid"])
                 rec["volume_delta_mm3"] = round(after["volume_mm3"] - before["volume_mm3"], 6)
+                if op["kind"] in L.BATTERY:  # what the battery changed, for the analysis: the counts, the number of bodies, and the volume ratio of the body (a scale must keep it at 1)
+                    rec.update(faces_after=after["faces"], edges_after=after["edges"], bodies_after=len(all_bodies(design)), volume_ratio=round(after["volume_mm3"] / before["volume_mm3"], 6) if before["volume_mm3"] else None)
                 if op["kind"] == "pull":
                     rec["pull_ratio"] = L.pull_ratio(rec["volume_delta_mm3"], target["ref"]["area_mm2"], op["size_mm"])
             else:
@@ -1334,7 +1891,7 @@ class Run:
                 self.make_clean(ctx, rec)
             except ModelAbort as ex:  # the test is recorded; run_tests stops the model
                 rec["gave_up"] = str(ex)
-        self.log.write("op_end", model=ctx.name, op=op["id"], ok=rec["ok"], seconds=rec["seconds"])
+        self.log.write("op_end", model=ctx.name, op=op["id"], ok=rec["ok"], seconds=rec["seconds"], **({"api_missing": rec["api_missing"]} if "api_missing" in rec else {}))
         return rec
 
     def make_clean(self, ctx, rec):
