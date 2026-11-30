@@ -32,7 +32,7 @@ surface and its neighbours. No rule or threshold belongs to a part.
 
 Setup (once):   python3 -m venv venv && venv/bin/pip install cadquery-ocp numpy      (OpenCASCADE and VTK; VTK is a requirement of cadquery-ocp)
 Usage:          venv/bin/python scripts/truth_bench.py run --bin SOLIDIFY --files FOLDER --work FOLDER [--first N | --parts ID ...]
-                    [--qualities coarse,medium,fine,repo] [--modes default,nurbs] [--mode-bin MODE=SOLIDIFY] [--chamfer 6] [--max-triangles 400000] [--force]
+                    [--qualities coarse,medium,fine,repo] [--modes default,nurbs,blends] [--mode-bin MODE=SOLIDIFY] [--chamfer 6] [--max-triangles 400000] [--force]
                 venv/bin/python scripts/truth_bench.py report --work FOLDER [--json FILE] [--worst 12] [--brief]
                 venv/bin/python scripts/truth_bench.py features --files FOLDER [--write]     (counts the faces of each part into truth.json)
 No path is built in: `--bin` is the converter (a built `solidify`), `--files` the folder that `fetch_truth.py --dir` filled,
@@ -849,8 +849,9 @@ def trsf_of(rotation, shift):
 # ---------------------------------------------------------------- running the parts
 
 def convert(binary, stl, step, mode, timeout):
-    """`solidify convert` of an STL (with `--nurbs` for a mode whose name begins with `nurbs`), at the lowest priority: {seconds, exit, faces, log}."""
-    command = ["nice", "-n", "19", binary, "convert", stl, "-o", step, "--overwrite"] + (["--nurbs"] if mode.startswith("nurbs") else [])
+    """`solidify convert` of an STL (with `--nurbs` for a mode whose name begins with `nurbs`, `--blends` for `blends`), at the lowest priority: {seconds, exit, faces, log}."""
+    flags = ["--blends"] if mode.startswith("blends") else ["--nurbs"] if mode.startswith("nurbs") else []
+    command = ["nice", "-n", "19", binary, "convert", stl, "-o", step, "--overwrite"] + flags
     start = time.time()
     try:
         done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=timeout)
@@ -1383,7 +1384,7 @@ def main():
     run.add_argument("--first", type=int, help="the first N parts of the list")
     run.add_argument("--parts", nargs="+", help="these parts")
     run.add_argument("--qualities", default=",".join(QUALITIES))
-    run.add_argument("--modes", default="default", help="default, nurbs (comma-separated)")
+    run.add_argument("--modes", default="default", help="default, nurbs, blends (comma-separated)")
     run.add_argument("--bin", required=True, metavar="SOLIDIFY", help="the converter: a built `solidify` binary")
     run.add_argument("--mode-bin", action="append", default=[], metavar="MODE=PATH", help="the converter of one mode, to measure two builds side by side (a mode `nurbs-x` is `--nurbs` too)")
     run.add_argument("--files", required=True, metavar="FOLDER", help="the STEP files of the parts (what `fetch_truth.py --dir` fetched)")

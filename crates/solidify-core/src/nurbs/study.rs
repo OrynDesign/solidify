@@ -58,6 +58,9 @@ pub struct StudyOptions {
     /// A patch that a writer cannot make a face of, for a reason that smaller pieces may not have, is cut into pieces and
     /// they are tried instead; a piece that fails is cut again, this many times at most (zero: never).
     pub max_cuts: usize,
+    /// Whether a survey fits the free-form patches and a writer makes faces of them; off, a writer takes only the strips
+    /// that one ball radius explains (the blends), which it can say are exact (`solidify convert --blends`).
+    pub fit_patches: bool,
 }
 
 impl Default for StudyOptions {
@@ -73,6 +76,7 @@ impl Default for StudyOptions {
             crease_degrees: 35.0,
             max_facet_triangles: 12,
             max_cuts: 3,
+            fit_patches: true,
         }
     }
 }

@@ -190,6 +190,8 @@ struct World<'a> {
     /// noise of the numbers of the mesh.
     sag: Vec<f64>,
     noise: f64,
+    /// The largest distance of a corner of the mesh from its face in the B-rep: a tube does not raise it.
+    deviation: f32,
 }
 
 impl<'a> World<'a> {
@@ -237,6 +239,7 @@ impl<'a> World<'a> {
             area,
             volume: volume.abs(),
             shape: Shape::of(mesh),
+            deviation: brep.vertex_distance.iter().copied().fold(0.0, f32::max),
         }
     }
 
@@ -269,14 +272,16 @@ pub(crate) fn with_nurbs(
     let mut tubes: Vec<Replacement> = Vec::new();
     for patch in &survey.patches {
         let (mut placed, mut kept) = (Vec::new(), Vec::new());
-        place(
-            &world,
-            &patch.triangles,
-            Some(&patch.study),
-            0,
-            &mut placed,
-            &mut kept,
-        );
+        if options.fit_patches {
+            place(
+                &world,
+                &patch.triangles,
+                Some(&patch.study),
+                0,
+                &mut placed,
+                &mut kept,
+            );
+        }
         // The strips of a ball rolling between two faces, where the patch is not one face already (or all of it is such
         // strips): faces on the surface of their tubes, whose edges against the faces they blend are the contact curves.
         // A tube never raises what the file declares: the outline of a face stays as near its surface as the faces of the
@@ -1056,6 +1061,9 @@ fn tube_replacement(
         let at: [f64; 3] =
             std::array::from_fn(|k| f64::from(mesh.vertices[v as usize][k]) + mesh.offset[k]);
         let (e, _) = blend::residual(a, b, at, radius, side)?;
+        if e.abs() as f32 > world.deviation {
+            return None;
+        }
         vertex_distance = vertex_distance.max(e.abs());
         distances.push((v, e.abs() as f32));
     }
@@ -1085,6 +1093,16 @@ fn tube_replacement(
         .map(|c| Brep::offset_of_curve(&surface, &c.curve))
         .fold(brep.offset_from(&surface, old.copied()), f64::max);
     if edge_distance > floor.min(MAX_OFFSET * options.tolerance) {
+        return None;
+    }
+    // as for a patch fitted to its vertices, only where it makes the file smaller (the surface, its curves and the loops, against
+    // the faces it takes the place of)
+    let points =
+        surface.nu * surface.nv + curved.iter().map(|c| c.curve.points.len()).sum::<usize>();
+    let after = points as u64 * BYTES_PER_CONTROL_POINT
+        + loops.iter().map(Vec::len).sum::<usize>() as u64 * BYTES_PER_LOOP_EDGE
+        + BYTES_PER_SURFACE;
+    if after >= piece_faces.len() as u64 * BYTES_PER_FACE {
         return None;
     }
     Some(Replacement {
@@ -2561,6 +2579,22 @@ mod tests {
         assert_eq!(untimed(&text), untimed(&plain_file(&unit_cube())));
     }
 
+    #[test]
+    fn without_the_fit_of_patches_a_free_top_stays_triangles_and_the_file_is_the_plain_one() {
+        let (nx, ny) = (36, 27);
+        let triangles = bumped_plate(nx, ny, (40.0, 30.0), 0.6, 7);
+        let study = StudyOptions {
+            tolerance: 2e-3,
+            fit_patches: false,
+            ..StudyOptions::default()
+        };
+        let (text, report, patches) = nurbs_file(&triangles, &study);
+        // the patch that `--nurbs` makes one face is not fitted, and no strip of a ball is on it: nothing is written
+        assert_eq!((patches.fitted, patches.replaced), (0, 0), "{patches:?}");
+        assert_eq!(report.nurbs_faces, 0);
+        assert_eq!(untimed(&text), untimed(&plain_file(&triangles)));
+    }
+
     /// The height of the top of the ring: a gentle hill with a ripple.
     fn height(x: f64, y: f64) -> f64 {
         3.0 + 0.45 * (x / 3.0).sin() * (y / 4.0).cos() + 0.02 * x
@@ -2899,5 +2933,50 @@ mod tests {
                 patches.edge_distance
             );
         }
+    }
+
+    /// With the fit of the patches off only the tubes of the blends are written, each a face on the surface of its ball's tube,
+    /// and the file declares what the plain one does. `cargo test -p solidify-core --release -- --ignored the_blends` runs it.
+    #[test]
+    #[ignore = "reads samples/real-world/model-f.stl"]
+    fn the_blends_of_a_real_part_are_written_alone_and_declare_no_more_than_the_plain_file() {
+        use crate::step::testkit::verify_nurbs_faces;
+        let folder =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/real-world");
+        let mut model = crate::load(&folder.join("model-f.stl")).expect("a model");
+        if let Some(done) = crate::repair(&model) {
+            model = done.model;
+        }
+        let analysis = analyse_with_fit(&model, FaceMode::Aligned, true).expect("a valid solid");
+        let out = TempFile::new("part.step", b"");
+        let options = ExportOptions {
+            overwrite: true,
+            ..ExportOptions::default()
+        };
+        let plain_report = analysis.export(out.path(), &options).expect("a file");
+        let plain = verify_nurbs_faces(&StepFile::parse(
+            &std::fs::read_to_string(out.path()).expect("the file"),
+        ));
+        let study = StudyOptions {
+            fit_patches: false,
+            ..StudyOptions::default()
+        };
+        let (report, patches) = analysis
+            .export_nurbs(out.path(), &options, &study)
+            .expect("a file");
+        let found = verify_nurbs_faces(&StepFile::parse(
+            &std::fs::read_to_string(out.path()).expect("the file"),
+        ));
+        assert_eq!(patches.fitted, 0, "{patches:?}");
+        assert!(patches.replaced > 0, "{patches:?}");
+        assert_eq!(patches.blends.len(), patches.replaced, "{patches:?}");
+        assert_eq!(
+            (found.nurbs, report.nurbs_faces),
+            (patches.replaced, patches.replaced)
+        );
+        assert!(report.faces < plain_report.faces, "{report:?}");
+        assert!(report.bytes < plain_report.bytes, "{report:?}");
+        assert!(report.max_deviation <= plain_report.max_deviation);
+        assert!(found.uncertainty <= plain.uncertainty);
     }
 }

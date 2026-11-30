@@ -183,6 +183,16 @@ where the outline runs along a blended face.
   an outline that touches itself. The wall of a hole that a fillet cuts (the part-04) is not found, the other face of the
   fillet being that wall, which is loose. The loose region of the model E is no blends: 11% of its loose triangles touch a
   recognised face and 32% are within two facets of one, and no tube of one radius fits its windows.
+- **`--blends`: the tubes alone** (`StudyOptions::fit_patches` off: no patch is fitted; a tube is taken only where it makes
+  the file smaller and raises neither the declared uncertainty nor the largest deviation; with no tube the file is the plain
+  one byte for byte). Over the 46 truth parts: medium mesh 3 change (219,744 faces to 214,667, -2.3%; part-18 -51% with 39
+  tubes of 0.5 mm; the model F -30%), fine 10 of 45 (-2.9%), coarse none. The CAD face under a tube is a blend of the
+  tube's own radius for 41 of 41 (medium, within 0.008 mm) and 57 of 78 (fine; 13 more are B-spline blends). Of the 201,488
+  loose triangles on a blend of the CAD part (medium) 5.5% are taken, 67% lie in patches with fewer than two recognised
+  faces across, 25% in mosaics that no pair of faces and one radius explains, 1.6% have fewer than four inner vertices and
+  0.6% are refused at the tube (rings, corners): the lever is what is recognised across the strip. CPU 1.25 times the plain
+  conversion at the median (1.54 before `centre` dropped the Newton runs that do not halve their residual in three steps,
+  which changed no file but two tubes in one fine part). Fusion: not measured.
 
 ## Limits and what to remember
 

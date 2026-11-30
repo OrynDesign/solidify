@@ -51,6 +51,10 @@ const FIRST_VERTICES: usize = 8;
 /// The most faces across a patch that are paired (a network of fillets has as many of them as it has fragments).
 pub(crate) const MAX_NEIGHBOURS: usize = 16;
 
+/// The steps after which a run of [`centre`] whose residual is not under this share of the first one is given up.
+const STALL_STEPS: usize = 3;
+const STALL_RATIO: f64 = 0.5;
+
 /// A recognised face as a signed distance: positive on the outer side of the solid.
 #[derive(Clone, Copy)]
 pub(crate) enum Field<'a> {
@@ -124,10 +128,20 @@ pub(crate) fn centre(a: &Field, b: &Field, v: [f64; 3], r: f64, s: f64) -> Optio
     let mut c: [f64; 3] = std::array::from_fn(|k| v[k] + s * r * mid[k] / length);
     // steps small against the radius: the differences of the equations are taken over a millionth of it
     let (h, limit) = (1e-6 * r, 1e-8 * r);
-    for _ in 0..30 {
+    let mut first = 0.0f64;
+    for step in 0..30 {
         let f = equations(a, b, v, c, r, s)?;
         if f.iter().all(|x| x.abs() <= limit) {
             return Some(c);
+        }
+        // Newton's residual falls geometrically inside its basin: one that is not under STALL_RATIO of its first value after
+        // STALL_STEPS steps is going round, and the rest of its 30 steps is the cost of most of the search (it changed no tube
+        // on the 46 truth parts at the medium mesh, the seven and the corpus; at the fine mesh one part gains two)
+        let size = f.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        if step == 0 {
+            first = size;
+        } else if step == STALL_STEPS && size > STALL_RATIO * first {
+            return None;
         }
         let mut jacobian = [[0.0; 3]; 3];
         for col in 0..3 {
