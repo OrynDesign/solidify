@@ -155,6 +155,11 @@ selected) and on its spline after, on 139 chains of 19 parts, goes through 2 to 
 the ends of the edge and the faces beside it, which this does not touch. What it does for Fusion was not measured: the shares behind this (47% against 94%)
 are observations, not a proof, and `fusion_metrics.py` does not see it (its expected shares are by class: 56.86% to 56.84%).
 
+### One curve behind a chain of facets? (`scripts/chain_fit.py`, measured offline on 30 November)
+
+A line, circle, ellipse and cubic B-spline fitted to the corners of 395 chains (30 parts of the kit of round 8, its 88 `c-chain` targets among them: several sharp edges of ours on one edge of the CAD): every chain lies within the declared uncertainty U of one curve, an analytic one for 69% (58% within the boundary limit, which U exceeds 7.5 times at the median), and the circle of a CAD circle comes back to 3e-4 U; but the 187 B-spline edges of the CAD are no conics (none to 1e-6 of the diagonal) and a cubic of 8 control points within U (1.3e-2 mm, against corners 1.9e-6 mm off the true edge) proves little. The chamfer failures of round 8 are not the chains that no curve explains (all 49 are explained): they grow with the sides of the chain that are still loose facets (0 sides 6 failures in 14 pairs, 1 side 31 in 58, 2 sides 12 in 14), and 42 of them have only cylinders and cones of the CAD beside them (strips that are 93 to 95% single triangles); that every one of the 49 would close with one edge and the right faces (47 estimated) is a ceiling, not a forecast.
+Offline rule, nothing taken from the original: a chain of 5 corners or more on a circle or an ellipse with loose triangles beside it seeds a strip that grows while the corners of the next triangle are within the boundary limit of a cone or cylinder about the axis of the circle, or of the extrusion of the ellipse. Over the 46 parts at the medium mesh it takes 9,801 of 185,429 loose triangles (5.3%; 29% of the 33,700 that lie on a true cylinder or cone) in 166 strips, 9,635 faces fewer (4.2%), in 24 parts with more than 50 (55% in three: part-30, part-27, part-45), 91% of them on true faces of which none of our faces lies, 93% on true cylinders and cones; within U it doubles and a third are not. A free-form sweep or loft (142 families, 111 in one part) is not worth a fit. The ends and the neighbours of a strip (`resolve`) and the golden rule decide what the program would take: this is not the program.
+
 ## The search by fitting (`fit.rs`, on by default; `--no-fit` turns it off)
 
 `crates/solidify-core/src/fit.rs` finds cylinders, cones, spheres and tori in the units that nothing took, **without a circle to
@@ -615,6 +620,26 @@ Tried, and not in the program:
   7 to 8.5e-3 against a budget of 6.65e-3 (1.0 to 1.3 times: the budget of `giveback`, the gain that one would give up). `part-14` (14): fragments of the fit (13 and 21 triangles) are sent back for chords at 0.66 against a limit of
   0.017 (a sag of 0.59: really out); the cylinder that joins them (68 triangles, 51 faces fewer) is refused by the gate of the join (declared 6.0e-3 against 2.8e-3), and with the floor `chord_base` it passes and changes one file of 46
   (2,139 to 2,088 faces, the same classes). `part-18` (20): a ring of facets around a torus that do not enter at 40 tolerances (38 faces fewer). No general rule passes the gate, so there is no change for them.
+- **Looser limits for the tangent joints that stay off** (the 14 parts, tangent edges over 1e-5 degrees, 270 before): the turn that `regular::align` allows from one tolerance to three +120; the gap that makes two surfaces tangent doubled +0 (`part-36` 1,263 to 1,561 faces, `part-23` 3 to 53 where `tangent_planes` alone is doubled);
+  the corners allowed a gap more from their surface +2; the ring window four times wider -2; the radius of a fillet fitted again with the axis tangent to both walls +97. The cones made tangent by the larger allowance (18 to 4 not tangent) have corners that are not on their lines of contact: 2 to 15 exact but off.
+- **A fillet between two flat faces has its axis turned to the line where they meet (`brep::squared_to_flats`, exact build only)** where the walls are not parallel (a sine of a half or more), the cylinder is within the gap that they allow (two tolerances, or how far its own corners are from it) and square to both within 5e-3 radians: the walls carry far more triangles, and in the
+  part-33 their normals are within 2e-4 degrees of the original's while the fitted axes are 0.003 to 0.006 off. Kept if the mean square distance of its corners does not rise by more than 5%. 14 parts: tangent edges over 1e-5 degrees 270 to 257, over a hundredth (class Xb) 120 to 105, joints over a thousandth 84 to 79, faces and declared uncertainty the same (2 parts change); 46 parts at the medium mesh S +4, Xs -5, Xb +1, expected Press/Pull 53.95% to 53.94%.
+  It heals about 1 or 2 of the 64 faces that fail with us where the original works, because their chains are cut by strips of curved faces that nothing recognised; and a cone that touches a turned cylinder follows its axis and can lose a joint that was exact (a large plane of the part-33 goes from Xs to Xb): a guard for it needs the joints after `make_tangent`, and refusing the cylinders that touch a curved face leaves no gain.
+
+## Why the other faces fail where the original works (round 7: the tangent chain)
+
+Of the 64 faces that work in the CAD original and fail in our file (round 7: 385 pairs, Press/Pull of 0.1 mm at the same place of both), 27 are Xb and 37 are in the strata that carry no bad joint within two faces (S-blend 6, Xs 4, near 9, plane by curved 8, curved 5-19 6, Fa 4).
+They are not noise. Measured on the 199 faces of those strata where the original works, with the *tangent chain* of a face (the faces joined to it by joints under 1e-5 degrees, which the kernel moves together) taken in both files: where no face of the original's chain is missing from ours **0 of 54 fail**; a face that has no chain in the original 7 of 69 (10%); where faces of the chain are missing 30 of 76 (39%), 24 of 51 with joints a hair off tangent (1e-5 to 1 degree) in our chain and 6 of 25 where it is cut at joints of 1 degree or more.
+By cause (37 faces, 26 distinct chains):
+
+- **A joint a hair off tangent in the chain, the original exact there: 24 faces, 13 chains.** 16 with a joint of 0.01-1 degrees (the belt cover notch b: a chain of 91 faces against 156 in the original, 59 almost tangent joints, a sphere or torus against a plane at 0.34 degrees; seven faces of the stratum list are this one chain), 8 with only 1e-5 to 0.01 degrees (cylinder against plane 4e-5 to 3e-4, cone against plane 1e-3). The nearest such joint is a joint of the face itself for 11, one face away for 5, two to four for 8; among the faces with such a chain the failing ones have it at the median 1 face away, those that work 3. The classes of `fusion_classes.py` look two faces away and file these as S-blend (4 of 6), Xs (3 of 4), near or curved 5-19.
+- **The chain is cut at joints of 1 degree or more: 6 faces** (the neighbour is a facet of a curved face that is not recognised: a chain of 3 faces against 36).
+- **No chain: 7 faces**, 4 planes with a fringe of facets round them (54 facets of two cylinders of 4 mm2) and 3 that are a piece of the original's face (a cylinder of 4.6 of 60.5 mm2).
+
+Behind the last two groups stand curved faces that no search found (8 to 782 flat faces each) or that are held at 80-91% with the rest loose (a cylinder of radius 1.6 and 116.6 mm2: ours 103.8 and ten flat pieces); the four Fa faces are pieces of one bore, 822 mm2 in 155 flat faces.
+The joints are only part of it. Reading the chains of all 64 faces (Xb too) for what lies in them: only joints that are off (each with a whole face behind it) 6 faces; such joints and also facets or strips of a curved face that was not recognised 26 (20 of them with a joint of 0.01 degrees or more); only facets and strips 13; no almost tangent joint (the chain is cut at 1 degree or more, or the original has none) 19.
+A chain with both fails 26 of 43, one with off joints alone works 32 of 38: making the joints exact cures at most about 6 of the 64 (an ESTIMATE) and the rest is recognition that stops short. No small, general change is known for it (see the patches that were parked).
+`fusion_metrics.py` counts the faces whose chain lacks a face of the original's chain (`chain_short`, below): the measure of this without Fusion.
 
 ## Judging a change without Fusion (`fusion_metrics.py`)
 
@@ -626,6 +651,8 @@ parts that changed). It counts, over the flat and cylindrical faces of 4 mm2 or 
   structure the kernel takes apart to move a face) and the faces by tangent joints (0-1, 2, 3 or more).
 - **Fan-out and completeness**: cylinders, cones, tori and spheres by the flat faces that touch them (0-4, 5-19, 20 or more) and those with 30 or more edges; those whose area is under 0.9 of the original's face of the
   same kind at the same place (`partial`), the others with such a face (`whole`) and those with none (`unmatched`).
+- **Tangent chain** (`chain_short`, and its share of the faces counted): the flat and cylindrical faces whose chain (the faces joined to it by joints under `fusion_classes.EXACT`, the limit of the classes: the faces that the kernel moves together)
+  lacks a face of the chain of the original's face at the same place (the section above: where the original works, ours failed on 30 of 76 such faces and on 0 of 54 whose chain was whole). A face with no face of the original near it is not counted. A count, not an estimate: it should go down.
 - **Chords**: straight edges that meet another straight edge and turn by 0.01 to 10 degrees (a curve written as chords; kitdata's rule, on which the rates below rest), the faces that have one, the edges that
   the probe chamfers (20 degrees or more) and the chords among them, and the true curves (circle, arc, ellipse, B-spline). Of the chords, the *fusible chains*: maximal runs of straight edges between the
   SAME two faces, with no third edge at the vertices between them and a turn of 0.01 to 10 degrees there (what one smooth edge can take the place of, as faces that differ cannot be merged), the edges in
@@ -650,6 +677,7 @@ The 46 truth parts as the program leaves them (the three meshes of `truth_bench.
 | fusible chains / edges in them | 5 / 11 | 251 / 2,100 | 4,141 / 11,667 |
 | sharp edges that are one true edge: now / if every chain became one edge | 17,546 / 17,547 | 8,640 / 8,706 | 11,048 / 11,453 |
 | expected Press/Pull / chamfer 0.2 mm / fillet 1 mm | 46.1% / 75.5% / 62.9% | 53.9% / 56.9% / 46.6% | 54.8% / 55.5% / 45.4% |
+| faces whose tangent chain lacks a face of the original's (`chain_short`) | 2,295 (53.2%) | 1,810 (48.4%) | 1,586 (46.3%) |
 
 The chords are the straight edges of the facets of a curved face, so the finer the mesh the more of them; the expected shares of the edges are for comparing two versions at one mesh, not meshes with each other.
 Of the 258,303 chord pieces at the medium mesh 245,304 (95%) lie between two flat faces: two planes share ONE straight edge, and every facet is another face, so no run of them is between the same two faces and
@@ -737,6 +765,17 @@ Tried, and not in the program:
 - **The pieces of one face merged with a looser fit** (`merge_fragments` with the corners of the union allowed up to three limits off, and, apart, the guard of the file on `max_distance`
   loosened to what the file declares): six files change at the three meshes, 1 true face fewer at the medium mesh and 5 at the fine, none more; with the guard alone three files at the fine mesh, no true face.
   The pieces that are refused leave their corners a few limits off any one surface, and what the file declares would rise with them.
+- **A cylinder tangent to the two flat faces, for the fillets between them.** Of the 443 defects of class fillet cylinder 356 (80%, 3,450 of 9,600 mm2) are the fillet of a textbook, tangent along two straight lines to two
+  flat faces that are recovered (61 with only those two tangent faces, 295 with tangent ends too: a cylinder 168, free-form 99, torus 14, sphere 8) and 21 (2,000 mm2) have no flat face beside them; but only 73 of the 359 fillets
+  between two flat faces have both of them cut into more than six triangles (the mesher cuts a flat face as coarsely as it can and a curved one finer: 267 have one of two to six big triangles), so the flat faces are
+  not units that nothing separates from the facets of a fillet. The axis is the line where the two faces meet and the radius one number, `t tan(half the angle between the faces)`, with `t` the distance from that line that
+  corners of both faces have in common within the limit (the tangent lines): no seed is needed and a neighbourhood that holds other surfaces does no harm. The pieces of free units that no crease cuts and that border two flat
+  faces (of more than six triangles, or of triangles four times the median of the piece) take that cylinder as the seed of `grow` and `settle`. Flat faces of more than six triangles alone: no file changes. With the big
+  triangles, after the seeds: true faces recovered 1,863 to 1,879 at the medium mesh and 1,791 to 1,794 at the fine (cylinders; none lost anywhere, the part-34 fillet comes out of radius 3.0000), the seven the same files;
+  but the Press/Pull share of the metrics of `fusion_metrics.py` goes down 0.13 points at the medium mesh and 0.05 at the fine (the two public CAD hotend parts of the same shape +75 faces each and six faces fewer in S; at the
+  fine mesh the curved faces with 5 to 19 flat neighbours 97 to 103 and those found for under nine tenths 71 to 79), so it is not in the program. Before the seeds: 5, 9 and 15 true faces more at the three meshes and the
+  belt cover notch b at the fine mesh from 12,184 to 17,715 faces. What the strips lack is an end: they meet free-form faces (99 of the 356) or cylinders in a chain at their ends, the pass takes what lies on the cylinder
+  and the rest stays loose round it, a curved face with a fringe. A synthetic slab (60 by 40 by 12, vertical edges rounded by 8 to 12 and the top edge by 4 to 5, 12 to 16 by 4 to 5 facets) is 8 cylinders and 4 tori with it and nothing without.
 - **A second opinion for the specks** (the first family that fits a few dozen facets is the seed, and a cylinder fits a few dozen facets of a torus within the limit: a slab of 400 by 300 with its top
   edge rounded by 1 and its corners by 3, 64 by 32 facets, is 292 cylinders and 17 cones in the search by fitting alone and 8 cylinders and 4 tori with it, at a tenth of the size, ten times it and turned; the whole
   conversion finds that shape by the march and is 18 faces either way). When what the first family took is under half of what the neighbourhood four times as big holds, the families after it are asked on that neighbourhood, and
@@ -748,6 +787,26 @@ Tried, and not in the program:
 - Also tried, and each changed nothing or lost more true faces than it gained: marking only the seed as tried and not its neighbourhood (18 true faces fewer: the work goes to the neighbourhoods that failed), a share of 0.4 in place of 0.6 (3 more), a start of the cylinder from the edges of the generator, a neighbourhood
   that grows while its normals turn by less than `MIN_TURN`, weights of one for the unit and not for the corner, a second try of a failed seed without
   the unit that poisoned it, a separate second pass over the seeds that failed, another order of the families.
+- **Taking the loose units beside a cylinder in, at a looser limit of their corners** (`absorb_free_units` in `shapes.rs` asks 1.5 tolerances; it takes 167 of the 791 triangles that pass its tests, 4,719 would pass
+  at the limit of the boundary). Total faces over the 46 parts, medium / fine, and the parts with MORE faces at the fine mesh: 1.5 tolerances 226,887 / 716,277; 3 (`cylinder::ROUGH`) 226,835 / 714,408, one part +22
+  (a cylinder lost); 6 tolerances 226,755 / 712,819, three parts up to +29; half the boundary limit 226,737 / 713,075, six parts up to +139; the boundary limit 226,700 / 713,558, seven parts up to +315 and two 0.4
+  mm cylinders of one part lost at the medium mesh. The step between 6 and 7 tolerances (two public CAD hotend parts -1 to +37 faces) is calibration and not geometry: not in the program, the limit cannot be tuned. Where
+  the gain is real (the model F 1,366 to 1,295 faces, the expected share of Press/Pull +0.10 points on the nine parts that change) it is the fringe and not the cylinders nobody finds.
+  The 1,558 curved true faces of 4 mm2 and over at the medium mesh: 1,081 whole; 358 never recognised with more than 12 flat faces of ours on them (57,244 flat faces; 273 cylinders, 44 tori, 40 cones, 1 sphere; no
+  cylinder of ours stands on them, so it is no fringe); 28 with a fringe (80% or more of the face in one curved face of ours, 299 flat faces round it); 9 partial (480); 18 coarse (up to 12 flat faces, 110); 62 found
+  as another kind or by nothing. Where a fringe is lost: (1) corners 5 to 12 tolerances off a fitted fragment (r=3 cylinder, 71 triangles); (2) the check of the chords: a strip of four quads of 4.3 degrees whose
+  corners lie on the cylinder is taken out because its last chord, against a loose facet, sags 1.4e-3 mm (51 tolerances, 3.6 boundary limits, beyond the cap of twice the limit that `brep` allows), and the refusal
+  runs back along the whole strip; (3) fit fragments of one cylinder with a wrong radius and axis (r=11.000 to 11.010, axes 1e-5 to 8e-5 rad apart: nine pieces, 54% of 1,233 mm2). About 4,000 triangles (1.8% of the
+  faces) are behind the check of the chords, in 126 curved faces. Leads, in this order: a judgement PER UNIT in the check of the chords, not all-or-nothing (relaxing it alone gives +80, +48 and -122 faces at 8
+  tolerances, one limit and two, against -187 for the corners alone, because the guard of the file refuses the whole fit: +297 on one part); the missing head at the ends of the strips (the surface that continues the
+  cylinder). Fragments of one original cylinder that are coaxial (radius within 1%) are few: 54 originals with two or more cylinders of ours, 5 within 0.1% and 18 within 1%, so at most 18 to 23 true faces (an
+  estimate: one per group, counted from the files and the nearest original face).
+- **A judgement per unit in the check of the chords, tried and NOT in the program** (`brep::attempt`, `Regions::chord_units`): a chord beyond `min(cap, budget)` gives back the flat regions or loose triangles beside it and the face keeps the rest, where it used to go back whole;
+  the units that then stand beside loose triangles by an edge that `classify` calls chords and that is off go back too, to the end in one round (`brep::cascade`: the edge of the mesh, its ends put on the surface); a face that gave units back is held to what
+  the file declares without it (`Regions::held_to`: corners, chords, conic chords), else it goes back whole. 46 parts, coarse / medium / fine: faces 81,110 to 80,260, 226,887 to 220,649 (14 parts, -2.8%), 716,277 to 711,993; on the 14 parts that change `chain_short` 838 to 794 and the expected share of Press/Pull +0.88 points (about +0.4 over the 46), S/Xs/Xb 387/127/136 to 358/152/135, every changed file valid, the seven in the golden rule. Not met: the CPU of the model E (+12.5%, the limit is +10%: a face that keeps
+  half of its units takes more rounds, each one a build of the whole part), one part with 11 more faces at the medium mesh (a cylinder of 20 triangles that the old result keeps is lost), the declared uncertainty of two files at the medium mesh (+3.2%, +0.5%), and the exactness of the 14 parts by share
+  (corners off 5.43% to 6.20%, joints over 1e-3 degrees 5.75% to 6.09%, tangent joints over 1e-5 degrees 25.7% to 27.2%: the partial faces add tangent joints that are less exact than the old ones). Tried and out: the old result built beside it in `build_with` (CPU x2 to x3), a ceiling of what the
+  file declares without ALL the chords of the face (parts up to +625 faces), the cascade through every exposed edge (coarse parts +99 to +196 faces: a cone against a plane is an exact line), the build that judges the wide one as it was (the gain goes: -689 faces), a face that keeps less than half goes back whole (no CPU gain).
 
 The stop of the lead is in the program (`STALL_WORK`, see the list above), in work and not in a count of seeds: ten million evaluations with no face found, which is
 about three hundred seeds that fail at thirty thousand each. **A bigger limit of work does not go in.** The model E finds surfaces to the end (one every 150 thousand evaluations, 281 million in all), so it is searched
@@ -808,8 +867,15 @@ the B-spline patches of `--nurbs` to keep the free-form region that the new face
   near the cylinder settles in a valley of its radius and its centre. In a slab whose top edge is rounded (a torus at its corners, 24 rows) and
   whose vertical corners are cut in six steps or fewer, a corner cylinder of big quads beside the finer torus fails, and `trim_ends` takes every
   torus and cylinder beside it (a face given up is loose for its neighbours): nothing is found at all.
-- **Fragments of one fillet may still come out as several cylinders**: `fit::merge_fragments` joins the neighbours that one surface
-  fits, in the result of fitting only (see above); the rest are left to the B-spline patches.
+- **Fragments of one fillet that graze come out as several cylinders, and joining them is not the way back** (measured on 30 November, the 46 parts at the medium mesh, no
+  code kept): `fit::merge_fragments` refuses 1,005 pairs of cylinders whose normals graze (17 parts; 6 at the coarse mesh, 21 at the fine). Under the two pieces the CAD
+  has a B-spline face for 66%, one cylinder for 10% (a union within twice the limit for 28 pairs), a torus for 9%, two faces tangent in the design for 14%: the pieces of a
+  torus have axes 2 to 9 degrees apart, those of a B-spline face have parallel axes and radii a tenth of a millimetre apart, and no cylinder fits them. Of the 23,949
+  triangles that were found and lost to their own edge, 13,652 lie in such pairs (11,349 in one part whose pairs are B-spline faces) and 889 in fragments of one CAD cylinder; in
+  the part that holds 213 of those they are lost to a chord against a plane, not to the seam, and a union that is kept inherits it (314 faces to 335). A looser limit for the
+  union (1.5 to 4 times) changes two parts, +10 and +2 faces; letting the chords between cylinders of one axis and one radius pass takes 70 and 62 faces off two parts of 46.
+  The 17 cylinder-cylinder joints over 1e-5 degrees on the 14 parts are none of them coaxial with one radius: tangent circles of torus or B-spline pieces, whose fix is the
+  seam on the line of contact. The rest is left to the B-spline patches.
 - **The independent reader cannot judge the model F and the model D**, with or without fitting (a cylinder with arcs on three
   circles; a torus with a seam; a circle not exactly in the plane of its face): OpenCASCADE is the judge for them.
 - Files whose numbers were quantised (a lattice) get a coarser boundary limit.

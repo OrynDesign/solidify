@@ -29,10 +29,12 @@ import test_kit_targets as tkt  # noqa: E402
 
 if fcl.HAVE_OCC:
     import numpy as np
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
     from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.GeomAbs import GeomAbs_Line
     from OCP.TopAbs import TopAbs_EDGE
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
@@ -135,6 +137,20 @@ def rounded_box():
     return fillet.Shape()
 
 
+def vertical_rounded():
+    """The box of `rounded_box` with only its four vertical edges rounded: the sides are one ring of tangent faces, the top and the bottom stand alone."""
+    box = BRepPrimAPI_MakeBox(20.0, 14.0, 10.0).Shape()
+    fillet = BRepFilletAPI_MakeFillet(box)
+    edges = TopExp_Explorer(box, TopAbs_EDGE)
+    while edges.More():
+        curve = BRepAdaptor_Curve(TopoDS.Edge(edges.Current()))
+        if curve.GetType() == GeomAbs_Line and abs(curve.Line().Direction().Z()) > 0.5:
+            fillet.Add(2.0, TopoDS.Edge(edges.Current()))
+        edges.Next()
+    fillet.Build()
+    return fillet.Shape()
+
+
 def plate():
     shape = BRepPrimAPI_MakeBox(40.0, 30.0, 5.0).Shape()
     for x, y in ((8.0, 8.0), (20.0, 15.0), (32.0, 22.0)):
@@ -153,7 +169,8 @@ def pocketed(k):
     return shape
 
 
-SAMPLES = {"rounded box": lambda: (rounded_box(),) * 2, "plate": lambda: (plate(),) * 2, "pocketed 1": lambda: (pocketed(1),) * 2, "prism 60": lambda: (tfc.Shapes.prism(60, 5.0, 10.0),) * 2}
+SAMPLES = {"rounded box": lambda: (rounded_box(),) * 2, "plate": lambda: (plate(),) * 2, "pocketed 1": lambda: (pocketed(1),) * 2, "prism 60": lambda: (tfc.Shapes.prism(60, 5.0, 10.0),) * 2,
+           "cut chain": lambda: (vertical_rounded(), rounded_box())}
 
 
 @unittest.skipUnless(fcl.HAVE_OCC, "OpenCASCADE is not installed (pip install cadquery-ocp numpy)")
@@ -188,6 +205,16 @@ class Metrics(unittest.TestCase):
         self.assertAlmostEqual(holes["exp_faces"], 0.97)
         self.assertAlmostEqual(holes["exp_chamfer"], 0.94)
         self.assertAlmostEqual(holes["exp_fillet"], 0.79)
+
+    def test_a_face_is_short_where_the_tangent_chain_of_the_original_has_a_face_that_none_of_ours_stands_on_and_not_where_ours_has_more(self):
+        with tempfile.TemporaryDirectory() as folder:
+            same = fm.summary(self.measure(folder, rounded_box(), rounded_box()))
+            cut = fm.summary(self.measure(folder, vertical_rounded(), rounded_box()))  # 4 sides and 4 corners of a ring, the top and the bottom alone: the original's chain is the 26 faces
+            more = fm.summary(self.measure(folder, rounded_box(), vertical_rounded()))  # the faces of the original's ring all have ours
+            holes = fm.summary(self.measure(folder, plate(), plate()))  # no tangent joint: every chain is the face alone
+        self.assertEqual((same["chain_short"], cut["n"], cut["chain_short"], more["chain_short"], holes["chain_short"]), (0, 10, 10, 0, 0))
+        self.assertAlmostEqual(cut["chain_short_share"], 1.0)
+        self.assertEqual(same["chain_short_share"], 0.0)
 
     def test_a_cylinder_with_pockets_in_its_side_is_counted_by_the_flat_faces_around_it_and_costs_its_share(self):
         for k, fan, edges30, exp in ((0, "fan_0-4", 0, 0.97), (1, "fan_5-19", 0, (7 * 0.97 + 0.09) / 8), (8, "fan_20+", 1, (42 * 0.97 + 0.20) / 43)):

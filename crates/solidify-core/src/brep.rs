@@ -43,7 +43,7 @@
 use crate::Mesh;
 use crate::chords;
 use crate::curved::{Curved, Extrusion, Kind};
-use crate::cylinder::{axis_of, design};
+use crate::cylinder::{Cylinder, axis_of, design};
 use crate::nesting::Role;
 use crate::nurbs::BSplineSurface;
 use crate::planar::{FREE, Plane, Regions};
@@ -512,7 +512,7 @@ fn build_with(
     if exact {
         crate::contact::snap_sizes(&mut regions);
     }
-    tangent_planes(topology, &mut regions);
+    tangent_planes(topology, &mut regions, exact.then_some(mesh));
     tangent_cylinders(topology, &mut regions);
     if exact {
         if together {
@@ -1370,8 +1370,9 @@ const TANGENT_PLANES: usize = 3;
 /// fillet or a chamfer along the chain) takes that for a real corner or a gap. The cylinder moves, across its
 /// axis, as little as the planes ask (the planes carry far more triangles); all the planes of one cylinder are
 /// met together, so that a fillet between two walls is tangent to both and the end of a slot, whose walls are
-/// parallel, ends halfway between them.
-fn tangent_planes(topology: &Topology, regions: &mut Regions) {
+/// parallel, ends halfway between them. In the exact build (`turn` is the mesh) a fillet between two walls that
+/// are not parallel first has its axis turned to the line where they meet ([`squared_to_flats`]).
+fn tangent_planes(topology: &Topology, regions: &mut Regions, turn: Option<&Mesh>) {
     let first = regions.planes.len();
     let mut touching: Vec<Vec<u32>> = vec![Vec::new(); regions.curved.len()];
     for &[t, u] in &topology.edge_triangles {
@@ -1384,46 +1385,152 @@ fn tangent_planes(topology: &Topology, regions: &mut Regions) {
         }
     }
     let limit = TANGENT_PLANE_TOLERANCES * regions.tolerance;
+    // The corners of every curved region, where the axis may be turned.
+    let mut corners: Vec<Vec<u32>> = vec![Vec::new(); regions.curved.len()];
+    if let Some(mesh) = turn {
+        for (t, &r) in regions.region_of.iter().enumerate() {
+            if regions.is_curved(r) {
+                corners[r as usize - first].extend(mesh.triangles[t]);
+            }
+        }
+    }
     for (k, planes) in touching.iter_mut().enumerate() {
         planes.sort_unstable();
         planes.dedup();
         let Curved::Cylinder(cylinder) = regions.curved[k].clone() else {
             continue;
         };
-        // The normal of each plane the axis runs along and that is at a radius from it, and how far the
-        // axis is from where it should be (positive: the plane is farther than the radius).
-        let mut asked: Vec<([f64; 3], f64)> = Vec::new();
-        for &p in planes.iter() {
-            let plane = regions.planes[p as usize];
-            let side = plane.distance(cylinder.origin);
-            if dot(plane.normal, cylinder.axis).abs() <= TANGENT_SQUARE
-                && (side.abs() - cylinder.radius).abs() <= limit
-            {
-                asked.push((plane.normal, side.signum() * (side.abs() - cylinder.radius)));
-            }
+        let flats: Vec<Plane> = planes.iter().map(|&p| regions.planes[p as usize]).collect();
+        // A fillet between two walls: the axis the walls ask for first, kept where its corners fit it as well as they fit the
+        // axis that was fitted and none is off by more than a corner of an edge may be.
+        let turned = turn.filter(|_| flats.len() >= 2).and_then(|mesh| {
+            corners[k].sort_unstable();
+            corners[k].dedup();
+            let corners: Vec<[f64; 3]> = corners[k]
+                .iter()
+                .map(|&v| mesh.vertices[v as usize].map(f64::from))
+                .collect();
+            let was = farthest(&cylinder, &corners);
+            // (A gap that is under how far the corners of the cylinder are from it is no feature of the part.)
+            let limit = limit.max(was);
+            let moved = tangent_to_flats(
+                &squared_to_flats(&cylinder, &corners, &flats, limit)?,
+                &flats,
+                limit,
+            )?;
+            let ceiling = regions.boundary_tolerance.min(regions.budget).max(was);
+            (rms(&moved, &corners) <= crate::contact::SLACK * rms(&cylinder, &corners)
+                && farthest(&moved, &corners) <= ceiling)
+                .then_some(moved)
+        });
+        if let Some(moved) = turned.or_else(|| tangent_to_flats(&cylinder, &flats, limit)) {
+            regions.curved[k] = Curved::Cylinder(moved);
         }
-        if asked.is_empty() || asked.len() > TANGENT_PLANES {
-            continue;
-        }
-        // The least move `sum(y_i n_i)` that puts the axis at a radius from every plane: `(N'N) y = gaps`
-        // (a hair of damping for planes that are parallel, which meet halfway).
-        let mut gram = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-        let mut gaps = [0.0; 3];
-        for (i, &(ni, gi)) in asked.iter().enumerate() {
-            gaps[i] = -gi;
-            for (j, &(nj, _)) in asked.iter().enumerate() {
-                gram[i][j] = dot(ni, nj) + if i == j { 1e-9 } else { 0.0 };
-            }
-        }
-        let Some(y) = solve3(gram, gaps) else {
-            continue;
-        };
-        let mut moved = cylinder;
-        for (i, &(n, _)) in asked.iter().enumerate() {
-            moved.origin = std::array::from_fn(|c| moved.origin[c] + y[i] * n[c]);
-        }
-        regions.curved[k] = Curved::Cylinder(moved);
     }
+}
+
+/// `cylinder` moved across its axis, as little as `flats` ask, to be exactly tangent to those of them that its axis is square
+/// to and that are within `limit` of a radius from it; `None` where there are none, or more than [`TANGENT_PLANES`], or
+/// they do not fix a place.
+fn tangent_to_flats(cylinder: &Cylinder, flats: &[Plane], limit: f64) -> Option<Cylinder> {
+    // The normal of each plane the axis runs along and that is at a radius from it, and how far the
+    // axis is from where it should be (positive: the plane is farther than the radius).
+    let mut asked: Vec<([f64; 3], f64)> = Vec::new();
+    for plane in flats {
+        let side = plane.distance(cylinder.origin);
+        if dot(plane.normal, cylinder.axis).abs() <= TANGENT_SQUARE
+            && (side.abs() - cylinder.radius).abs() <= limit
+        {
+            asked.push((plane.normal, side.signum() * (side.abs() - cylinder.radius)));
+        }
+    }
+    if asked.is_empty() || asked.len() > TANGENT_PLANES {
+        return None;
+    }
+    // The least move `sum(y_i n_i)` that puts the axis at a radius from every plane: `(N'N) y = gaps`
+    // (a hair of damping for planes that are parallel, which meet halfway).
+    let mut gram = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut gaps = [0.0; 3];
+    for (i, &(ni, gi)) in asked.iter().enumerate() {
+        gaps[i] = -gi;
+        for (j, &(nj, _)) in asked.iter().enumerate() {
+            gram[i][j] = dot(ni, nj) + if i == j { 1e-9 } else { 0.0 };
+        }
+    }
+    let y = solve3(gram, gaps)?;
+    let mut moved = *cylinder;
+    for (i, &(n, _)) in asked.iter().enumerate() {
+        moved.origin = std::array::from_fn(|c| moved.origin[c] + y[i] * n[c]);
+    }
+    Some(moved)
+}
+
+/// How far from tangent, as an angle, a flat face may be from square to the axis of a cylinder and still be one of the
+/// two that the axis is turned to: the angle within which every part of the converter takes two directions for one.
+const TURN_ANGLE: f64 = 5e-3;
+/// The sine of the angle between two walls under which the line where they meet is no better known than the walls are: the
+/// error of that line is the error of their normals over this sine, so from a half up it is at most twice theirs.
+const TURN_SINE: f64 = 0.5;
+
+/// `cylinder` with its axis turned, about the middle of its `corners`, to the line where two of the `flats` that touch it meet:
+/// a fillet is tangent to both of its walls, and they carry far more triangles than it does, so the line that they meet along
+/// is better known than the axis fitted to the fillet (a few thousandths of a degree off, where the walls are a few
+/// ten-thousandths). `None` where the cylinder is not within `limit` of a radius from two flats that are square to its axis
+/// to [`TURN_ANGLE`] and not parallel (a sine of [`TURN_SINE`] or more between them).
+fn squared_to_flats(
+    cylinder: &Cylinder,
+    corners: &[[f64; 3]],
+    flats: &[Plane],
+    limit: f64,
+) -> Option<Cylinder> {
+    let n = corners.len() as f64;
+    let mean: [f64; 3] = std::array::from_fn(|i| corners.iter().map(|c| c[i]).sum::<f64>() / n);
+    let pivot: [f64; 3] = std::array::from_fn(|i| {
+        cylinder.origin[i] + dot(sub(mean, cylinder.origin), cylinder.axis) * cylinder.axis[i]
+    });
+    let near: Vec<&Plane> = flats
+        .iter()
+        .filter(|p| {
+            dot(p.normal, cylinder.axis).abs() <= TURN_ANGLE
+                && (p.distance(pivot).abs() - cylinder.radius).abs() <= limit
+        })
+        .collect();
+    let mut best: Option<[f64; 3]> = None;
+    for (i, a) in near.iter().enumerate() {
+        for b in &near[i + 1..] {
+            let line = cross(a.normal, b.normal);
+            if norm(line) >= TURN_SINE && best.is_none_or(|l| norm(line) > norm(l)) {
+                best = Some(line);
+            }
+        }
+    }
+    let line = best?;
+    let sign = dot(line, cylinder.axis).signum() / norm(line);
+    let axis = line.map(|x| x * sign);
+    match Curved::Cylinder(*cylinder).with_axis(axis, pivot) {
+        Curved::Cylinder(c) => Some(c),
+        _ => None,
+    }
+}
+
+/// The root of the mean square of the distances of `corners` from `cylinder`.
+fn rms(cylinder: &Cylinder, corners: &[[f64; 3]]) -> f64 {
+    let surface = Curved::Cylinder(*cylinder);
+    (corners
+        .iter()
+        .map(|&c| surface.distance(c).powi(2))
+        .sum::<f64>()
+        / corners.len() as f64)
+        .sqrt()
+}
+
+/// The largest distance of any of `corners` from `cylinder`.
+fn farthest(cylinder: &Cylinder, corners: &[[f64; 3]]) -> f64 {
+    let surface = Curved::Cylinder(*cylinder);
+    corners
+        .iter()
+        .map(|&c| surface.distance(c).abs())
+        .fold(0.0, f64::max)
 }
 
 /// Do two unit directions lie along one line?
@@ -6164,7 +6271,7 @@ mod tests {
                         .max(tangent_off(&regions, 1).abs())
                         > 5e-7 * scale
                 );
-                tangent_planes(&topology, &mut regions);
+                tangent_planes(&topology, &mut regions, None);
                 for i in 0..2 {
                     assert!(
                         tangent_off(&regions, i).abs() < 1e-12 * scale,
@@ -6191,7 +6298,7 @@ mod tests {
                 cylinder(origin),
                 tolerance,
             );
-            tangent_planes(&topology, &mut regions);
+            tangent_planes(&topology, &mut regions, None);
             let (first, second) = (tangent_off(&regions, 0), tangent_off(&regions, 1));
             assert!(
                 (first - second).abs() < 1e-9 * scale
@@ -6214,11 +6321,109 @@ mod tests {
             ] {
                 let (topology, mut regions) =
                     fillet_regions([wall, wall], cylinder(origin), tolerance);
-                tangent_planes(&topology, &mut regions);
+                tangent_planes(&topology, &mut regions, None);
                 let Curved::Cylinder(c) = &regions.curved[0] else {
                     unreachable!("a cylinder")
                 };
                 assert_eq!(c.origin, origin, "scale {scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fillet_between_two_walls_is_turned_to_the_line_where_they_meet() {
+        use crate::cylinder::Cylinder;
+        let line = {
+            let v = [0.3, -0.5, 0.8];
+            v.map(|x| x / norm(v))
+        };
+        let e1 = {
+            let v = cross(line, [0.0, 0.0, 1.0]);
+            v.map(|x| x / norm(v))
+        };
+        let e2 = cross(line, e1);
+        let unit = |v: [f64; 3]| v.map(|x| x / norm(v));
+        for scale in [0.1, 1.0, 10.0] {
+            let (radius, limit) = (3.0 * scale, 8e-5 * scale);
+            let origin = [2.0 * scale, -scale, 0.5 * scale];
+            // The corners of the fillet, along the line and a little way round it.
+            let corners: Vec<[f64; 3]> = [-4.0, 4.0]
+                .iter()
+                .flat_map(|h| {
+                    [0.0, 0.5].map(|a: f64| {
+                        std::array::from_fn(|c| {
+                            origin[c]
+                                + h * scale * line[c]
+                                + radius * (a.cos() * e1[c] + a.sin() * e2[c])
+                        })
+                    })
+                })
+                .collect();
+            // Two walls that the cylinder (about the line) is tangent to, at 90 and at 60 degrees from one another.
+            for angle in [std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_3] {
+                let (n1, n2) = (
+                    e1,
+                    unit(std::array::from_fn(|c| {
+                        angle.cos() * e1[c] + angle.sin() * e2[c]
+                    })),
+                );
+                let wall = |n: [f64; 3], gap: f64| Plane {
+                    normal: n,
+                    offset: dot(n, origin) + radius + gap,
+                };
+                let fitted = |tilt: f64| Cylinder {
+                    origin: std::array::from_fn(|c| origin[c] + 2e-5 * scale * e1[c]),
+                    axis: unit(std::array::from_fn(|c| {
+                        line[c] + tilt * e2[c] + 0.5 * tilt * e1[c]
+                    })),
+                    ref_dir: e1,
+                    radius,
+                    concave: false,
+                };
+                let walls = [wall(n1, 1e-5 * scale), wall(n2, -1e-5 * scale)];
+                let turned = squared_to_flats(&fitted(1e-4), &corners, &walls, limit)
+                    .expect("a fillet between two walls");
+                assert!(
+                    norm(cross(turned.axis, line)) < 1e-12,
+                    "scale {scale}: {:e}",
+                    norm(cross(turned.axis, line))
+                );
+                // It turns about the point of its old axis that is nearest the middle of its corners.
+                let fit = fitted(1e-4);
+                let mean: [f64; 3] = std::array::from_fn(|c| {
+                    corners.iter().map(|p| p[c]).sum::<f64>() / corners.len() as f64
+                });
+                let pivot: [f64; 3] = std::array::from_fn(|c| {
+                    fit.origin[c] + dot(sub(mean, fit.origin), fit.axis) * fit.axis[c]
+                });
+                let from = sub(pivot, turned.origin);
+                let across: [f64; 3] =
+                    std::array::from_fn(|c| from[c] - dot(from, turned.axis) * turned.axis[c]);
+                assert!(norm(across) < 1e-12 * scale, "{:e}", norm(across));
+                // And the planes then make it exactly tangent to both.
+                let moved = tangent_to_flats(&turned, &walls, limit).expect("both walls");
+                for w in &walls {
+                    assert!((w.distance(moved.origin).abs() - radius).abs() < 1e-12 * scale);
+                }
+                // Not turned: walls that are parallel (the end of a slot) or meet at less than a half sine, a tilt of more
+                // than the angle that two directions are one for, and a wall that is farther than it may be.
+                let flat = |a: Plane, b: Plane, tilt: f64| {
+                    squared_to_flats(&fitted(tilt), &corners, &[a, b], limit)
+                };
+                assert!(flat(walls[0], wall(n1.map(|x| -x), 0.0), 1e-4).is_none());
+                assert!(
+                    flat(
+                        walls[0],
+                        wall(
+                            unit(std::array::from_fn(|c| 0.9 * e1[c] + 0.2 * e2[c])),
+                            0.0
+                        ),
+                        1e-4
+                    )
+                    .is_none()
+                );
+                assert!(flat(walls[0], walls[1], 2e-2).is_none());
+                assert!(flat(walls[0], wall(n2, 3.0 * limit), 1e-4).is_none());
             }
         }
     }
@@ -6364,7 +6569,7 @@ mod tests {
                         regions.region_of[*t as usize] = region;
                     }
                     // The order of `build`.
-                    tangent_planes(&topology, &mut regions);
+                    tangent_planes(&topology, &mut regions, None);
                     tangent_cylinders(&topology, &mut regions);
                     let (Curved::Cylinder(a), Curved::Cylinder(b)) =
                         (&regions.curved[0], &regions.curved[1])

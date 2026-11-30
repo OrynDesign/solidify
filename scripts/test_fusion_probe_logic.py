@@ -37,6 +37,10 @@ class ConfigTests(unittest.TestCase):
         config["chamfer_mm"].append(9)  # the defaults are copied, not shared
         self.assertEqual(L.DEFAULTS["chamfer_mm"], [1, 0.2, 0.05])
 
+    def test_the_manifest_has_the_version_of_the_script(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fusion", "SolidifyProbe", "SolidifyProbe.manifest"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["version"], L.SCRIPT_VERSION)
+
     def test_the_shipped_config_is_valid_and_equals_the_defaults(self):
         config, warnings = L.load_config(os.path.join(HERE, "fusion", "SolidifyProbe", "config.json"))
         self.assertEqual(warnings, [])
@@ -431,14 +435,15 @@ class TargetFileTests(unittest.TestCase):
         self.assertEqual(found["edges"], [{"point_mm": [4.0, 5.0, 6.0], "kind": "line", "length_mm": 4.2, "why": ""}])  # the point of an edge is its `mid_mm`
 
     def test_the_kinds_that_kit_targets_writes_are_all_accepted(self):
-        faces = [{"point_mm": [0, 0, 0], "kind": k} for k in ("plane", "cylinder", "cone", "torus", "sphere", "bspline", "other")]
-        edges = [{"mid_mm": [0, 0, 0], "kind": k} for k in ("line", "circle", "arc", "bspline", "other")]
+        faces = [{"point_mm": [0, 0, 0], "kind": k} for k in ("plane", "cylinder", "cone", "torus", "sphere", "bspline", "other", "any")]
+        edges = [{"mid_mm": [0, 0, 0], "kind": k} for k in ("line", "circle", "arc", "bspline", "other", "any")]
         with tempfile.TemporaryDirectory() as d:
             found, notes = L.load_targets(self.targets(d, faces=faces, edges=edges))
-        self.assertEqual((len(found["faces"]), len(found["edges"]), notes), (7, 5, []))
+        self.assertEqual((len(found["faces"]), len(found["edges"]), notes), (8, 6, []))
         self.assertEqual([L.FACE_KIND_OF.get(n, "other") for n in ("piano", "cilindro", "cono", "toro", "sfera", "nurbs", "altro")], ["plane", "cylinder", "cone", "torus", "sphere", "bspline", "other"])
         self.assertEqual([L.EDGE_KIND_OF.get(n, "other") for n in ("line", "circle", "arc", "nurbs", "polyline", "other")], ["line", "circle", "arc", "bspline", "bspline", "other"])
         self.assertEqual({L.CLASS_OF_KIND[k] for k in ("bspline", "other")}, {"nurbs", "altro"})
+        self.assertEqual(L.CLASS_OF_KIND["any"], "altro")  # a target of kind any that is not found has no type to give its class
 
     def test_a_bad_entry_is_left_out_and_said_and_a_bad_file_raises(self):
         with tempfile.TemporaryDirectory() as d:

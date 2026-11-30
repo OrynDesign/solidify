@@ -18,15 +18,15 @@ import os
 import sys
 import types
 
-CLOCK = {"now": 0.0, "per_feature": 0.0}  # the fake clock, and the seconds that adding a feature takes on it
+CLOCK = {"now": 0.0, "per_feature": 0.0, "per_item": 0.0, "per_find": 0.0}  # the fake clock, and the seconds that adding a feature, reading a face or edge of a collection, and a search by position take on it
 STATE = {}
 
 
 def x_reset(**kw):
     STATE.clear()
-    STATE.update({"folder": None, "cancel_after": None, "cancel_reads": 0, "events": 0, "messages": [], "saved": 0, "last_error": (0, ""), "documents": [], "active": None, "scenarios": {}, "feature_calls": []})
+    STATE.update({"folder": None, "cancel_after": None, "cancel_reads": 0, "events": 0, "messages": [], "saved": 0, "last_error": (0, ""), "documents": [], "active": None, "scenarios": {}, "feature_calls": [], "reads": {"faces": 0, "edges": 0}})
     STATE.update(kw)
-    CLOCK.update({"now": 0.0, "per_feature": 0.0})
+    CLOCK.update({"now": 0.0, "per_feature": 0.0, "per_item": 0.0, "per_find": 0.0})
 
 
 class ProcessDied(BaseException):
@@ -100,6 +100,10 @@ def _shifted(data, dx):
 
 class Base:
     isValid = True
+
+    @property
+    def objectType(self):
+        return "adsk::core::" + type(self).__name__  # the namespace (core or fusion) is not told apart: the tests only compare the class names
 
     @classmethod
     def cast(cls, arg):
@@ -367,6 +371,8 @@ class BRepFaces(_List):
         return len(self.x_body.x_data["faces"]) + self.x_body.x_doc.x_delta("faces")
 
     def item(self, i):
+        CLOCK["now"] += CLOCK["per_item"]
+        STATE["reads"]["faces"] += 1
         return BRepFace(self.x_body, min(i, len(self.x_body.x_data["faces"]) - 1))
 
 
@@ -376,6 +382,8 @@ class BRepEdges(BRepFaces):
         return len(self.x_body.x_data["edges"]) + self.x_body.x_doc.x_delta("edges")
 
     def item(self, i):
+        CLOCK["now"] += CLOCK["per_item"]
+        STATE["reads"]["edges"] += 1
         return BRepEdge(self.x_body, min(i, len(self.x_body.x_data["edges"]) - 1))
 
 
@@ -590,6 +598,7 @@ class Component(Base):
         tol = proximityTolerance if proximityTolerance > 0 else 1e-4
         p = (point.x, point.y, point.z)
         STATE.setdefault("finds", []).append((p, proximityTolerance))  # what the script asked, in cm: a test looks at the units
+        CLOCK["now"] += CLOCK["per_find"]
         found = ObjectCollection()
         for data in self.x_doc.x_bodies:
             body = BRepBody(self.x_doc, self, data)
@@ -785,6 +794,15 @@ class FolderDialog(Base):
 
 class ProgressDialog(Base):
     isCancelButtonShown = False
+
+    @property
+    def message(self):
+        return self.x_message
+
+    @message.setter
+    def message(self, value):
+        self.x_message = value
+        STATE.setdefault("texts", []).append(value)  # every text the window showed, in order
 
     def show(self, title, message, minimumValue, maximumValue, delay):
         if STATE.get("progress_show_fails"):

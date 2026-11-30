@@ -25,11 +25,27 @@ the blend corners first (`blend` in the table: two or more tangent joints and a 
 faces always have): the rounds 4 to 6 of the probe found that S faces with at most one tangent joint work 99.6% whatever their exactness, so that
 an S drawn at random says little about what exactness does.
 
+    edges    kit_targets.py edges --out DIR [--seed N] [--per-stratum 80] [--per-file 40] [--min-edge-mm 2.0] OURS1.step ORIGINAL1.step ...
+
+Over the same pairs, the SHARP edges of our files (the dihedral angle is `MIN_ANGLE` or more: what a chamfer or a fillet is tried on), each with
+the edge of the original at the same place (the two ends and the middle within `NEAR` of it), by stratum: `c-chain` (several edges of ours where
+the original has one: our target is the longest of them, the original's is its whole edge), `d-spline` (a B-spline of ours), `e-blend` (an edge of
+a blend corner's face), `a-line` (straight, between planes), `b-arc` (an arc or circle between a plane and a cylinder), `f-other`; at most
+`--per-stratum` over all the files, `--per-file` for a file, small files first. `DIR/NAME__ours.json` and `DIR/NAME__original.json` (`kind` `any`:
+Fusion gives back some of our curves as another type): the k-th target of the original is the edge at the place of the k-th of ours (its
+`ours_mid_mm`), and `DIR/edges.out` is the table. A file of more than `--max-faces` faces is left out and named.
+
+    check-edges   kit_targets.py check-edges KIT [--steps DIR]
+
+Every edge target of the JSON files of KIT (`KIT/targets/*.json` or `KIT/*.json`) must be on an edge of its STEP file (`KIT` or `--steps`), of
+the length it says and the kind it declares (or `any`), and the targets of `NAME__original.json` must pair with those of `NAME__ours.json`.
+Exit status 1 if any is bad.
+
     paired   kit_targets.py OLD.step NEW.step ORIGINAL.step --out DIR [--min-area 4] [--max 120 60] [--list]
 
 The faces and edges that a change of the program touched, in the same places of the old and of the new file of a part: see `paired`.
 
-OpenCASCADE and numpy: `venv/bin/pip install cadquery-ocp numpy` (doc/building.md). Exit status 0.
+OpenCASCADE and numpy: `venv/bin/pip install cadquery-ocp numpy` (doc/building.md). Exit status 0 (`check-edges`: 1 if a target is bad).
 """
 import argparse
 import collections
@@ -47,7 +63,11 @@ import fusion_compare as fc  # noqa: E402
 if fcl.HAVE_OCC:
     import numpy as np
     from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
     from OCP.BRepGProp import BRepGProp
+    from OCP.Bnd import Bnd_Box
     from OCP.GProp import GProp_GProps
     from OCP.GeomAbs import GeomAbs_BezierCurve, GeomAbs_BSplineCurve, GeomAbs_Circle, GeomAbs_Line, GeomAbs_Plane
     from OCP.TopAbs import TopAbs_VERTEX
@@ -88,6 +108,11 @@ def text(target):
     return "; ".join(t for _, t in target["reasons"])
 
 
+def tangent_joints(step, i):
+    """How many joints of face i with its neighbours are tangent (under `fusion_classes.TANGENT` degrees)."""
+    return sum(1 for j in step.neighbours(i) if (a := step.joint(i, j)) is not None and a < fcl.TANGENT)  # (0.0 is an angle: not `or`)
+
+
 def classify_file(path, original, min_area, max_faces):
     """([{class, kind, area, point, why}], faces): the flat and cylindrical faces of `path` of `min_area` mm2 and over that have a point
     on them, and the number of faces of the file; rows is None for a file of more than `max_faces` faces."""
@@ -101,8 +126,7 @@ def classify_file(path, original, min_area, max_faces):
             if point is not None and on(step, i, point):
                 label = cs.label(facts)
                 around = step.neighbours(i)
-                # a blend corner: two or more joints with the neighbours are tangent (under `fusion_classes.TANGENT`) and a cone, torus, sphere or free-form face is near
-                tangent = sum(1 for j in around if (a := step.joint(i, j)) is not None and a < fcl.TANGENT)  # (0.0 is an angle: not `or`)
+                tangent = tangent_joints(step, i)  # a blend corner: two or more of them, and a cone, torus, sphere or free-form face near
                 twin_of, distance = orig.locate(point)  # the face of the original at this place: what the same surface is there, whole
                 rows.append({"class": label, "kind": step.kind(i), "area": step.area(i), "point": point, "why": why(label, step.kind(i), facts),
                              "blend": tangent >= 2 and facts["curved_near"], "tangent": tangent, "joint": facts["worst_joint"], "index": i,
@@ -111,6 +135,12 @@ def classify_file(path, original, min_area, max_faces):
                              "orig_kind": orig.kind(twin_of) if twin_of is not None and distance <= NEAR * orig.diagonal else "",
                              "orig_area": orig.area(twin_of) if twin_of is not None and distance <= NEAR * orig.diagonal else 0.0})
     return rows, len(step.faces)
+
+
+def small_first(pool, files, rng):
+    """`pool` ([(file, row)]) in random order, a row of a small file before one of a big one: the weight of a row is 1 / (rows of its file)^2,
+    so that a file weighs 1 / its rows: keys exponential with that rate, smallest first (Efraimidis and Spirakis)."""
+    return sorted(pool, key=lambda p: -math.log(1.0 - rng.random()) * len(files[p[0]]) ** 2)
 
 
 def draw(files, quota, per_file, seed, same_files=False):
@@ -124,9 +154,7 @@ def draw(files, quota, per_file, seed, same_files=False):
         quota = dict(quota, S=0, F=0)
     for c in CLASSES:
         pool = [(name, r) for name in sorted(files) for r in files[name] if bucket(r["class"]) == c]
-        # the weight of a row is 1 / (faces of its file)^2, so that a file weighs 1 / its faces: keys exponential with that rate, smallest first
-        # (Efraimidis and Spirakis)
-        order = sorted(pool, key=lambda p: -math.log(1.0 - rng.random()) * len(files[p[0]]) ** 2)
+        order = small_first(pool, files, rng)
         taken = 0
         for name, r in order:
             if (quota[c] is None or taken < quota[c]) and len(chosen[name]) < per_file:
@@ -162,10 +190,7 @@ def draw_strata(files, xs, s_blend, s_plain, curved, f, per_file, seed):
     is_x = lambda r: r["class"][0] == "X"  # noqa: E731
     is_blend = lambda r: r["class"] == "S" and r["blend"]  # noqa: E731
 
-    def order(pool):
-        # the weight of a row is 1 / (faces of its file)^2, so that a file weighs 1 / its faces: keys exponential with that rate, smallest first
-        # (Efraimidis and Spirakis)
-        return sorted(pool, key=lambda p: -math.log(1.0 - rng.random()) * len(files[p[0]]) ** 2)
+    order = lambda pool: small_first(pool, files, rng)  # noqa: E731
 
     def take(name, r, stratum, **more):
         if len(chosen[name]) < per_file and (name, r["index"]) not in taken:
@@ -417,16 +442,194 @@ def paired(a):
                 out_faces.append({"point_mm": list(p[side]), "kind": steps[who].kind(t[who]), "area_mm2": steps[who].area(t[who]), "why": text(t)})
         for t in kept[1]:
             r = rows[side][0][t[side]] if t[side] is not None else rows[other][0][t[other]]
-            out_edges.append({"mid_mm": list(r["mid"]), "length_mm": r["length"], "kind": r["kind"], "why": text(t)})
+            out_edges.append(edge_entry(r, text(t)))
         write(os.path.join(a.out, os.path.splitext(os.path.basename(path))[0] + ".json"), os.path.basename(path), out_faces, out_edges)
     if lost:
         print("%d face targets have no point on the face (not written to either file)" % lost)
+
+
+def edge_entry(row, why):
+    """The target of an edge row. A B-spline is written `any`: Fusion reads one back as the arc, ellipse or curve of the conic it follows
+    (round 7: 14 of the 16 spline edges of two parts came back as another type), so the probe takes the edge whatever type it finds."""
+    return {"mid_mm": list(row["mid"]), "length_mm": row["length"], "kind": "any" if row["kind"] == "bspline" else row["kind"], "why": why}
 
 
 def write(path, name, faces, edges=()):
     with open(path, "w", encoding="utf-8") as f:
         json.dump({"schema": "solidify-probe-targets", "version": 1, "file": name, "frame": "step", "faces": faces, "edges": list(edges)}, f, indent=1)
         f.write("\n")
+
+
+EDGE_STRATA = ("c-chain", "d-spline", "e-blend", "a-line", "b-arc", "f-other")  # in the order they are drawn: the questions that are new first
+
+
+def tangent_blends(step):
+    """The faces of a blend corner (`blend` of `classify_file`): two or more tangent joints and a cone, torus, sphere or free-form face near."""
+    return {i for i in range(len(step.faces)) if tangent_joints(step, i) >= 2 and step.facts(i)["curved_near"]}
+
+
+def edge_boxes(rows):
+    """The boxes (min, max) of the edges of `rows`, one line each, to find the edges near a point without measuring them all."""
+    boxes = np.zeros((len(rows), 6))
+    for n, r in enumerate(rows):
+        box = Bnd_Box()
+        BRepBndLib.Add_s(r["edge"], box, False)
+        boxes[n] = list(box.CornerMin().Coord()) + list(box.CornerMax().Coord())
+    return boxes
+
+
+def edges_at(rows, boxes, point, slack):
+    """{n: distance} of the rows whose edge is within `slack` of `point` (the boxes first, then the exact distance)."""
+    p, found = np.array(point), {}
+    vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(*point)).Vertex()
+    for n in np.nonzero(np.all(boxes[:, :3] - slack <= p, axis=1) & np.all(boxes[:, 3:] + slack >= p, axis=1))[0]:
+        d = BRepExtrema_DistShapeShape(vertex, rows[n]["edge"])
+        if d.IsDone() and d.Value() <= slack:
+            found[int(n)] = d.Value()
+    return found
+
+
+def twins(rows, others, near):
+    """{n: m}: for each sharp row n of `rows` the sharp row m of `others` that the two ends and the middle of it are all within `near` of
+    (the nearest by the farthest of the three: the ends of a chord of a curved edge are on the edge, its middle is a sagitta off). The two
+    files are fits of one mesh, so `near` is `NEAR` of the diagonal, looser than the probe's own limit."""
+    boxes, found = edge_boxes(others), {}
+    for n, r in enumerate(rows):
+        if r["sharp"]:
+            curve = BRepAdaptor_Curve(r["edge"])
+            first, last = curve.FirstParameter(), curve.LastParameter()
+            seen = [edges_at(others, boxes, p, near) for p in (curve.Value(first).Coord(), r["mid"], curve.Value(last).Coord())]
+            same = [m for m in set(seen[0]) & set(seen[1]) & set(seen[2]) if others[m]["sharp"]]
+            if same:
+                found[n] = min(same, key=lambda m: max(s[m] for s in seen))
+    return found
+
+
+def classify_edges(path, original, min_edge, max_faces):
+    """([entry], skips, faces) for the sharp edges of `path` that have an edge of `original` at the same place (`twins`): an entry per edge
+    of the original, so that none is drawn twice. The stratum of an entry, `EDGE_STRATA`: `c-chain` two or more edges of ours where the
+    original has one and their lengths add up to its (the entry is the longest of them: the chord a Fusion user would pick), `d-spline` one
+    B-spline edge of ours of the same length as the original's edge, `e-blend` one edge that has a face of a blend corner at its side
+    (`tangent_blends`), `a-line` one straight edge between two planes, `b-arc` one arc or circle between a plane and a cylinder; each one at
+    least `min_edge` mm long (the chain by its sum); `f-other` every other single edge (a circle between a plane and a cone, a straight edge
+    against a cylinder or a free-form face), so that no edge with a twin is left out unseen. `skips`: the sharp edges of `min_edge` mm that
+    have no twin, and the twins of another length. rows is None for a file of more than `max_faces` faces."""
+    step = fcl.Step.read(path)
+    if len(step.faces) > max_faces:
+        return None, None, len(step.faces)
+    orig = fcl.Step.read(original)
+    rows, orows, near = edge_rows(step)[0], edge_rows(orig)[0], NEAR * orig.diagonal
+    twin, blends, entries = twins(rows, orows, near), tangent_blends(step), []
+    skips = collections.Counter({"no twin": sum(1 for n, r in enumerate(rows) if r["sharp"] and r["length"] >= min_edge and n not in twin)})
+    by = collections.defaultdict(list)
+    for n, m in twin.items():
+        by[m].append(n)
+    for m, ns in sorted(by.items()):
+        o, r = orows[m], rows[max(ns, key=lambda n: rows[n]["length"])]
+        total = sum(rows[n]["length"] for n in ns)
+        sides = sorted(step.kind(i) for i in r["sides"])
+        if abs(total - o["length"]) > SIZE * max(total, o["length"]) + near:
+            skips["length differs"] += 1
+        elif total < min_edge:
+            continue
+        else:
+            stratum = ("c-chain" if len(ns) > 1 else "d-spline" if r["kind"] == "bspline" else "e-blend" if blends & set(r["sides"]) else "a-line" if r["kind"] == "line" and sides == ["plane", "plane"]
+                       else "b-arc" if r["kind"] in ("arc", "circle") and sides == ["cylinder", "plane"] else "f-other")
+            entries.append({"stratum": stratum, "ours": r, "original": o, "pieces": len(ns), "chain_mm": total, "sides": sides, "blend": bool(blends & set(r["sides"]))})
+    return entries, skips, len(step.faces)
+
+
+def draw_edges(files, quota, per_file, seed):
+    """{file: [entries]} from `files` ({file: entries}): for each stratum of `EDGE_STRATA`, in that order, `quota` entries in random order, an
+    entry of a small file before one of a big one, at most `per_file` for a file (`random.Random(seed)`: the same seed gives the same list)."""
+    rng, chosen = random.Random(seed), collections.defaultdict(list)
+    for stratum in EDGE_STRATA:
+        taken = 0
+        for name, e in small_first([(name, e) for name in sorted(files) for e in files[name] if e["stratum"] == stratum], files, rng):
+            if taken < quota and len(chosen[name]) < per_file:
+                chosen[name].append(e)
+                taken += 1
+    return chosen
+
+
+def edge_targets_of(entries, side):
+    """The edge targets of a file, in the order of `entries`: the k-th of `original` is the edge of the original at the place of the k-th of
+    `ours` (written with `ours_mid_mm`, `ours_length_mm`). `any`: Fusion gives some of our curves back as another type."""
+    out = []
+    for e in entries:
+        r, o = e["ours"], e["original"]
+        why = "%s: nostro %s%s, originale %s" % (e["stratum"], r["kind"], " (catena di %d)" % e["pieces"] if e["pieces"] > 1 else "", o["kind"])
+        row = o if side == "original" else r
+        extra = {"ours_mid_mm": list(r["mid"]), "ours_length_mm": r["length"]} if side == "original" else {}
+        out.append({"mid_mm": list(row["mid"]), "length_mm": row["length"], "kind": "any", "why": why, "stratum": e["stratum"], "kind_found": row["kind"],
+                    "ours_kind": r["kind"], "orig_kind": o["kind"], "blend": e["blend"], "pieces": e["pieces"], "chain_mm": e["chain_mm"], "faces": e["sides"], **extra})
+    return out
+
+
+def edges(a):
+    files, skipped, skips = {}, [], {}
+    for ours, original in zip(a.files[::2], a.files[1::2]):
+        entries, skip, faces = classify_edges(ours, original, a.min_edge_mm, a.max_faces)
+        if entries is None:
+            skipped.append("%s (%d)" % (os.path.basename(ours), faces))
+        else:
+            files[ours], skips[ours] = entries, skip
+    chosen = draw_edges(files, a.per_stratum, a.per_file, a.seed)
+    counts = lambda rows: collections.Counter(e["stratum"] for e in rows)  # noqa: E731
+    line = lambda name, t, h, s: "%-40s %s  %s" % (name[:40], "  ".join("%3d of %-3d" % (t[c], h[c]) for c in sorted(EDGE_STRATA)), s)  # noqa: E731
+    table = ["%-40s %s  %s" % ("file (chosen of the edges of the stratum it has)", "  ".join("%-10s" % c for c in sorted(EDGE_STRATA)), "skipped: no twin / length differs")]
+    table += [line(os.path.basename(n), counts(chosen.get(n, [])), counts(files[n]), "%d / %d" % (skips[n]["no twin"], skips[n]["length differs"])) for n in sorted(files)]
+    every = [e for rows in files.values() for e in rows]
+    table.append(line("ALL", counts([e for rows in chosen.values() for e in rows]), counts(every), "%d / %d" % tuple(sum(s[k] for s in skips.values()) for k in ("no twin", "length differs"))))
+    if skipped:
+        table.append("left out, more than %d faces: %s" % (a.max_faces, ", ".join(skipped)))
+    print("\n".join(table))
+    os.makedirs(a.out, exist_ok=True)
+    with open(os.path.join(a.out, "edges.out"), "w", encoding="utf-8") as f:
+        f.write("\n".join(table) + "\n")
+    for path, rows in chosen.items():
+        stem = os.path.splitext(os.path.basename(path))[0]
+        stem = stem[:-len("__ours")] if stem.endswith("__ours") else stem
+        for side in ("ours", "original"):
+            write(os.path.join(a.out, "%s__%s.json" % (stem, side)), "%s__%s.step" % (stem, side), [], edge_targets_of(rows, side))
+
+
+def check_edges(a):
+    """Every edge target of the kit must land on an edge of its file: the point on it and the length as the target says (within `ON` of the
+    diagonal, the probe's limit), the declared kind the kind found unless it is `any`; and the files of a part must pair up: as many edge
+    targets in `NAME__original.json` as in `NAME__ours.json`, each of the same stratum."""
+    folder = os.path.join(a.kit, "targets")
+    folder = folder if os.path.isdir(folder) else a.kit
+    total = bad = 0
+    for jf in sorted(os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(".json")):
+        with open(jf, encoding="utf-8") as f:
+            data = json.load(f)
+        path = os.path.join(a.steps or a.kit, data["file"])
+        if data.get("edges") and not os.path.exists(path):
+            total, bad = total + len(data["edges"]), bad + len(data["edges"])
+            print("  no STEP file %s for its %d edge targets" % (data["file"], len(data["edges"])))
+            continue
+        if data.get("edges"):
+            step = fcl.Step.read(path)
+            rows, slack = edge_rows(step)[0], ON * step.diagonal
+            boxes = edge_boxes(rows)
+        for k, t in enumerate(data.get("edges", []), 1):  # the report numbers the targets from 1
+            near = edges_at(rows, boxes, t["mid_mm"], slack)
+            n = min(near, key=near.get) if near else None
+            ok = n is not None and t["kind"] in ("any", rows[n]["kind"]) and abs(rows[n]["length"] - t["length_mm"]) <= slack
+            total += 1
+            if not ok:
+                bad += 1
+                print("  %s edge target %d: declared %s, %s" % (data["file"], k, t["kind"], "no edge there" if n is None else "found %s of %.6g mm (asked %.6g)" % (rows[n]["kind"], rows[n]["length"], t["length_mm"])))
+        twin_path = jf.replace("__ours.json", "__original.json")
+        if jf.endswith("__ours.json") and os.path.exists(twin_path):
+            with open(twin_path, encoding="utf-8") as f:
+                strata = lambda d: [t.get("stratum") for t in d.get("edges", [])]  # noqa: E731
+                if strata(json.load(f)) != strata(data):
+                    bad += 1
+                    print("  %s: the edge targets of the original do not pair with ours (count or stratum)" % os.path.basename(twin_path))
+    print("TOTAL edge targets %d, bad %d" % (total, bad))
+    return bad
 
 
 def census(a):
@@ -491,6 +694,24 @@ def main():
         if len(a.files) % 2:
             ap.error("the files go in pairs: OURS.step ORIGINAL.step")
         census(a)
+    elif sys.argv[1:2] == ["edges"]:
+        ap = argparse.ArgumentParser(prog="kit_targets.py edges", description="the sharp edges of our files, with the edge of the CAD's file at the same place")
+        ap.add_argument("files", nargs="+", help="OURS.step ORIGINAL.step, in pairs")
+        ap.add_argument("--out", required=True)
+        ap.add_argument("--seed", type=int, default=1)
+        ap.add_argument("--per-stratum", type=int, default=80, help="the most edges of a stratum over all the files (default 80)")
+        ap.add_argument("--per-file", type=int, default=40, help="the most edges for a file (default 40)")
+        ap.add_argument("--min-edge-mm", type=float, default=2.0, help="mm: the shortest edge, a chain by its sum (the probe's limit, 2)")
+        ap.add_argument("--max-faces", type=int, default=5000, help="a file with more faces is left out (default 5000)")
+        a = ap.parse_args(sys.argv[2:])
+        if len(a.files) % 2:
+            ap.error("the files go in pairs: OURS.step ORIGINAL.step")
+        edges(a)
+    elif sys.argv[1:2] == ["check-edges"]:
+        ap = argparse.ArgumentParser(prog="kit_targets.py check-edges", description="every edge target of a kit lands on an edge of its file")
+        ap.add_argument("kit", help="the kit folder: NAME.step files and targets/NAME.json (or the JSON files themselves, with --steps)")
+        ap.add_argument("--steps", help="the folder of the STEP files if it is not the kit folder")
+        sys.exit(1 if check_edges(ap.parse_args(sys.argv[2:])) else 0)
     else:
         ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
         ap.add_argument("old")

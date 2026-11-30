@@ -257,3 +257,51 @@ folds, wanders after every weight or cannot reach the tolerance is written as it
 
 Not verified: Fusion on files with chord-following surfaces; Fusion on B-spline edge curves of the models other than the
 model F.
+
+## Profile fits: a curve in place of a strip of facets (design study, nothing built)
+
+The question was whether fitting the profile of a face (a circle, an ellipse or a cubic spline, swept along a line or round an axis) would close
+the chains of round 8 of the Fusion probe: a face that the CAD has with one edge is a strip of facets here and its edge is 9 to 19 chords (a
+chamfer of 0.2 mm works on 22% of those edges of ours and on 69% of the same edges of the CAD). The answer is that it is not the first thing to build.
+The numbers are those of the 29 parts of that round at the medium mesh, with an instrumented copy of the program kept outside the repository:
+16,629 triangles end as faces of their own.
+
+- **What the CAD has under them**: analytic faces 62% (cylinder 32%, cone 15%, torus 12%, sphere 2%), free-form faces that are no extrusion 19% (blends
+  and sweeps: the two B-spline faces of the part-33, 1,024 triangles, one a tube of about 1 mm radius along a curve), free-form extrusions 19%
+  (15 faces of three parts: 1,397 triangles in the part-34, 1,688 in two hotends that are one part twice). An analytic curve explains the corners of 69%
+  of the 395 chains of the kit and a free spline the rest, which are no conics (the study of the chains in `rounds-design.md`).
+- **Where they stop** (the last stage a triangle reaches): a face was found and lost to its own edge 27% (the chords are farther from it than the cap
+  allows: two thirds of the crossings that fail are two cylinders that graze, fragments of one fillet; 26% of their triangles end against loose
+  triangles, where chords cannot be avoided); no analytic family fits the neighbourhood 26%; a fit that `settle` refuses 25% (2,082 of them the free-form
+  extrusions: the fit finds a cylinder or a cone that is not within the limit); a march from a circle refused 10% (the group is right: a chamfer cone of 123
+  units, a line at 45 degrees; both its rings are dropped as arcs that go on in a cut, its straight ends lying against loose triangles of the next
+  chamfer; marching the failed seeds again changes nothing, letting a cone end against loose triangles as a torus may takes 388 of 16,629 and
+  raises one part's declared uncertainty fourfold); a free-form wall refused 9%. Of the 80 chains of ours in
+  round 8 the nearest facets went through "no family fits" 63 times, a chord-edge loss 45, a fit not settled 15 and a refused wall end 8: a profile
+  fit reaches 10% of the chains at the most. The part-27 part is 24 faces of the CAD that are all cones (tilted axes) and cylinders.
+- **What the free-form walls (`extrusion.rs`) refuse**: an end against a plane that is neither square nor parallel to the axis, against a surface of
+  another axis (the part-34: 1,391 of its loose triangles), and any chord (`classify` and `alive_of` exclude them); `crossing_segment` has two
+  lines that leave the extrusions out. The wall of a synthetic spline plate is found for 4 of 10 meshes (3 faces) and is 375 to 746 faces for the
+  others, the same at scales of 0.1 and 10; the cause is traced: a few units are 2.3 to 9.9 tolerances off the curve through its own corners (the
+  limit is 1.5), they are dropped, and the slanted edges they leave make the end test refuse the whole wall. A limit of 12 gives 7 of the 10 meshes
+  and changes nothing on the 29 parts (tried, not kept).
+- **Closing a face that is a profile**: its straight edges are `Boundary::Line`; its edge against a plane that is not parallel to the axis is the
+  control points of the profile moved along the axis onto the plane (an affine map, exact, no iteration, as `profile_segment` does for a plane square
+  to it, which is the same map), good while the move of a corner stays under the node move (`|n.e| >= 1/MAX_MOVE`); against a surface of another
+  axis it is `crossing_segment` (Newton to both surfaces, a spline thinned to a quarter of the tolerance); against loose triangles it can only be
+  the chords. A wall written by hand with two oblique ends opens in OpenCASCADE as one valid solid, its volume on the mesh is 1.3e-4 from the closed
+  form, and a fillet of 1 mm and a chamfer of 0.2 mm work on both its edges (OpenCASCADE's own volume of such B-spline faces is off by up to 3%).
+- **In Fusion** (round 8, chamfer 0.2 / fillet 1): our chains of straight edges 10/52 and 21/52, the CAD's arcs at the same places 35/51 and 43/51, its
+  NURBS edges 16/27 and 11/27; our B-spline edges that Fusion reads back as elliptical arcs 32/40 and 33/40, those it keeps as NURBS 5/10 and 2/10.
+  A conic written as a B-spline is already an arc in Fusion in most cases (44 of 54), so an `ELLIPSE` (as OpenCASCADE writes it, bare, in
+  `EDGE_CURVE` and under a `SURFACE_OF_LINEAR_EXTRUSION`, no `TRIMMED_CURVE`) would remove only the 10 that are not. Not measured: how Fusion reads an
+  extrusion over an `ELLIPSE`, and the same edge as a strip of chords, as a fitted profile and as the analytic curve in one file.
+- **Order**, if it is taken up: the end of a free-form wall against an oblique plane and against a cylinder of another axis first (about 200 lines
+  and the tests; the part-34 would fall from 2,088 faces by about 1,400, counted from its triangles, and nothing would change in Fusion because it has no
+  chain among the targets), then the
+  wall found by the fit (a fifth family after the torus, about 400 lines; the faces next to it would still be free-form or loose, so most of its
+  edges would be chords), `ELLIPSE` last. What the chains need first is the analytic search: the fragments of one fillet that graze, the rings of a
+  chamfer cone that a cut takes away, the neighbourhoods of the fit that hold more than one small face (a third, smaller neighbourhood of 8 units made
+  it worse: 16,818 loose triangles for 16,629). Every limit of such a change is a multiple of the
+  tolerance or of the boundary limit, the number of corners that tells a curve (`2n > 3c`) or an angle (twenty degrees a chord), and it is tried on
+  the scaled, turned, moved, finer and coarser forms; the declared uncertainty is four times the farthest corner or curve from its two surfaces, as it is.

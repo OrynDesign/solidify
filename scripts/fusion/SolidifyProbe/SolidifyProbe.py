@@ -37,6 +37,7 @@ except Exception:
     pass
 
 TITLE = "SolidifyProbe"
+HEARTBEAT_S = 5.0  # in a long phase (scan, search for the targets) the window and the progress file move at least this often: a window that stays still for minutes is taken for a block
 SCRIPT_BUG = "errore dello script, non dei modelli"
 
 
@@ -274,9 +275,14 @@ def rollback_timeline(design, count):
         timeline.deleteAllAfterMarker()
 
 
+def geometry_type(geometry):
+    """The name of the API class of a surface or curve (`adsk::core::NurbsCurve3D`, `Ellipse3D`...): the `altro` and `nurbs` of the report say what it is. None for no geometry."""
+    return getattr(geometry, "objectType", None)
+
+
 def face_surface_info(surface):
     kind = SURFACE.get(surface.surfaceType, "altro")
-    info = {"type": kind}
+    info = {"type": kind, "geometry_type": geometry_type(surface)}
     if kind == "cilindro":
         info["radius_mm"] = L.cm_to_mm(_cast(adsk.core.Cylinder, surface).radius)
     elif kind == "cono":
@@ -398,6 +404,9 @@ class Run:
         self.unavailable = set()  # kinds of test that the control found unusable ("chamfer", "fillet", "pull")
         self.write_errors = []
         self.next_checkpoint = 0.0
+        self.last_beat = float("-inf")
+        self.where = (0, "")  # (index, file name) of the model in progress: the text of the window
+        self.edge_index = {}  # tempId -> index of the edges of the main body that the scan has read: the targets do not read them twice
 
     # --- reports and progress
 
@@ -465,6 +474,20 @@ class Run:
             self.progress.message = text
         except Exception:
             pass  # the dialog is cosmetic
+
+    def status(self, text):
+        """The window says what the model in progress is doing, and Fusion gets the chance to repaint it (and the user to press Cancel)."""
+        index, name = self.where
+        self.set_progress(index, 0.0, "Modello %d di %d: %s, %s. Non toccare Fusion." % (index + 1, len(self.files), name, text))
+        self.check_cancel()
+
+    def beat(self, event, text, **fields):
+        """A sign of life from a long phase: `status(text)` and a line `event` in the progress file, at most every HEARTBEAT_S seconds (the writes cost)."""
+        now = time.perf_counter()
+        if now - self.last_beat >= HEARTBEAT_S:
+            self.last_beat = now
+            self.status(text)
+            self.log.write(event, model=self.where[1], **fields)
 
     # --- the whole run
 
@@ -684,6 +707,7 @@ class Run:
         """One model, from its import to the close of its document. `resumed`: the report of a model that a block interrupted: it is
         imported again (the first import stays in the report) and goes on with the first test that the report does not have."""
         name = os.path.basename(path)
+        self.where = (index, name)
         model = resumed or {"file": name, "bytes": os.path.getsize(path), "status": "in_corso", "partial_reason": None, "import": {}, "geometry": {}, "sample": {"edges": [], "faces": [], "skipped": {}, "planned_tests": 0}}
         if resumed is None:
             self.report["models"].append(model)
@@ -843,7 +867,8 @@ class Run:
         chain_sizes, chain_of = [], {}
         pool_e = {c: [] for c in L.EDGE_CLASSES}
         pool_f = {c: [] for c in L.FACE_CLASSES}
-        self.scan_ticks, cut = 0, False
+        self.scan_ticks, self.scan_geo, cut = 0, geo, False
+        self.edge_index = {}
         for ci, bi, body in all_bodies(ctx.design):
             if cut:
                 break
@@ -887,12 +912,15 @@ class Run:
         self.log.write("scan_end", model=ctx.name, faces=geo["faces_total"], edges=geo["edges_total"])
         if cut:
             return []
+        self.checkpoint()  # the geometry read so far is on disk before the search for the targets, which can be slow enough to be stopped
         return self.choose_sample(ctx, model, body, pool_e, pool_f, chain_of)
 
     def scan_tick(self, deadline):
-        """Every 200 items of the scan: let Fusion breathe, honour Cancel, and say whether the time limit has passed."""
+        """Every 200 items of the scan: a sign of life (`beat`), let Fusion breathe, honour Cancel, and say whether the time limit has passed."""
         self.scan_ticks += 1
         if self.scan_ticks % 200 == 1:
+            g = self.scan_geo
+            self.beat("scan_progress", "scansione: facce %d di %d, spigoli %d di %d" % (g["faces_scanned"], g["faces_total"], g["edges_scanned"], g["edges_total"]), faces=g["faces_scanned"], faces_of=g["faces_total"], edges=g["edges_scanned"], edges_of=g["edges_total"])
             self.check_cancel()
             return deadline.expired()
         return False
@@ -913,6 +941,8 @@ class Run:
 
     def scan_edge(self, e, i, is_main, geo, pool_e, chain_sizes, chain_of, seen):
         tid = e.tempId
+        if is_main:
+            self.edge_index[tid] = i
         kind, degree = curve_info(e.geometry)
         cls = L.edge_class(kind, degree)
         geo["edges_by_class"][cls] = geo["edges_by_class"].get(cls, 0) + 1
@@ -963,7 +993,7 @@ class Run:
             for cand in [c for c in L.sample_order(pool_f[cls], lambda c: L.edge_key(c["point_mm"], c["area_mm2"])) if c["index"] not in used_f][: cfg["faces_per_class"]]:
                 f = body.faces.item(cand["index"])
                 info = face_surface_info(f.geometry)
-                rec = {"id": "%s#%d" % (cls, len(picked) + 1), "class": cls, "index": cand["index"], "point_mm": cand["point_mm"], "area_mm2": cand["area_mm2"], "edges": cand["edges"], "tests": {}}
+                rec = {"id": "%s#%d" % (cls, len(picked) + 1), "class": cls, "geometry_type": info["geometry_type"], "index": cand["index"], "point_mm": cand["point_mm"], "area_mm2": cand["area_mm2"], "edges": cand["edges"], "tests": {}}
                 if "radius_mm" in info:
                     rec["radius_mm"] = info["radius_mm"]
                 picked.append(rec)
@@ -1003,14 +1033,25 @@ class Run:
         box = bbox_mm(body)
         tol_cm = L.mm_to_cm(1e-4 * math.dist(box["min"], box["max"])) if box else -1.0  # the point is on the face within 1e-4 of the diagonal (the kit's notes)
         found, errors, total = {"edge": [], "face": []}, 0, 0
+        wanted = sum(len(asked[kind + "s"]) for kind in found if self.ops_for(kind))
+        info.update(only=only, total=wanted, found=0)  # what the report says if Cancel stops the search: how far it got
         for kind in ("edge", "face"):
-            if not self.ops_for(kind):
+            if not self.ops_for(kind) or not asked[kind + "s"]:  # the indices of thousands of faces are not read for a list of edges
                 continue
             collection = body.edges if kind == "edge" else body.faces
-            index_of = {collection.item(i).tempId: i for i in range(collection.count)}
+            index_of = dict(self.edge_index) if kind == "edge" else {}
+            read = set(index_of.values())  # a tempId costs ~11 ms on a big file: only the edges that the scan skipped (its stride) are read now
+            todo = [i for i in range(collection.count) if i not in read]
+            for n, i in enumerate(todo):  # thousands of calls on a big file: a sign of life from time to time
+                index_of[collection.item(i).tempId] = i
+                if n % 200 == 0:
+                    self.beat("target_index", "bersagli: leggo %s %d di %d" % ("gli spigoli" if kind == "edge" else "le facce", n, len(todo)), kind=kind, done=n, of=len(todo))
             for k, want in enumerate(asked[kind + "s"], 1):
                 total += 1
                 rec_id = "bersaglio-%s#%d" % ("spigolo" if kind == "edge" else "faccia", k)
+                self.status("cerco il bersaglio %d di %d" % (total, wanted))  # each search is one or two slow calls: say which, before it
+                self.log.write("target_search_start", model=name, kind=kind, k=total, of=wanted)  # a Fusion that stops inside the search leaves this as the last line
+                started = time.perf_counter()
                 try:
                     entity, turned, why = self.find_at(body, collection, index_of, want, kind, tol_cm)
                     rec = None if entity is None else self.target_record(ctx, body, entity, index_of[entity.tempId], kind, rec_id, chain_of)
@@ -1021,8 +1062,10 @@ class Run:
                     rec.update({"length_mm": want["length_mm"], "mid_mm": want["point_mm"]} if kind == "edge" else {"area_mm2": want["area_mm2"]})
                 else:
                     rec["target"] = dict(rec.get("target", {}), found=True, turned=turned)
-                rec["target"].update(index=k, why=want["why"])
+                rec["target"].update(index=k, why=want["why"], declared=want["kind"], asked_mm=want["length_mm" if kind == "edge" else "area_mm2"])  # the size asked (mm or mm2), next to the one found: the nearest is taken, never refused
                 found[kind].append(rec)
+                info["found"] += rec["target"]["found"]
+                self.log.write("target_search", model=name, kind=kind, k=total, of=wanted, seconds=round(time.perf_counter() - started, 3), found=rec["target"]["found"])
         if only and total and errors == total:
             only = False
             notes.append("la ricerca per posizione ha dato errore su tutti i bersagli: campione a caso")
@@ -1031,7 +1074,7 @@ class Run:
         return found["edge"], found["face"], only
 
     def find_at(self, body, collection, index_of, want, kind, tol_cm):
-        """The face (or edge) of `body` at the point of a target and of its kind, tried in the frame of the file and turned the way
+        """The face (or edge) of `body` at the point of a target and of its kind (any kind for "any"), tried in the frame of the file and turned the way
         Fusion turns a file whose axis up is Y (x, y, z of the file are x, z, -y in Fusion): (entity, turned, why not). The search is
         the component's, so what it finds in another body is left out: a tempId is only unique within its body, hence the check
         that the entity of the main body with that tempId is in the same place."""
@@ -1052,7 +1095,7 @@ class Run:
                     continue
                 name = curve_info(e.geometry)[0] if is_edge else SURFACE.get(e.geometry.surfaceType, "altro")
                 found_kind = (L.EDGE_KIND_OF if is_edge else L.FACE_KIND_OF).get(name, "other")
-                if found_kind == want["kind"]:
+                if want["kind"] in ("any", found_kind):
                     right.append(e)
                 else:
                     other_kinds.add(found_kind)
@@ -1067,7 +1110,7 @@ class Run:
         tools that pair by position work on it. An edge that cannot take the test (one face, a seam) is `unfit`, said and not tried."""
         if kind == "face":
             info = face_surface_info(e.geometry)
-            rec = {"id": rec_id, "class": SURFACE.get(e.geometry.surfaceType, "altro"), "index": index, "point_mm": pt_mm(e.pointOnFace), "area_mm2": L.cm2_to_mm2(e.area), "edges": e.edges.count, "tests": {}}
+            rec = {"id": rec_id, "class": SURFACE.get(e.geometry.surfaceType, "altro"), "geometry_type": info["geometry_type"], "index": index, "point_mm": pt_mm(e.pointOnFace), "area_mm2": L.cm2_to_mm2(e.area), "edges": e.edges.count, "tests": {}}
             if "radius_mm" in info:
                 rec["radius_mm"] = info["radius_mm"]
             return rec
@@ -1076,7 +1119,7 @@ class Run:
         cand = {"index": index, "length_mm": L.cm_to_mm(e.length), "point_mm": pt_mm(e.pointOnEdge), "tid": e.tempId, "curve": name, "degree": degree}
         rec, reason = self.describe_edge(ctx, body, cand, cls, chain_of, rec_id, strict=False)
         if rec is None:
-            rec = {"id": rec_id, "class": cls, "index": index, "point_mm": cand["point_mm"], "length_mm": cand["length_mm"], "tests": {}, "target": {"unfit": reason}}
+            rec = {"id": rec_id, "class": cls, "curve": name, "geometry_type": geometry_type(e.geometry), "index": index, "point_mm": cand["point_mm"], "length_mm": cand["length_mm"], "tests": {}, "target": {"unfit": reason}}
         return rec
 
     def describe_edge(self, ctx, body, cand, cls, chain_of, label, strict=True):
@@ -1113,6 +1156,7 @@ class Run:
             "id": label,
             "class": cls,
             "curve": cand["curve"],
+            "geometry_type": geometry_type(e.geometry),
             "degree": cand["degree"],
             "index": cand["index"],
             "point_mm": cand["point_mm"],

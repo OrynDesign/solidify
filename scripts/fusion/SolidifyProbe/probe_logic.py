@@ -19,7 +19,7 @@ import zlib
 
 SCHEMA = "solidify-fusion-probe"
 SCHEMA_VERSION = 1
-SCRIPT_VERSION = "1.1"
+SCRIPT_VERSION = "1.3"
 
 # ---------------------------------------------------------------------------------------------- units
 
@@ -203,12 +203,13 @@ def list_step_files(folder):
 # ---------------------------------------------------------------------------------------------- targets
 
 TARGETS_SCHEMA = "solidify-probe-targets"
-FACE_KINDS = ("plane", "cylinder", "cone", "torus", "sphere", "bspline", "other")  # kit_targets.py writes "bspline" for a free-form face
-EDGE_KINDS = ("line", "circle", "arc", "bspline", "other")
+# "any": the entity at the point whatever type Fusion gives it (it turns a B-spline that is a conic arc into an arc, an ellipse...); the report keeps both types
+FACE_KINDS = ("plane", "cylinder", "cone", "torus", "sphere", "bspline", "other", "any")  # kit_targets.py writes "bspline" for a free-form face
+EDGE_KINDS = ("line", "circle", "arc", "bspline", "other", "any")
 # the names of the probe (surface and curve types of Fusion) -> the `kind` of a targets file; anything else is "other"
 FACE_KIND_OF = {"piano": "plane", "cilindro": "cylinder", "cono": "cone", "toro": "torus", "sfera": "sphere", "nurbs": "bspline"}
 EDGE_KIND_OF = {"line": "line", "circle": "circle", "arc": "arc", "nurbs": "bspline", "polyline": "bspline"}
-CLASS_OF_KIND = {"plane": "piano", "cylinder": "cilindro", "cone": "cono", "torus": "toro", "sphere": "sfera", "other": "altro", "line": "segmento", "circle": "cerchio", "arc": "arco", "bspline": "nurbs"}
+CLASS_OF_KIND = {"plane": "piano", "cylinder": "cilindro", "cone": "cono", "torus": "toro", "sphere": "sfera", "other": "altro", "line": "segmento", "circle": "cerchio", "arc": "arco", "bspline": "nurbs", "any": "altro"}
 
 
 def targets_path(name, cfg, input_dir):

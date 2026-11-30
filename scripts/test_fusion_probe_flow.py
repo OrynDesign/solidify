@@ -250,6 +250,23 @@ class FullRunTests(FlowCase):
         self.assertEqual(self.report()["status"], "completo")
 
 
+class GeometryTypeTests(FlowCase):
+    def test_every_record_of_the_sample_names_the_api_class_of_its_geometry(self):
+        self.add_models("good.step")
+        fake.STATE["scenarios"] = {"good.step": fake.Scenario(extra_edges=3)}
+        self.go()
+        sample = self.report()["models"][0]["sample"]
+        curve = {"cerchio": "adsk::core::Circle3D", "segmento": "adsk::core::Line3D", "polilinea": "adsk::core::NurbsCurve3D"}
+        surface = {"piano": "adsk::core::Plane", "cilindro": "adsk::core::Cylinder"}
+        self.assertEqual({e["class"] for e in sample["edges"]}, set(curve))
+        for e in sample["edges"]:
+            self.assertEqual(e["geometry_type"], curve[e["class"]])
+            self.assertEqual([f["geometry_type"] for f in e["faces"]], [surface[f["type"]] for f in e["faces"]])
+        self.assertEqual({f["class"] for f in sample["faces"]}, set(surface))
+        for f in sample["faces"]:
+            self.assertEqual(f["geometry_type"], surface[f["class"]])
+
+
 class ControlTests(FlowCase):
     def test_a_chamfer_that_fails_on_the_control_block_is_the_scripts_fault(self):
         self.add_models("good.step")
@@ -296,6 +313,43 @@ class ControlTests(FlowCase):
         self.assertEqual(good["summary"]["planned"], good["summary"]["tried"])
         self.assertGreater(good["summary"]["tried"], 0)
         self.assertEqual(r["status"], "completo")
+
+
+class HeartbeatTests(FlowCase):
+    """Round 7: a file of 16,599 faces gave minutes of a window that did not change and a progress file that said nothing (the scan, then the
+    search for the targets), and the maintainer took a working Fusion for a block. The fake clock moves with the items read and the searches."""
+
+    def test_the_scan_of_a_big_file_changes_the_window_and_writes_a_line_every_few_seconds(self):
+        self.fake_time()
+        self.add_models("big.step")
+        fake.STATE["scenarios"] = {"big.step": fake.Scenario(extra_edges=3000)}
+        fake.CLOCK["per_item"] = 0.01  # 30 s of scan, a tick (200 items) is 2 s
+        self.go(time_limit_s=3600)
+        lines = self.progress()
+        beats = [ln for ln in lines if ln["event"] == "scan_progress"]
+        self.assertTrue(5 <= len(beats) <= 8, len(beats))  # 30 s at one line every 5 s or a little more: not one per tick
+        self.assertEqual([b["edges"] for b in beats], sorted(b["edges"] for b in beats))
+        self.assertEqual((beats[-1]["faces"], beats[-1]["faces_of"], beats[-1]["edges_of"], beats[-1]["model"]), (7, 7, 3014, "big.step"))
+        texts = [t for t in fake.STATE["texts"] if "scansione" in t]
+        self.assertEqual(len(texts), len(beats))
+        self.assertTrue(texts[-1].startswith("Modello 1 di 1: big.step, scansione: facce 7 di 7, spigoli "), texts[-1])
+        inside = [ln["wall"] for ln in lines[next(i for i, ln in enumerate(lines) if ln["event"] == "scan_start") : next(i for i, ln in enumerate(lines) if ln["event"] == "scan_end") + 1]]
+        self.assertLessEqual(max(b - a for a, b in zip(inside, inside[1:])), self.probe.HEARTBEAT_S + 2.5)  # no silence longer than that from the start of the scan to its end
+        self.assertEqual(self.report()["status"], "completo")
+
+    def test_a_small_file_writes_no_more_than_the_first_line_of_the_scan(self):
+        self.fake_time()
+        self.add_models("small.step")
+        self.go()
+        self.assertEqual([ln["event"] for ln in self.progress()].count("scan_progress"), 1)
+
+    def test_cancel_works_in_the_scan_too(self):
+        self.add_models("big.step")
+        fake.STATE["scenarios"] = {"big.step": fake.Scenario(extra_edges=3000)}
+        fake.STATE["cancel_after"] = 12
+        self.go()
+        self.assertEqual(self.report()["status"], "interrotto")
+        self.assertClean()
 
 
 class LimitsTests(FlowCase):
@@ -904,6 +958,25 @@ class TargetTests(FlowCase):
         self.assertEqual(m["sample"]["edges"][1]["target"]["reason"], "nessuno spigolo nel punto")
         self.assertEqual((m["targets"]["total"], m["targets"]["found"], m["summary"]["tried"]), (2, 1, 6))
 
+    def test_a_target_of_kind_any_is_found_whatever_type_fusion_gives_it_and_the_report_has_both_types(self):
+        self.add_models("good.step")
+        rim = {"mid_mm": [13, 10, 10], "length_mm": 18.85, "why": "rim of the hole"}
+        top = {"point_mm": [3, 3, 10], "why": "top face"}
+        self.write_targets("targets/good.json", edges=[dict(rim, kind="bspline"), dict(rim, kind="any"), dict(rim, kind="circle"), {"mid_mm": [10, 10, 10], "kind": "any", "why": "nothing there"}], faces=[dict(top, kind="any"), dict(top, kind="cone")])
+        self.go()
+        m = self.report()["models"][0]
+        edges, faces = m["sample"]["edges"], m["sample"]["faces"]
+        self.assertEqual([e["target"]["declared"] for e in edges], ["bspline", "any", "circle", "any"])
+        self.assertEqual([e["target"]["found"] for e in edges], [False, True, True, False])
+        self.assertEqual(edges[0]["target"]["reason"], "tipo diverso (trovato: circle)")  # a declared kind is as strict as ever
+        self.assertEqual((edges[1]["curve"], edges[1]["class"], edges[1]["geometry_type"]), ("circle", "cerchio", "adsk::core::Circle3D"))  # the type found, next to the one declared
+        self.assertEqual((edges[3]["target"]["reason"], edges[3]["class"]), ("nessuno spigolo nel punto", "altro"))
+        self.assertEqual(sorted(edges[1]["tests"]), sorted(edges[2]["tests"]))  # tried as the explicit one is
+        self.assertEqual([(f["target"]["declared"], f["target"]["found"]) for f in faces], [("any", True), ("cone", False)])
+        self.assertEqual((faces[0]["class"], faces[0]["geometry_type"]), ("piano", "adsk::core::Plane"))
+        self.assertEqual(faces[1]["target"]["reason"], "tipo diverso (trovato: plane)")
+        self.assertEqual((m["targets"]["total"], m["targets"]["found"]), (6, 3))
+
     def test_the_search_by_position_is_asked_in_centimetres(self):
         self.add_models("good.step")
         self.write_targets("targets/good.json", faces=[self.FACES[0]])  # the point is [3, 3, 10] mm
@@ -921,6 +994,141 @@ class TargetTests(FlowCase):
         self.assertEqual([f["target"]["found"] for f in faces], [False, True])
         self.assertEqual(faces[0]["target"]["reason"], "nessuna faccia nel punto")
         self.assertEqual(faces[1]["index"], 0)
+
+    def test_a_slow_search_says_which_target_it_is_on_before_and_writes_a_line_for_each_after(self):
+        self.fake_time()
+        self.add_models("good.step")
+        self.write_targets("targets/good.json", faces=self.FACES)
+        fake.CLOCK["per_find"] = 30.0  # as on a body of 16,599 faces: half a minute for a call; a target not found is searched in both frames
+        self.go(time_limit_s=3600)
+        lines = self.progress()
+        searches = [ln for ln in lines if ln["event"] == "target_search"]
+        self.assertEqual([(s["k"], s["of"], s["kind"], s["found"], s["seconds"]) for s in searches], [(1, 5, "face", True, 30.0), (2, 5, "face", True, 30.0), (3, 5, "face", False, 60.0), (4, 5, "face", False, 60.0), (5, 5, "face", True, 60.0)])
+        self.assertTrue(all(s["model"] == "good.step" for s in searches))
+        steps = [(ln["event"], ln["k"]) for ln in lines if ln["event"].startswith("target_search")]
+        self.assertEqual(steps, [(event, k) for k in range(1, 6) for event in ("target_search_start", "target_search")])  # a line BEFORE each search: a Fusion that stops inside it leaves that one last
+        self.assertEqual([(ln["kind"], ln["of"]) for ln in lines if ln["event"] == "target_search_start"], [("face", 5)] * 5)
+        self.assertEqual([t for t in fake.STATE["texts"] if "cerco" in t], ["Modello 1 di 1: good.step, cerco il bersaglio %d di 5. Non toccare Fusion." % k for k in range(1, 6)])
+        walls = [ln["wall"] for ln in lines[next(i for i, ln in enumerate(lines) if ln["event"] == "scan_end") : next(i for i, ln in enumerate(lines) if ln["event"] == "op_start" and ln["model"] == "good.step") + 1]]
+        self.assertLessEqual(max(b - a for a, b in zip(walls, walls[1:])), 60.5)  # from the end of the scan to the first test the longest silence is one target
+        self.assertEqual(self.report()["models"][0]["status"], "ok")
+
+    def big_body_with_a_target(self):
+        self.fake_time()
+        self.add_models("big.step")
+        fake.STATE["scenarios"] = {"big.step": fake.Scenario(extra_edges=1000)}
+        self.write_targets("targets/big.json", edges=[{"mid_mm": [13, 10, 10], "length_mm": 18.85, "kind": "circle", "why": "rim"}])
+
+    def test_the_listing_of_the_edges_of_a_big_body_is_not_silent(self):
+        self.big_body_with_a_target()
+        fake.CLOCK["per_item"] = 0.05  # 1,000 edges to list: 50 s that were silent
+        self.go(time_limit_s=3600, max_scan_edges=100)  # the scan skips most edges (its stride): the listing reads those
+        lines = self.progress()
+        self.assertGreaterEqual(len([ln for ln in lines if ln["event"] == "target_index"]), 4)
+        self.assertTrue(next(ln for ln in lines if ln["event"] == "target_search")["found"])
+
+    def test_the_edges_that_the_scan_has_read_are_not_read_again_for_the_targets(self):
+        reads, found = {}, {}
+        real = self.probe.Run.resolve_targets
+
+        def counted(run, *args):
+            before = fake.STATE["reads"]["edges"]
+            result = real(run, *args)
+            reads[run.cfg["max_scan_edges"]] = fake.STATE["reads"]["edges"] - before
+            return result
+
+        for stride in (20000, 100):  # the scan reads every edge / about one in eleven
+            fake.x_reset(folder=None)
+            self.big_body_with_a_target()
+            with mock.patch.object(self.probe.Run, "resolve_targets", counted):
+                self.go(time_limit_s=3600, max_scan_edges=stride)
+            edge = self.report()["models"][0]["sample"]["edges"][0]
+            found[stride] = (edge["index"], edge["target"]["found"], edge["length_mm"])
+        self.assertEqual(found[20000], found[100])  # the same target, the same place in the collection
+        self.assertTrue(found[100][1])
+        self.assertLess(reads[20000], 10)  # a few reads to find the target again: no listing
+        self.assertGreater(reads[100], 900)  # the edges that the stride skipped (about 1,000 of 1,000 + the block's own)
+
+    def test_cancel_is_honoured_while_the_edges_are_listed_and_while_a_target_is_searched(self):
+        for phase in ("leggo", "cerco"):  # the words of the window's text at that moment
+            fake.x_reset(folder=None)
+            self.big_body_with_a_target()
+            fake.CLOCK["per_item"] = 0.05
+            cancelled = property(lambda window, phase=phase: phase in getattr(window, "x_message", ""))
+            with mock.patch.object(fake.ProgressDialog, "wasCancelled", cancelled):
+                self.go(time_limit_s=3600, max_scan_edges=100)
+            self.assertEqual(self.report()["status"], "interrotto", phase)
+            self.assertEqual([ln["event"] for ln in self.progress()].count("target_search"), 0, phase)
+            t = self.report()["models"][0]["targets"]
+            self.assertEqual((t["total"], t["found"], t["only"]), (1, 0, True), phase)  # said even if the search never got to the end
+            self.assertIn("trovati 0 su 1", self.markdown())
+            self.assertNotIn("NON USATI", self.markdown())
+            self.assertClean()
+
+    def test_a_list_of_one_kind_does_not_read_the_indices_of_the_other_and_the_text_counts_what_is_searched(self):
+        reads = {}
+
+        def counted(real):
+            def resolve(run, *args):
+                before = dict(fake.STATE["reads"])
+                result = real(run, *args)
+                reads.update({k: fake.STATE["reads"][k] - before[k] for k in before})
+                return result
+
+            return resolve
+
+        edges = [{"mid_mm": [13, 10, 10], "length_mm": 18.85, "kind": "circle", "why": "rim"}, {"mid_mm": [13, 10, 0], "length_mm": 18.85, "kind": "any", "why": "the other rim"}]
+        for what, kwargs in (("edges", {"edges": edges}), ("faces", {"faces": self.FACES[:2]})):
+            fake.x_reset(folder=None)
+            self.add_models("good.step")
+            self.write_targets("targets/good.json", **kwargs)
+            with mock.patch.object(self.probe.Run, "resolve_targets", counted(self.probe.Run.resolve_targets)):
+                self.go()
+            self.assertEqual((reads["faces"] == 0, reads["edges"] == 0), (what == "edges", what == "faces"), (what, reads))
+            self.assertEqual([t for t in fake.STATE["texts"] if "cerco" in t], ["Modello 1 di 1: good.step, cerco il bersaglio %d di 2. Non toccare Fusion." % k for k in (1, 2)])
+            self.assertEqual(self.report()["models"][0]["targets"]["found"], 2)
+
+    def test_the_size_asked_is_in_the_target_next_to_the_one_found_and_a_far_one_is_still_taken(self):
+        self.add_models("good.step")
+        top = {"point_mm": [3, 3, 10], "kind": "plane", "why": "top face"}
+        self.write_targets("targets/good.json", faces=[dict(top, area_mm2=5.0), dict(top, area_mm2=None)], edges=[{"mid_mm": [13, 10, 10], "length_mm": 18.85, "kind": "circle", "why": "rim"}, {"mid_mm": [10, 10, 10], "kind": "line", "why": "nothing there"}])
+        self.go()
+        m = self.report()["models"][0]
+        far, none = m["sample"]["faces"]
+        self.assertEqual((far["target"]["found"], far["target"]["asked_mm"], none["target"]["asked_mm"]), (True, 5.0, None))
+        self.assertGreater(far["area_mm2"], 300)  # 5 asked, about 372 found: the nearest in size is taken and never refused, the report lets the analysis decide
+        rim, nothing = m["sample"]["edges"]
+        self.assertEqual((rim["target"]["asked_mm"], round(rim["length_mm"], 2)), (18.85, 18.85))
+        self.assertEqual((nothing["target"]["found"], nothing["target"]["asked_mm"]), (False, None))
+        self.assertNotIn("geometry_type", nothing)  # a target that was not found has no geometry
+
+    def test_a_block_in_the_search_leaves_the_geometry_on_disk_and_the_resume_skips_the_rest_of_the_model(self):
+        self.add_models("good.step")
+        self.write_targets("targets/good.json", faces=self.FACES)
+        saved = os.path.join(self.tmp.name, "at-death")
+
+        def dies(component, *args):
+            shutil.copytree(self.out, saved)  # a process that dies writes nothing more: the files as they are now
+            raise fake.ProcessDied()
+
+        with mock.patch.object(fake.Component, "findBRepUsingPoint", dies), warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)
+            with self.assertRaises(fake.ProcessDied):
+                self.probe.run({})
+            gc.collect()
+        shutil.rmtree(self.out)
+        shutil.copytree(saved, self.out)
+        m = self.report()["models"][0]
+        self.assertEqual((m["status"], m["import"]["ok"], m["geometry"]["faces_total"], m["geometry"]["edges_total"]), ("in_corso", True, 7, 14))  # what was read before the search
+        self.assertEqual(self.progress()[-1]["event"], "target_search_start")
+        self.restart_fusion()
+        self.go()
+        r = self.report()
+        self.assertEqual(len(fake.STATE["questions"]), 1)  # the report on disk is the one of an unfinished run of this kit
+        self.assertEqual((r["models"][0]["status"], r["hangs"][0]["op"], r["hangs"][0]["where"]), ("parziale", None, "target_search_start"))
+        self.assertIn("fuori da una prova (ultimo evento: target_search_start)", r["models"][0]["partial_reason"])
+        self.assertEqual(r["models"][0]["summary"]["tried"], 0)
+        self.assertClean()
 
     def test_when_the_search_by_position_fails_on_every_target_the_model_gets_the_random_sample(self):
         self.add_models("good.step")
@@ -944,6 +1152,7 @@ class TargetTests(FlowCase):
 # every member of Fusion's API that SolidifyProbe.py and the fake use: {class: members}; the names marked in NEWER are
 # not in the 2020 stubs and were checked on the live reference (help.autodesk.com, November 2026) instead
 API_USED = {
+    "core.Base": ["objectType"],
     "core.Application": ["get", "userInterface", "importManager", "documents", "activeDocument", "version", "getLastError"],
     "core.UserInterface": ["messageBox", "createFolderDialog", "createProgressDialog"],
     "core.FolderDialog": ["title", "initialDirectory", "showDialog", "folder"],

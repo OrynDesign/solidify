@@ -55,7 +55,7 @@ const RESOLVED: f64 = 0.3;
 /// A surface may end up this far from its corners, in tolerances, if it was no closer, and this much more than the
 /// distance it was at: the rule by which `regular` turns a surface.
 const BUDGET: f64 = 1.0;
-const SLACK: f64 = 1.05;
+pub(crate) const SLACK: f64 = 1.05;
 /// The most rows (a flat face is one, a cylinder two) that one surface is made tangent to together: a corner of three
 /// walls, or of two walls and a fillet, is four, the torus of a rounded corner (the top, the cylinder of the corner and the
 /// two strips of the edge) is seven; more is a surface among the facets of something it is no tangent to.

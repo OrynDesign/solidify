@@ -28,9 +28,10 @@ if fcl.HAVE_OCC:
     import numpy as np
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_NurbsConvert
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon, BRepBuilderAPI_NurbsConvert
     from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism
     from OCP.BRepTools import BRepTools_ReShape
     from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
     from OCP.TopAbs import TopAbs_EDGE
@@ -38,7 +39,7 @@ if fcl.HAVE_OCC:
     from OCP.TopoDS import TopoDS, TopoDS_Compound
     from OCP.BRep import BRep_Builder
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
-    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
+    from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
 
 PARTS = {  # name: (ours, original): the classes that follow are S x6, Xs x3, Xb x3, Fa x26 (the two caps and 24 facets)
     "box": lambda: (BRepPrimAPI_MakeBox(10.0, 14.0, 20.0).Shape(),) * 2,
@@ -87,6 +88,43 @@ def mixed():
     ours = compound(tfc.Shapes.capped(0.05), apart(BRepPrimAPI_MakeBox(10.0, 14.0, 20.0).Shape(), 100), apart(tfc.Shapes.prism(24, 5.0, 10.0), 200))
     original = compound(tfc.Shapes.capped(0.05), apart(BRepPrimAPI_MakeBox(10.0, 14.0, 20.0).Shape(), 100), apart(BRepPrimAPI_MakeCylinder(5.0, 10.0).Shape(), 200))
     return ours, original
+
+
+def prism(points, height=6.0):
+    """The polygon `points` (x, y) in the plane z = 0 raised to `height`: a side face for each of its edges, so a side with a vertex more is two faces in one plane."""
+    wire = BRepBuilderAPI_MakePolygon()
+    for x, y in points:
+        wire.Add(gp_Pnt(x, y, 0.0))
+    wire.Close()
+    return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(wire.Wire()).Face(), gp_Vec(0, 0, height)).Shape()
+
+
+def boss():
+    """A box of 20 by 14 by 10 with a cylinder of radius 3 and height 5 standing on it: 12 straight edges between planes and 2 circles between a plane and a cylinder."""
+    return BRepAlgoAPI_Fuse(BRepPrimAPI_MakeBox(20.0, 14.0, 10.0).Shape(), BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(10, 7, 10), gp_Dir(0, 0, 1)), 3.0, 5.0).Shape()).Shape()
+
+
+def corner_blend():
+    """A box of 20 by 14 by 10 with the three edges at one corner rounded (r 2): the three planes of the corner are blend faces (two tangent joints and the corner patch near)."""
+    box = BRepPrimAPI_MakeBox(20.0, 14.0, 10.0).Shape()
+    fillet, edges = BRepFilletAPI_MakeFillet(box), TopExp_Explorer(box, TopAbs_EDGE)
+    while edges.More():
+        edge = TopoDS.Edge(edges.Current())
+        if min(BRepAdaptor_Curve(edge).Value(u).Distance(gp_Pnt(0, 0, 0)) for u in (0.0, BRepAdaptor_Curve(edge).LastParameter())) < 1e-9:
+            fillet.Add(2.0, edge)
+        edges.Next()
+    fillet.Build()
+    return fillet.Shape()
+
+
+EDGE_PARTS = {  # name: (ours, original)
+    "chain": lambda: (prism([(0, 0), (7, 0), (13, 0), (20, 0), (20, 10), (0, 10)]), prism([(0, 0), (20, 0), (20, 10), (0, 10)])),  # the side y = 0 in three faces: its top and bottom edges are chains of 3
+    "boss": lambda: (boss(),) * 2,
+    "blend": lambda: (corner_blend(),) * 2,
+    "spline": lambda: (BRepBuilderAPI_NurbsConvert(boss(), True).Shape(), boss()),  # every curve of ours a B-spline: the 2 circles are B-spline edges where the original has circles
+}
+# chain 2; spline 2 and the 12 straight edges between B-spline faces; blend: 6 straight edges of the three blend planes + 3 arcs where the rounds end; boss 12 + 3 of the blend + 10 of the chain box
+EDGE_WANT = {"c-chain": 2, "d-spline": 2, "e-blend": 9, "a-line": 25, "b-arc": 2, "f-other": 12}
 
 
 @unittest.skipUnless(fcl.HAVE_OCC, "OpenCASCADE is not installed (pip install cadquery-ocp numpy)")
@@ -240,6 +278,99 @@ class Census(unittest.TestCase):
 
 
 @unittest.skipUnless(fcl.HAVE_OCC, "OpenCASCADE is not installed (pip install cadquery-ocp numpy)")
+class Edges(unittest.TestCase):
+    kit = Census.kit
+
+    def run_main(self, *argv):
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown), mock.patch.object(sys, "argv", ["kit_targets.py", *argv]):
+            try:
+                kt.main()
+                code = 0
+            except SystemExit as stop:
+                code = stop.code
+        return code, shown.getvalue()
+
+    def run_edges(self, args, out, scale=1.0, *more):
+        code, shown = self.run_main("edges", "--out", out, "--min-edge-mm", str(2 * scale), "--per-stratum", "99", "--per-file", "99", *more, *args)
+        targets = {}
+        for name in sorted(n for n in os.listdir(out) if n.endswith(".json")):
+            with open(os.path.join(out, name), encoding="utf-8") as f:
+                targets[name] = json.load(f)
+        return targets, shown
+
+    def test_the_strata_of_edges_each_target_on_an_edge_of_its_file_and_the_original_paired_at_three_sizes_and_turned(self):
+        signatures = []
+        for scale, turn in ((0.1, 0.64), (1.0, 0.0), (10.0, 0.64)):
+            with tempfile.TemporaryDirectory() as folder:
+                targets, shown = self.run_edges(self.kit(folder, scale, turn, EDGE_PARTS), os.path.join(folder, "t"), scale)
+                self.assertEqual(collections.Counter(t["stratum"] for n, d in targets.items() if n.endswith("__ours.json") for t in d["edges"]), EDGE_WANT, shown)
+                self.assertEqual(sorted(targets), sorted("%s__%s.json" % (n, side) for n in EDGE_PARTS for side in ("ours", "original")), shown)
+                for name, data in targets.items():
+                    self.assertEqual((data["schema"], data["file"], data["faces"]), ("solidify-probe-targets", name.replace(".json", ".step"), []))
+                    self.assertEqual({t["kind"] for t in data["edges"]}, {"any"})
+                with open(os.path.join(folder, "t", "edges.out"), encoding="utf-8") as f:
+                    self.assertEqual(f.read(), shown)
+                code, checked = self.run_main("check-edges", os.path.join(folder, "t"), "--steps", folder)
+                self.assertEqual((code, checked.strip()), (0, "TOTAL edge targets %d, bad 0" % (2 * sum(EDGE_WANT.values()))), checked)
+                for part in EDGE_PARTS:  # the k-th target of the original is the one of ours at the same place
+                    ours, original = targets[part + "__ours.json"]["edges"], targets[part + "__original.json"]["edges"]
+                    self.assertEqual([t["mid_mm"] for t in ours], [t["ours_mid_mm"] for t in original])
+                    self.assertEqual([t["stratum"] for t in ours], [t["stratum"] for t in original])
+                chain = targets["chain__ours.json"]["edges"]
+                self.assertEqual([(t["pieces"], round(t["chain_mm"] / scale, 6), round(t["length_mm"] / scale, 6)) for t in chain if t["stratum"] == "c-chain"], [(3, 20.0, 7.0)] * 2)  # the longest of the three (7, 6, 7), the original's whole edge
+                original = [t for t in targets["chain__original.json"]["edges"] if t["stratum"] == "c-chain"]
+                self.assertEqual([round(t["length_mm"] / scale, 6) for t in original], [20.0, 20.0])
+                self.assertEqual({t["orig_kind"] for t in targets["spline__ours.json"]["edges"] if t["stratum"] == "d-spline"}, {"circle"})
+                self.assertEqual({t["ours_kind"] for t in targets["spline__ours.json"]["edges"] if t["stratum"] == "d-spline"}, {"bspline"})
+                self.assertEqual([t["blend"] for t in targets["blend__ours.json"]["edges"]], [True] * 9 + [False] * 3)
+                signatures.append(sorted((n, t["stratum"], t["kind_found"], t["orig_kind"], t["pieces"], round(t["length_mm"] / scale, 6)) for n, d in targets.items() for t in d["edges"]))
+        self.assertTrue(all(sig == signatures[0] for sig in signatures))
+
+    def test_check_edges_counts_a_target_off_its_edge_of_the_wrong_kind_in_a_missing_file_and_unpaired(self):
+        with tempfile.TemporaryDirectory() as folder:
+            targets, _ = self.run_edges(self.kit(folder, parts={"boss": EDGE_PARTS["boss"]}), os.path.join(folder, "t"))
+            for name, data in targets.items():
+                if name == "boss__ours.json":
+                    data["edges"][0]["mid_mm"][2] += 1.0  # a mm off its edge
+                    circle = next(t for t in data["edges"] if t["kind_found"] == "circle")
+                    circle["kind"] = "line"  # declared a line, a circle
+                    data["edges"][1]["length_mm"] *= 1.5
+                else:
+                    del data["edges"][-1]  # one fewer than ours
+                with open(os.path.join(folder, "t", name), "w", encoding="utf-8") as f:
+                    json.dump(data, f)
+            code, shown = self.run_main("check-edges", os.path.join(folder, "t"), "--steps", folder)
+            self.assertEqual(code, 1)
+            self.assertIn("boss__ours.step edge target 1: declared any, no edge there", shown)
+            self.assertIn("declared line, found circle", shown)
+            self.assertIn("edge target 2: declared any, found", shown)
+            self.assertIn("do not pair with ours", shown)
+            self.assertIn("TOTAL edge targets %d, bad 4" % (2 * len(targets["boss__ours.json"]["edges"]) - 1), shown)
+            os.remove(os.path.join(folder, "boss__ours.step"))
+            self.assertIn("no STEP file boss__ours.step for its 14 edge targets", self.run_main("check-edges", os.path.join(folder, "t"), "--steps", folder)[1])
+
+    def test_the_strata_keep_to_their_quotas_the_file_cap_and_the_same_seed_gives_the_same_list(self):
+        entries = lambda name, n: [{"stratum": s, "id": (name, s, k)} for s in kt.EDGE_STRATA for k in range(n)]  # noqa: E731
+        files = {"big": entries("big", 30), "small": entries("small", 3)}
+        chosen = kt.draw_edges(files, 10, 20, 5)
+        got = collections.Counter(e["stratum"] for rows in chosen.values() for e in rows)
+        self.assertEqual((got["c-chain"], got["d-spline"], max(got.values())), (10, 10, 10))  # the quota of a stratum
+        self.assertEqual(len(chosen["big"]), 20)  # the cap of a file is reached by the third stratum: the last three have only the small file
+        self.assertEqual((got["a-line"], got["b-arc"], got["f-other"]), (3, 3, 3))
+        self.assertTrue(all(len(rows) <= 20 for rows in chosen.values()))
+        self.assertEqual(sum(1 for e in chosen["small"] if e["stratum"] == "c-chain"), 3)  # its three c-chain edges first: a small file before a big one
+        self.assertEqual(chosen, kt.draw_edges(files, 10, 20, 5))
+        self.assertNotEqual(chosen, kt.draw_edges(files, 10, 20, 6))
+
+    def test_a_file_of_more_faces_than_the_limit_is_left_out_and_named(self):
+        with tempfile.TemporaryDirectory() as folder:
+            targets, shown = self.run_edges(self.kit(folder, parts=EDGE_PARTS), os.path.join(folder, "t"), 1.0, "--max-faces", "9")
+            self.assertEqual(sorted(targets), ["boss__original.json", "boss__ours.json", "chain__original.json", "chain__ours.json", "spline__original.json", "spline__ours.json"])
+            self.assertIn("left out, more than 9 faces: blend__ours.step (10)", shown)
+
+
+@unittest.skipUnless(fcl.HAVE_OCC, "OpenCASCADE is not installed (pip install cadquery-ocp numpy)")
 class Paired(unittest.TestCase):
     """A box of 20 by 14 by 10 with its four vertical edges rounded (r 2): the top, the bottom, four sides and four cylinders. A copy of it
     with the axis of one cylinder (the corner +x +y) turned by a thousandth of a degree, or its radius moved, or the face taken out."""
@@ -379,6 +510,13 @@ class Paired(unittest.TestCase):
                 self.assertIn("13 left out by --max", shown.getvalue())
                 with open(os.path.join(folder, "new.json"), encoding="utf-8") as f:
                     self.assertEqual((len(json.load(f)["faces"])), 2)
+
+
+class EdgeEntries(unittest.TestCase):
+    def test_a_b_spline_edge_is_written_as_any_because_fusion_gives_it_back_as_another_type_and_the_others_keep_their_kind(self):
+        row = lambda kind: {"mid": (1.0, 2.0, 3.0), "length": 4.5, "kind": kind}  # noqa: E731
+        self.assertEqual(kt.edge_entry(row("bspline"), "w"), {"mid_mm": [1.0, 2.0, 3.0], "length_mm": 4.5, "kind": "any", "why": "w"})
+        self.assertEqual([kt.edge_entry(row(k), "w")["kind"] for k in ("line", "circle", "arc", "other")], ["line", "circle", "arc", "other"])
 
 
 if __name__ == "__main__":

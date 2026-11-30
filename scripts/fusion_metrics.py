@@ -30,6 +30,10 @@ are the cylinders, cones, tori and spheres of the same size):
   cannot be merged), `chain_edges` the edges in them, `chains_closed` the runs that close on themselves (not counted as chains: a ring has
   no end to put a curve between), `sharp_true` the sharp edges that are no chord (what the probe tries as one true edge) and
   `sharp_true_after` the same if every chain became one edge (a chain is sharp if all its pieces are);
+* `chain_short` and `chain_short_share` (of `n`): the faces whose tangent chain (the faces joined to it by joints under `fusion_classes.EXACT`,
+  which the kernel moves together) lacks a face of the chain of the original's face at the same place. Round 7 of the probe, over the faces
+  where the original works: ours failed on 30 of 76 with a chain short of the original's and on 0 of 54 with a whole one. It needs the
+  original and no Fusion; a face with no face of the original within `kit_targets.NEAR` of it is not counted;
 * `exp_faces`, `exp_chamfer`, `exp_fillet`: the EXPECTED share of Press/Pull, of the 0.2 mm chamfer and of the 1 mm fillet that would
   work in Fusion. It is an ESTIMATE from the shares that the probe measured (`RATES`, with the source of each), not a measurement.
   Faces: the rate of the class of the face (S without blend, S blend, Xs, Xb, F) and, for a cylinder with 5 or more flat faces around
@@ -162,11 +166,26 @@ def one_edge_targets(rows, chords, chains):
     return now, now + sum(all(rows[n]["sharp"] for n in ch) for ch in chains)
 
 
+def chain(step, i, memo):
+    """The faces joined to face i by joints under `fcl.EXACT` degrees, i included (a frozenset; `memo` keeps it for each face of it). The limit is the
+    classes' own: Press/Pull worked on every face whose tangent joints were this exact, and the kernel moves tangent faces together."""
+    if i not in memo:
+        seen, stack = {i}, [i]
+        while stack:
+            a = stack.pop()
+            for n in step.neighbours(a):
+                if n not in seen and (angle := step.joint(a, n)) is not None and angle < fcl.EXACT:
+                    seen.add(n)
+                    stack.append(n)
+        memo.update(dict.fromkeys(seen, frozenset(seen)))
+    return memo[i]
+
+
 def measure(ours, original, min_area):
     """The counters of one pair (see the top of the file), a dict of numbers that add up over pairs."""
     rows, faces = kt.classify_file(ours, original, min_area, 10**9)
     step, orig = fcl.Step.read(ours), fcl.Step.read(original)  # the faces of both reads are in the same order
-    c = collections.Counter(faces=faces, n=len(rows))
+    c = collections.Counter(faces=faces, n=len(rows), chain_short=0)
     for r in rows:
         label = kt.bucket(r["class"])
         c[r["class"]] += 1
@@ -189,6 +208,21 @@ def measure(ours, original, min_area):
         if step.kind(i) == "cylinder":
             c["cyl"] += 1
             c["cyl_fan_5p"] += planes >= 5
+    ours_chain, orig_chain, twins, images = {}, {}, {}, {}
+
+    def image(k):  # the face of the original at the middle of face k of ours, None if none is that near
+        if k not in twins:
+            point = step.inside(k)
+            j, distance = orig.locate(point) if point else (None, None)
+            twins[k] = j if j is not None and distance <= kt.NEAR * orig.diagonal else None
+        return twins[k]
+
+    for r in rows:  # short: a face of the original's chain has no face of ours standing on it
+        mine, j = chain(step, r["index"], ours_chain), image(r["index"])
+        if j is not None:
+            if min(mine) not in images:
+                images[min(mine)] = {image(k) for k in mine}  # one set for the whole chain, not for each face of it
+            c["chain_short"] += not chain(orig, j, orig_chain) <= images[min(mine)]
     edge_list, _ = kt.edge_rows(step)
     chords, with_chord = chord_rows(edge_list), set()
     for n, e in enumerate(edge_list):
@@ -222,6 +256,8 @@ def summary(c):
     s["exp_faces"] = g("exp_faces") / g("n") if g("n") else 0.0
     s["exp_chamfer"] = g("exp_chamfer") / g("sharp") if g("sharp") else 0.0
     s["exp_fillet"] = g("exp_fillet") / g("sharp") if g("sharp") else 0.0
+    s["chain_short"] = g("chain_short")
+    s["chain_short_share"] = g("chain_short") / g("n") if g("n") else 0.0
     return s
 
 
@@ -256,8 +292,9 @@ def run(pairs, min_area, jobs):
         return pool.map(work, tasks, chunksize=1)
 
 
-COLUMNS = ("faces", "n", "S", "Xs", "Xb", "F", "blend", "curved", "fan_5-19", "fan_20+", "cyl_fan_5p", "edges30", "partial", "unmatched", "chords", "faces_chord", "sharp", "sharp_chords", "chains", "chain_edges", "chains_closed", "sharp_true", "sharp_true_after")
-SHARES = ("exp_faces", "exp_chamfer", "exp_fillet")
+COLUMNS = ("faces", "n", "S", "Xs", "Xb", "F", "blend", "curved", "fan_5-19", "fan_20+", "cyl_fan_5p", "edges30", "partial", "unmatched", "chords", "faces_chord", "sharp", "sharp_chords", "chains", "chain_edges", "chains_closed", "sharp_true", "sharp_true_after", "chain_short")
+SHARES = ("exp_faces", "exp_chamfer", "exp_fillet", "chain_short_share")
+HEADS = {"exp_faces": "e:faces", "exp_chamfer": "e:chamfer", "exp_fillet": "e:fillet", "chain_short_share": "c:short"}  # the short name of a share in a table
 
 
 def line(name, s):
@@ -265,7 +302,7 @@ def line(name, s):
 
 
 def table(names, counters):
-    print("%-44s" % "file" + "".join(" %*s" % (max(len(k), 5), k) for k in COLUMNS) + "".join("  %6s" % k.replace("exp_", "e:") for k in SHARES))
+    print("%-44s" % "file" + "".join(" %*s" % (max(len(k), 5), k) for k in COLUMNS) + "".join("  %6s" % HEADS[k] for k in SHARES))
     good = [c for c in counters if "error" not in c]
     for name, c in zip(names, counters):
         print(line(name, summary(c)) if "error" not in c else "%-44s ERROR %s" % (name[:44], c["error"]))
@@ -291,7 +328,7 @@ def compare(a):
         pc = k in SHARES
         print("%-26s %12s %12s %12s" % (k, "%.2f%%" % (100 * sb[k]) if pc else sb[k], "%.2f%%" % (100 * sa[k]) if pc else sa[k], "%+.2f points" % (100 * (sa[k] - sb[k])) if pc else "%+d" % (sa[k] - sb[k])))
     print("\nparts that changed (difference new - old):")
-    print("%-44s" % "part" + "".join(" %*s" % (max(len(k), 5), k) for k in COLUMNS[2:]) + "".join("  %6s" % k.replace("exp_", "e:") for k in SHARES))
+    print("%-44s" % "part" + "".join(" %*s" % (max(len(k), 5), k) for k in COLUMNS[2:]) + "".join("  %6s" % HEADS[k] for k in SHARES))
     for k in ok:
         x, y = summary(before[k]), summary(after[k])
         if any(x[m] != y[m] for m in x):
