@@ -2003,6 +2003,7 @@ fn rebuild(brep: &Brep, replacements: &[Replacement]) -> Brep {
                 n => vertex_number[n as usize],
             })
             .collect(),
+        units_saved: brep.units_saved,
     }
 }
 

@@ -1015,9 +1015,15 @@ mod tests {
             }
         }
         // It is not always the search without fitting that is kept: the flat walls of the octagonal
-        // hole leave the round pin round them with no circle to be found from.
+        // hole leave the round pin round them with no circle to be found from, and the countersink whose
+        // faces are off their surfaces keeps the units of them that a chord does not take back (it kept
+        // none when a chord took back the whole face).
         assert!(
-            matches!(found[..], [("octagonal hole", plain, fitted)] if fitted < plain),
+            matches!(
+                found[..],
+                [("countersink off its surfaces", c, countersink), ("octagonal hole", plain, fitted)]
+                    if countersink < c && fitted < plain
+            ),
             "{found:?}"
         );
     }

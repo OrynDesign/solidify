@@ -55,6 +55,7 @@ use crate::validate::{cross, dot, norm, sub};
 const NONE: u32 = u32::MAX;
 /// How many times regions are given up before all of them are.
 const MAX_ROUNDS: usize = 16;
+
 /// A flat region of at most this many triangles that a cylinder ends against is a facet of a fillet.
 const MAX_FACET_TRIANGLES: u32 = 2;
 /// Two surfaces whose normals along a chain make an angle with this sine (ten degrees) or less graze.
@@ -206,6 +207,8 @@ pub(crate) struct Brep {
     /// The vertex of the B-rep that every vertex of the mesh became (`u32::MAX` for a vertex that is no corner):
     /// what a curve found on the mesh needs to find its ends here.
     pub node_of: Vec<u32>,
+    /// How many faces the faces that gave units back save over going back whole (`Regions::units_saved`).
+    pub units_saved: usize,
 }
 
 impl Brep {
@@ -429,8 +432,9 @@ struct Context<'a> {
 
 enum Attempt {
     Done(Box<Brep>),
-    /// Regions to give up before trying again.
-    Demote(Vec<bool>),
+    /// Regions to give up before trying again, triangles whose units go back to their flat regions, the faces that lose
+    /// them, and what the file declares without the chords of those (see `Regions::held`).
+    Demote(Vec<bool>, Vec<u32>, Vec<u32>, f64),
     /// The seam of a surface that goes all round crosses a hole in it: the faces that do (a
     /// region and the direction of its axis), and the azimuth span of every hole of the faces
     /// that go all round (the direction of the axis and the angles it lies between, from the
@@ -532,6 +536,7 @@ fn build_with(
     // The lines whose circles have been started at a vertex of a loop of several edges.
     let mut aligned: Vec<Curved> = Vec::new();
     let mut rounds = 0;
+    let mut peels = 0;
     let mut chords_checked = false;
     // The file built with the narrow cap of the chords, all of it, when its faces ask for that (see below).
     let mut narrow: Option<Brep> = None;
@@ -550,6 +555,8 @@ fn build_with(
                     // the other way round for a part of fragments) and does not declare more than the second does or
                     // a share of the size of the part, `chord_base`: what a file declares is the budget of fitting,
                     // and the faces that a larger budget lets through go back in their turn, at a cost in faces.
+                    // Faces are counted as they would be without the units that faces kept part of (`Brep::units_saved`):
+                    // a face that keeps part of its units is no whole face, and the cap is not to change for that.
                     // Going back takes regions away, so it ends.
                     let thin = chords::THIN_DEVIATIONS * brep.deviation;
                     let too_thin: Vec<bool> = if regions.wide_chords {
@@ -582,7 +589,8 @@ fn build_with(
                     }
                     return Ok(match narrow {
                         Some(n)
-                            if n.faces.len() <= brep.faces.len()
+                            if n.faces.len() + n.units_saved
+                                <= brep.faces.len() + brep.units_saved
                                 || declared(&brep) > declared(&n).max(regions.chord_base) =>
                         {
                             n
@@ -598,9 +606,26 @@ fn build_with(
                 chords_checked = true;
                 rounds += 1;
             }
-            Attempt::Demote(bad) => {
+            Attempt::Demote(bad, units, touched, rest) => {
                 regions.demote(&bad);
-                rounds += 1;
+                regions.demote_units(&units);
+                regions.held.resize(regions.count(), false);
+                for r in touched {
+                    regions.held[r as usize] = true;
+                }
+                if !units.is_empty() {
+                    regions.held_to = regions.held_to.min(rest);
+                }
+                if bad.contains(&true) || units.is_empty() {
+                    rounds += 1;
+                }
+                if !units.is_empty() {
+                    peels += 1;
+                    // The units that go back are followed to the end in one round (`cascade`), so what is left for the
+                    // next ones is what the corners that were put on the surfaces moved: a face that still has chords
+                    // off after as many rounds as the build allows goes back whole, as it did.
+                    regions.chord_units &= peels < MAX_ROUNDS;
+                }
             }
             Attempt::Align(requests) => {
                 let mut bad = vec![false; regions.count()];
@@ -1261,6 +1286,136 @@ impl Brep {
         }
         false
     }
+}
+
+/// The triangles whose units go back to their flat regions when those of `first` do (see [`Regions::chord_units`]): the
+/// units of curved faces that then stand beside loose triangles by an edge whose middle is off the face by more than
+/// `limit` of it (the check of the chords, on the edges of the mesh), and so on from them, to the end.
+fn cascade(
+    cx: &Context,
+    regions: &Regions,
+    limit: impl Fn(usize) -> f64,
+    held: &mut [bool],
+    held_to: f64,
+    first: &[u32],
+) -> Vec<u32> {
+    let (topology, planar) = (cx.topology, regions.planes.len());
+    let region = &regions.region_of;
+    let mut flat: Vec<Vec<u32>> = vec![Vec::new(); planar];
+    for (t, &r) in region.iter().enumerate() {
+        if regions.is_curved(r) && regions.original[t] != FREE {
+            flat[regions.original[t] as usize].push(t as u32);
+        }
+    }
+    // The flat regions that go back and are no more than a facet (see `classify`).
+    let mut facets = vec![false; planar];
+    for (small, triangles) in facets.iter_mut().zip(&flat) {
+        *small = triangles.len() <= MAX_FACET_TRIANGLES as usize;
+    }
+    let mut given = vec![false; region.len()];
+    let mut stack: Vec<u32> = Vec::new();
+    let give = |t: u32, given: &mut Vec<bool>, held: &mut [bool], stack: &mut Vec<u32>| {
+        let unit = match regions.original[t as usize] {
+            FREE => vec![t],
+            o => flat[o as usize].clone(),
+        };
+        for x in unit {
+            if !std::mem::replace(&mut given[x as usize], true) {
+                held[region[x as usize] as usize] = true;
+                stack.push(x);
+            }
+        }
+    };
+    for &t in first {
+        give(t, &mut given, held, &mut stack);
+    }
+    while let Some(t) = stack.pop() {
+        for side in 0..3 {
+            let e = topology.sides[t as usize][side].0 as usize;
+            let [a, b] = topology.edge_triangles[e];
+            let other = if a == t { b } else { a };
+            let r = region[other as usize];
+            // Only an edge that a curved face ends along in chords is judged, as `attempt` does: against a flat face
+            // that is square to its axis, or tangent to it, or a cone's, it is an exact circle or line.
+            if given[other as usize]
+                || !regions.is_curved(r)
+                || !matches!(
+                    classify(regions, &facets, r, regions.original[t as usize]),
+                    Boundary::Chords
+                )
+            {
+                continue;
+            }
+            let [low, high] = topology.edges[e];
+            let (p, q) = (cx.positions[low as usize], cx.positions[high as usize]);
+            let middle: [f64; 3] = std::array::from_fn(|i| (p[i] + q[i]) / 2.0);
+            // How far the middle is off once the ends are put on the surface, as the corners of a face are.
+            let surface = regions.curved(r);
+            let off = (surface.distance(middle)
+                - (surface.distance(p) + surface.distance(q)) / 2.0)
+                .abs();
+            let own = limit(r as usize - planar);
+            if off
+                > if held[r as usize] {
+                    own.min(held_to)
+                } else {
+                    own
+                }
+            {
+                give(other, &mut given, held, &mut stack);
+            }
+        }
+    }
+    (0..given.len() as u32)
+        .filter(|&t| given[t as usize])
+        .collect()
+}
+
+/// How many pieces, loops round the rim and corners where it touches itself the triangles `of` make up, `member` being
+/// the ones that count (a patch with one outline is one piece and one loop, and touches itself nowhere: 2).
+fn outline_count(topology: &Topology, of: &[u32], member: impl Fn(u32) -> bool) -> usize {
+    use std::collections::{HashMap, HashSet};
+    let mut degree: HashMap<u32, usize> = HashMap::new();
+    let mut rim: Vec<[u32; 2]> = Vec::new();
+    let (mut seen, mut pieces): (HashSet<u32>, usize) = (HashSet::new(), 0);
+    for &t0 in of.iter().filter(|&&t| member(t)) {
+        if !seen.insert(t0) {
+            continue;
+        }
+        pieces += 1;
+        let mut stack = vec![t0];
+        while let Some(t) = stack.pop() {
+            for (e, _) in topology.sides[t as usize] {
+                let [a, b] = topology.edge_triangles[e as usize];
+                let other = if a == t { b } else { a };
+                if member(other) {
+                    if seen.insert(other) {
+                        stack.push(other);
+                    }
+                } else {
+                    let ends = topology.edges[e as usize];
+                    rim.push(ends);
+                    for v in ends {
+                        *degree.entry(v).or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+    // The loops round the rim: its edges joined at their corners.
+    let mut loops: HashMap<u32, u32> = degree.keys().map(|&v| (v, v)).collect();
+    let root = |loops: &mut HashMap<u32, u32>, mut v: u32| {
+        while loops[&v] != v {
+            v = loops[&v];
+        }
+        v
+    };
+    for [a, b] in rim {
+        let (a, b) = (root(&mut loops, a), root(&mut loops, b));
+        loops.insert(a, b);
+    }
+    let rims: HashSet<u32> = degree.keys().map(|&v| root(&mut loops, v)).collect();
+    pieces + rims.len() + degree.values().filter(|&&d| d > 2).count()
 }
 
 /// The surfaces (their numbers in the list of the volumes) to give up so that the rest move the volume
@@ -2897,7 +3052,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         }
     }
     if any_bad {
-        return Ok(Attempt::Demote(bad));
+        return Ok(Attempt::Demote(bad, Vec::new(), Vec::new(), f64::INFINITY));
     }
 
     // The loops that bound each region, found by walking round its triangles.
@@ -2992,6 +3147,10 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     let ceiling = regions.boundary_tolerance.min(regions.budget);
     let mut brep_id = vec![NONE; vertices];
     let mut deviation = 0.0f64;
+    // The same for the planes alone, and for the corners of each curved face (what a face that keeps only some of its
+    // units takes out of the declared uncertainty with the corners of the units it gives back).
+    let mut plane_deviation = 0.0f64;
+    let mut corner_deviation = vec![0.0f64; regions.curved.len()];
     let mut points: Vec<[f64; 3]> = Vec::new();
     let mut moved: Vec<bool> = Vec::new();
     let mut touching: Vec<u32> = Vec::new();
@@ -3030,9 +3189,17 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             );
             for plane in &planes {
                 deviation = deviation.max(plane.distance(at).abs());
+                plane_deviation = plane_deviation.max(plane.distance(at).abs());
             }
             for surface in &curved {
                 deviation = deviation.max(surface.distance(at).abs());
+            }
+            for &r in &touching {
+                if regions.is_curved(r) {
+                    let k = r as usize - regions.planes.len();
+                    corner_deviation[k] =
+                        corner_deviation[k].max(regions.curved(r).distance(at).abs());
+                }
             }
             // A corner that could not be put on a curved surface within the limit of the
             // boundary (see `chords::boundary_limit`) is not on it: the face goes back. So does a
@@ -3181,7 +3348,10 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             segments.splines.push(curve);
         } else {
             chord_deviation = chord_deviation.max(off);
-            if off > regions.budget {
+            // A face that has given units back is held to what the file declares without them (`Regions::held`), and
+            // goes back whole where it is not.
+            let held = regions.held.get(c as usize).copied().unwrap_or(false);
+            if off > regions.budget || (held && off > regions.held_to) {
                 bad[c as usize] = true;
                 any_bad = true;
             }
@@ -3203,6 +3373,14 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             }
         }
     }
+    // How far every chord is off, and its limit.
+    let base = if regions.wide_chords {
+        regions.chord_base
+    } else {
+        ceiling
+    };
+    let planar = regions.planes.len();
+    let mut checked: Vec<(f64, f64)> = Vec::new();
     for &(segment, c, across) in &chord_lines {
         let [a, b] = segments.ends[segment as usize];
         let (pa, pb) = (
@@ -3217,20 +3395,126 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             off = off.max(regions.planes[across as usize].distance(middle).abs());
         }
         chord_deviation = chord_deviation.max(off);
-        let mut facets = sag[c as usize - regions.planes.len()];
+        let mut facets = sag[c as usize - planar];
         if regions.is_curved(across) {
-            facets = facets.max(sag[across as usize - regions.planes.len()]);
+            facets = facets.max(sag[across as usize - planar]);
         }
-        let base = if regions.wide_chords {
-            regions.chord_base
-        } else {
-            ceiling
-        };
-        if off > chords::chord_limit_over(ceiling, base, facets).min(regions.budget) {
+        let limit = chords::chord_limit_over(ceiling, base, facets).min(regions.budget);
+        checked.push((off, limit));
+        if off > limit && !regions.chord_units {
             bad[c as usize] = true;
             if regions.is_curved(across) {
                 bad[across as usize] = true;
             }
+            any_bad = true;
+        }
+    }
+    // With `chord_units` the faces that have a chord off give back the units beside it (and those that then stand
+    // beside loose triangles by an edge that is off, to the end), and what they keep is held to what the file declares
+    // without their chords, so that it does not declare more than it would without the units that stay.
+    let mut peeled: Vec<u32> = Vec::new();
+    let mut touched: Vec<u32> = Vec::new();
+    let mut rest = f64::INFINITY;
+    if regions.chord_units {
+        let mut held: Vec<bool> = (0..regions.count())
+            .map(|r| regions.held.get(r).copied().unwrap_or(false))
+            .collect();
+        for (&(_, c, across), &(off, limit)) in chord_lines.iter().zip(&checked) {
+            if off > limit {
+                held[c as usize] = true;
+                if regions.is_curved(across) {
+                    held[across as usize] = true;
+                }
+            }
+        }
+        let is_held = |c: u32, across: u32| {
+            held[c as usize] || (regions.is_curved(across) && held[across as usize])
+        };
+        let mut declared_without = plane_deviation.max(segments.deviation);
+        for (k, &d) in corner_deviation.iter().enumerate() {
+            if !held[planar + k] {
+                declared_without = declared_without.max(d);
+            }
+        }
+        for (&(_, c, across), &(off, _)) in chord_lines.iter().zip(&checked) {
+            if !is_held(c, across) {
+                declared_without = declared_without.max(off);
+            }
+        }
+        let held_to = if regions.held_to.is_finite() {
+            regions.held_to
+        } else {
+            declared_without
+        };
+        let mut off_segments = std::collections::HashSet::new();
+        for (k, &(segment, c, across)) in chord_lines.iter().enumerate() {
+            let (off, limit) = checked[k];
+            if off
+                > if is_held(c, across) {
+                    limit.min(held_to)
+                } else {
+                    limit
+                }
+            {
+                off_segments.insert(segment);
+            }
+        }
+        if !off_segments.is_empty() {
+            for (e, &segment) in segments.of.iter().enumerate() {
+                if off_segments.contains(&segment) {
+                    peeled.extend(
+                        topology.edge_triangles[e]
+                            .into_iter()
+                            .filter(|&t| regions.is_curved(region[t as usize])),
+                    );
+                }
+            }
+        }
+        // The corners of the units that stay are held to it too.
+        for (t, &r) in region.iter().enumerate() {
+            if regions.is_curved(r)
+                && held[r as usize]
+                && mesh.triangles[t].iter().any(|&v| {
+                    brep_id[v as usize] != NONE
+                        && regions
+                            .curved(r)
+                            .distance(points[brep_id[v as usize] as usize])
+                            .abs()
+                            > held_to
+                })
+            {
+                peeled.push(t as u32);
+            }
+        }
+        if !peeled.is_empty() {
+            let limit =
+                |k: usize| chords::chord_limit_over(ceiling, base, sag[k]).min(regions.budget);
+            peeled = cascade(cx, regions, limit, &mut held, held_to, &peeled);
+            touched = peeled.iter().map(|&t| region[t as usize]).collect();
+            touched.sort_unstable();
+            touched.dedup();
+            // A face whose units that stay have more pieces, loops or pinched corners than it had is no outline for the
+            // loops of the next round (`loop_touches_itself`, a loop that is not one): it goes back whole now.
+            let mut gone = vec![false; region.len()];
+            for &t in &peeled {
+                gone[t as usize] = true;
+            }
+            let mut triangles: Vec<Vec<u32>> = vec![Vec::new(); regions.count()];
+            for (t, &r) in region.iter().enumerate() {
+                if touched.binary_search(&r).is_ok() {
+                    triangles[r as usize].push(t as u32);
+                }
+            }
+            for &r in &touched {
+                let of = &triangles[r as usize];
+                let own = |t: u32| region[t as usize] == r;
+                if outline_count(topology, of, |t| own(t) && !gone[t as usize])
+                    > outline_count(topology, of, own)
+                {
+                    bad[r as usize] = true;
+                }
+            }
+            rest = declared_without;
             any_bad = true;
         }
     }
@@ -3573,7 +3857,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         }
     }
     if any_bad {
-        return Ok(Attempt::Demote(bad));
+        return Ok(Attempt::Demote(bad, peeled, touched, rest));
     }
     if !aligns.is_empty() {
         return Ok(Attempt::Align(aligns));
@@ -3772,6 +4056,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         triangle_face,
         vertex_distance,
         node_of: brep_id[..vertices].to_vec(),
+        units_saved: regions.units_saved(),
     })))
 }
 
@@ -6225,6 +6510,71 @@ mod tests {
             unreachable!("a cylinder");
         };
         regions.planes[plane].distance(c.origin).abs() - c.radius
+    }
+
+    #[test]
+    fn the_outline_of_a_patch_counts_its_pieces_loops_and_pinched_corners() {
+        // A sphere of eight stacks and twelve slices at any size and turned: its caps, belts and the corners where two
+        // patches touch are the same patches whatever the numbers.
+        for (scale, angles) in [
+            (1.0, [0.0; 3]),
+            (0.1, [0.5, -0.9, 1.3]),
+            (10.0, [2.0, 0.3, -1.1]),
+        ] {
+            let sphere: Vec<_> = uv_sphere(8, 12, 1.0)
+                .iter()
+                .map(|t| t.map(|v| v.map(|c| c * scale)))
+                .collect();
+            let mut builder = MeshBuilder::new();
+            for t in turned(&sphere, angles, [3.0, -4.0, 5.0]) {
+                builder.push_triangle(t);
+            }
+            let mesh = builder.finish();
+            let topology = Topology::build(&mesh).unwrap();
+            let all: Vec<u32> = (0..mesh.triangles.len() as u32).collect();
+            let height = |t: u32| {
+                // The height along the axis of the sphere, from the middle of its triangle before it was moved.
+                sphere[t as usize]
+                    .iter()
+                    .map(|v| f64::from(v[2]))
+                    .sum::<f64>()
+                    / 3.0
+                    / f64::from(scale)
+            };
+            let count = |member: &dyn Fn(u32) -> bool| outline_count(&topology, &all, member);
+            // Two flat caps of the sphere: a disc is one piece and one loop; so are the two together, twice.
+            assert_eq!(count(&|t| height(t) > 0.3), 2);
+            assert_eq!(count(&|t| height(t).abs() > 0.3), 4);
+            // A belt round the middle: one piece and two loops.
+            assert_eq!(count(&|t| height(t).abs() < 0.3), 3);
+            // The cap with a triangle of its own taken out of the middle: a hole is a loop more.
+            let near = |t: u32| {
+                topology.sides[t as usize].iter().all(|&(e, _)| {
+                    topology.edge_triangles[e as usize]
+                        .iter()
+                        .all(|&u| height(u) > 0.3)
+                })
+            };
+            let inside = (0..all.len() as u32)
+                .find(|&t| height(t) > 0.3 && near(t))
+                .unwrap();
+            assert_eq!(count(&|t| height(t) > 0.3 && t != inside), 3);
+            // Two triangles that meet at one corner and share no edge: two pieces, a loop, a pinched corner.
+            let first = all[all.len() / 2];
+            let corner = mesh.triangles[first as usize][0];
+            let apart = all
+                .iter()
+                .copied()
+                .find(|&u| {
+                    u != first
+                        && mesh.triangles[u as usize].contains(&corner)
+                        && topology.sides[first as usize]
+                            .iter()
+                            .all(|&(e, _)| !topology.edge_triangles[e as usize].contains(&u))
+                })
+                .unwrap();
+            assert_eq!(count(&|t| t == first || t == apart), 4);
+        }
     }
 
     #[test]

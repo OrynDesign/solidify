@@ -1740,16 +1740,19 @@ mod tests {
     fn corners_beyond_the_limit_of_a_boundary_are_not_the_curve_of_a_countersink() {
         use crate::testutil::counterbore_beside_countersink;
         // 2e-3 off both surfaces is more than the limit of the boundary of a part this size (6e-4):
-        // the cone and the pocket are no surfaces then, and nothing is made up.
+        // the corners that far off are no corners of the cone or of the pocket and nothing is made up. The units of the
+        // cone that no such corner touches keep it (its other faces go back to triangles, as before), and the file stays
+        // within the limit of the vertices that it was found on.
         let part = turned(
             &counterbore_beside_countersink(2e-3),
             [0.0; 3],
             [150.0, -150.0, 5.0],
         );
-        let (text, _) = write(&part, &fitting());
+        let (text, stats) = write(&part, &fitting());
         let found = verify(&StepFile::parse(&text));
-        assert_eq!(found.cones, 0);
+        assert_eq!(found.cones, 1);
         assert!(found.faces > 100, "{}", found.faces);
+        assert!(stats.max_distance < 6e-4, "{}", stats.max_distance);
     }
 
     #[test]
