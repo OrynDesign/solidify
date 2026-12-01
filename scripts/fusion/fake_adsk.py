@@ -47,11 +47,12 @@ class Scenario:
     `die(kind, size_mm, entity)`: True makes the call never return: ProcessDied, after `STATE["on_death"]()` (the test saves the
     files as they are at that moment, since a process that dies writes nothing more).
     1.4: `STATE["missing"]` is a set of member names that raise AttributeError on every fake object, as a Fusion without them does;
-    `face_chains`: {face index: [indices of its tangent neighbours]} for `tangentiallyConnectedFaces`; `volume_cm3`: the volume of
+    `face_chains`: {face index: [indices of its tangent neighbours]} for `tangentiallyConnectedFaces` (each call is counted in `STATE["chain_calls"]`); `assembly`: the file, as a twin, comes
+    in as an assembly: an occurrence with no bodies of its own and a child occurrence that has the body; `volume_cm3`: the volume of
     the body (the twin file of a pair gets its own, so that the booleans differ); `fail(kind, ...)` also fails the battery kinds."""
 
-    def __init__(self, fail=None, pull_untracked=False, import_error=None, extra_edges=0, attribute_error=False, health=None, error_type=RuntimeError, intent=None, intent_fixable=True, parametric_error=False, unreadable_body=False, delay=None, die=None, second_body=None, face_chains=None, volume_cm3=None):
-        self.face_chains, self.volume_cm3 = face_chains or {}, volume_cm3
+    def __init__(self, fail=None, pull_untracked=False, import_error=None, extra_edges=0, attribute_error=False, health=None, error_type=RuntimeError, intent=None, intent_fixable=True, parametric_error=False, unreadable_body=False, delay=None, die=None, second_body=None, face_chains=None, volume_cm3=None, assembly=False):
+        self.face_chains, self.volume_cm3, self.assembly = face_chains or {}, volume_cm3, assembly
         self.unreadable_body, self.delay, self.die, self.second_body = unreadable_body, delay, die, second_body
         self.fail, self.pull_untracked, self.import_error = fail, pull_untracked, import_error
         self.extra_edges, self.attribute_error, self.health, self.error_type = extra_edges, attribute_error, health, error_type
@@ -322,8 +323,13 @@ class BRepFace(Base):
     def __init__(self, body, index):
         self.x_body, self.x_index, self.x_spec = body, index, body.x_data["faces"][index]
         self.tempId = index + 1
-        self.area = self.x_spec["area"]
         self.pointOnFace = self.centroid = Point3D(*self.x_spec["pt"])
+
+    @property
+    def area(self):
+        if self.x_index in STATE.get("area_fails", ()):  # `STATE["area_fails"]`: indices of faces that Fusion cannot measure (round 9: getEntityArea ... InternalValidationError)
+            raise RuntimeError("2 : InternalValidationError : Ns::ASMInterface::getEntityArea((ENTITY*)asmFace, res, achieved_precision)")
+        return self.x_spec["area"]
 
     @property
     def geometry(self):
@@ -331,6 +337,7 @@ class BRepFace(Base):
 
     @property
     def tangentiallyConnectedFaces(self):
+        STATE["chain_calls"] = STATE.get("chain_calls", 0) + 1
         return _List([BRepFace(self.x_body, j) for j in self.x_body.x_doc.x_scenario.face_chains.get(self.x_index, [])])
 
     @property
@@ -616,19 +623,18 @@ class _Input(Base):
         self.x_scale = (xScale.realValue, yScale.realValue, zScale.realValue)
         return True
 
-    def defineAsTranslateXYZ(self, xDistance, yDistance, zDistance, isDesignSpace):
-        return True
-
     def setSymmetricExtent(self, distance, isFullLength):
         return True
 
 
 # kind: (volume change in cm3 as a fraction of the body's, faces, edges, bodies): what the fake says that each operation of the battery does
-_BATTERY = {"shell": (-0.3, 1, 4, 0), "draft": (0.0, 0, 0, 0), "split_face": (0.0, 1, 1, 0), "hole": (-0.05, 2, 2, 0), "move_face": (0.1, 0, 0, 0), "scale": (0.0, 0, 0, 0), "mirror": (0.0, 0, 0, 1), "split_body": (-0.5, 0, 0, 1), "box": (0.0, 0, 0, 0), "combine_cut": (-0.2, 2, 4, 0), "combine_join": (0.15, 2, 4, 0), "combine_intersect": (-0.8, 2, 4, 0)}
+_BATTERY = {"shell": (-0.3, 1, 4, 0), "draft": (0.0, 0, 0, 0), "split_face": (0.0, 1, 1, 0), "hole": (-0.05, 2, 2, 0), "scale": (0.0, 0, 0, 0), "mirror": (0.0, 0, 0, 1), "split_body": (-0.5, 0, 0, 1), "box": (0.0, 0, 0, 0), "combine_cut": (-0.2, 2, 4, 0), "combine_join": (0.15, 2, 4, 0), "combine_intersect": (-0.8, 2, 4, 0)}
 
 
 class _BatteryFeatures(_FeatureCollection):
     def createInput(self, *args):
+        if self.x_kind == "draft":  # (the face's normal, the pull plane's normal): a draft whose two are parallel is refused by Fusion
+            STATE.setdefault("drafts", []).append((args[0][0].x_spec["n"], (args[1].geometry.normal.x, args[1].geometry.normal.y, args[1].geometry.normal.z)))
         return _Input(self.x_kind, *args)
 
     def createInput2(self, *args):
@@ -671,7 +677,7 @@ class Features(Base):
         self.filletFeatures = FilletFeatures(component, "fillet")
         self.offsetFacesFeatures = OffsetFacesFeatures(component, "pull")
         self.extrudeFeatures = ExtrudeFeatures(component)
-        for name, kind in (("shellFeatures", "shell"), ("draftFeatures", "draft"), ("splitFaceFeatures", "split_face"), ("splitBodyFeatures", "split_body"), ("combineFeatures", "combine"), ("moveFeatures", "move_face"), ("scaleFeatures", "scale"), ("mirrorFeatures", "mirror")):
+        for name, kind in (("shellFeatures", "shell"), ("draftFeatures", "draft"), ("splitFaceFeatures", "split_face"), ("splitBodyFeatures", "split_body"), ("combineFeatures", "combine"), ("scaleFeatures", "scale"), ("mirrorFeatures", "mirror")):
             setattr(self, name, _BatteryFeatures(component, kind))
 
 
@@ -872,6 +878,8 @@ class Design(Base):
         return _Input("interference", entities)
 
     def analyzeInterference(self, input):
+        if STATE.get("interference_none"):  # round 9: None for 24 of 48 pairs, where the boolean intersection of the same two bodies fails
+            return None
         volumes = [min(input.x_args[0].item(i).volume for i in range(input.x_args[0].count))]
         return InterferenceResults([InterferenceResult(TempBody(v, 6)) for v in volumes])
 
@@ -934,8 +942,8 @@ class MeasureManager(Base):
 
 
 class Occurrence(Base):
-    def __init__(self, doc, bodies):
-        self.x_doc, self.bRepBodies, self.x_feature = doc, _List(bodies), Feature(doc, "import", 0.0, 0, 0, FeatureHealthStates.HealthyFeatureHealthState, "")
+    def __init__(self, doc, bodies, children=()):
+        self.x_doc, self.bRepBodies, self.childOccurrences, self.x_feature = doc, _List(bodies), _List(list(children)), Feature(doc, "import", 0.0, 0, 0, FeatureHealthStates.HealthyFeatureHealthState, "")
         doc.x_features.append(self.x_feature)
 
     def deleteMe(self):
@@ -1024,7 +1032,7 @@ class ImportManager(Base):
         doc = target.x_doc
         body = BRepBody(doc, target, _block_with_hole(scenario.extra_edges, scenario.volume_cm3))
         c = ObjectCollection()
-        c.add(Occurrence(doc, [body]))
+        c.add(Occurrence(doc, [], [Occurrence(doc, [body])]) if scenario.assembly else Occurrence(doc, [body]))
         return c
 
     def importToNewDocument(self, importOptions):

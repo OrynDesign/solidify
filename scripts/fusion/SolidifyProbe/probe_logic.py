@@ -19,7 +19,7 @@ import zlib
 
 SCHEMA = "solidify-fusion-probe"
 SCHEMA_VERSION = 1
-SCRIPT_VERSION = "1.4"
+SCRIPT_VERSION = "1.5"
 
 # ---------------------------------------------------------------------------------------------- units
 
@@ -60,12 +60,14 @@ DEFAULTS = {
     "max_scan_faces": 20000,
     "max_reopens": 3,  # how many times a model may be re-imported because a test left it dirty
     "slow_s": 10,  # a test that takes longer is slow: the other tests on the same face or edge are skipped (Fusion may hang on the next)
-    "slow_max": 3,  # slow tests in a model after which the Press/Pull still to do in it are skipped (the edge tests come first and stay)
+    "op_budget_s": 240,  # per file and per operation: the seconds (blocks not counted) after which the same operation is skipped in that file; it replaces `slow_max` of 1.4, which cut a whole file after 3 slow tests
     "resume": None,  # an interrupted run of the same kit in the output folder: true resumes, false starts again, null (the default) asks
     "targets": "",  # per file (`files`): the targets file, relative to the folder of the STEP files; empty: `targets/NAME.json` if it exists
     "targets_only": None,  # per file: true tests only the targets; null: true if the targets come from `targets/NAME.json`, else false
     "survey": [],  # the checks that only read the model (SURVEY_CHECKS), each of its own: none is the 1.3 run
     "survey_limit_s": 900,  # per model: the survey is cut at this (a check that Fusion does not return from is the watch's, `slow_s` does not reach it)
+    "chains_limit_s": 300,  # per file: the check `chains` stops here and keeps what it has, said as `partial` (Fusion's own call cannot be interrupted: a single call that takes longer is the watch's)
+    "chains_check_every": 20,  # `chains`: a face of a chain that an earlier list already gave is not asked (the list is the whole chain: 10,000 faces of round 9); every this-many-th is asked and compared; 0 asks all
     "survey_sample": 8,  # faces projected on a sketch by the check `projection`
     "hausdorff_points": 200,  # points of each body measured against the other by `hausdorff` (vertices and points of faces spread by area)
     "pair": "",  # per file (`files`): the file of the same part to import next to this one for the checks that need two (the original CAD), relative to the kit
@@ -74,8 +76,10 @@ DEFAULTS = {
     "battery_big_faces": 5000,  # a body with more faces than this gets `battery_targets_big` of them: a new operation may block Fusion and the bigger the file the later
     "battery_targets_big": 2,
     "shell_mm": [0.5],  # wall of the shell that removes the face (mm)
-    "draft_deg": [2],  # draft angle on a face, pull direction z (degrees)
+    "draft_deg": [2],  # draft angle on a face, pulled along the world axis most parallel to the face (degrees)
     "move_mm": [1, -1],  # distance that a flat face is moved along its normal (mm)
+    "battery_v2": False,  # shell and draft with the calls of 1.5 (not tried in Fusion); the 1.4 ones failed on the original too and are not run; `move_face` is never run (parametric design moves bodies only)
+    "fillet_skip_after_chamfer_fail": False,  # a fillet on an edge shorter than its radius, sharper than 60 degrees, where every chamfer failed, is skipped (and the single chamfer comes before the fillet)
     "files": {},  # {name prefix: {key: value}}: settings of the files whose name starts with the prefix (a kit that mixes tests)
 }
 
@@ -105,13 +109,15 @@ _SPEC = {
     "max_scan_faces": ("int", 100, 1000000),
     "max_reopens": ("int", 0, 50),
     "slow_s": ("num", 0.5, 3600),
-    "slow_max": ("int", 1, 1000),
+    "op_budget_s": ("num", 5, 86400),
     "resume": ("bool",),
     "targets": ("str",),
     "targets_only": ("bool",),
     "survey": ("names", SURVEY_CHECKS),
     "survey_limit_s": ("num", 5, 86400),
     "survey_sample": ("int", 0, 200),
+    "chains_limit_s": ("num", 5, 86400),
+    "chains_check_every": ("int", 0, 100000),
     "hausdorff_points": ("int", 0, 100000),
     "pair": ("str",),
     "battery": ("names", BATTERY),
@@ -121,6 +127,8 @@ _SPEC = {
     "shell_mm": ("list", 0.001, 100),
     "draft_deg": ("list", 0.01, 45),
     "move_mm": ("list", 0.001, 100),
+    "battery_v2": ("bool",),
+    "fillet_skip_after_chamfer_fail": ("bool",),
 }
 _NULLABLE = ("resume", "targets_only")  # null is a value of its own: "ask" and "decide by where the targets come from"
 
@@ -305,14 +313,54 @@ def is_slow(test, slow_s):
     return bool(test.get("hang")) or (test.get("seconds") or 0) > slow_s
 
 
-def skip_reason(model_recs, rec, op, slow_s, slow_max):
-    """Why the test `op` of the target `rec` is not tried, or None. The tests of the other targets are in `model_recs`: another test
-    of the same target already slow ("lenta"); `slow_max` slow tests in the model and a test of a face or of the body to do ("modello lento")."""
+def skip_reason(model_recs, rec, op, slow_s, op_budget_s):
+    """Why the test `op` of the target `rec` is not tried, or None. The tests of the other targets are in `model_recs`: another test of the same
+    target already slow ("lenta"); or the same operation has already used `op_budget_s` seconds in this file ("tetto di tempo"). The budget is
+    per (file, operation), so a slow operation does not cut the others and an original and ours get the same seconds; a block is not counted
+    (its seconds include the wait for a person)."""
     if any(is_slow(t, slow_s) for t in rec["tests"].values()):
         return "lenta"
-    if op["kind"] not in ("chamfer", "fillet") and sum(is_slow(t, slow_s) for r in model_recs for t in r["tests"].values()) >= slow_max:
-        return "modello lento"
+    if sum((t.get("seconds") or 0) for r in model_recs for oid, t in r["tests"].items() if oid == op["id"] and not t.get("hang")) >= op_budget_s:
+        return "tetto di tempo (file, operazione)"
     return None
+
+
+def retired(op, config):
+    """Why a test of the battery is not tried at all, or None: `move_face` cannot exist in a parametric design (the API's move takes bodies only there: 123 of 123
+    failed in round 9, on the original too) and the 1.4 calls of `shell` and `draft` failed on the original as well (4 of 19, 13 of 35); `battery_v2` runs the 1.5 calls."""
+    if op["kind"] == "move_face":
+        return "non esiste in un progetto parametrico: l'API sposta solo corpi"
+    if op["kind"] in ("shell", "draft") and not config["battery_v2"]:
+        return "chiamata della 1.4 che falliva anche sull'originale: `battery_v2` la riaccende"
+    return None
+
+
+def fillet_skip(rec, op, config):
+    """Why the fillet `op` of the edge `rec` is not tried (`fillet_skip_after_chamfer_fail`), or None: every chamfer tried on this edge failed, the edge is shorter than the
+    radius and sharper than 60 degrees. Round 9: 14 of the 17 fillets that blocked or took over 10 s, 25 of 1,196 that worked (the chamfer 0.2 and the single chamfer, same
+    edge, were known); a calibration on 17 events, so off unless asked. 60: the slow ones were at 70 degrees and over; shorter than the radius: they were 0.25 to 0.66 mm for 1 mm."""
+    if not config["fillet_skip_after_chamfer_fail"] or op["kind"] != "fillet":
+        return None
+    chamfers = [t for oid, t in rec["tests"].items() if oid.startswith("chamfer") and not t.get("skipped")]
+    if chamfers and not any(t.get("ok") for t in chamfers) and rec.get("length_mm", math.inf) < op["size_mm"] and (rec.get("dihedral_deg") or 0) >= 60:
+        return "raccordo saltato: smussi falliti, spigolo piu' corto del raggio e angolo vivo"
+    return None
+
+
+def recover_tests(report, events):
+    """The tests that the report lost to a block: it is written at most every ten times its own cost, the line `op_end` of every test carries its record (`rec`) and its
+    target. Puts back, in the model in progress, the tests that its lines have and the report does not; returns how many."""
+    model = next((m for m in reversed(report["models"]) if m.get("status") == "in_corso"), None)
+    if model is None:
+        return 0
+    found = {r["id"]: r for kind in ("edges", "faces", "bodies") for r in model.get("sample", {}).get(kind, [])}
+    n = 0
+    for e in events:
+        rec = found.get(e.get("target")) if e.get("event") == "op_end" and e.get("model") == model["file"] and isinstance(e.get("rec"), dict) else None
+        if rec is not None and e.get("op") not in rec["tests"]:
+            rec["tests"][e["op"]] = e["rec"]
+            n += 1
+    return n
 
 
 def read_log(path):
@@ -433,8 +481,8 @@ def edge_ops(config):
             order.append(("chamfer", ch[i], True))
         if i < len(fi):
             order.append(("fillet", fi[i], True))
-    if ch:
-        order.append(("chamfer", ch[0], False))
+    if ch:  # the single chamfer comes before the first fillet if `fillet_skip_after_chamfer_fail` needs its answer
+        order.insert(1 if config["fillet_skip_after_chamfer_fail"] else len(order), ("chamfer", ch[0], False))
     return [{"id": op_id(k, s, t), "kind": k, "size_mm": s, "tangent": t} for k, s, t in order]
 
 
@@ -855,6 +903,22 @@ def api_matrix(report):
     return out
 
 
+def uninformative(report, limit=0.3, least=5):
+    """[(test id, failed, tried)] of the tests of the battery that fail on more than `limit` of the ORIGINALS (the files that a `pair` names: the original CAD is the control, so a test
+    that it fails measures the call and not our file), over at least `least` tries (below that the share says nothing)."""
+    originals = {c["pair"] for c in report["config"].get("files", {}).values() if c.get("pair")}
+    count = {}
+    for m in report["models"]:
+        s = m.get("sample", {})
+        for r in (s.get("edges", []) + s.get("faces", []) + s.get("bodies", [])) if m["file"] in originals else []:
+            for oid, t in r.get("tests", {}).items():
+                if not oid.startswith(("chamfer", "fillet", "pull")) and not t.get("skipped") and not t.get("hang"):
+                    c = count.setdefault(oid, [0, 0])
+                    c[0] += not t.get("ok")
+                    c[1] += 1
+    return [(oid, f, n) for oid, (f, n) in count.items() if n >= least and f > limit * n]
+
+
 def survey_lines(survey):
     """The survey of one model for a person: one line for the status of each check, one for what it measured."""
     out = []
@@ -870,6 +934,8 @@ def survey_lines(survey):
         out.append("- tipi di faccia: " + ", ".join("%s %d" % (t, v["count"]) for t, v in c["faces"]["types"].items()) + "; facce sotto una frazione dell'area (1e-6, 1e-5, 1e-4, 1e-3): " + "/".join(str(n) for n in c["faces"]["slivers"].values()) + ". Spigoli: " + ", ".join("%s %d" % (t, v["count"]) for t, v in c["edges"]["types"].items()) + ".")
     if ch:
         h = ch["components"]
+        if ch.get("partial"):
+            out.append("- catene: PARZIALE, %s" % ch["partial"])
         out.append("- catene tangenti di facce (le liste dei vicini di Fusion unite in catene; catene per numero di facce): %s; facce curve isolate %s, in catena %s; elenco grezzo di Fusion (vicini per faccia): %s. Catene di spigoli: %s." % (", ".join("%s: %d" % (k, v) for k, v in h["chains_by_size"].items() if v), ch["curved_isolated"], ch["curved_chained"], ", ".join("%s: %d" % (k, v) for k, v in sorted(ch["raw"].items(), key=lambda kv: int(kv[0]))[:8]), ", ".join("%s: %d" % (k, v) for k, v in ch["edges"]["chains_by_size"].items() if v)))
     for b in ph.get("bodies", []):
         out.append("- corpo `%s`: volume %s mm3 (corpo %s), area %s mm2, solido %s, valido %s, shell %s (chiusi %s), lump %s." % (_md_text(str(b.get("name"))), _n(b.get("volume_mm3")), _n(b.get("body_volume_mm3")), _n(b.get("area_mm2")), b.get("solid"), b.get("valid"), b.get("shells"), b.get("closed_shells"), b.get("lumps")))
@@ -877,7 +943,7 @@ def survey_lines(survey):
     if bo:
         out.append("- booleane con l'originale: ours %s mm3, originale %s mm3, intersezione %s, ours-orig %s, orig-ours %s; deviazione media fuori %s mm, dentro %s mm; origine dei due corpi: scarto %s mm." % tuple(_n(bo.get(k)) for k in ("ours_mm3", "original_mm3", "intersection_mm3", "ours_minus_original_mm3", "original_minus_ours_mm3", "mean_out_mm", "mean_in_mm", "bbox_shift_mm")))
     if d("interference"):
-        out.append("- interferenza: %s volumi, totale %s mm3." % (d("interference").get("count"), _n(d("interference").get("volume_mm3"))))
+        out.append("- interferenza: nessun risultato (Fusion restituisce None: nelle prove del giro 9 e' quando l'intersezione booleana delle stesse due parti fallisce)." if d("interference").get("no_result") else "- interferenza: %s volumi, totale %s mm3." % (d("interference").get("count"), _n(d("interference").get("volume_mm3"))))
     hd = d("hausdorff")
     if hd:
         side = lambda k: "/".join(_n(hd.get(k, {}).get(q)) for q in ("p50", "p95", "max"))
@@ -952,6 +1018,9 @@ def render_markdown(report):
         w("|---|---|---|---|---|---|---|")
         for k, v in matrix.items():
             w("| %s | %d | %s | %d | %d | %d | %s |" % (k, v["ok"], ", ".join("%s (%d)" % kv for kv in v["api_missing"].items()) or "-", v["error"], v["skipped"], v["hang"], _md_text(v.get("example", "")) or "-"))
+    for oid, failed, tried in uninformative(report):
+        w("")
+        w("Prova NON INFORMATIVA: `%s` fallisce su %d di %d degli originali (piu' del 30%%): la chiamata e' sbagliata o la prova non si applica, non misura il nostro file." % (oid, failed, tried))
     models = report["models"]
     if models:
         ops_e = [o["id"] for o in edge_ops(report["config"])]
@@ -1066,7 +1135,7 @@ def render_markdown(report):
                 w("Prove senza risposta di Fusion (blocco): %d." % s["hangs"])
             if s.get("skipped"):
                 w("")
-                w("Prove saltate perche' lente (`skipped`): %d. Vedi `slow_s` e `slow_max` in config.json." % s["skipped"])
+                w("Prove saltate (`skipped`: lente, oltre i secondi dell'operazione, non informative o raccordo saltato): %d. Vedi `slow_s` e `op_budget_s` in config.json." % s["skipped"])
             if s.get("not_run"):
                 w("")
                 w("Prove non eseguite per il limite di tempo: %d su %d." % (s["not_run"], s["planned"]))

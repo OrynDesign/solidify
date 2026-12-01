@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
+
+"""Builds the kit 9 for the Fusion probe 1.4 (the complete test: D1 B-spline blends, D2 faces after units/cones/walls, D3 chains, D4 fidelity, D5 battery).
+Called by build_final.sh (venv python); nothing is deleted: every output goes to a new folder.
+
+  build_kit9.py build OUTDIR BIN_DEFAULT BIN_NURBS BIN_BLENDS [--only PART,PART] [--seed N]    the kit (needs the conversions of convert9.sh)
+  build_kit9.py rows SIDE STEP ORIGINAL OUT_JSON CENSUS      (one job of `build`, run under `validate`) faces, edges and B-spline faces of one file
+  build_kit9.py targets PLAN.json                            (one job of `build`) the target files of one part
+
+PLACES: a face or an edge of the part, with an id (`@F12`, `@E7`) that is in the `why` of EVERY file's target at that place (the report keeps the `why`), so
+that the analysis pairs ours / nurbs / blends / original by the id. Faces: the census strata of ours (kit 7), plus B-spline faces of each variant (the patches of
+`--nurbs`, the tubes of `--blends`); each other file gets the face that is at the same point. Edges: the strata of the kit 8 drawn on ours; the original gets its
+edge at the place (`orig`), a variant the edge it has there if any."""
+import argparse
+import collections
+import hashlib
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+
+# The layout of the build server (the meshes, the CAD originals, the programs, the job wrappers); KIT9_ROOT and KIT9_WORK (the cache and the outputs) move it.
+R = os.environ.get("KIT9_ROOT", "/tmp/solidify-work")
+K9 = os.environ.get("KIT9_WORK", R + "/scratch/kit9")
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.dirname(HERE)
+PY, VALIDATE = sys.executable, R + "/bin/validate"  # every step is a one-core `validate` job
+sys.path.insert(0, SCRIPTS)
+import fusion_classes as fcl  # noqa: E402
+import kit_targets as kt  # noqa: E402
+
+WORK, TRUTH = R + "/scratch/truth/work", R + "/models/truth/files"
+PARTS_E = (  # the 29 parts of the kit 8 (28 of the census of the round 7 and part-14), `PART__ours` / `PART__original` of its kit
+    "part-08",
+    "part-09",
+    "part-01",
+    "part-46",
+    "part-03",
+    "part-04",
+    "part-45",
+    "part-05",
+    "part-07",
+    "part-21",
+    "part-35",
+    "part-36",
+    "part-29",
+    "part-42",
+    "part-41",
+    "part-20",
+    "part-33",
+    "part-27",
+    "part-44",
+    "part-28",
+    "part-16",
+    "part-14",
+    "part-19",
+    "part-22",
+    "part-25",
+    "part-39",
+    "part-40",
+    "part-17",
+    "part-34",
+)
+FIRST = ("part-27", "part-33", "part-35")  # a-: the defects of the round 8 and a part with a tube
+BIG_TUBES = ("part-18",)  # b-: 39 tubes, too many faces for the census (targets are the B-spline faces only)
+RISKY = ("part-45", "part-22")  # y-: fillets of 1 mm on chains of chords block Fusion (rounds 7 and 8): last but the bed
+LAST = "part-10"  # z-: the biggest file, for the progress of the script
+FINE = ("part-21-fine",)  # f-: the fine mesh of a part where the tubes take 63% of the faces (3,345 faces, 1,238 with `--blends`)
+BATTERY_PARTS = ("part-27", "part-33", "part-45", "part-35", "part-29",
+                 "part-14", "part-28", "part-18")
+MAX_FACES_OURS, MAX_CENSUS, MAX_EDGES = 20000, 3500, 5000  # a part of more faces than the first is left out (the part-30: 35,557 faces and one tube)
+# THE DRAWS ARE PER PART (the seed of a part is a hash of the part and the seed): a part whose files do not change gets the same targets in every run, whatever the others do. A defect part (`FIRST`) gets FIRST_FACTOR times the quotas.
+EDGE_QUOTA = {"c-chain": 15, "d-spline": 6, "e-blend": 5, "f-other": 5, "a-line": 3, "b-arc": 3}  # edges of each stratum for a part (the chains and the splines are the questions of the round 8)
+BIG = os.environ.get("KIT9_BIG") == "1"  # the big kit (1/12): EVERY c-chain place of a part (the question of the week), more of the other strata, no cap per file
+if BIG:
+    EDGE_QUOTA = {"c-chain": 100000, "d-spline": 12, "e-blend": 10, "f-other": 8, "a-line": 6, "b-arc": 6}
+# the fillet of 1 mm on these two edges of part-22 blocked Fusion in the rounds 9, 10a and 10 every time (110 to 160 s and a restart by hand each): left out of the big kit
+HANG_EDGES = {"part-22": ((22.656945911576084, 8.852751432213536, 6.008125856088958), (15.32518152586545, 3.270929940437791, 7.146249516042339))}
+CENSUS = {"xs": 2, "s_blend": 3, "s_plain": 1, "curved": 1, "f": 4, "per_file": 40}  # faces for a part: every Xb, these of the other strata of `census --strata` (kit 7)
+FIRST_FACTOR, EDGE_PER_FILE, BS_PER_FILE, BS_MIN_AREA = 3, 100000 if BIG else 60, 20, 0.5  # the B-spline faces of the variants are strips of 1 to 2 mm2: the probe's 4 mm2 would leave out every tube
+FIXED = ("plane", "cylinder", "cone", "torus", "sphere")  # a face of another kind is declared `any`: Fusion may give a B-spline back as something else
+SIDES = ("ours", "nurbs", "blends", "original")
+
+
+def body_sha(path):
+    """sha1 of a STEP file without its header (the file name and the time are in it)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    return hashlib.sha1(data.split(b"\nDATA;", 1)[-1]).hexdigest()
+
+
+def bin_sha(path):
+    with open(path, "rb") as f:
+        return hashlib.sha1(f.read()).hexdigest()[:12]
+
+
+def clip(text, n=200):
+    return text if len(text) <= n else text[: n - 3] + "..."
+
+
+# ------------------------------------------------------------------------------------------------ rows: one file of a part, cached
+
+def slim_row(r):
+    return {"kind": r["kind"], "length": r["length"], "mid": [float(x) for x in r["mid"]]}
+
+
+def slim(e):
+    return {"stratum": e["stratum"], "pieces": e["pieces"], "chain_mm": e["chain_mm"], "sides": e["sides"], "blend": e["blend"], "orig": e["orig"],
+            "ours": slim_row(e["ours"]), "original": slim_row(e["original"])}
+
+
+def rows_job(side, path, original, out, census):
+    """Faces (census), edges (twins of the original) and B-spline faces of one file of a part, written to `out`."""
+    res = {"side": side, "faces": None, "edges": None, "bs": [], "n_faces": 0, "skips": {}}
+    if census == "1":
+        res["faces"], res["n_faces"] = kt.classify_file(path, original, 4.0, MAX_CENSUS)
+    entries, skips, n = kt.classify_edges(path, original, 2.0, MAX_EDGES)
+    res["n_faces"] = res["n_faces"] or n
+    if entries is not None:
+        res["edges"], res["skips"] = [slim(e) for e in entries], dict(skips)
+    step = fcl.Step.read(path)
+    for i in range(len(step.faces)):
+        if step.kind(i) == "bspline" and step.area(i) >= BS_MIN_AREA:
+            p = step.inside(i)
+            if p is not None and kt.on(step, i, p):
+                res["bs"].append({"index": i, "point": list(p), "area": step.area(i)})
+    res["n_faces"] = len(step.faces)
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(res, f, default=float)
+
+
+def cached_rows(side, path, original, census):
+    key = hashlib.sha1((body_sha(path) + body_sha(original) + census + "v2").encode()).hexdigest()[:20]
+    out = "%s/cache/rows/%s.json" % (K9, key)
+    if not os.path.exists(out):
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        tmp = out[:-5] + ".tmp.json"
+        subprocess.run([VALIDATE, PY, os.path.join(HERE, "build_kit9.py"), "rows", side, path, original, tmp, census], check=True)
+        os.replace(tmp, out)
+    with open(out, encoding="utf-8") as f:
+        return json.load(f)
+
+
+# ------------------------------------------------------------------------------------------------ targets: the files of one part
+
+def find(step, point):
+    """(face, a point inside it) of `step` at `point`, or None: the face must be at the place (`NEAR` of the diagonal) and the point on it by the probe's rule."""
+    i, d = step.locate(point)
+    if i is None or d > kt.NEAR * step.diagonal:
+        return None
+    q = step.inside(i)
+    return (i, q) if q is not None and kt.on(step, i, q) else None
+
+
+def mixed(faces):
+    """The faces in the order for the probe's battery (the first `battery_targets` faces of a file): the flat ones first, one of each stratum in turn, then the others the same way."""
+    out = []
+    for group in ([t for t in faces if t["own_kind"] == "plane"], [t for t in faces if t["own_kind"] != "plane"]):
+        queues = collections.OrderedDict()
+        for t in group:
+            queues.setdefault(t["stratum"], []).append(t)
+        while any(queues.values()):
+            out += [q.pop(0) for q in queues.values() if q]
+    return out
+
+
+def targets_job(plan_path):
+    with open(plan_path, encoding="utf-8") as f:
+        plan = json.load(f)
+    steps = {s: fcl.Step.read(p) for s, p in plan["paths"].items()}
+    for side, step in steps.items():
+        faces, by_face = [], {}
+        for f in plan["faces"]:
+            hit = (f["source"][1], f["point"]) if f["source"][0] == side else find(step, f["point"])
+            if hit is None:
+                continue
+            i, q = hit
+            if i in by_face:
+                by_face[i]["places"].append(f["id"])
+                continue
+            kind = step.kind(i)
+            by_face[i] = {"point_mm": [float(x) for x in q], "kind": kind if kind in FIXED else "any", "area_mm2": step.area(i), "stratum": f["stratum"], "places": [f["id"]],
+                          "own_kind": kind, "detail": f["detail"]}
+            faces.append(by_face[i])
+        faces = mixed(faces)
+        for t in faces:
+            t["why"] = clip("%s %s: %s" % (t["stratum"], " ".join("@" + p for p in t["places"]), t.pop("detail")))
+        edges = []
+        for e in plan["edges"]:
+            entry = e["entry"] if side in ("ours", "original") else e["variants"].get(side)
+            if entry is None:
+                continue
+            t = kt.edge_targets_of([entry], "original" if side == "original" else "ours")[0]
+            t["why"] = clip(t["why"].replace(": ", " @%s: " % e["id"], 1))
+            t["places"], t["ours_stratum"] = [e["id"]], e["entry"]["stratum"]
+            edges.append(t)
+        kt.write("%s/%s__%s.json" % (plan["out"], plan["name"], side), "%s__%s.step" % (plan["name"], side), faces, edges)
+
+
+# ------------------------------------------------------------------------------------------------ the kit
+
+def part_files(conv, part):
+    """{side: path} of the files of a part that the kit has: ours and original always, nurbs where its geometry differs from ours, blends where it differs from both."""
+    paths = {"ours": "%s/ours/%s.step" % (conv[0], part), "original": "%s/%s.step" % (TRUTH, part[:-5] if part.endswith("-fine") else part)}
+    shas = {"ours": body_sha(paths["ours"])}
+    for side, d in (("nurbs", conv[1]), ("blends", conv[2])):
+        p = "%s/%s/%s.step" % (d, side, part)
+        s = body_sha(p)
+        if s not in shas.values():
+            paths[side], shas[side] = p, s
+    return paths
+
+
+def name_of(part):
+    return ("a" if part in FIRST else "b" if part in BIG_TUBES else "f" if part in FINE else "y" if part in RISKY else "z" if part == LAST else "e") + "-" + part
+
+
+def candidate_parts(conv, only):
+    """The 29 parts of the kit 8, the bed and every other truth part with a tube (its blends file differs from ours), without the ones of more than `MAX_FACES_OURS` faces."""
+    base = list(PARTS_E) + [LAST] + list(FINE)
+    tubes = [p for p in sorted(os.listdir(WORK)) if p not in base and "blends" in part_files(conv, p)]
+    out, left = [], []
+    for p in base + tubes:
+        n = int(subprocess.run(["grep", "-c", "ADVANCED_FACE", "%s/ours/%s.step" % (conv[0], p)], capture_output=True, text=True).stdout or 0)
+        (left if n > MAX_FACES_OURS else out).append(p)
+    return [p for p in out if not only or p in only], left
+
+
+def part_seed(seed, part, k=0):
+    """The seed of the draws of a part: a hash of the part, so that no other part changes it."""
+    return int(hashlib.sha1(("%d:%s:%d" % (seed, part, k)).encode()).hexdigest()[:8], 16)
+
+
+def build(a):
+    conv = [os.path.join(K9, "cache/conv", bin_sha(b)) for b in (a.bin_default, a.bin_nurbs, a.bin_blends)]
+    parts, left = candidate_parts(conv, set(a.only.split(",")) if a.only else None)
+    out = os.path.abspath(a.outdir)
+    if os.path.exists(out):
+        sys.exit("%s exists: a new folder every time" % out)
+    os.makedirs(out + "/kit/targets")
+    info = {"parts": {}, "left_out": left}
+    rows = {}
+    for part in parts:
+        paths = part_files(conv, part)
+        big = int(subprocess.run(["grep", "-c", "ADVANCED_FACE", paths["ours"]], capture_output=True, text=True).stdout or 0) > MAX_EDGES
+        res = {side: cached_rows(side, p, paths["original"], "1" if side == "ours" and not big else "0") for side, p in paths.items() if side != "original"}
+        rows[part] = {"paths": paths, "rows": res, "big": big}
+        print("rows %-40s %s" % (part, " ".join("%s:%d faces" % (s, r["n_faces"]) for s, r in res.items())), flush=True)
+    pseed = lambda part, k=0: part_seed(a.seed, part, k)  # noqa: E731
+    drawn, drawn_edges = {}, {}
+    for part, v in rows.items():
+        f = FIRST_FACTOR if part in FIRST else 1
+        if v["rows"]["ours"]["faces"]:
+            c = {k: n * f for k, n in CENSUS.items()}
+            drawn.update(kt.draw_strata({part: v["rows"]["ours"]["faces"]}, c["xs"], c["s_blend"], c["s_plain"], c["curved"], c["f"], c["per_file"], pseed(part)))
+        if v["rows"]["ours"]["edges"]:
+            edges_of = [e for e in v["rows"]["ours"]["edges"] if not any(max(abs(a - b) for a, b in zip(e["ours"]["mid"], m)) < 1e-3 for m in HANG_EDGES.get(part, ()))]
+            drawn_edges.update(kt.draw_edges({part: edges_of}, {k: n * f for k, n in EDGE_QUOTA.items()}, EDGE_PER_FILE, pseed(part)))
+    totals = collections.Counter()
+    for part, v in sorted(rows.items(), key=lambda kv: name_of(kv[0])):
+        name = name_of(part)
+        faces, edges = [], []
+        for r in drawn.get(part, []):
+            faces.append({"id": "F%d" % (len(faces) + 1), "stratum": r["stratum"], "source": ["ours", r["index"]], "point": r["point"], "detail": r["why"]})
+        for side in ("nurbs", "blends"):
+            pool = list(v["rows"].get(side, {}).get("bs", []))
+            random.Random(pseed(part, 1)).shuffle(pool)
+            for r in pool[:BS_PER_FILE]:
+                faces.append({"id": "F%d" % (len(faces) + 1), "stratum": "bs-" + side, "source": [side, r["index"]], "point": r["point"], "detail": "faccia B-spline di %s, %.1f mm2" % (side, r["area"])})
+        for e in drawn_edges.get(part, []):
+            variants = {}
+            for side in ("nurbs", "blends"):
+                twin = [x for x in (v["rows"].get(side, {}).get("edges") or []) if x["orig"] == e["orig"]]
+                if twin:
+                    variants[side] = twin[0]
+            edges.append({"id": "E%d" % (len(edges) + 1), "entry": e, "variants": variants})
+        plan = {"name": name, "out": out + "/kit/targets", "paths": v["paths"], "faces": faces, "edges": edges}
+        plan_path = "%s/plan-%s.json" % (out, name)
+        with open(plan_path, "w", encoding="utf-8") as f:
+            json.dump(plan, f, default=float)
+        subprocess.run([VALIDATE, PY, os.path.join(HERE, "build_kit9.py"), "targets", plan_path], check=True)
+        for side, p in v["paths"].items():
+            shutil.copyfile(p, "%s/kit/%s__%s.step" % (out, name, side))
+        info["parts"][name] = {"sides": sorted(v["paths"]), "faces": len(faces), "edges": len(edges), "big": v["big"], "n_faces": {s: r["n_faces"] for s, r in v["rows"].items()},
+                               "strata": dict(collections.Counter([f["stratum"] for f in faces] + [e["entry"]["stratum"] for e in edges]))}
+        totals.update(faces=len(faces), edges=len(edges))
+        print("targets %-44s faces %3d edges %3d  files %s" % (name, len(faces), len(edges), " ".join(sorted(v["paths"]))), flush=True)
+    with open(out + "/info.json", "w", encoding="utf-8") as f:
+        json.dump(info, f, indent=1)
+    print("places: %d faces, %d edges in %d parts" % (totals["faces"], totals["edges"], len(rows)))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("build")
+    b.add_argument("outdir")
+    b.add_argument("bin_default")
+    b.add_argument("bin_nurbs")
+    b.add_argument("bin_blends")
+    b.add_argument("--only")
+    b.add_argument("--seed", type=int, default=9)
+    r = sub.add_parser("rows")
+    for x in ("side", "step", "original", "out", "census"):
+        r.add_argument(x)
+    t = sub.add_parser("targets")
+    t.add_argument("plan")
+    a = ap.parse_args()
+    if a.cmd == "build":
+        build(a)
+    elif a.cmd == "rows":
+        rows_job(a.side, a.step, a.original, a.out, a.census)
+    else:
+        targets_job(a.plan)
+
+
+if __name__ == "__main__":
+    main()

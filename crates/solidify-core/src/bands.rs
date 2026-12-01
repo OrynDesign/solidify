@@ -690,8 +690,9 @@ fn to_profile(seed: &Seed, p: [f64; 3]) -> [f64; 2] {
 /// A chamfer and the first strip of the wall beside it are three or four points of one
 /// profile, which any three points that are not on a line make a circle: the march takes
 /// them both, and ends with a circle of too few points to be a torus or a sphere. When it
-/// does, it is made again with straight profiles only, which takes the chamfer alone (the
-/// cone) and leaves the wall to the march from the far ring of the cone.
+/// does (or ends with a circle that is neither a torus nor a sphere: its centre is across the axis), it is made again
+/// with straight profiles only, which takes the chamfer alone (the cone) and leaves the wall to the march from the far
+/// ring of the cone.
 fn march(
     units: &Units,
     seed: &Seed,
@@ -893,6 +894,7 @@ fn march_pass(
                     concave: false,
                 })
             } else {
+                *short_circle = Some(members.clone());
                 return None;
             }
         }
@@ -2017,6 +2019,58 @@ mod tests {
                     unreachable!()
                 };
                 assert!((cone.half_angle - FRAC_PI_4).abs() < 1e-4, "{bands} bands");
+            }
+        }
+    }
+
+    #[test]
+    fn the_ring_of_a_cone_may_be_off_its_circle_by_the_boundary_limit_not_by_four_tolerances() {
+        // The corners of the ring where a chamfer meets the wall are an exporter's approximation of the curve
+        // where the two surfaces meet: here the nodes of one half of the ring are a little outside its circle and
+        // those of the other half inside. The chamfers are still cones, at the size, a tenth of it and ten times it,
+        // with the hole turned.
+        use crate::testutil::turned;
+        let (outer, inner) = square_with_round_hole(20.0, 12, 2.0);
+        let clean = chamfered_zigzag_holed_prism(&outer, &inner, (0.0, 16.0), 0.2, 3);
+        for scale in [0.1, 1.0, 10.0] {
+            for (angles, shift) in [
+                ([0.0; 3], [0.0; 3]),
+                ([0.4, -0.7, 1.1], [35.0, -20.0, 15.0]),
+            ] {
+                let scaled: Vec<Tri> = clean
+                    .iter()
+                    .map(|t| t.map(|v| v.map(|x| (f64::from(x) * scale) as f32)))
+                    .collect();
+                let base = regions_of(&turned(&scaled, angles, shift));
+                // 2.5 tolerances of the mesh: the chords of the two halves of the ring then differ by 5, over the four that
+                // a ring was held to and under the fourteen of the boundary limit, and the profile of the cone is still a line.
+                let off = 2.5 * base.tolerance;
+                let noisy: Vec<Tri> = scaled
+                    .iter()
+                    .map(|t| {
+                        t.map(|v| {
+                            let r = f64::from(v[0]).hypot(f64::from(v[1]));
+                            let ring = (r - 2.0 * scale).abs() < 1e-6 * scale
+                                && (v[2] == 0.2 * scale as f32 || v[2] == 15.8 * scale as f32);
+                            if !ring {
+                                return v;
+                            }
+                            // Half of the nodes of the circle outwards and half inwards, the same at each of the triangles
+                            // that share a node.
+                            let node = (f64::from(v[1]).atan2(f64::from(v[0]))
+                                / (std::f64::consts::TAU / 12.0))
+                                .round() as i64;
+                            let s = if node.rem_euclid(12) < 6 { 1.0 } else { -1.0 } * off / r;
+                            [v[0] * (1.0 + s) as f32, v[1] * (1.0 + s) as f32, v[2]]
+                        })
+                    })
+                    .collect();
+                let regions = regions_of(&turned(&noisy, angles, shift));
+                assert_eq!(
+                    of_kind(&regions, Kind::Cone).len(),
+                    2,
+                    "x{scale}, turned {angles:?}"
+                );
             }
         }
     }

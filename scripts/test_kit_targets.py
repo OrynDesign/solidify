@@ -519,5 +519,46 @@ class EdgeEntries(unittest.TestCase):
         self.assertEqual([kt.edge_entry(row(k), "w")["kind"] for k in ("line", "circle", "arc", "other")], ["line", "circle", "arc", "other"])
 
 
+class KitConfig(unittest.TestCase):
+    """`config --profile full` and `draw_edges` with a quota for each stratum: no OpenCASCADE needed."""
+
+    def kit(self, files):
+        """A kit folder: {name: (faces, edges)} STEP placeholders and their targets files."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        os.mkdir(os.path.join(tmp.name, "targets"))
+        for name, (faces, edges) in files.items():
+            open(os.path.join(tmp.name, name + ".step"), "w").close()
+            if faces or edges:
+                with open(os.path.join(tmp.name, "targets", name + ".json"), "w") as f:
+                    json.dump({"faces": [{}] * faces, "edges": [{}] * edges}, f)
+        return tmp.name
+
+    def test_the_battery_goes_only_to_the_chosen_parts_a_file_with_faces_takes_only_them_and_one_with_no_edge_gets_a_few_at_random(self):
+        folder = self.kit({"a-box__original": (3, 5), "a-box__ours": (3, 5), "a-box__nurbs": (3, 5), "e-big__ours": (4, 0), "e-big__original": (0, 0)})
+        config, names = kt.kit_config(folder, "full", battery_parts={"box"})
+        per = config["files"]
+        self.assertEqual(config["battery"], [])
+        self.assertEqual(sorted(names), sorted(n + ".step" for n in ("a-box__original", "a-box__ours", "a-box__nurbs", "e-big__ours", "e-big__original")))
+        self.assertEqual(per["a-box__nurbs"]["pair"], "a-box__original.step")
+        self.assertEqual(per["a-box__ours"]["battery"], list(kt.pl.BATTERY))  # the part is named with or without the prefix of the group
+        self.assertNotIn("battery", per["e-big__ours"])
+        self.assertTrue(per["a-box__ours"]["targets_only"])
+        self.assertEqual((per["e-big__ours"]["targets_only"], per["e-big__ours"]["edges_per_class"]), (True, 4))
+        self.assertNotIn("targets_only", per["e-big__original"])  # no targets: the probe's own sample
+        self.assertEqual(per["e-big__original"]["edges_per_class"], 4)
+        self.assertNotIn("edges_per_class", per["a-box__ours"])
+        everywhere, _ = kt.kit_config(folder, "full")  # without --battery-parts: the battery everywhere, as before
+        self.assertEqual(everywhere["battery"], list(kt.pl.BATTERY))
+
+    def test_draw_edges_takes_a_quota_for_each_stratum_and_the_file_cap(self):
+        files = {"p": [{"stratum": "c-chain"}] * 5 + [{"stratum": "a-line"}] * 5, "q": [{"stratum": "c-chain"}] * 5}
+        chosen = kt.draw_edges(files, {"c-chain": 4, "d-spline": 9, "e-blend": 9, "f-other": 9, "a-line": 1, "b-arc": 9}, 3, 1)
+        self.assertEqual(sum(1 for rows in chosen.values() for e in rows if e["stratum"] == "c-chain"), 4)
+        self.assertEqual(sum(1 for rows in chosen.values() for e in rows if e["stratum"] == "a-line"), 1)
+        self.assertTrue(all(len(rows) <= 3 for rows in chosen.values()))
+        self.assertEqual(sum(len(r) for r in kt.draw_edges(files, 2, 9, 1).values()), 4)  # an int is the quota of every stratum
+
+
 if __name__ == "__main__":
     unittest.main()

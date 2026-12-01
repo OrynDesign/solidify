@@ -1796,7 +1796,16 @@ fn boundary_with(
     for (k, &(h, rho, across, plane, _)) in chords.iter().enumerate() {
         match rings.last_mut() {
             Some(ring) if (h - ring.height).abs() <= gap => {
-                if !matches!(edges, Edges::Wall | Edges::Outline) && (rho - ring.rho).abs() > gap {
+                // The corners of a ring of a cone sit on the curve where two surfaces meet, which an exporter writes as its own
+                // approximation of it (a few thousandths of a millimetre off both): the march of `bands` lets them be
+                // `boundary_tolerance` off the cone (its `edge_limit`), so the ring is one circle to that, not to four tolerances.
+                let apart = if matches!(edges, Edges::Cone | Edges::LooseCone) {
+                    cx.regions.boundary_tolerance.max(gap)
+                } else {
+                    gap
+                };
+                if !matches!(edges, Edges::Wall | Edges::Outline) && (rho - ring.rho).abs() > apart
+                {
                     return None; // not one circle
                 }
                 ring.height = (ring.height * count as f64 + h) / (count + 1) as f64;

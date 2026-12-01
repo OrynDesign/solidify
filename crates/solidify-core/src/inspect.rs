@@ -311,7 +311,21 @@ pub fn analyse(model: &LoadedModel, faces: FaceMode) -> Result<Analysis> {
 /// # Errors
 /// The same as [`analyse`].
 pub fn analyse_with_fit(model: &LoadedModel, faces: FaceMode, fit: bool) -> Result<Analysis> {
-    let solid = prepare(model)?;
+    analysed(model, faces, fit, crate::solid::FIT_BUDGET_SHARES)
+}
+
+/// [`analyse_with_fit`] for `--nurbs` (see [`Analysis::export_nurbs`]): fitting may add what it could before
+/// the cap of a chord was its budget, so that the faces that the patches are made beside do not change.
+///
+/// # Errors
+/// The same as [`analyse`].
+pub fn analyse_for_nurbs(model: &LoadedModel, faces: FaceMode, fit: bool) -> Result<Analysis> {
+    analysed(model, faces, fit, crate::solid::FIT_BUDGET_SHARES_NURBS)
+}
+
+fn analysed(model: &LoadedModel, faces: FaceMode, fit: bool, shares: f64) -> Result<Analysis> {
+    let mut solid = prepare(model)?;
+    solid.fit_shares = shares;
     let (merge, cylinders, align) = recognition(faces);
     let brep = solid
         .placed_brep_chords(merge, cylinders, align, true, fit)
@@ -1318,6 +1332,23 @@ mod tests {
 
     fn output_of(file: &TempFile, name: &str) -> std::path::PathBuf {
         file.path().with_file_name(name)
+    }
+
+    #[test]
+    fn nurbs_keeps_the_faces_that_fitting_made_before_it_was_let_add_two_shares() {
+        use crate::testutil::{counterbore_beside_countersink, turned};
+        // The countersink whose corners are off by 2.5 shares, turned about a skew axis: nine faces where fitting may
+        // add what a chord of the search without it may be off, 41 recognised (the rest triangles) where it may add
+        // one share, which is what `--nurbs` keeps (its patches are made beside the faces that it gets).
+        let part = turned(
+            &counterbore_beside_countersink(1e-3),
+            [0.4, -0.7, 1.1],
+            [35.0, -20.0, 15.0],
+        );
+        let model = model_of(&part);
+        let wide = analyse_with_fit(&model, FaceMode::Aligned, true).unwrap();
+        let nurbs = analyse_for_nurbs(&model, FaceMode::Aligned, true).unwrap();
+        assert_eq!((wide.faces().len(), nurbs.faces().len()), (9, 41));
     }
 
     #[test]

@@ -30,17 +30,27 @@ use crate::{regular, shapes};
 /// part (`precision::BOUNDARY_RELATIVE`: the most a corner on an edge may be off its surface), and never
 /// less. A clean CAD mesh declares a few millionths of its size, and every face that fitting finds
 /// there ends in chords that sag by a thousandth of a millimetre: refused, they leave the part in
-/// triangles. Measured on nine CAD parts at three meshes, on the cylinders that a curved surface cuts
-/// and fitting finds: a third of a share takes back 13 of the 27 that the budget refuses, one share
-/// 24, a budget a thousand times larger 27, so that one share is the knee; it declares at most four
-/// shares (1.2e-4 of the size), where the rule of the project stops at 3e-4.
-const FIT_BUDGET_SHARES: f64 = 1.0;
+/// triangles. The floor is what the search without fitting lets a chord be off, twice the boundary limit
+/// (`chords::CHORD_CAP_OVER_BOUNDARY`), so that a face found by fitting is judged as any other and not
+/// tighter; the base of the chords of those faces rises with it (`chord_base`: the wide build of them is
+/// given up whole when it declares more than that). One share, the first value (the knee of 27 cylinders of
+/// nine parts that a curved surface cuts), sent back whole the fillets that meet along chords that sag by
+/// 1.7 to 2 shares. Of the 46 parts of the truth bench eleven change at the medium mesh, all by fewer
+/// faces (0.9 to 47%: the part-33 2,036 against 1,322); of the 33 models of the dev corpus five, three
+/// by 4.5 to 14% fewer and two by 2.7 and 7% more (thin faces that the larger declared deviation sends back);
+/// of the seven real models the model E, by 0.25% more. It declares at most four times this, 2.6e-4 of the
+/// size, where the rule of the project stops at 3e-4.
+pub(crate) const FIT_BUDGET_SHARES: f64 = crate::chords::CHORD_CAP_OVER_BOUNDARY;
+
+/// What fitting was let add before [`FIT_BUDGET_SHARES`] was the cap of a chord: one share. `--nurbs`, which is
+/// opt-in and judged on files of its own, keeps it (see [`crate::analyse_for_nurbs`]).
+pub(crate) const FIT_BUDGET_SHARES_NURBS: f64 = 1.0;
 
 /// How far fitting may put anything of a face from its surface: what the search without it has (`base`,
-/// the largest of its deviations) or the tolerance, or the floor of [`FIT_BUDGET_SHARES`] for a part of this
+/// the largest of its deviations) or the tolerance, or the floor of `shares` ([`FIT_BUDGET_SHARES`]) for a part of this
 /// `size`: the largest of them, never their sum.
-fn fit_budget(base: f64, tolerance: f64, size: f64) -> f64 {
-    let floor = FIT_BUDGET_SHARES * precision::BOUNDARY_RELATIVE * size;
+fn fit_budget(base: f64, tolerance: f64, size: f64, shares: f64) -> f64 {
+    let floor = shares * precision::BOUNDARY_RELATIVE * size;
     base.max(tolerance).max(floor)
 }
 
@@ -97,6 +107,8 @@ pub struct Solid {
     /// True when `mesh.resolution` is the step of the lattice that the numbers lie on and not the digits
     /// of a text file.
     pub(crate) lattice_only: bool,
+    /// What fitting may add, in boundary shares of the size of the part ([`FIT_BUDGET_SHARES`] unless `--nurbs`).
+    pub(crate) fit_shares: f64,
 }
 
 impl Solid {
@@ -212,7 +224,7 @@ impl Solid {
             cylinders,
             align,
             again,
-            (chords, fit),
+            (chords, fit, self.fit_shares),
         )?;
         brep.roles.clone_from(&self.roles);
         Ok(brep)
@@ -272,7 +284,7 @@ fn build_faces(
     cylinders: bool,
     align: bool,
     again: bool,
-    (chords, fit): (bool, bool),
+    (chords, fit, fit_shares): (bool, bool, f64),
 ) -> std::result::Result<Brep, String> {
     let recognise = |tolerance: f64, fit: bool| {
         let mut regions = planar::grow_at(mesh, topology, tolerance);
@@ -313,9 +325,13 @@ fn build_faces(
             base.deviation.max(edge_mismatch(base)),
             fitted.tolerance,
             size,
+            fit_shares,
         );
-        let reach = fit_budget(base.max_distance, fitted.tolerance, size);
+        let reach = fit_budget(base.max_distance, fitted.tolerance, size, fit_shares);
         (fitted.budget, fitted.reach) = (budget, reach);
+        // The wide build of these faces is kept while it declares no more than the base of its chords: what fitting
+        // may add, or it is given up whole for one chord that the budget lets through.
+        fitted.chord_base *= fit_shares;
         let base_chords: f64 = base.chord_volumes(mesh).iter().sum();
         fitted.chord_budget = base_chords.abs() + FIT_CHORD_SHARE * mesh_volume(mesh).abs();
         match brep::build(mesh, topology, fitted.clone()) {
@@ -541,6 +557,7 @@ pub fn prepare(model: &LoadedModel) -> Result<Solid> {
             topology,
             roles: vec![Role::Solid; total],
             lattice_only,
+            fit_shares: FIT_BUDGET_SHARES,
         });
     }
     if outward > 0 {
@@ -555,6 +572,7 @@ pub fn prepare(model: &LoadedModel) -> Result<Solid> {
                 topology,
                 roles,
                 lattice_only,
+                fit_shares: FIT_BUDGET_SHARES,
             }),
             Err(Refusal::Flipped { inward }) => {
                 Err(Error::Unsuitable(vec![Blocker::InwardShells {
@@ -580,6 +598,7 @@ pub fn prepare(model: &LoadedModel) -> Result<Solid> {
         topology,
         roles: vec![Role::Solid; total],
         lattice_only,
+        fit_shares: FIT_BUDGET_SHARES,
     })
 }
 
@@ -788,15 +807,22 @@ mod tests {
     fn what_fitting_may_add_is_the_largest_of_three_and_follows_the_size_of_the_part() {
         let share = FIT_BUDGET_SHARES * precision::BOUNDARY_RELATIVE;
         // A clean part declares almost nothing: the floor of its size is the budget.
-        assert_eq!(fit_budget(1e-6, 1e-6, 40.0), share * 40.0);
+        assert_eq!(
+            fit_budget(1e-6, 1e-6, 40.0, FIT_BUDGET_SHARES),
+            share * 40.0
+        );
         // Ten times the part, ten times the floor (what is absolute here would make a small part
         // and a large one different parts).
         assert!(
-            (fit_budget(1e-6, 1e-6, 400.0) / fit_budget(1e-6, 1e-6, 40.0) - 10.0).abs() < 1e-12
+            (fit_budget(1e-6, 1e-6, 400.0, FIT_BUDGET_SHARES)
+                / fit_budget(1e-6, 1e-6, 40.0, FIT_BUDGET_SHARES)
+                - 10.0)
+                .abs()
+                < 1e-12
         );
         // A result that declares more than the floor keeps what it declares: never a sum.
-        assert_eq!(fit_budget(2.5e-3, 1e-6, 40.0), 2.5e-3);
-        assert_eq!(fit_budget(0.0, 5e-3, 40.0), 5e-3);
+        assert_eq!(fit_budget(5e-3, 1e-6, 40.0, FIT_BUDGET_SHARES), 5e-3);
+        assert_eq!(fit_budget(0.0, 5e-3, 40.0, FIT_BUDGET_SHARES), 5e-3);
     }
 
     #[test]
@@ -951,6 +977,33 @@ mod tests {
     }
 
     #[test]
+    fn fitting_may_be_off_by_what_a_chord_of_the_search_without_it_may_be() {
+        use crate::testutil::{Tri, counterbore_beside_countersink, turned};
+        // A countersink beside a counterbore whose corners are 2.5 shares off their surfaces (1e-3 of a part of
+        // twelve: the faces end in chords that sag by more than one share and by less than two). The search
+        // without fitting accepts such chords (`chords::CHORD_CAP_OVER_BOUNDARY`); a floor of one share refused
+        // them and left 131 to 151 faces of the nine of the part, turned about two skew axes.
+        let scaled = |part: &[Tri], by: f32| -> Vec<Tri> {
+            part.iter().map(|t| t.map(|p| p.map(|c| c * by))).collect()
+        };
+        for (scale, angles, shift) in [
+            (1.0, [0.4, -0.7, 1.1], [35.0, -20.0, 15.0]),
+            (10.0, [0.4, -0.7, 1.1], [35.0, -20.0, 15.0]),
+            (0.1, [0.4, -0.7, 1.1], [35.0, -20.0, 15.0]),
+            (1.0, [1.3, 0.2, -2.1], [-5.0, 60.0, 15.0]),
+        ] {
+            let part = scaled(&counterbore_beside_countersink(1e-3), scale as f32);
+            let part = turned(&part, angles, shift.map(|x| x * scale));
+            let solid = prepare(&model_of(&part)).unwrap();
+            let fitted = solid.brep_chords(true, true, true, true, true).unwrap();
+            let size = planar::size_of(&solid.mesh);
+            assert!(fitted.fitted, "scale {scale}, turned {angles:?}");
+            assert_eq!(fitted.faces.len(), 9, "scale {scale}, turned {angles:?}");
+            assert!(fitted.deviation.max(edge_mismatch(&fitted)) <= 3e-4 * size);
+        }
+    }
+
+    #[test]
     fn fitting_leaves_fewer_faces_and_declares_no_more_than_the_search_without_it() {
         use crate::testutil::{
             Tri, counterbore_beside_countersink, pin_with_cross_hole, rounded_box, rounded_sector,
@@ -997,6 +1050,7 @@ mod tests {
                 0.0,
                 planar::tolerance(&solid.mesh),
                 planar::size_of(&solid.mesh),
+                FIT_BUDGET_SHARES,
             );
             assert!(
                 declared(&fitted) <= declared(&plain).max(noise),

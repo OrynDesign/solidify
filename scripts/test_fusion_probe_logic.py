@@ -407,12 +407,12 @@ class ReportTests(unittest.TestCase):
 class NewKeysTests(unittest.TestCase):
     def test_slow_resume_and_targets_keys(self):
         config, warnings = L.load_config(None)
-        self.assertEqual((config["slow_s"], config["slow_max"], config["resume"], config["targets"], config["targets_only"]), (10, 3, None, "", None))
+        self.assertEqual((config["slow_s"], config["op_budget_s"], config["resume"], config["targets"], config["targets_only"]), (10, 240, None, "", None))
         with tempfile.TemporaryDirectory() as d:
             files = {"a-": {"slow_s": 30, "resume": False, "targets": "t/a.json", "targets_only": True}}
-            config, warnings = L.load_config(write(d, "config.json", json.dumps({"resume": True, "slow_s": 0, "slow_max": 2.5, "targets_only": None, "files": files})))
-            self.assertEqual((config["resume"], config["slow_s"], config["slow_max"], config["targets_only"]), (True, 10, 3, None))
-            self.assertEqual(len(warnings), 3)  # slow_s 0, slow_max 2.5 and a resume that is not for one file
+            config, warnings = L.load_config(write(d, "config.json", json.dumps({"resume": True, "slow_s": 0, "slow_max": 3, "targets_only": None, "files": files})))
+            self.assertEqual((config["resume"], config["slow_s"], config["op_budget_s"], config["targets_only"]), (True, 10, 240, None))
+            self.assertEqual(len(warnings), 3)  # slow_s 0, slow_max (gone in 1.5: an unknown key, as it is in a kit made for 1.4) and a resume that is not for one file
             self.assertEqual(config["files"]["a-"], {"slow_s": 30, "targets": "t/a.json", "targets_only": True})
             self.assertEqual(L.config_for_file(config, "a-x.step")["slow_s"], 30)
             config, warnings = L.load_config(write(d, "null.json", json.dumps({"resume": None})))
@@ -480,15 +480,56 @@ class SlowAndBlockTests(unittest.TestCase):
         self.assertTrue(L.is_slow({"ok": False, "hang": True, "seconds": None}, 10))
         self.assertFalse(L.is_slow({"skipped": "lenta"}, 10))
 
-    def test_the_rule_by_target_and_by_model(self):
+    def test_the_rule_by_target_and_by_operation(self):
         fast, slow = {"seconds": 0.2}, {"seconds": 15.0}
         mine = {"tests": {"a": slow}}
-        self.assertEqual(L.skip_reason([mine], mine, self.OP_EDGE, 10, 3), "lenta")  # the same target, whatever the test
+        self.assertEqual(L.skip_reason([mine], mine, self.OP_EDGE, 10, 240), "lenta")  # the same target, whatever the test
         other = {"tests": {"a": fast}}
-        self.assertIsNone(L.skip_reason([mine, other], other, self.OP_PULL, 10, 3))  # one slow test in the model of three allowed
-        three = [{"tests": {"a": slow}}, {"tests": {"a": slow, "b": {"skipped": "lenta"}}}, {"tests": {"a": {"hang": True}}}]
-        self.assertEqual(L.skip_reason(three + [other], other, self.OP_PULL, 10, 3), "modello lento")
-        self.assertIsNone(L.skip_reason(three + [other], other, self.OP_EDGE, 10, 3))  # edges are still tried: only the Press/Pull stop
+        spent = [{"tests": {"pull+0.1": {"seconds": 150.0}}}, {"tests": {"pull+0.1": {"seconds": 100.0}, "pull-0.1": {"seconds": 5.0}}}, {"tests": {"pull+0.1": {"hang": True, "seconds": 9999.0}}}]
+        op = {"id": "pull+0.1", "kind": "pull"}
+        self.assertEqual(L.skip_reason(spent + [other], other, op, 10, 240), "tetto di tempo (file, operazione)")  # 250 s of the same operation in the file
+        self.assertIsNone(L.skip_reason(spent + [other], other, op, 10, 300))  # the block is not counted: it is the wait of a person
+        self.assertIsNone(L.skip_reason(spent + [other], other, {"id": "pull-0.1", "kind": "pull"}, 10, 240))  # another operation has its own seconds: a slow one does not cut the others
+
+    def test_tests_that_do_not_inform_are_not_run(self):
+        config = dict(L.DEFAULTS)
+        self.assertIn("parametrico", L.retired({"kind": "move_face"}, dict(config, battery_v2=True)))  # never: the API moves bodies only
+        for kind in ("shell", "draft"):
+            self.assertIn("battery_v2", L.retired({"kind": kind}, config))
+            self.assertIsNone(L.retired({"kind": kind}, dict(config, battery_v2=True)))
+        self.assertIsNone(L.retired({"kind": "split_face"}, config))
+
+    def test_the_fillet_skip_needs_every_chamfer_failed_a_short_sharp_edge_and_the_option(self):
+        on = dict(L.DEFAULTS, fillet_skip_after_chamfer_fail=True)
+        fillet = {"kind": "fillet", "size_mm": 1}
+        edge = lambda tests, length=0.5, dihedral=90.0: {"tests": tests, "length_mm": length, "dihedral_deg": dihedral}
+        failed = {"chamfer0.2": {"ok": False}, "chamfer0.2_single": {"ok": False}}
+        self.assertIn("raccordo saltato", L.fillet_skip(edge(failed), fillet, on))
+        self.assertIsNone(L.fillet_skip(edge(failed), fillet, L.DEFAULTS))  # off by default
+        self.assertIsNone(L.fillet_skip(edge(dict(failed, **{"chamfer0.2_single": {"ok": True}})), fillet, on))  # one chamfer worked
+        self.assertIsNone(L.fillet_skip(edge({}), fillet, on))  # no chamfer tried: nothing is known
+        self.assertIsNone(L.fillet_skip(edge(failed, length=1.5), fillet, on))  # longer than the radius
+        self.assertIsNone(L.fillet_skip(edge(failed, dihedral=40.0), fillet, on))  # not sharp
+        self.assertIsNone(L.fillet_skip(edge(failed), {"kind": "chamfer", "size_mm": 1}, on))
+        ids = lambda cfg: [o["id"] for o in L.edge_ops(cfg)]
+        self.assertEqual(ids(dict(L.DEFAULTS, chamfer_mm=[0.2], fillet_mm=[1])), ["chamfer0.2", "fillet1", "chamfer0.2_single"])
+        self.assertEqual(ids(dict(on, chamfer_mm=[0.2], fillet_mm=[1])), ["chamfer0.2", "chamfer0.2_single", "fillet1"])  # the single one answers before the fillet
+
+    def test_a_block_loses_nothing_that_the_progress_file_has(self):
+        report = {"models": [{"file": "a.step", "status": "ok", "sample": {"edges": [{"id": "e#1", "tests": {}}]}}, {"file": "b.step", "status": "in_corso", "sample": {"edges": [{"id": "e#1", "tests": {"chamfer0.2": {"ok": True}}}], "faces": [], "bodies": []}}]}
+        events = [{"event": "op_end", "model": "b.step", "op": "chamfer0.2", "target": "e#1", "rec": {"ok": False}}, {"event": "op_end", "model": "b.step", "op": "fillet1", "target": "e#1", "rec": {"ok": False, "error": "x"}}, {"event": "op_end", "model": "a.step", "op": "fillet1", "target": "e#1", "rec": {"ok": True}}, {"event": "op_end", "model": "b.step", "op": "fillet1", "target": "e#9", "rec": {}}, {"event": "op_end", "model": "b.step", "op": "pull+1", "target": "e#1"}]
+        self.assertEqual(L.recover_tests(report, events), 1)  # only the fillet of the model in progress: the chamfer was there, the others are of another model, another target, or have no record
+        self.assertEqual(report["models"][1]["sample"]["edges"][0]["tests"], {"chamfer0.2": {"ok": True}, "fillet1": {"ok": False, "error": "x"}})
+
+    def test_a_test_that_fails_on_the_originals_is_said_not_to_inform(self):
+        ok, bad = {"ok": True}, {"ok": False}
+        rec = lambda tests: {"tests": tests}
+        original = {"file": "a__original.step", "status": "ok", "sample": {"faces": [rec({"shell0.5": bad, "draft2": ok, "pull+0.1": bad}) for _ in range(5)] + [rec({"draft2": bad})]}}
+        ours = {"file": "a__ours.step", "status": "ok", "sample": {"faces": [rec({"shell0.5": bad}) for _ in range(9)]}}
+        report = L.new_report(dict(L.DEFAULTS, files={"a__ours": {"pair": "a__original.step"}}), [], "v", "os", "py", "i", "o", ["a__original.step", "a__ours.step"], "now")
+        report["models"] = [original, ours]
+        self.assertEqual(L.uninformative(report), [("shell0.5", 5, 5)])  # draft2 fails 1 of 6 (17%); pull is not of the battery; ours is not the control
+        self.assertIn("Prova NON INFORMATIVA: `shell0.5` fallisce su 5 di 5", L.render_markdown(report))
 
     def test_the_progress_log_goes_on_across_a_block_and_keeps_the_time(self):
         with tempfile.TemporaryDirectory() as d:
@@ -613,7 +654,7 @@ class BlockReportTests(unittest.TestCase):
         self.assertIn("bersagli trovati/totali |", rest)
         self.assertIn("Bersagli (da convenzione, `targets/model-g.json`, solo i bersagli): trovati 2 su 3", rest)
         self.assertIn("Prove senza risposta di Fusion (blocco): 1.", rest)
-        self.assertIn("Prove saltate perche' lente", rest)
+        self.assertIn("Prove saltate (`skipped`: lente", rest)
         self.assertNotIn("BLOCCHI", L.render_markdown(ReportTests.make(ReportTests())))  # a run without blocks reads as before
         self.assertNotIn("bersagli", L.render_markdown(ReportTests.make(ReportTests())))
 

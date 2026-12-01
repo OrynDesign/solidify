@@ -1809,12 +1809,17 @@ fn classify(regions: &Regions, facets: &[bool], surface: u32, other: u32) -> Bou
             return Boundary::Crossing;
         }
         // So do a cylinder and a cone, or two cylinders, whose axes are parallel but not the same
-        // line: a countersink beside a counterbore meets its wall along a curve of its own.
+        // line: a countersink beside a counterbore meets its wall along a curve of its own. Each surface was fitted on
+        // its own to corners that an exporter puts on the curve where they meet a few thousandths of a millimetre off
+        // both, so the axes of a pair that is coaxial in the design miss by as much as a chord of that curve may
+        // (`chords::CHORD_CAP_OVER_BOUNDARY` times `chord_base`), and not only by the noise of the numbers.
+        let same = (8.0 * regions.tolerance)
+            .max(crate::chords::CHORD_CAP_OVER_BOUNDARY * regions.chord_base);
         if coaxial
             && [own.kind(), neighbour.kind()]
                 .iter()
                 .all(|k| matches!(k, Kind::Cylinder | Kind::Cone))
-            && !same_line(own, neighbour, 8.0 * regions.tolerance)
+            && !same_line(own, neighbour, same)
         {
             return Boundary::Crossing;
         }
@@ -2539,6 +2544,14 @@ fn open_crossing_segment(
         segments.forward[e as usize] = cx.topology.edges[e as usize][0] == chain.vertices[index];
     }
     true
+}
+
+/// Is `curve` no farther than `limit` from the surfaces, as `off` measures it, at sixteen steps along it? A curve that
+/// fitting adds is held to what fitting may add (`Regions::budget`, unbounded without fitting): a conic through two
+/// corners a hundred millimetres apart came out 3.7e-2 mm off the cone in the middle, ten times its chord, and the
+/// file declared that.
+fn curve_within(curve: &BSpline, off: impl Fn([f64; 3]) -> f64, limit: f64) -> bool {
+    (0..=16).all(|k| off(curve.point(f64::from(k) / 16.0)) <= limit)
 }
 
 /// The curve where `plane` cuts `surface` between two of its points `from` and `to`, as a
@@ -3335,6 +3348,13 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                     .map(|k| away(curve.point(f64::from(k) / 16.0)))
                     .fold(0.0, f64::max);
                 bow <= 0.5 * width
+            })
+            .filter(|curve| {
+                curve_within(
+                    curve,
+                    |p| surface.distance(p).abs().max(flat.distance(p).abs()),
+                    regions.budget,
+                )
             });
         if let Some(curve) = conic {
             for k in 0..=16 {
@@ -4928,6 +4948,24 @@ mod tests {
     }
 
     #[test]
+    fn a_curve_that_fitting_adds_stays_within_what_fitting_may_add() {
+        // A curve through three points that bows 0.05 over a plane in the middle, at any size.
+        for scale in [0.1, 1.0, 10.0] {
+            let curve = BSpline::interpolate(&[
+                [0.0, 0.0, 0.0],
+                [scale, 0.0, 0.05 * scale],
+                [2.0 * scale, 0.0, 0.0],
+                [3.0 * scale, 0.0, 0.0],
+            ])
+            .expect("a spline through four points");
+            let off = |p: [f64; 3]| p[2].abs();
+            assert!(curve_within(&curve, off, 0.06 * scale), "{scale}");
+            assert!(!curve_within(&curve, off, 0.04 * scale), "{scale}");
+            assert!(curve_within(&curve, off, f64::INFINITY), "{scale}");
+        }
+    }
+
+    #[test]
     fn a_conic_that_bows_out_of_the_facet_beside_the_cone_leaves_their_edge_a_chord_in_fitting() {
         // The edge between a cone and a flat facet is the conic where they meet, a curve that bows away from the
         // chord. Where the plane all but touches the cone (8 degrees here) the curve runs far from a chord that lies
@@ -5555,6 +5593,43 @@ mod tests {
             .filter(|c| matches!(c, Curve::Line))
             .count();
         assert_eq!(lines, 2);
+    }
+
+    #[test]
+    fn a_cone_and_a_cylinder_whose_axes_miss_by_a_chord_of_their_ring_meet_in_a_circle() {
+        use crate::curved::Cone;
+        use crate::cylinder::Cylinder;
+        // The surfaces are fitted on their own to corners that are a little off the curve where they meet: coaxial
+        // in the design, their axes miss by a thousandth of a millimetre (2.5 times eight tolerances here) and they
+        // still meet in a circle; a countersink beside a counterbore, a tenth of a millimetre off, in a curve of
+        // its own. The same at a tenth of the size and ten times it.
+        for scale in [0.1, 1.0, 10.0] {
+            let mut regions = Regions::none(0);
+            regions.tolerance = 5e-5 * scale;
+            regions.chord_base = 3.3e-5 * 100.0 * scale; // a part of 100 mm
+            let mut meet = |miss: f64| {
+                regions.curved = vec![
+                    Curved::Cylinder(Cylinder {
+                        origin: [miss * scale, 0.0, 0.0],
+                        axis: [0.0, 0.0, 1.0],
+                        ref_dir: [1.0, 0.0, 0.0],
+                        radius: 5.0 * scale,
+                        concave: false,
+                    }),
+                    Curved::Cone(Cone {
+                        apex: [0.0, 0.0, 6.0 * scale],
+                        axis: [0.0, 0.0, -1.0],
+                        ref_dir: [1.0, 0.0, 0.0],
+                        half_angle: std::f64::consts::FRAC_PI_4,
+                        base: 1.0 * scale,
+                        concave: false,
+                    }),
+                ];
+                classify(&regions, &[], 0, 1)
+            };
+            assert!(matches!(meet(1e-3), Boundary::Circle(_)), "x{scale}");
+            assert!(matches!(meet(1e-1), Boundary::Crossing), "x{scale}");
+        }
     }
 
     #[test]

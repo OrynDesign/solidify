@@ -61,7 +61,7 @@ pub use convert::{
 };
 pub use error::{Error, Result};
 pub use format::{InputFormat, OutputFormat, format_distance, human_size};
-pub use inspect::{Analysis, FaceKind, analyse, analyse_with_fit};
+pub use inspect::{Analysis, FaceKind, analyse, analyse_for_nurbs, analyse_with_fit};
 pub use mesh::{Mesh, MeshBuilder};
 pub use nurbs_faces::NurbsReport;
 pub use obj::ParsedObj;

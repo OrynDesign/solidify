@@ -42,6 +42,10 @@ class SurveyCase(base.FlowCase):
     def events(self):
         return [(ln["event"], ln.get("op")) for ln in self.progress()]
 
+    def markdown(self):
+        with open(os.path.join(self.out, "fusion_report.md"), encoding="utf-8") as f:
+            return f.read()
+
 
 class SurveyTests(SurveyCase):
     def test_the_survey_goes_first_and_every_check_says_what_it_found(self):
@@ -131,6 +135,43 @@ class SurveyTests(SurveyCase):
         self.assertGreater(r["summary"]["tried"], 0)  # the model is not cut for it
 
 
+class ChainsTests(SurveyCase):
+    """1.5: a face of a chain that an earlier list already gave is not asked; the numbers are those of asking every face."""
+    WHOLE = {2: [3, 4, 5], 3: [2, 4, 5], 4: [2, 3, 5], 5: [2, 3, 4]}  # Fusion's lists in round 9: the whole chain of the face, the face itself left out
+
+    def chains(self, scenario, **config):
+        fake.STATE["scenarios"] = {"a.step": scenario}
+        fake.STATE["chain_calls"] = 0
+        return self.run_one(survey=["chains"], edges_per_class=0, faces_per_class=0, **config)["survey"]["chains"]["data"]
+
+    def test_the_known_faces_of_a_chain_are_not_asked_and_the_numbers_are_the_same(self):
+        with mock.patch.object(self.probe, "FIRST_COMPARED", 1):
+            fast = self.chains(fake.Scenario(face_chains=self.WHOLE), chains_check_every=3)
+            asked = fake.STATE["chain_calls"]
+            self.setUp()
+            full = self.chains(fake.Scenario(face_chains=self.WHOLE), chains_check_every=0)
+        self.assertEqual((asked, fake.STATE["chain_calls"]), (5, 7))  # faces 0, 1, 2 (the chain), 3 (every 3rd: compared) and 6; the 1.4 way asks all seven
+        self.assertEqual(fast["calls"], {"asked": 4, "inferred": 2, "compared": 1, "mismatch": 0})
+        self.assertEqual(fast["raw"], {"0": 3, "3": 4})
+        self.assertNotIn("partial", fast)
+        for key in ("components", "raw", "by_type", "rows", "edges"):
+            self.assertEqual(fast[key], full[key], key)
+
+    def test_a_fusion_that_lists_only_the_neighbours_is_found_out_and_every_face_is_asked(self):
+        with mock.patch.object(self.probe, "FIRST_COMPARED", 1):
+            data = self.chains(fake.Scenario(face_chains={2: [3], 3: [2, 4], 4: [3]}), chains_check_every=1000)
+        self.assertEqual(data["calls"]["mismatch"], 1)
+        self.assertEqual((data["raw"], data["components"]["chains_by_size"]["3"]), ({"0": 4, "1": 2, "2": 1}, 1))  # as the 1.4 gave
+
+    def test_the_time_limit_keeps_what_was_read_and_says_how_far_it_got(self):
+        fake.CLOCK["per_item"] = 2.0
+        data = self.chains(fake.Scenario(face_chains=self.WHOLE), chains_limit_s=5, time_limit_s=10**6)
+        self.assertIn("facce 3 di 7, spigoli 0 di 14", data["partial"])
+        self.assertEqual(len(data["rows"]), 3)
+        self.assertEqual(self.report()["models"][0]["survey"]["chains"]["status"], "ok")  # a partial result, not an error
+        self.assertIn("catene: PARZIALE", self.markdown())
+
+
 class SurveyHeartbeatTests(SurveyCase):
     """A check over every face of a big file is a long call loop: the window and the progress file move (round 7 took a working Fusion for a block), and Cancel works."""
 
@@ -191,6 +232,28 @@ class PairTests(SurveyCase):
         self.assertEqual(self.report()["models"][1]["survey"]["booleans"]["status"], "skipped")  # the twin has no twin
         self.assertClean()
 
+    def test_a_twin_that_is_an_assembly_has_its_body_in_a_child_occurrence(self):
+        s = self.twin(assembly=True)  # 3 of the 53 originals of round 9: "l'importazione non ha portato corpi"
+        self.assertEqual((s["pair_import"]["status"], s["pair_import"]["data"]["bodies"], s["booleans"]["status"]), ("ok", 1, "ok"))
+        self.assertNotIn("reopen", [e for e, _ in self.events()])
+
+    def test_interference_that_fusion_answers_with_none_is_a_result_of_its_own(self):
+        fake.STATE["interference_none"] = True
+        s = self.twin()
+        self.assertEqual((s["interference"]["status"], s["interference"]["data"]), ("ok", {"no_result": True, "count": None, "volume_mm3": None}))
+        self.assertIn("interferenza: nessun risultato", self.markdown())
+
+    def test_a_face_whose_area_fusion_will_not_give_is_counted_and_does_not_stop_the_checks(self):
+        fake.STATE["area_fails"] = {1}
+        s = self.twin()  # the checks that need the twin: the distances sample the faces by area
+        self.assertEqual(s["hausdorff"]["status"], "ok")
+        self.setUp()
+        fake.STATE["area_fails"] = {1}
+        s = self.run_one(survey=["census", "chains", "projection"], edges_per_class=0, faces_per_class=0)["survey"]
+        self.assertEqual([s[k]["status"] for k in ("census", "chains", "projection")], ["ok"] * 3)
+        self.assertEqual(s["census"]["data"]["faces"]["unmeasured"], 1)
+        self.assertEqual(s["census"]["data"]["faces_total"], 7)
+
     def test_the_twin_is_out_of_the_document_before_the_export_and_before_the_next_model(self):
         self.add_models("a.step", "twin.step")
         self.go(survey=["booleans", "roundtrip"], files={"a": {"pair": "twin.step", "edges_per_class": 0, "faces_per_class": 0}})
@@ -223,7 +286,7 @@ class PairTests(SurveyCase):
 
 class BatteryTests(SurveyCase):
     def battery(self, **config):
-        return self.run_one(battery=ALL_BATTERY, **config)
+        return self.run_one(battery=ALL_BATTERY, **{"battery_v2": True, **config})
 
     def test_every_operation_on_its_targets_and_taken_back(self):
         m = self.battery(battery_targets=3)
@@ -239,6 +302,9 @@ class BatteryTests(SurveyCase):
         self.assertEqual(sorted(body["tests"]), sorted(L.BATTERY_BODY))
         for rec in faces + [body]:
             for oid, t in rec["tests"].items():
+                if oid.startswith("move_face"):  # never run: the API moves bodies only in a parametric design
+                    self.assertIn("parametrico", t["skipped"])
+                    continue
                 self.assertTrue(t["ok"] and t["restored"] and not t.get("dirty"), (rec["id"], oid, t))
         t = body["tests"]
         self.assertEqual(t["scale"]["volume_ratio"], 1.0)  # the factors multiply to 1
@@ -249,7 +315,7 @@ class BatteryTests(SurveyCase):
         calls = [k for k, _ in fake.STATE["feature_calls"]]
         self.assertEqual((calls.count("shell"), calls.count("hole"), calls.count("box"), calls.count("combine_cut")), (2, 2, 3, 1))  # the box of each combine is made by an extrusion
         s = m["summary"]
-        self.assertEqual((s["tried"], s["script_errors"], s["dirty"]), (s["planned"], 0, 0))
+        self.assertEqual((s["tried"] + s["skipped"], s["skipped"], s["script_errors"], s["dirty"]), (s["planned"], 4, 0, 0))  # the four move_face tests of the two planes
         self.assertEqual(s["planned"], 70 + 6 + 1 + 2 * 6)  # the 70 of 1.3, the body's six, the cylinder's split, six new tests on each of the two planes
         self.assertEqual(s["by_class"]["corpo"]["combine_cut"], {"tried": 1, "ok": 1})
         with open(os.path.join(self.out, "fusion_report.md"), encoding="utf-8") as f:
@@ -286,12 +352,29 @@ class BatteryTests(SurveyCase):
         self.assertEqual((matrix["shell0.5"]["ok"], matrix["shell0.5"]["error"]), (0, 1))
         self.assertEqual(matrix["shell0.5"]["example"], "3 : Impossibile creare il guscio")
 
-    def test_a_slow_model_skips_the_battery_as_it_skips_press_pull(self):
-        fake.CLOCK["per_feature"] = 20.0
+    def test_shell_and_draft_of_1_4_are_not_run_unless_battery_v2_and_the_draft_pulls_along_the_axis_of_the_face(self):
+        m = self.run_one(battery=["shell", "draft"], battery_targets=3, pull_mm=[], chamfer_mm=[], fillet_mm=[])
+        for f in m["sample"]["faces"]:
+            self.assertTrue(all("battery_v2" in t["skipped"] for t in f["tests"].values()), f["tests"])
+        self.assertNotIn("shell", [k for k, _ in fake.STATE["feature_calls"]])
+        self.setUp()
+        m = self.run_one(battery=["draft"], battery_v2=True, battery_targets=5, pull_mm=[], chamfer_mm=[], fillet_mm=[])
+        self.assertEqual([f["tests"]["draft2"]["ok"] for f in m["sample"]["faces"] if "draft2" in f["tests"]], [True] * 4)  # the four planes
+        self.assertTrue(fake.STATE["drafts"])
+        for face_normal, pull in fake.STATE["drafts"]:
+            self.assertEqual(sum(a * b for a, b in zip(face_normal, pull)), 0)  # 1.4 always pulled along z: the top and the bottom could not be drafted
+
+    def test_an_operation_that_has_used_its_seconds_is_skipped_in_that_file_only(self):
+        self.add_models("a.step", "b.step")
+        slow_split = lambda kind, size, entity: 20.0 if kind == "split_face" else 0.0
+        fake.STATE["scenarios"] = {"a.step": fake.Scenario(delay=slow_split), "b.step": fake.Scenario(delay=slow_split)}
         self.fake_time()
-        m = self.battery(battery_targets=3, slow_max=2, time_limit_s=10**6)
-        skipped = [(r["id"], oid) for r in m["sample"]["faces"] + m["sample"]["bodies"] for oid, t in r["tests"].items() if t.get("skipped") == "modello lento"]
-        self.assertTrue(any(oid in L.BATTERY for _, oid in skipped), skipped)
+        self.go(battery=["split_face"], battery_targets=3, slow_s=100, op_budget_s=30, time_limit_s=10**6, files={"b": {"op_budget_s": 100}})
+        a, b = self.report()["models"]
+        splits = lambda m: [(f["id"], f["tests"]["split_face"].get("skipped", "ran")) for f in m["sample"]["faces"] if "split_face" in f["tests"]]
+        self.assertEqual(splits(a), [("cilindro#1", "ran"), ("piano#1", "ran"), ("piano#2", "tetto di tempo (file, operazione)")])  # 20 s, 40 s: over 30
+        self.assertEqual({t for _, t in splits(b)}, {"ran"})  # the budget is the file's own
+        self.assertEqual(a["sample"]["faces"][0]["tests"]["pull+0.1"].get("skipped"), None)  # the other operations are not cut
 
 
 class BlockInTheBatteryAndTheSurveyTests(SurveyCase):
@@ -317,7 +400,7 @@ class BlockInTheBatteryAndTheSurveyTests(SurveyCase):
         shutil.rmtree(self.out)
         shutil.copytree(saved, self.out)
 
-    def test_a_block_in_a_check_is_that_check_and_the_resume_goes_on_with_the_rest_and_skips_it_in_the_next_model(self):
+    def test_a_block_in_a_check_is_that_check_and_the_resume_goes_on_with_the_rest_and_tries_it_again_in_the_next_model(self):
         self.add_models("a.step", "b.step")
         self.fake_time()
         self.overrides.update(survey=ALL_SURVEY, edges_per_class=1, faces_per_class=1)
@@ -332,7 +415,7 @@ class BlockInTheBatteryAndTheSurveyTests(SurveyCase):
         self.assertEqual([a["survey"][k]["status"] for k in ("census", "chains", "physical", "roundtrip", "projection")], ["ok"] * 5)
         self.assertEqual((a["status"], b["status"], r["status"]), ("ok", "ok", "completo"))
         self.assertGreater(a["summary"]["tried"], 0)  # the model went on to its scan and its tests
-        self.assertEqual(b["survey"]["sections"]["status"], "skipped")  # the next model does not try what blocked Fusion
+        self.assertEqual(b["survey"]["sections"]["status"], "ok")  # a block is the file's: one hang of `chains` took the check off 74 files in round 9
         self.assertEqual(b["survey"]["census"]["status"], "ok")
         starts = [ln["op"] for ln in self.progress() if ln["event"] == "op_start" and ln["model"] == "a.step" and ln["op"].startswith("check:")]
         self.assertEqual(len(starts), len(set(starts)))  # no check started twice
@@ -342,7 +425,7 @@ class BlockInTheBatteryAndTheSurveyTests(SurveyCase):
     def test_a_block_in_a_battery_test_skips_that_test_on_the_other_faces_and_goes_on(self):
         self.add_models("a.step")
         self.fake_time()
-        self.overrides.update(battery=["shell", "draft"], battery_targets=3, pull_mm=[], chamfer_mm=[], fillet_mm=[])
+        self.overrides.update(battery=["shell", "draft"], battery_v2=True, battery_targets=3, pull_mm=[], chamfer_mm=[], fillet_mm=[])
         self.die_when("a.step", lambda kind, size, entity: kind == "shell")
         self.restart_fusion()
         self.go()
@@ -350,7 +433,7 @@ class BlockInTheBatteryAndTheSurveyTests(SurveyCase):
         faces = r["models"][0]["sample"]["faces"]
         hung = [f["id"] for f in faces if f["tests"].get("shell0.5", {}).get("hang")]
         self.assertEqual(len(hung), 1)
-        skipped = [f["id"] for f in faces if f["tests"].get("shell0.5", {}).get("skipped") == "ha bloccato Fusion in un giro precedente"]
+        skipped = [f["id"] for f in faces if f["tests"].get("shell0.5", {}).get("skipped") == "ha bloccato Fusion in un giro precedente su questo file"]
         self.assertEqual(len(skipped), 1)  # the other face of the battery: not tried
         draft = [f["tests"].get("draft2") for f in faces if f["id"] in skipped]
         self.assertTrue(draft[0]["ok"])  # the other tests of the battery are

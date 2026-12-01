@@ -506,8 +506,16 @@ fn alive_of(cx: &cylinder::Context, triangles: usize, found: &[Found]) -> Vec<bo
             // The sides that are not where another surface cuts the group (those are curves
             // of their own and need the surface across).
             let profile_sides = group.sides.len() - group.crossed.len().min(group.sides.len());
+            // A wall that was marched over loose triangles (no flat region of its own) has every corner of every
+            // triangle on its surface, so where another surface cuts it and what is across is loose triangles too
+            // the edge is a chain of chords like that of a ring, which `brep` holds to the same limit; a wall of
+            // flat regions keeps to the rule (a pin with one rim corner lifted is no cylinder).
             let supported = if chords {
-                (rings_kept || profile_sides > 0) && group.crossed.iter().all(kept)
+                (rings_kept || profile_sides > 0)
+                    && group
+                        .crossed
+                        .iter()
+                        .all(|t| kept(t) || (group.members.is_empty() && loose(t)))
             } else {
                 rings_kept && group.sides.iter().all(kept)
             };
@@ -596,6 +604,49 @@ mod tests {
         // The flat faces are what `grow` made them.
         let first = regions.region_of.iter().position(|&r| r != planar).unwrap();
         assert_eq!(regions.region_of[first], before[first]);
+    }
+
+    #[test]
+    fn a_wall_of_loose_triangles_is_cut_by_loose_triangles_but_a_wall_of_flat_regions_is_not() {
+        use crate::cylinder::Cylinder;
+        use crate::testutil::cube;
+        // A cube: every face is a flat region of two triangles, which is loose for a ring and a cut. The group is a
+        // cylinder (no triangle of it is one of the cube) cut where it meets the triangle `across`.
+        let mut builder = MeshBuilder::new();
+        for t in cube([0.0, 0.0, 0.0], 10.0, false) {
+            builder.push_triangle(t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let regions = crate::planar::grow(&mesh, &topology);
+        let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+        let cx = cylinder::build_context(&mesh, &topology, &positions, &regions, regions.tolerance);
+        let across = 0u32;
+        let wall = |members: Vec<u32>| Found {
+            members,
+            triangles: Vec::new(),
+            surface: Curved::Cylinder(Cylinder {
+                origin: [0.0; 3],
+                axis: [0.0, 0.0, 1.0],
+                ref_dir: [1.0, 0.0, 0.0],
+                radius: 1.0,
+                concave: false,
+            }),
+            rings: Vec::new(),
+            sides: vec![across],
+            crossed: vec![across],
+        };
+        let other_region = regions.region_of[mesh.triangles.len() - 1];
+        assert_ne!(other_region, regions.region_of[across as usize]);
+        // Of triangles that no flat region has the wall stays; of flat regions it goes.
+        assert_eq!(
+            alive_of(&cx, mesh.triangles.len(), &[wall(Vec::new())]),
+            [true]
+        );
+        assert_eq!(
+            alive_of(&cx, mesh.triangles.len(), &[wall(vec![other_region])]),
+            [false]
+        );
     }
 
     /// A prism over the convex `outline` (counter-clockwise points), `height` tall, whose wall is a

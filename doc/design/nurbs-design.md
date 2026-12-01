@@ -268,6 +268,18 @@ folds, wanders after every weight or cannot reach the tolerance is written as it
 Not verified: Fusion on files with chord-following surfaces; Fusion on B-spline edge curves of the models other than the
 model F.
 
+## Seams between patches: why moving control points does not make them tangent (measured, nothing built)
+
+On the 46 CAD parts at the medium mesh with `--nurbs` (1,873 B-spline faces, 25,597 seams, a seam being the edges two faces share) 99% of the edges of a
+B-spline face are chords; 2,067 seams are between two B-spline faces, 1,558 against an analytic face, 21,972 against a facet (a flat face where the CAD has
+another kind). The largest angle along a seam is over 1 degree for 64%, 79% and 96% of them. Where the CAD is smooth (90% of the first kind, 1,769 of them
+inside one face of the CAD, a cut that `join` did not take back; 30% of the second) the median angle between two patches is 0.85 degrees. Moving control points
+does not close it: only 15-20% of the outline of a patch lies on the border of its parameter square, so there are no two rows next to a seam, and tilting the
+surfaces with the seam held needs 0.1 to 1.3 mm; a joint refit (vertices plus a common tangent plane on the chords) takes the median from 0.23 to 0.03 degrees at
+4 micrometres but never every sample under 0.01 and throws 22% of the patches over 0.05 mm; and 75% of the B-spline faces have a smooth seam against a facet, which
+no control point closes. A shared curve in place of the chords reaches the 43% of the edges not against facets, leaves the angle and lowers the declared
+uncertainty by more than a fifth in 4 of 30 parts. The lever is the fringe of facets round the patches.
+
 ## Profile fits: a curve in place of a strip of facets (design study, nothing built)
 
 The question was whether fitting the profile of a face (a circle, an ellipse or a cubic spline, swept along a line or round an axis) would close

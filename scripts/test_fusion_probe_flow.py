@@ -618,36 +618,55 @@ CYLINDER_PULL = lambda kind, size, entity: kind == "pull" and size > 0 and entit
 
 
 class SlowTests(FlowCase):
-    def test_a_slow_face_and_then_a_slow_model_skip_the_tests_that_would_follow(self):
+    def test_a_slow_face_skips_its_other_tests_and_an_operation_over_its_seconds_skips_the_same_operation(self):
         self.add_models("good.step")
         fake.STATE["scenarios"] = {"good.step": fake.Scenario(delay=lambda kind, size, entity: 20.0 if kind == "pull" and size > 0 else 0.0)}
         self.fake_time()
-        self.go(time_limit_s=3600)
+        self.go(time_limit_s=3600, op_budget_s=50)
         m = self.report()["models"][0]
         faces = {f["id"]: f["tests"] for f in m["sample"]["faces"]}
         self.assertEqual(faces["cilindro#1"]["pull+0.1"]["seconds"], 20.0)
         for face in ("cilindro#1", "piano#1", "piano#2"):  # slow on the first test: the second one is not tried
             self.assertEqual(faces[face]["pull-0.1"], {"skipped": "lenta"})
-        for face in ("piano#3", "piano#4"):  # three slow tests in the model: no more Press/Pull
-            self.assertEqual(faces[face], {"pull+0.1": {"skipped": "modello lento"}, "pull-0.1": {"skipped": "modello lento"}})
+        # 20 + 20 + 20 s of pull+0.1: over 50, so the fourth face does not try it; pull-0.1 has its own seconds (none) and runs
+        self.assertEqual(faces["piano#3"]["pull+0.1"], {"skipped": "tetto di tempo (file, operazione)"})
+        self.assertEqual(faces["piano#3"]["pull-0.1"]["ok"], True)
+        self.assertEqual(faces["piano#4"]["pull+0.1"], {"skipped": "tetto di tempo (file, operazione)"})
         edges = [t for e in m["sample"]["edges"] for t in e["tests"].values()]
         self.assertEqual((len(edges), any("skipped" in t for t in edges)), (60, False))  # the edge tests are all done, and came first
         s = m["summary"]
-        self.assertEqual((s["tried"], s["skipped"], s["not_run"], m["status"]), (63, 7, 0, "ok"))
+        self.assertEqual((s["tried"], s["skipped"], s["not_run"], m["status"]), (60 + 3 + 2, 5, 0, "ok"))
         lines = self.progress()
         ops = [(ln["op"], ln["target"]) for ln in lines if ln["event"] == "op_start" and ln["model"] == "good.step"]
-        self.assertEqual(len(ops), 63)
+        self.assertEqual(len(ops), 65)
         self.assertTrue(all(label.split("#")[0] in ("cerchio", "segmento") for _, label in ops[:60]))
 
-    def test_slow_s_and_slow_max_are_the_kits_to_set_per_file(self):
+    def test_slow_s_and_op_budget_s_are_the_kits_to_set_per_file(self):
         self.add_models("a-fast.step", "b-slow.step")
         slow = lambda kind, size, entity: 20.0 if kind == "pull" else 0.0
         fake.STATE["scenarios"] = {"a-fast.step": fake.Scenario(delay=slow), "b-slow.step": fake.Scenario(delay=slow)}
         self.fake_time()
-        self.go(time_limit_s=3600, files={"a-": {"slow_s": 30}, "b-": {"slow_max": 1}})
+        self.go(time_limit_s=3600, files={"a-": {"slow_s": 30}, "b-": {"op_budget_s": 10}})
         a, b = self.report()["models"]
-        self.assertEqual(a["summary"]["skipped"], 0)  # 20 s is not slow when the limit is 30
-        self.assertEqual(b["summary"]["skipped"], 9)  # one slow test is enough: cilindro#1 pull-0.1 (same face), then the 4 planes x 2 pulls (slow model)
+        self.assertEqual(a["summary"]["skipped"], 0)  # 20 s is not slow when the limit is 30, and 8 x 20 s is not over 240
+        self.assertEqual(b["summary"]["skipped"], 8)  # 10 s: the cylinder's second pull (a slow face), the first plane's pull+0.1 and both pulls of the other three planes
+
+    def test_the_fillet_skip_option_asks_the_single_chamfer_first_and_skips_the_fillet_of_a_short_sharp_edge_where_every_chamfer_failed(self):
+        self.add_models("a.step")
+        fake.STATE["scenarios"] = {"a.step": fake.Scenario(fail=lambda kind, size, curve, length: "no" if kind == "chamfer" else None)}
+        self.go(chamfer_mm=[0.2], fillet_mm=[22], pull_mm=[], fillet_skip_after_chamfer_fail=True)  # every edge of the block is shorter than a 22 mm radius and meets at 90 degrees
+        edges = self.report()["models"][0]["sample"]["edges"]
+        self.assertTrue(edges)
+        for e in edges:
+            self.assertEqual(list(e["tests"]), ["chamfer0.2", "chamfer0.2_single", "fillet22"])
+            self.assertIn("raccordo saltato", e["tests"]["fillet22"]["skipped"])
+        self.assertNotIn("fillet", [k for k, _ in fake.STATE["feature_calls"][4:]])  # after the four of the control block
+        self.setUp()  # off, as it is by default: the fillets are tried, and the single chamfer comes last as before
+        fake.STATE["scenarios"] = {"a.step": fake.Scenario(fail=lambda kind, size, curve, length: "no" if kind == "chamfer" else None)}
+        self.add_models("a.step")
+        self.go(chamfer_mm=[0.2], fillet_mm=[22], pull_mm=[])
+        e = self.report()["models"][0]["sample"]["edges"][0]
+        self.assertEqual((list(e["tests"]), e["tests"]["fillet22"]["ok"]), (["chamfer0.2", "fillet22", "chamfer0.2_single"], True))
 
     def test_a_run_without_slow_tests_is_as_before(self):
         self.add_models("good.step")
@@ -713,6 +732,36 @@ class BlockTests(FlowCase):
         self.assertIn("prova pull+0.1 su cilindro#1", md)
         self.assertIn("BLOCCHI DI FUSION: 1", fake.STATE["messages"][-1])
         self.assertClean()
+
+    def test_a_test_that_the_report_had_not_written_yet_comes_back_from_the_progress_file(self):
+        """The report is written at most every ten times its own cost: the test just before a block was lost in round 9 (12 chamfers of 0.2 mm, at the places of the fillets that blocked)."""
+        self.add_models("a.step", "b.step")
+        fake.STATE["scenarios"] = {}
+        self.fake_time()
+        with mock.patch.object(self.probe.Run, "checkpoint_soon", lambda run: None):  # only the end of each target writes
+            self.die_when("a.step", lambda kind, size, entity: kind == "pull" and size < 0 and entity.x_spec["s"] == "cylinder")
+        cyl = next(f for f in self.report()["models"][0]["sample"]["faces"] if f["id"] == "cilindro#1")
+        self.assertEqual(cyl["tests"], {})  # pull+0.1 of the cylinder was done, and the report on disk does not have it
+        self.restart_fusion()
+        self.go()
+        r = self.report()
+        cyl = next(f for f in r["models"][0]["sample"]["faces"] if f["id"] == "cilindro#1")
+        self.assertTrue(cyl["tests"]["pull+0.1"]["ok"] and cyl["tests"]["pull+0.1"]["restored"])  # back, with its record
+        self.assertEqual((cyl["tests"]["pull-0.1"]["hang"], r["recovered_tests"], r["status"]), (True, 1, "completo"))
+        self.assertEqual(len([ln for ln in self.progress() if ln["event"] == "op_start" and ln["model"] == "a.step" and ln["target"] == "cilindro#1"]), 2)  # and was not done again
+
+    def test_a_block_is_the_files_own_a_battery_test_that_hung_is_tried_again_in_the_next_file(self):
+        self.add_models("a.step", "b.step")
+        self.overrides.update(battery=["split_face"], battery_targets=3, pull_mm=[], chamfer_mm=[], fillet_mm=[])
+        fake.STATE["scenarios"] = {}
+        self.fake_time()
+        self.die_when("a.step", lambda kind, size, entity: kind == "split_face")
+        self.restart_fusion()
+        self.go()
+        a, b = self.report()["models"]
+        reasons = [t.get("skipped") or ("hang" if t.get("hang") else "ran") for f in a["sample"]["faces"] for t in f["tests"].values()]
+        self.assertEqual(sorted(reasons), ["ha bloccato Fusion in un giro precedente su questo file"] * 2 + ["hang"])  # the other two faces of the battery in a.step
+        self.assertTrue(all(t.get("ok") for f in b["sample"]["faces"] for t in f["tests"].values()))  # b.step runs every split_face
 
     def test_no_answers_resume_false_and_a_different_kit_start_again(self):
         self.add_models("a.step", "b.step")
@@ -1198,7 +1247,7 @@ API_USED = {
     "fusion.InterferenceResults": ["count", "item"],
     "fusion.InterferenceResult": ["interferenceBody"],
     "fusion.ExportManager": ["createSTEPExportOptions", "execute"],
-    "fusion.Occurrence": ["bRepBodies", "deleteMe"],
+    "fusion.Occurrence": ["bRepBodies", "deleteMe", "childOccurrences"],
     "fusion.BRepFaces": ["count", "item"],
     "fusion.BRepFace": ["geometry", "area", "edges", "tempId", "pointOnFace", "centroid", "tangentiallyConnectedFaces"],
     "fusion.BRepEdges": ["count", "item"],
@@ -1206,7 +1255,7 @@ API_USED = {
     "fusion.Timeline": ["count", "item", "markerPosition", "deleteAllAfterMarker"],
     "fusion.TimelineObject": ["name", "healthState", "errorOrWarningMessage"],
     "fusion.Feature": ["deleteMe", "healthState", "errorOrWarningMessage", "name"],
-    "fusion.Features": ["chamferFeatures", "filletFeatures", "offsetFacesFeatures", "extrudeFeatures", "shellFeatures", "draftFeatures", "splitFaceFeatures", "splitBodyFeatures", "combineFeatures", "moveFeatures", "scaleFeatures", "mirrorFeatures"],
+    "fusion.Features": ["chamferFeatures", "filletFeatures", "offsetFacesFeatures", "extrudeFeatures", "shellFeatures", "draftFeatures", "splitFaceFeatures", "splitBodyFeatures", "combineFeatures", "scaleFeatures", "mirrorFeatures"],
     "fusion.ShellFeatures": ["createInput", "add"],
     "fusion.ShellFeatureInput": ["insideThickness"],
     "fusion.DraftFeatures": ["createInput", "add"],
@@ -1215,8 +1264,6 @@ API_USED = {
     "fusion.SplitBodyFeatures": ["createInput", "add"],
     "fusion.CombineFeatures": ["createInput", "add"],
     "fusion.CombineFeatureInput": ["operation", "isKeepToolBodies"],
-    "fusion.MoveFeatures": ["createInput2", "add"],
-    "fusion.MoveFeatureInput": ["defineAsTranslateXYZ"],
     "fusion.ScaleFeatures": ["createInput", "add"],
     "fusion.ScaleFeatureInput": ["setToNonUniform"],
     "fusion.MirrorFeatures": ["createInput", "add"],
@@ -1245,8 +1292,6 @@ NEWER = {
     ("fusion.OffsetFacesFeatures", "createInput"),
     ("fusion.OffsetFacesFeatures", "add"),
     ("fusion.Sketch", "project2"),  # May 2025 (the reference says so); `project` is the retired name that the script falls back on
-    ("fusion.MoveFeatures", "createInput2"),  # not in the 2.0.12157 stubs (2021-22); on the live reference
-    ("fusion.MoveFeatureInput", "defineAsTranslateXYZ"),
 }
 ENUMS = {
     "core.SurfaceTypes": ["PlaneSurfaceType", "CylinderSurfaceType", "ConeSurfaceType", "SphereSurfaceType", "TorusSurfaceType", "NurbsSurfaceType", "EllipticalCylinderSurfaceType", "EllipticalConeSurfaceType"],

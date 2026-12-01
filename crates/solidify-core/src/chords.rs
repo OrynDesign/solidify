@@ -27,7 +27,7 @@
 /// times 5,018: its chords are off 2.1 times the limit), and it is the same ratio at every size, so that
 /// the part in another unit gets the same faces (a cap in millimetres let a part of 6 mm have chords
 /// ten times farther off in proportion than one of 60 mm).
-const CHORD_CAP_OVER_BOUNDARY: f64 = 2.0;
+pub(crate) const CHORD_CAP_OVER_BOUNDARY: f64 = 2.0;
 /// A chord is a mesh edge between two corners that lie on the surfaces, and it lies inside them
 /// by the sag of the facets beside it: the edge is as faithful as the facets of the same face
 /// are, up to this many times their sag.

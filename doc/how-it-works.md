@@ -62,7 +62,10 @@ coordinate (the `f32` coordinates of a model far from the origin are coarser). T
 more than 256 corners, shells that enclose no volume, a cap that cannot be cut, a needle whose short side was not merged, and **a
 hole made of three corners on a line** (a cap that is missing: no triangle with an area can be made between three corners on a
 line). **Limits that remain:** a gap wider than the weld tolerance (`1e-5` of the diagonal) between two parts of one solid gives
-**two closed solids**, and the notice "2 holes closed" does not say so; an island of open triangles of more than one triangle (a
+**two closed solids**, and the notice "2 holes closed" does not say so; two holes that face each other (the ring that a mesh lacks
+between two loops, such as a countersink: each loop gets its own flat face and a thin slab closes where the ring was; the truth bench
+has it on 2 of its 46 parts at the medium and fine mesh, where `BRepMesh` leaves a 45 degree cone ring of 0.4 mm without triangles, and
+the result is 2.5 and 2.9 mm off the CAD there while the file declares 7e-3 mm, which is about the vertices of the STL); an island of open triangles of more than one triangle (a
 floating quad) is closed into a flat shell and the model is refused ("1 of 2 shells are flat and enclose no volume"); and of the
 eight ways to face the wall, the cavity and a ball in the cavity, **two** are still exported as overlapping solids (all three
 outward, and all three inward, which is turned whole into the first), because nothing says which piece is wrong.

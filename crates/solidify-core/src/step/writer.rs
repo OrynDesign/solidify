@@ -1741,8 +1741,9 @@ mod tests {
         use crate::testutil::counterbore_beside_countersink;
         // 2e-3 off both surfaces is more than the limit of the boundary of a part this size (6e-4):
         // the corners that far off are no corners of the cone or of the pocket and nothing is made up. The units of the
-        // cone that no such corner touches keep it (its other faces go back to triangles, as before), and the file stays
-        // within the limit of the vertices that it was found on.
+        // cone that no such corner touches keep it (its other faces go back to triangles: 44 faces of the nine, where a
+        // floor of one share for the chords of fitting left over a hundred), and the file stays within the limit of the
+        // vertices that it was found on.
         let part = turned(
             &counterbore_beside_countersink(2e-3),
             [0.0; 3],
@@ -1751,7 +1752,7 @@ mod tests {
         let (text, stats) = write(&part, &fitting());
         let found = verify(&StepFile::parse(&text));
         assert_eq!(found.cones, 1);
-        assert!(found.faces > 100, "{}", found.faces);
+        assert!(found.faces > 30, "{}", found.faces);
         assert!(stats.max_distance < 6e-4, "{}", stats.max_distance);
     }
 

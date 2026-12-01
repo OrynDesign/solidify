@@ -52,7 +52,9 @@ The `config.json` of a kit for the probe 1.4 (its survey, its battery and the fi
 need two: `NAME__ours.step` and `NAME__nurbs.step` (any `NAME__VARIANT.step`) get `"pair": "NAME__original.step"` in `files` when that file is in the kit.
 `smoke`: the `--parts` smallest parts of the kit (all their files, and their `targets/`) copied to the new folder `--out` with EVERY check on, to read the
 matrix of the API in under 20 minutes before the long run; `survey-all`: the survey and the fidelity on every file, no operation; `full`: survey,
-battery and fidelity on every file, with the battery on fewer faces of the big files. Written to `KIT/config.json` (`smoke`: to `OUT/config.json`).
+battery and fidelity on every file, with the battery on fewer faces of the big files (`--battery-parts NAME,NAME`: the battery only on the files of those
+parts, the rest of the kit gets the survey and the tests of its targets). A file whose targets have faces takes only them (`targets_only`), one whose targets
+have no edge gets a few at random. Written to `KIT/config.json` (`smoke`: to `OUT/config.json`).
 
 OpenCASCADE and numpy: `venv/bin/pip install cadquery-ocp numpy` (doc/building.md; `config` needs neither). Exit status 0 (`check-edges`: 1 if a target is bad).
 """
@@ -62,6 +64,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import sys
 
@@ -547,18 +550,19 @@ def classify_edges(path, original, min_edge, max_faces):
         else:
             stratum = ("c-chain" if len(ns) > 1 else "d-spline" if r["kind"] == "bspline" else "e-blend" if blends & set(r["sides"]) else "a-line" if r["kind"] == "line" and sides == ["plane", "plane"]
                        else "b-arc" if r["kind"] in ("arc", "circle") and sides == ["cylinder", "plane"] else "f-other")
-            entries.append({"stratum": stratum, "ours": r, "original": o, "pieces": len(ns), "chain_mm": total, "sides": sides, "blend": bool(blends & set(r["sides"]))})
+            entries.append({"stratum": stratum, "ours": r, "original": o, "orig": m, "pieces": len(ns), "chain_mm": total, "sides": sides, "blend": bool(blends & set(r["sides"]))})
     return entries, skips, len(step.faces)
 
 
 def draw_edges(files, quota, per_file, seed):
-    """{file: [entries]} from `files` ({file: entries}): for each stratum of `EDGE_STRATA`, in that order, `quota` entries in random order, an
-    entry of a small file before one of a big one, at most `per_file` for a file (`random.Random(seed)`: the same seed gives the same list)."""
+    """{file: [entries]} from `files` ({file: entries}): for each stratum of `EDGE_STRATA`, in that order, `quota` entries (an int, or a dict
+    {stratum: int}) in random order, an entry of a small file before one of a big one, at most `per_file` for a file (`random.Random(seed)`:
+    the same seed gives the same list)."""
     rng, chosen = random.Random(seed), collections.defaultdict(list)
     for stratum in EDGE_STRATA:
-        taken = 0
+        taken, most = 0, quota[stratum] if isinstance(quota, dict) else quota
         for name, e in small_first([(name, e) for name in sorted(files) for e in files[name] if e["stratum"] == stratum], files, rng):
-            if taken < quota and len(chosen[name]) < per_file:
+            if taken < most and len(chosen[name]) < per_file:
                 chosen[name].append(e)
                 taken += 1
     return chosen
@@ -705,7 +709,17 @@ def kit_files(folder):
     return found
 
 
-def kit_config(folder, profile, parts=2, out=None):
+def target_counts(folder, name):
+    """(faces, edges) that `targets/NAME.json` of a kit folder has, (0, 0) if it has none."""
+    path = os.path.join(folder, "targets", os.path.splitext(name)[0] + ".json")
+    if not os.path.isfile(path):
+        return 0, 0
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    return len(data.get("faces", [])), len(data.get("edges", []))
+
+
+def kit_config(folder, profile, parts=2, battery_parts=None):
     """(config dict, the file names it is for) of the profile over the kit `folder`: its own config.json under the profile's keys and a `pair` for each file that has an original in the kit.
     `smoke` keeps only the `parts` smallest parts (by the bytes of all their files)."""
     files = kit_files(folder)
@@ -721,13 +735,25 @@ def kit_config(folder, profile, parts=2, out=None):
         with open(path, encoding="utf-8-sig") as f:
             config = json.load(f)
     config.update(PROFILES[profile])
+    if profile == "full" and battery_parts is not None:
+        config["battery"] = []
     config["_note"] = NOTES[profile]
     by_pv = {pv: n for n, pv in files.items()}
     per_file = dict(config.get("files", {}))
     for name, (part, variant) in files.items():
-        twin = by_pv.get((part, "original"))
+        stem, twin, one = os.path.splitext(name)[0], by_pv.get((part, "original")), {}
         if variant not in ("", "original") and twin:
-            per_file[os.path.splitext(name)[0]] = dict(per_file.get(os.path.splitext(name)[0], {}), pair=twin)
+            one["pair"] = twin
+        if profile == "full":
+            faces, edges = target_counts(folder, name)
+            if battery_parts is not None and (part in battery_parts or re.sub(r"^[a-z]-", "", part) in battery_parts):  # a part is named with or without the group prefix of the kit (`e-`)
+                one["battery"] = list(pl.BATTERY)
+            if faces:
+                one["targets_only"] = True
+            if not edges:  # a file too big for its edges to be drawn, or one with no targets: a few at random
+                one["edges_per_class"] = 4
+        if one:
+            per_file[stem] = dict(per_file.get(stem, {}), **one)
     config["files"] = per_file
     return config, sorted(files)
 
@@ -735,7 +761,7 @@ def kit_config(folder, profile, parts=2, out=None):
 def make_config(a):
     if not a.list and (a.profile == "smoke") != bool(a.out):
         sys.exit("config: --out DIR goes with --profile smoke (a new folder with the smallest parts) and only with it")
-    config, names = kit_config(a.kit, a.profile, a.parts)
+    config, names = kit_config(a.kit, a.profile, a.parts, set(a.battery_parts.split(",")) if a.battery_parts else None)
     pairs = sum(1 for v in config["files"].values() if v.get("pair"))
     if a.list:
         print("%s: %d files, %d pairs: %s" % (a.profile, len(names), pairs, ", ".join(names)))
@@ -763,6 +789,7 @@ def main():
         ap.add_argument("--profile", required=True, choices=sorted(PROFILES))
         ap.add_argument("--parts", type=int, default=2, help="smoke: how many of the smallest parts (default 2)")
         ap.add_argument("--out", help="smoke: the new folder to copy them to")
+        ap.add_argument("--battery-parts", help="full: the parts (NAME,NAME) whose files get the battery; none of the others does")
         ap.add_argument("--list", action="store_true", help="print the files and pairs and write nothing")
         return make_config(ap.parse_args(sys.argv[2:]))
     if not fcl.HAVE_OCC:

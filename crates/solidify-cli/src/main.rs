@@ -56,8 +56,8 @@ use solidify_core::nurbs::StudyOptions;
 use solidify_core::step::Compact;
 use solidify_core::{
     Analysis, Error, ExportOptions, FaceKind, FaceMode, InputFormat, LengthUnit, LoadedModel,
-    OutputFormat, analyse_with_fit, export_blockers, export_with_fit, format_distance, human_size,
-    prepare, repair,
+    OutputFormat, analyse_for_nurbs, analyse_with_fit, export_blockers, export_with_fit,
+    format_distance, human_size, prepare, repair,
 };
 
 /// What the user asked for.
@@ -610,7 +610,7 @@ fn run_single(convert: Convert) -> Result<(), String> {
     let mut patches = None;
     let (report, analysis) = match &convert.report {
         None if convert.nurbs.is_some() => {
-            let analysis = analyse_with_fit(&model, faces, fit).map_err(explain)?;
+            let analysis = analyse_for_nurbs(&model, faces, fit).map_err(explain)?;
             let study = StudyOptions {
                 tolerance: convert.nurbs.unwrap_or_default(),
                 fit_patches: !convert.blends,
