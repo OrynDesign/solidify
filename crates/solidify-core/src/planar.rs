@@ -150,6 +150,10 @@ pub(crate) struct Regions {
     /// [`Regions::demote_units`]) and the face keeps the rest, or takes back the whole face, as it did: `brep::build_with`
     /// judges the first against the second.
     pub chord_units: bool,
+    /// Whether `brep::place_on` may put a corner that the data cannot tell from one on a line of contact onto the line
+    /// from across the band of the double root (`contact::across_the_band`): `brep::made_exact` builds again without it
+    /// where the corners that moved to follow it raise what the file declares.
+    pub bands: bool,
     /// The faces that have given units back for a chord that was off (`brep::build_with` keeps it between its rounds), and
     /// the most that a chord of such a face may be off its surface from then on: what the file declares without the chords
     /// of those faces, so that keeping part of a face does not raise it: the lowest of what it was at each round that gave
@@ -180,6 +184,7 @@ impl Regions {
             chord_base: 0.0,
             wide_chords: false,
             chord_units: false,
+            bands: true,
             held: Vec::new(),
             held_to: f64::INFINITY,
             noise: 0.0,
@@ -367,6 +372,7 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
         },
         wide_chords: true,
         chord_units: true,
+        bands: true,
         held: Vec::new(),
         held_to: f64::INFINITY,
         noise: noise(mesh),

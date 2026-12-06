@@ -20,13 +20,14 @@
 //!   ([`fit_corners`]);
 //! * [`ring`] is where two surfaces about one axis meet, from the surfaces and not from the corners that were found
 //!   on it, so that the circle is on both to the rounding of the numbers and is tangent where they are;
-//! * [`on_contact_line`] puts a corner where a straight line of contact meets the other surfaces of the corner.
+//! * [`on_contact_line`] puts a corner where a straight line of contact meets the other surfaces of the corner, and
+//!   [`across_the_band`] does so for a corner that the data cannot tell from one on the line.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::Mesh;
 use crate::brep::{Across, solve3};
-use crate::curved::{Cone, Curved};
+use crate::curved::{Cone, Curved, Torus};
 use crate::cylinder::{Cylinder, frame_of};
 use crate::planar::{FREE, Plane, Regions};
 use crate::topology::Topology;
@@ -129,6 +130,19 @@ fn across_axis(cylinder: &Cylinder, p: [f64; 3]) -> Rows {
     [(u, dot(u, from)), (v, dot(v, from))]
 }
 
+/// The centre of the torus `t` from the axis of `cylinder`, across it: how far along the axis of the torus (`level`), and the
+/// rest, in the plane of the circle that the tube follows.
+fn off_cylinder(t: &Torus, cylinder: &Cylinder) -> (f64, [f64; 3]) {
+    let from = sub(t.centre, cylinder.origin);
+    let across: [f64; 3] =
+        std::array::from_fn(|i| from[i] - dot(from, cylinder.axis) * cylinder.axis[i]);
+    let level = dot(across, t.axis);
+    (
+        level,
+        std::array::from_fn(|i| across[i] - level * t.axis[i]),
+    )
+}
+
 /// What a flat face asks of the apex or the centre of `surface` for them to touch, as rows (the direction to move
 /// along, how far the touch is missed by), and what else it asks.
 fn flat_contact(
@@ -180,11 +194,7 @@ fn round_contact(surface: &Curved, cylinder: &Cylinder, limit: f64) -> Option<(R
             if (t.minor - cylinder.radius).abs() > limit {
                 return None;
             }
-            let from = sub(t.centre, cylinder.origin);
-            let across: [f64; 3] =
-                std::array::from_fn(|i| from[i] - dot(from, cylinder.axis) * cylinder.axis[i]);
-            let level = dot(across, t.axis);
-            let in_plane: [f64; 3] = std::array::from_fn(|i| across[i] - level * t.axis[i]);
+            let (level, in_plane) = off_cylinder(t, cylinder);
             let distance = norm(in_plane);
             if distance == 0.0 || (distance - t.major).abs() > limit || level.abs() > limit {
                 return None;
@@ -372,15 +382,30 @@ fn line_miss(cone: &Cone, flat: &Plane, x: [f64; 3]) -> f64 {
     dot(sub(x, cone.apex), cross(n, line))
 }
 
+/// Does `flat` touch `cone`, whose corners are `size` from its apex at most and `before` from it at most? Its normal is at
+/// the angle that the sides ask for within [`CONTACT_ANGLE`] and the angle that the corners leave open: sides known to
+/// `before` over `size` cannot tell a `miss` that puts them no farther than that and the `limit` from the corners; and the
+/// apex is no farther from it than that `miss` turned about the corners puts it, besides the `limit`.
+fn touches(cone: &Cone, flat: &Plane, size: f64, limit: f64, before: f64) -> bool {
+    let miss = (dot(flat.normal, cone.axis).abs() - cone.half_angle.sin()).abs();
+    miss <= CONTACT_ANGLE
+        && size * miss <= limit + before
+        && flat.distance(cone.apex).abs() <= limit + size * miss
+}
+
 /// The cone tangent to every one of the `flats` (the apex on each, the angle of its sides to the axis the one that makes
-/// the flat face touch it) whose line of contact with each goes as near as it can to the `corners` on it (`(flat,
-/// point)`), where the cylinders that end the cone meet the flat faces: the least move from `cone` that does it. The
-/// flat faces count a thousand times as much as the corners, and are then made exact. `size` is the reach of the cone,
-/// which turns a change of angle into a length.
+/// the flat face touch it) and square to every one of the `caps` (the normals of the flat faces across its axis, which
+/// end it in a ring), whose line of contact with each flat goes as near as it can to the `corners` on it (`(flat,
+/// point)`), where the cylinders that end the cone meet the flat faces, and whose surface goes as near as it can to its
+/// own `vertices`: the least move from `cone` that does it. The flat faces and the caps count a thousand times as much as
+/// the corners and the vertices, and are then made exact. `size` is the reach of the cone, which turns a change of angle
+/// into a length.
 fn fit_corners(
     cone: &Cone,
     flats: &[Plane],
+    caps: &[[f64; 3]],
     corners: &[(usize, [f64; 3])],
+    vertices: &[[f64; 3]],
     size: f64,
 ) -> Option<Cone> {
     let (u, v) = frame_of(cone.axis);
@@ -409,19 +434,129 @@ fn fit_corners(
             r.push(flat.distance(c.apex));
             r.push(size * (sign * dot(flat.normal, c.axis) - c.half_angle.sin()));
         }
+        for n in caps {
+            r.extend(cross(c.axis, *n).map(|x| size * x));
+        }
         for &(i, x) in corners {
             r.push(line_miss(&c, &flats[i], x));
         }
+        let surface = Curved::Cone(c);
+        r.extend(vertices.iter().map(|&v| surface.distance(v)));
         r
     };
-    let tight = 2 * flats.len();
-    // The least change that closes the rows, `(J' W J + damping) d = -J' W r` (`W` the weights, `J` by central differences),
-    // over the first `rows` rows.
-    let step = |q: &[f64; 6], rows: usize, weight: f64| -> Option<[f64; 6]> {
+    let tight = 2 * flats.len() + 3 * caps.len();
+    let q = least_change(&residual, tight, size, EXACT * 1e-2 * scale(cone.apex))?;
+    Some(built(&q))
+}
+
+/// What a torus touches exactly, for [`fit_torus`].
+enum Contact {
+    /// A flat face square to the axis, on the side of the centre that `side` (the sign of the distance) says: the centre is
+    /// the width of the tube from it.
+    Flat { plane: Plane, side: f64 },
+    /// A cylinder about the axis (the wall that the tube rounds), the circle that the tube follows being of the radius
+    /// `a * radius + b * minor`.
+    Wall { cylinder: Cylinder, a: f64, b: f64 },
+    /// A cylinder that the tube goes on as: its axis is in the plane of the circle that the tube follows and tangent to it,
+    /// and its radius is the width of the tube.
+    Tube(Cylinder),
+}
+
+impl Contact {
+    /// How far the point `p` is from the surface that the torus touches.
+    fn distance(&self, p: [f64; 3]) -> f64 {
+        match self {
+            Contact::Flat { plane, .. } => plane.distance(p),
+            Contact::Wall { cylinder, .. } | Contact::Tube(cylinder) => {
+                Curved::Cylinder(*cylinder).distance(p)
+            }
+        }
+    }
+}
+
+/// The torus that touches every one of the `contacts` exactly and goes as near as it can to its own `vertices`: the least
+/// move from `torus` that does it (`None` where it touches them all already, or where they ask different things of it). As
+/// for [`fit_corners`], the contacts count a thousand times as much as the vertices, and are then made exact; `size` is the
+/// reach of the torus, which turns a turn of its axis into a length.
+fn fit_torus(
+    torus: &Torus,
+    contacts: &[Contact],
+    vertices: &[[f64; 3]],
+    size: f64,
+) -> Option<Torus> {
+    let (u, v) = frame_of(torus.axis);
+    // The unknowns, all lengths: the move of the centre, the turn of the axis towards `u` and `v` times `size`, and the
+    // changes of the radius of the circle and of the tube.
+    let built = |q: &[f64; 7]| -> Torus {
+        let turned: [f64; 3] =
+            std::array::from_fn(|i| torus.axis[i] + (q[3] * u[i] + q[4] * v[i]) / size);
+        let length = norm(turned);
+        Torus {
+            centre: std::array::from_fn(|i| torus.centre[i] + q[i]),
+            axis: turned.map(|x| x / length),
+            major: torus.major + q[5],
+            minor: torus.minor + q[6],
+            ..*torus
+        }
+    };
+    let residual = |q: &[f64; 7]| -> Vec<f64> {
+        let t = built(q);
+        let mut r = Vec::new();
+        for contact in contacts {
+            match contact {
+                Contact::Flat { plane, side } => {
+                    r.push(side * plane.distance(t.centre) - t.minor);
+                    r.extend(cross(t.axis, plane.normal).map(|x| size * x));
+                }
+                Contact::Wall { cylinder, a, b } => {
+                    r.extend(cross(t.axis, cylinder.axis).map(|x| size * x));
+                    r.extend(across_axis(cylinder, t.centre).map(|row| row.1));
+                    r.push(t.major - (a * cylinder.radius + b * t.minor));
+                }
+                Contact::Tube(cylinder) => {
+                    r.push(size * dot(t.axis, cylinder.axis));
+                    let (level, in_plane) = off_cylinder(&t, cylinder);
+                    r.extend([level, norm(in_plane) - t.major, t.minor - cylinder.radius]);
+                }
+            }
+        }
+        let surface = Curved::Torus(t);
+        r.extend(vertices.iter().map(|&v| surface.distance(v)));
+        r
+    };
+    let tight: usize = contacts
+        .iter()
+        .map(|c| match c {
+            Contact::Flat { .. } | Contact::Tube(_) => 4,
+            Contact::Wall { .. } => 6,
+        })
+        .sum();
+    let exact = EXACT * 1e-2 * scale(torus.centre);
+    if residual(&[0.0; 7])[..tight]
+        .iter()
+        .all(|x| x.abs() <= exact)
+    {
+        return None;
+    }
+    Some(built(&least_change(&residual, tight, size, exact)?))
+}
+
+/// The least change `q` of `N` unknowns (all lengths, from nothing) that closes the first `tight` rows of `residual` to within
+/// `exact` and leaves the others as small as it can: `(J' W J + damping) d = -J' W r` (`W` the weights, `J` by central
+/// differences, `size` the reach of what is changed), the first rows counting a thousand times as much as the others, and
+/// then made exact with the least change from there.
+fn least_change<const N: usize>(
+    residual: &dyn Fn(&[f64; N]) -> Vec<f64>,
+    tight: usize,
+    size: f64,
+    exact: f64,
+) -> Option<[f64; N]> {
+    // The step over the first `rows` rows.
+    let step = |q: &[f64; N], rows: usize, weight: f64| -> Option<[f64; N]> {
         let r = residual(q);
         let h = 1e-6 * size;
-        let mut jacobian = vec![[0.0; 6]; r.len()];
-        for k in 0..6 {
+        let mut jacobian = vec![[0.0; N]; r.len()];
+        for k in 0..N {
             let (mut up, mut down) = (*q, *q);
             up[k] += h;
             down[k] -= h;
@@ -430,57 +565,58 @@ fn fit_corners(
                 row[k] = (a - b) / (2.0 * h);
             }
         }
-        let (mut gram, mut asked) = ([[0.0; 6]; 6], [0.0; 6]);
+        let (mut gram, mut asked) = ([[0.0; N]; N], [0.0; N]);
         for (n, (row, r)) in jacobian.iter().zip(&r).enumerate().take(rows) {
             let w = if n < tight { weight } else { 1.0 };
-            for i in 0..6 {
+            for i in 0..N {
                 asked[i] -= w * w * row[i] * r;
-                for j in 0..6 {
+                for j in 0..N {
                     gram[i][j] += w * w * row[i] * row[j];
                 }
             }
         }
-        let damping = 1e-10 * (0..6).map(|i| gram[i][i]).fold(0.0, f64::max);
+        // A hair of damping, of the size of the weighted rows: a direction that only the vertices ask something of stays
+        // nearly where it was fitted (the data cannot tell it, and a surface that moves far along it leaves the ones next to it
+        // a hair off).
+        let damping = 1e-10 * (0..N).map(|i| gram[i][i]).fold(0.0, f64::max);
         for (i, row) in gram.iter_mut().enumerate() {
             row[i] += damping;
         }
-        solve6(gram, asked)
+        solve(gram, asked)
     };
-    let mut q = [0.0; 6];
+    let mut q = [0.0; N];
     for _ in 0..6 {
         let d = step(&q, usize::MAX, 1e3)?;
-        for i in 0..6 {
+        for i in 0..N {
             q[i] += d[i];
         }
     }
-    // The flat faces exactly, with the least change from there.
-    let exact = EXACT * 1e-2 * scale(cone.apex);
     for _ in 0..4 {
         if residual(&q)[..tight].iter().all(|x| x.abs() <= exact) {
-            return Some(built(&q));
+            return Some(q);
         }
         let d = step(&q, tight, 1.0)?;
-        for i in 0..6 {
+        for i in 0..N {
             q[i] += d[i];
         }
     }
     residual(&q)[..tight]
         .iter()
         .all(|x| x.abs() <= exact)
-        .then(|| built(&q))
+        .then_some(q)
 }
 
-/// The solution of a system of six equations, or `None` where it has none.
-fn solve6(mut a: [[f64; 6]; 6], mut b: [f64; 6]) -> Option<[f64; 6]> {
-    for col in 0..6 {
-        let pivot = (col..6).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
+/// The solution of a system of `N` equations, or `None` where it has none.
+fn solve<const N: usize>(mut a: [[f64; N]; N], mut b: [f64; N]) -> Option<[f64; N]> {
+    for col in 0..N {
+        let pivot = (col..N).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
         if a[pivot][col].abs() < 1e-300 {
             return None;
         }
         a.swap(col, pivot);
         b.swap(col, pivot);
         let pivot_row = a[col];
-        for row in col + 1..6 {
+        for row in col + 1..N {
             let factor = a[row][col] / pivot_row[col];
             for (x, p) in a[row][col..].iter_mut().zip(&pivot_row[col..]) {
                 *x -= factor * p;
@@ -488,10 +624,10 @@ fn solve6(mut a: [[f64; 6]; 6], mut b: [f64; 6]) -> Option<[f64; 6]> {
             b[row] -= factor * b[col];
         }
     }
-    let mut x = [0.0; 6];
-    for row in (0..6).rev() {
+    let mut x = [0.0; N];
+    for row in (0..N).rev() {
         let mut sum = b[row];
-        for k in row + 1..6 {
+        for k in row + 1..N {
             sum -= a[row][k] * x[k];
         }
         x[row] = sum / a[row][row];
@@ -506,6 +642,12 @@ fn solve6(mut a: [[f64; 6]; 6], mut b: [f64; 6]) -> Option<[f64; 6]> {
 /// torus is what the cylinder it touches asks. The move is kept only where the corners of the surface are still as
 /// near it as they were (see [`BUDGET`]): what the data cannot tell from tangent is made so. `with_corners` says whether
 /// a cone is also fitted to the corners where the cylinders that end it meet its flat faces ([`fit_corners`]).
+///
+/// A cone or a torus that this leaves as it was, because the flat face or the cylinder is farther than the limit from
+/// its apex or its centre but touches it to within what its own corners can tell, is then refitted ([`fit_corners`],
+/// [`fit_torus`]) to the least change that makes it touch them all exactly and leaves it as near its corners as it was.
+/// The corners within the limit of what it touches say nothing of it that they do not already say of that surface (a
+/// corner of the cone a lateral `x` from its line of contact is `x^2 / 2r` off the cone), so they are left out.
 pub(crate) fn make_tangent(
     mesh: &Mesh,
     topology: &Topology,
@@ -539,7 +681,32 @@ pub(crate) fn make_tangent(
         }
     }
     let corner = |v: u32| mesh.vertices[v as usize].map(f64::from);
+    // The farthest that a corner of the surface `k` is from `s`.
+    let off = |k: usize, s: &Curved| {
+        triangles[k]
+            .iter()
+            .flat_map(|&t| mesh.triangles[t as usize])
+            .map(|v| s.distance(corner(v)).abs())
+            .fold(0.0, f64::max)
+    };
+    // The corners of the triangles of the surface `k`, each once.
+    let vertices_of = |k: usize| -> Vec<[f64; 3]> {
+        let mut vertices: Vec<u32> = triangles[k]
+            .iter()
+            .flat_map(|&t| mesh.triangles[t as usize])
+            .collect();
+        vertices.sort_unstable();
+        vertices.dedup();
+        vertices.into_iter().map(corner).collect()
+    };
+    // The root of the mean square of the distances of `vertices` from `s`.
+    let rms = |vertices: &[[f64; 3]], s: &Curved| -> f64 {
+        (vertices.iter().map(|&v| s.distance(v).powi(2)).sum::<f64>()
+            / vertices.len().max(1) as f64)
+            .sqrt()
+    };
     let around = regions_around(mesh, regions, &triangles);
+    let originals = regions.curved.clone();
     for k in 0..regions.curved.len() {
         let surface = regions.curved[k].clone();
         if !matches!(
@@ -651,7 +818,8 @@ pub(crate) fn make_tangent(
                     // (Not where the corners are on the lines to the rounding of the numbers: there is nothing to
                     // put right, and the cone would be fitted to the noise.)
                     if miss(&tangent) > regions.noise
-                        && let Some(near) = fit_corners(&fitted, &flat_faces, &corners, size)
+                        && let Some(near) =
+                            fit_corners(&fitted, &flat_faces, &[], &corners, &[], size)
                         && miss(&near) < miss(&tangent)
                     {
                         tangent = near;
@@ -701,16 +869,167 @@ pub(crate) fn make_tangent(
             }
             other => other,
         };
-        let off = |s: &Curved| {
-            triangles[k]
-                .iter()
-                .flat_map(|&t| mesh.triangles[t as usize])
-                .map(|v| s.distance(corner(v)).abs())
-                .fold(0.0, f64::max)
-        };
-        let before = off(&surface);
+        let before = off(k, &surface);
         let allowed = (BUDGET * regions.tolerance).max(SLACK * before);
-        if off(&moved) <= allowed.min(ceiling.max(before)) {
+        if off(k, &moved) <= allowed.min(ceiling.max(before)) {
+            regions.curved[k] = moved;
+        }
+    }
+    // A flat face that touches a cone at the angle of its sides, and is not touched above because its distance from the apex
+    // is past the limit, is still touched if the cone that touches it and is nearest to its own corners (the move above
+    // takes the apex and the angle from the flat faces alone) is as near them as the rule above asks. The apex is where the
+    // sides turn about, and sides a hair `miss` off the angle of the flat face put it `miss` times its distance from the
+    // corners off the flat face; sides are known to no better than the corners are from them, over that distance.
+    for k in 0..regions.curved.len() {
+        let Curved::Cone(cone) = regions.curved[k].clone() else {
+            continue;
+        };
+        let corners_of_k = vertices_of(k);
+        let size = corners_of_k
+            .iter()
+            .map(|&v| norm(sub(v, cone.apex)))
+            .fold(limit, f64::max);
+        let before = off(k, &originals[k]);
+        let exact = EXACT * 1e-2 * scale(cone.apex);
+        let mut flat_planes: Vec<(u32, Plane)> = Vec::new();
+        let mut touched = true;
+        for &r in touching[k].iter().filter(|&&r| !regions.is_curved(r)) {
+            let flat = regions.planes[r as usize];
+            if touches(&cone, &flat, size, limit, before) {
+                flat_planes.push((r, flat));
+                let miss = (dot(flat.normal, cone.axis).abs() - cone.half_angle.sin()).abs();
+                touched &= flat.distance(cone.apex).abs() <= exact && size * miss <= exact;
+            }
+        }
+        if flat_planes.is_empty() || touched {
+            continue;
+        }
+        let flats: Vec<Plane> = flat_planes.iter().map(|f| f.1).collect();
+        // The corners that no flat face that touches the cone is within `limit` of: a corner that is lies on that flat face
+        // as far as the data tell, and the flat face is not the cone (a corner of it a lateral `x` from the line of contact is
+        // `x^2 / 2 rho` off the cone, whatever `rho` the cone has there, and the triangles of the two share such corners),
+        // so it says nothing of the cone that it does not already say of the flat face.
+        let vertices: Vec<[f64; 3]> = corners_of_k
+            .into_iter()
+            .filter(|&v| flats.iter().all(|f| f.distance(v).abs() > limit))
+            .collect();
+        // The directions that the axis is parallel to: the flat faces across it, where the sides end in a ring (it is a circle
+        // in them only if the axis is square to them).
+        let caps: Vec<[f64; 3]> = touching[k]
+            .iter()
+            .filter(|&&r| !regions.is_curved(r))
+            .map(|&r| regions.planes[r as usize].normal)
+            .filter(|&n| norm(cross(n, cone.axis)) <= CONTACT_ANGLE)
+            .collect();
+        let corners = if with_corners {
+            corners_of_cone(mesh, regions, &around, &triangles[k], &flat_planes, limit)
+        } else {
+            Vec::new()
+        };
+        let was = rms(&vertices, &originals[k]);
+        let attempts: &[&[(usize, [f64; 3])]] = if corners.is_empty() {
+            &[&[]]
+        } else {
+            &[&corners, &[]]
+        };
+        for &rows in attempts {
+            let Some(near) = fit_corners(&cone, &flats, &caps, rows, &vertices, size) else {
+                continue;
+            };
+            let moved = Curved::Cone(near).placed(near.axis, near.apex);
+            // (The farthest corner is no measure of a cone beside a flat face that touches it: a vertex of the flat face a hair
+            // from the line is as near the cone as the corners of the cone are, and the corners of the triangles of the cone
+            // are mixed with such vertices; the root of the mean square is.)
+            let kept = rms(&vertices, &moved) <= SLACK * was.max(regions.tolerance)
+                && off(k, &moved) <= ceiling.max(before);
+            if kept {
+                regions.curved[k] = moved;
+                break;
+            }
+        }
+    }
+    // A torus that flat faces and cylinders touch within what its corners cannot tell (the radius of its tube, that of the
+    // circle it follows and the place of its centre trade against each other along a short arc, `before` of one for another)
+    // and that is not exactly tangent to them above: the torus that touches them all and is nearest to its own corners, if
+    // it is as near them as the rule above asks. A flat face or a cylinder is touched if the torus is turned to it by an
+    // angle that puts its corners no farther off than `reach`, and its gaps are no more than that.
+    for k in 0..regions.curved.len() {
+        let Curved::Torus(torus) = regions.curved[k].clone() else {
+            continue;
+        };
+        let corners_of_k = vertices_of(k);
+        let size = corners_of_k
+            .iter()
+            .map(|&v| norm(sub(v, torus.centre)))
+            .fold(limit, f64::max);
+        let before = off(k, &originals[k]);
+        let reach = limit + before;
+        let mut contacts: Vec<Contact> = Vec::new();
+        for &r in &touching[k] {
+            if !regions.is_curved(r) {
+                let plane = regions.planes[r as usize];
+                let (turn, side) = (
+                    norm(cross(plane.normal, torus.axis)),
+                    plane.distance(torus.centre),
+                );
+                if turn <= CONTACT_ANGLE
+                    && size * turn <= reach
+                    && (side.abs() - torus.minor).abs() <= reach
+                {
+                    contacts.push(Contact::Flat {
+                        plane,
+                        side: side.signum(),
+                    });
+                }
+            } else if let Curved::Cylinder(cylinder) = *regions.curved(r) {
+                let (turn, square) = (
+                    norm(cross(cylinder.axis, torus.axis)),
+                    dot(cylinder.axis, torus.axis).abs(),
+                );
+                if turn <= CONTACT_ANGLE && size * turn <= reach {
+                    let across = across_axis(&cylinder, torus.centre);
+                    let wall = |(a, b): (f64, f64)| a * cylinder.radius + b * torus.minor;
+                    let nearest = [(1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                        .into_iter()
+                        .filter(|&ab| wall(ab) > 0.0)
+                        .min_by(|&x, &y| {
+                            (torus.major - wall(x))
+                                .abs()
+                                .total_cmp(&(torus.major - wall(y)).abs())
+                        });
+                    if let Some((a, b)) = nearest
+                        && norm([across[0].1, across[1].1, 0.0]) <= reach
+                        && (torus.major - wall((a, b))).abs() <= reach
+                    {
+                        contacts.push(Contact::Wall { cylinder, a, b });
+                    }
+                } else if square <= CONTACT_ANGLE && size * square <= reach {
+                    let (level, in_plane) = off_cylinder(&torus, &cylinder);
+                    if level.abs() <= reach
+                        && (norm(in_plane) - torus.major).abs() <= reach
+                        && (torus.minor - cylinder.radius).abs() <= reach
+                    {
+                        contacts.push(Contact::Tube(cylinder));
+                    }
+                }
+            }
+        }
+        if contacts.is_empty() || contacts.len() > MOST_ROWS {
+            continue;
+        }
+        // The corners that none of the surfaces it touches is within `limit` of, as for a cone above.
+        let vertices: Vec<[f64; 3]> = corners_of_k
+            .into_iter()
+            .filter(|&v| contacts.iter().all(|c| c.distance(v).abs() > limit))
+            .collect();
+        let Some(near) = fit_torus(&torus, &contacts, &vertices, size) else {
+            continue;
+        };
+        let moved = Curved::Torus(near).placed(near.axis, near.centre);
+        let was = rms(&vertices, &originals[k]);
+        let kept = rms(&vertices, &moved) <= SLACK * was.max(regions.tolerance)
+            && off(k, &moved) <= ceiling.max(before);
+        if kept {
             regions.curved[k] = moved;
         }
     }
@@ -1000,9 +1319,18 @@ pub(crate) fn make_cylinders_tangent(mesh: &Mesh, topology: &Topology, regions: 
 }
 
 /// The square root of `squared`, a difference of two squares of lengths of about `size`: surfaces that touch (a tube of
-/// a torus on a cylinder) leave rounding of either sign where the root is zero, which is no reason to say they do not meet.
+/// a torus on a cylinder or on a flat face) leave rounding of either sign where the root is zero, which is no reason to
+/// say they do not meet, nor that they meet along two rings a few microns apart (the root of a rounding of `EXACT` is
+/// `sqrt(EXACT)` of the size: 3e-6 of it, a thousandth of a degree of the joint of a tube of a millimetre).
 fn root(squared: f64, size: f64) -> Option<f64> {
-    (squared >= -EXACT * size * size).then(|| squared.max(0.0).sqrt())
+    let rounding = EXACT * size * size;
+    (squared >= -rounding).then(|| {
+        if squared <= rounding {
+            0.0
+        } else {
+            squared.sqrt()
+        }
+    })
 }
 
 /// A length of the surface: its radius.
@@ -1220,6 +1548,13 @@ fn where_they_meet(lines: &[Line]) -> Option<[f64; 3]> {
         .then_some(at)
 }
 
+/// Whether `p` lies on one of the exact lines of contact of the surfaces of a corner (see [`on_contact_line`]).
+pub(crate) fn on_contact_lines(p: [f64; 3], planes: &[Plane], curved: &[Curved]) -> bool {
+    contact_lines(planes, curved)
+        .iter()
+        .any(|line| norm(cross(sub(p, line.point), line.direction)) <= MEET * scale(p))
+}
+
 /// A corner where a surface touches a flat face along a straight line (see [`contact_lines`]) lies on that line, at the
 /// place along it that the other surfaces of the corner ask for; one where two such lines meet is where they meet. The
 /// two surfaces meet in a double root there (a point a micron to either side of the line is off the cylinder by a
@@ -1228,11 +1563,15 @@ fn where_they_meet(lines: &[Line]) -> Option<[f64; 3]> {
 /// continue. Left as it is when the corner has no such line, or the other surfaces do not fix a place along it.
 pub(crate) fn on_contact_line(p: [f64; 3], planes: &[Plane], curved: &[Curved]) -> [f64; 3] {
     let lines = contact_lines(planes, curved);
-    let line = match &lines[..] {
-        [] => return p,
-        [line] => line,
-        several => return where_they_meet(several).unwrap_or(p),
-    };
+    match &lines[..] {
+        [] => p,
+        [line] => along_line(line, p, planes, curved),
+        several => where_they_meet(several).unwrap_or(p),
+    }
+}
+
+/// The place on `line` that the other surfaces of the corner ask for, starting from where `p` is along it.
+fn along_line(line: &Line, p: [f64; 3], planes: &[Plane], curved: &[Curved]) -> [f64; 3] {
     let at =
         |t: f64| -> [f64; 3] { std::array::from_fn(|i| line.point[i] + t * line.direction[i]) };
     let mut t = dot(sub(p, line.point), line.direction);
@@ -1266,6 +1605,47 @@ pub(crate) fn on_contact_line(p: [f64; 3], planes: &[Plane], curved: &[Curved]) 
     at(t)
 }
 
+/// [`on_contact_line`] for the corner of a mesh vertex `p` that lies farther than `limit` from the line, as the data of
+/// a surface that touches a flat face cannot tell where across the line it is: a point `x` to the side of the line is
+/// only `x^2 / 2r` off the surface (`r` its radius there), so the vertex is as good a sample of the surface where it is
+/// as on the line, and the corner of the design is on the line, where the faces are tangent. It goes there when the
+/// flat face puts the vertex within `limit` of the surface (the vertex is in that band), when it slides no more than
+/// `limit` along the line (the place along it is what the data do tell), and when no other surface is farther from
+/// that place than `allowed` (or than the rounding of the numbers): a corner that the others miss by more is left to
+/// the steps of `brep::place_on`, which would be trading one inexact corner for another.
+pub(crate) fn across_the_band(
+    p: [f64; 3],
+    planes: &[Plane],
+    curved: &[Curved],
+    limit: f64,
+    allowed: f64,
+) -> Option<[f64; 3]> {
+    let lines = contact_lines(planes, curved);
+    let [line] = &lines[..] else { return None };
+    let flat = planes.get(line.flat)?;
+    if curved
+        .iter()
+        .any(|s| matches!(s, Curved::Torus(_) | Curved::Sphere(_)))
+    {
+        return None; // what they touch is no line, and the steps place the corner by all of its surfaces at once
+    }
+    let at = along_line(line, p, planes, curved);
+    let beside: [f64; 3] = std::array::from_fn(|k| p[k] - flat.distance(p) * flat.normal[k]);
+    let exact = allowed.max(MEET * scale(at));
+    let meets = planes
+        .iter()
+        .enumerate()
+        .all(|(i, plane)| i == line.flat || plane.distance(at).abs() <= exact)
+        && curved
+            .iter()
+            .enumerate()
+            .all(|(j, surface)| j == line.round || surface.distance(at).abs() <= exact);
+    (curved[line.round].distance(beside).abs() <= limit
+        && dot(sub(at, p), line.direction).abs() <= limit
+        && meets)
+        .then_some(at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1274,7 +1654,7 @@ mod tests {
     use crate::curved::{Cone, Kind, Sphere, Torus};
     use crate::solid::prepare;
     use crate::testutil::{
-        arc, cube, model_of, prism, rounded_box, slab_with_top_edge, turn_by, turned,
+        arc, cube, model_of, prism, revolution, rounded_box, slab_with_top_edge, turn_by, turned,
     };
 
     /// How far from tangent, in degrees, the faces that are tangent in the design may be along their edge: with the
@@ -1720,6 +2100,24 @@ mod tests {
                 let found = ring(own, &Across::Plane(&flat), near, spread).expect("a ring");
                 on_both(own, &|p| flat.distance(*p), found);
             }
+            // Where the surfaces touch to the rounding of the numbers the ring is the circle of contact, and not the root of
+            // that rounding (a plane on a tube by two parts in 1e12, a torus on a cylinder by one).
+            let flat = plane(1.0 - 2e-12);
+            let grazing =
+                ring(&round, &Across::Plane(&flat), near(1.0, 4.0), spread).expect("a ring");
+            assert!(
+                (grazing.1 - 4.0 * scale).abs() < 1e-12 * scale,
+                "{:e}",
+                grazing.1 - 4.0 * scale
+            );
+            let thick = torus(2.0, 3.0, 1.0 + 1e-12);
+            let grazing =
+                ring(&own, &Across::Curved(&thick), near(2.0, 2.0), spread).expect("a ring");
+            assert!(
+                (grazing.0 - 2.0 * scale).abs() < 1e-12 * scale,
+                "{:e}",
+                grazing.0 - 2.0 * scale
+            );
             // Not where the plane misses the surface.
             assert!(ring(&ball, &Across::Plane(&plane(4.0)), near(4.0, 1.0), spread).is_none());
         }
@@ -1788,6 +2186,71 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_corner_beside_a_line_of_contact_goes_onto_it_only_where_the_data_cannot_tell_and_the_rest_meets_it()
+     {
+        // A cylinder lying on a flat face, with a flat face across it: put anywhere, any size.
+        let axis = unit([-0.2, 0.7, 0.4]);
+        let (u, v) = frame_of(axis);
+        let at = |q: [f64; 3], origin: [f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|k| origin[k] + q[0] * u[k] + q[1] * axis[k] + q[2] * v[k])
+        };
+        for scale in [0.1, 1.0, 10.0] {
+            let origin = [3.0 * scale, -2.0 * scale, scale];
+            let radius = 2.0 * scale;
+            let flat = Plane {
+                normal: v,
+                offset: dot(v, origin),
+            };
+            let cap = |along: f64| Plane {
+                normal: axis,
+                offset: dot(axis, origin) + along * scale,
+            };
+            let cylinder = Curved::Cylinder(Cylinder {
+                origin: at([0.0, 0.0, radius], origin),
+                axis,
+                ref_dir: u,
+                radius,
+                concave: false,
+            });
+            let limit = 2e-4 * scale;
+            let truth = at([0.0, 5.0 * scale, 0.0], origin);
+            // A vertex of the mesh `x` to the side of the line that the cylinder is `0.8 * limit` off at, a hair off the flat
+            // faces and on the near side of the cap.
+            let x = (2.0 * radius * 0.8 * limit).sqrt();
+            let vertex = |x: f64, y: f64| at([x, y, 0.2 * limit], origin);
+            let curved = std::slice::from_ref(&cylinder);
+            let found = across_the_band(
+                vertex(x, 5.0 * scale + 0.3 * limit),
+                &[flat, cap(5.0)],
+                curved,
+                limit,
+                0.0,
+            )
+            .expect("on the line");
+            assert!(
+                norm(sub(found, truth)) < 1e-12 * scale,
+                "{:e}",
+                norm(sub(found, truth))
+            );
+            assert!(on_contact_lines(found, &[flat, cap(5.0)], curved));
+            // Not where the vertex is out of the band, slides more than `limit` along the line, or two faces across the
+            // line disagree on the place along it.
+            let nothing = |x: f64, y: f64, planes: &[Plane]| {
+                across_the_band(vertex(x, y), planes, curved, limit, 0.0)
+            };
+            assert!(nothing(2.0 * x, 5.0 * scale, &[flat, cap(5.0)]).is_none());
+            assert!(nothing(x, 5.0 * scale + 3.0 * limit, &[flat, cap(5.0)]).is_none());
+            let apart = [flat, cap(5.0), cap(5.0 + 0.5 * limit / scale)];
+            assert!(nothing(x, 5.0 * scale, &apart).is_none());
+            // ... unless the corner is no farther from either than from where the steps would leave it.
+            assert!(
+                across_the_band(vertex(x, 5.0 * scale), &apart, curved, limit, 0.3 * limit)
+                    .is_some()
+            );
+        }
+    }
+
     /// The corners on the lines of contact of a cone with its flats, `(flat, point)`.
     type Corners = Vec<(usize, [f64; 3])>;
 
@@ -1845,7 +2308,7 @@ mod tests {
                 half_angle: 0.7 + 3e-6,
                 ..truth
             };
-            let fitted = fit_corners(&off, &flats, &corners, size).expect("a cone");
+            let fitted = fit_corners(&off, &flats, &[], &corners, &[], size).expect("a cone");
             for (flat, &(_, x)) in flats.iter().zip(&corners) {
                 assert!(flat.distance(fitted.apex).abs() < 1e-12 * scale);
                 assert!(
@@ -1868,8 +2331,8 @@ mod tests {
                 half_angle: 0.7 + 3e-6,
                 ..truth
             };
-            let fitted = fit_corners(&off, &flats, &corners, size).expect("a cone");
-            let tangent = fit_corners(&off, &flats, &[], size).expect("a cone");
+            let fitted = fit_corners(&off, &flats, &[], &corners, &[], size).expect("a cone");
+            let tangent = fit_corners(&off, &flats, &[], &[], &[], size).expect("a cone");
             let miss = |c: &Cone| {
                 corners
                     .iter()
@@ -1888,6 +2351,192 @@ mod tests {
                 miss(&fitted),
                 miss(&tangent)
             );
+        }
+    }
+
+    #[test]
+    fn a_cone_far_from_its_flat_face_is_tangent_to_it_and_square_to_its_cap_among_its_own_corners()
+    {
+        let axis = unit([-0.2, 0.7, 0.4]);
+        let (u, v) = frame_of(axis);
+        let half = 0.7f64;
+        for scale in [0.1, 1.0, 10.0] {
+            for steps in [2usize, 8] {
+                let apex = [scale, 2.0 * scale, -scale];
+                let (truth, flats, _) =
+                    cone_with_flats(apex, axis, half, [0.4, 2.7], [3.0 * scale, 4.0 * scale]);
+                let flat = flats[0];
+                // Corners on the sides of the true cone, 20 and 21 along its axis from the apex, either side of the line where
+                // the flat face touches it.
+                let corners: Vec<[f64; 3]> = (0..=steps)
+                    .flat_map(|i| {
+                        let azimuth = 0.4 + 0.03 * (i as f64 / steps as f64 - 0.5);
+                        [20.0, 21.0].map(|z| {
+                            std::array::from_fn(|k| {
+                                apex[k]
+                                    + z * scale * axis[k]
+                                    + z * scale
+                                        * half.tan()
+                                        * (azimuth.cos() * u[k] + azimuth.sin() * v[k])
+                            })
+                        })
+                    })
+                    .collect();
+                let farthest = |c: &Cone| {
+                    let surface = Curved::Cone(*c);
+                    corners
+                        .iter()
+                        .map(|&x| surface.distance(x).abs())
+                        .fold(0.0, f64::max)
+                };
+                let (size, limit) = (21.0 * scale / half.cos(), 9e-5 * scale);
+                // A fit a few parts per million off in its angle, slid along the axis to pass through the middle of the
+                // corners: its apex is a hair more than the limit from the flat face, and its corners are where they were.
+                let wrong = half + 4e-6;
+                let slide = 20.5 * scale * (1.0 - half.tan() / wrong.tan());
+                let off = Cone {
+                    apex: std::array::from_fn(|k| apex[k] + slide * axis[k]),
+                    half_angle: wrong,
+                    ..truth
+                };
+                assert!(flat.distance(off.apex).abs() > limit);
+                assert!(touches(&off, &flat, size, limit, farthest(&off)));
+                // Sides a tenth of a degree off the angle of the flat face that fit their corners to the rounding, or a flat
+                // face a few limits off the line, are not touched.
+                let crease = Cone {
+                    half_angle: half + 2e-3,
+                    ..truth
+                };
+                assert!(!touches(&crease, &flat, size, limit, 0.0));
+                let beside = Plane {
+                    offset: flat.offset + 5.0 * limit,
+                    ..flat
+                };
+                assert!(!touches(&truth, &beside, size, limit, farthest(&truth)));
+                // Fitted to the flat face and the cap across its axis, from an axis that is turned by a few thousandths, it is
+                // the true cone: tangent and square to the last digits, and no corner farther from it than the rounding.
+                let tilt: [f64; 3] = unit(std::array::from_fn(|k| axis[k] + 3e-3 * u[k]));
+                let turned = Cone { axis: tilt, ..off };
+                let fitted =
+                    fit_corners(&turned, &[flat], &[axis], &[], &corners, size).expect("a cone");
+                assert!(flat.distance(fitted.apex).abs() < 1e-12 * scale);
+                assert!(
+                    (dot(flat.normal, fitted.axis).abs() - fitted.half_angle.sin()).abs() < 1e-12
+                );
+                assert!(norm(cross(fitted.axis, axis)) < 1e-12);
+                // (The corners are as near the true cone as the fit goes: a hair of damping holds back what only they ask for.)
+                assert!(
+                    farthest(&fitted) < 1e-4 * farthest(&turned),
+                    "{:e} against {:e}",
+                    farthest(&fitted),
+                    farthest(&turned)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_torus_off_its_wall_and_its_top_or_off_the_cylinder_it_goes_on_as_is_tangent_among_its_own_corners()
+     {
+        let axis = unit([-0.2, 0.7, 0.4]);
+        let (u, v) = frame_of(axis);
+        for scale in [0.1, 1.0, 10.0] {
+            let centre = [scale, 2.0 * scale, -scale];
+            let (major, minor) = (3.0 * scale, scale);
+            let truth = Torus {
+                centre,
+                axis,
+                ref_dir: u,
+                major,
+                minor,
+                concave: false,
+            };
+            // Corners on the true torus: `rings` along the circle from `from` for `ring` radians, and the tube from `tube.0`
+            // to `tube.1` radians about it.
+            let corners = |from: f64, ring: f64, tube: (f64, f64)| -> Vec<[f64; 3]> {
+                (0..=6)
+                    .flat_map(|i| (0..=6).map(move |j| (i as f64 / 6.0, j as f64 / 6.0)))
+                    .map(|(i, j)| {
+                        let (theta, phi) = (from + ring * i, tube.0 + (tube.1 - tube.0) * j);
+                        let radial: [f64; 3] =
+                            std::array::from_fn(|k| theta.cos() * u[k] + theta.sin() * v[k]);
+                        std::array::from_fn(|k| {
+                            centre[k]
+                                + (major + minor * phi.cos()) * radial[k]
+                                + minor * phi.sin() * axis[k]
+                        })
+                    })
+                    .collect()
+            };
+            let off = |by: [f64; 3]| Torus {
+                centre: std::array::from_fn(|k| centre[k] + 1e-3 * scale * by[k]),
+                axis: unit(std::array::from_fn(|k| {
+                    axis[k] + 3e-3 * (0.6 * u[k] + 0.8 * v[k])
+                })),
+                major: major + 2e-3 * scale,
+                minor: minor - 1e-3 * scale,
+                ..truth
+            };
+            let size = 4.0 * scale;
+            let farthest = |t: &Torus, points: &[[f64; 3]]| {
+                let surface = Curved::Torus(*t);
+                points
+                    .iter()
+                    .map(|&x| surface.distance(x).abs())
+                    .fold(0.0, f64::max)
+            };
+            // A quarter of the tube from the wall to the top: the top is the width of the tube from the centre along the
+            // axis, the wall a cylinder about it of the radius of the circle and the tube, and the torus is square to both
+            // with them, which it was not.
+            let top = Plane {
+                normal: axis,
+                offset: dot(axis, centre) + minor,
+            };
+            let wall = Cylinder {
+                origin: centre,
+                axis,
+                ref_dir: u,
+                radius: major + minor,
+                concave: false,
+            };
+            let points = corners(0.2, 0.9, (0.0, std::f64::consts::FRAC_PI_2));
+            let contacts = [
+                Contact::Flat {
+                    plane: top,
+                    side: -1.0,
+                },
+                Contact::Wall {
+                    cylinder: wall,
+                    a: 1.0,
+                    b: -1.0,
+                },
+            ];
+            let wrong = off([0.3, -0.5, 0.8]);
+            assert!(fit_torus(&truth, &contacts, &points, size).is_none());
+            let fitted = fit_torus(&wrong, &contacts, &points, size).expect("a torus");
+            assert!((top.distance(fitted.centre) + fitted.minor).abs() < 1e-11 * scale);
+            assert!(norm(cross(fitted.axis, axis)) < 1e-11);
+            assert!(norm(sub(fitted.centre, centre)) < 1e-5 * scale);
+            assert!((fitted.major - (wall.radius - fitted.minor)).abs() < 1e-11 * scale);
+            assert!(farthest(&fitted, &points) < 1e-6 * scale);
+            // The tube all the way round from the end of a cylinder of its width that goes on from it along the tangent of
+            // the circle: no turn of the axis but the one square to the cylinder's, and the centre level with it.
+            let tube = Cylinder {
+                origin: std::array::from_fn(|k| centre[k] + major * u[k]),
+                axis: v,
+                ref_dir: u,
+                radius: minor,
+                concave: false,
+            };
+            let points = corners(0.0, 0.9, (0.0, 2.0 * std::f64::consts::PI));
+            let wrong = off([-0.6, 0.2, 0.5]);
+            let fitted = fit_torus(&wrong, &[Contact::Tube(tube)], &points, size).expect("a torus");
+            assert!(dot(fitted.axis, v).abs() < 1e-11);
+            let (level, in_plane) = off_cylinder(&fitted, &tube);
+            assert!(level.abs() < 1e-11 * scale);
+            assert!((norm(in_plane) - fitted.major).abs() < 1e-11 * scale);
+            assert!((fitted.minor - minor).abs() < 1e-11 * scale);
+            assert!(farthest(&fitted, &points) < 1e-6 * scale);
         }
     }
 
@@ -2033,6 +2682,88 @@ mod tests {
         eprintln!("slab: worst angle by kinds of surface, degrees: {worst:?}");
         // (A cylinder and the flat face beside it that is not a corner of the part are `brep::tangent_planes`' and not
         // judged here.)
+        assert!(
+            worst
+                .iter()
+                .filter(|(kinds, _)| kinds.as_str() != "cyl-pln")
+                .all(|(_, &w)| w < TANGENT_DEGREES),
+            "{worst:?}"
+        );
+    }
+
+    #[test]
+    fn the_rounded_mouth_of_a_hole_is_tangent_to_the_wall_and_the_top_to_the_last_digit_at_any_size_turn_and_mesh()
+     {
+        use std::f64::consts::FRAC_PI_2 as quarter;
+        // A washer whose hole has its mouth rounded: the wall of the hole is a cylinder, the round a torus that is tangent to
+        // it along a ring and to the top along another; the hole, the round and the mesh at three sizes.
+        let mut worst = std::collections::BTreeMap::new();
+        for (scale, sides, steps, hole, round) in [
+            (0.1, 72, 6, 1.5, 0.5),
+            (1.0, 96, 12, 4.0, 1.5),
+            (10.0, 144, 24, 0.8, 2.0),
+        ] {
+            let (hole, round, height) = (hole * scale, round * scale, 6.0 * scale);
+            let mut profile = vec![(hole, 0.0), (12.0 * scale, 0.0), (12.0 * scale, height)];
+            profile.extend(arc(
+                (hole + round, height - round),
+                round,
+                quarter,
+                2.0 * quarter,
+                steps,
+            ));
+            let part = revolution(&profile, sides);
+            for (angles, shift) in [
+                ([0.0; 3], [0.0; 3]),
+                (
+                    [-0.6, 1.3, 0.4],
+                    [30.0 * scale, -60.0 * scale, 90.0 * scale],
+                ),
+            ] {
+                let count = tangent_exactness(&part, angles, shift, &mut worst);
+                assert!(count >= 2, "scale {scale}: {count} tangent edges");
+            }
+        }
+        eprintln!("hole mouth: worst angle by kinds of surface, degrees: {worst:?}");
+        assert!(worst.values().all(|&w| w < TANGENT_DEGREES), "{worst:?}");
+    }
+
+    #[test]
+    fn the_chamfered_and_rounded_corners_of_a_slab_on_a_coarse_mesh_are_tangent_to_the_last_digit_at_any_size_and_turn()
+     {
+        // The same slab as above, with the arcs of the corners and of the edge cut in a few parts only: each cone and each
+        // torus is a short strip, whose axis and angle (or radii) the corners of the strip cannot tell from those of the flat
+        // faces and the cylinders that it is tangent to.
+        let mut worst = std::collections::BTreeMap::new();
+        // (Coarser than this the arcs are no cylinder or torus, and a chamfer's cone is found from six parts.)
+        for (round, edge, meshes) in [
+            (true, 2.0, [(0.1, 4), (1.0, 5), (10.0, 6)]),
+            (false, 1.5, [(0.1, 6), (1.0, 6), (10.0, 7)]),
+        ] {
+            for (scale, steps) in meshes {
+                let part = slab_with_top_edge(
+                    (40.0 * scale, 30.0 * scale, 10.0 * scale),
+                    6.0 * scale,
+                    edge * scale,
+                    round,
+                    (steps, steps),
+                );
+                for (angles, shift) in [
+                    ([0.0; 3], [0.0; 3]),
+                    (
+                        [0.5, -0.9, 1.7],
+                        [-40.0 * scale, 25.0 * scale, 60.0 * scale],
+                    ),
+                ] {
+                    let count = tangent_exactness(&part, angles, shift, &mut worst);
+                    assert!(
+                        count >= 8,
+                        "round {round}, scale {scale}: {count} tangent edges"
+                    );
+                }
+            }
+        }
+        eprintln!("coarse slab: worst angle by kinds of surface, degrees: {worst:?}");
         assert!(
             worst
                 .iter()
