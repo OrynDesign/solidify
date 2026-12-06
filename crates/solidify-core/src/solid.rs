@@ -110,6 +110,8 @@ pub struct Solid {
     pub(crate) lattice_only: bool,
     /// What fitting may add, in boundary shares of the size of the part ([`FIT_BUDGET_SHARES`] or, for `--nurbs`, one share).
     pub(crate) fit_shares: f64,
+    /// True when the faces are counted as `--nurbs` writes them (see [`Regions::patch_faces`]).
+    pub(crate) patch_faces: bool,
 }
 
 impl Solid {
@@ -225,7 +227,7 @@ impl Solid {
             cylinders,
             align,
             again,
-            (chords, fit, self.fit_shares),
+            (chords, fit, self.fit_shares, self.patch_faces),
         )?;
         brep.roles.clone_from(&self.roles);
         Ok(brep)
@@ -285,12 +287,13 @@ fn build_faces(
     cylinders: bool,
     align: bool,
     again: bool,
-    (chords, fit, fit_shares): (bool, bool, f64),
+    (chords, fit, fit_shares, patch_faces): (bool, bool, f64, bool),
 ) -> std::result::Result<Brep, String> {
     let recognise = |tolerance: f64, fit: bool| {
         let mut regions = planar::grow_at(mesh, topology, tolerance);
         regions.chords = chords;
         regions.fit = fit;
+        regions.patch_faces = patch_faces;
         if cylinders {
             shapes::find(mesh, topology, &mut regions);
         }
@@ -559,6 +562,7 @@ pub fn prepare(model: &LoadedModel) -> Result<Solid> {
             roles: vec![Role::Solid; total],
             lattice_only,
             fit_shares: FIT_BUDGET_SHARES,
+            patch_faces: false,
         });
     }
     if outward > 0 {
@@ -574,6 +578,7 @@ pub fn prepare(model: &LoadedModel) -> Result<Solid> {
                 roles,
                 lattice_only,
                 fit_shares: FIT_BUDGET_SHARES,
+                patch_faces: false,
             }),
             Err(Refusal::Flipped { inward }) => {
                 Err(Error::Unsuitable(vec![Blocker::InwardShells {
@@ -600,6 +605,7 @@ pub fn prepare(model: &LoadedModel) -> Result<Solid> {
         roles: vec![Role::Solid; total],
         lattice_only,
         fit_shares: FIT_BUDGET_SHARES,
+        patch_faces: false,
     })
 }
 

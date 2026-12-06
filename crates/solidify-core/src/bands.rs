@@ -754,6 +754,7 @@ fn march_pass(
         }
     };
     let cell = 2.0 * tolerance;
+    let cell_squared = cell * cell;
     let cell_of = |q: [f64; 2]| ((q[0] / cell).floor() as i64, (q[1] / cell).floor() as i64);
     let mut points: Vec<[f64; 2]> = vec![[seed.rho, 0.0]];
     let mut grid: HashMap<(i64, i64), [f64; 2]> = HashMap::new();
@@ -778,7 +779,8 @@ fn march_pass(
         units.corners(x, |v| {
             let q = to_profile(seed, cx.positions[v as usize]);
             let (i, j) = cell_of(q);
-            let near = |p: &[f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) <= cell;
+            // Not `hypot`: libm's is a hundred instructions where this is three, and it ran for every corner against nine cells.
+            let near = |p: &[f64; 2]| (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) <= cell_squared;
             let known = (i - 1..=i + 1)
                 .flat_map(|a| (j - 1..=j + 1).map(move |b| (a, b)))
                 .any(|key| grid.get(&key).is_some_and(near))

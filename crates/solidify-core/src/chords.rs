@@ -49,7 +49,11 @@ pub(crate) fn chord_limit(boundary: f64, sag: f64) -> f64 {
 /// when the wide cap of the chords ([`chord_limit_over`]) raises the deviation of a file until a curved face of it is
 /// that thin, those faces go back to triangles, or the file is built with the cap that follows the boundary limit, as it
 /// was: the first is kept when it leaves fewer faces and declares no more than the second or a share of the size of the
-/// part.
+/// part. A face that is thin only for the deviation that other faces gave the file (its own corners and chords are off
+/// the surfaces by far less, and never counted under the boundary limit, which is how well the numbers of the mesh tell
+/// where an edge is) is judged by its own deviation in a second build of the file, with a corner that leaves the box
+/// of the mesh by more than the rounding of its largest coordinate sending its faces back: that build is kept when it
+/// has fewer faces and declares no more than the first (a hundredth over is rounding).
 pub(crate) const THIN_DEVIATIONS: f64 = 64.0;
 
 /// [`chord_limit`] with the cap taken from `base` ([`crate::precision::chord_base`]) and not from the boundary
@@ -71,8 +75,8 @@ mod tests {
     use crate::step::testkit::{StepFile, verify};
     use crate::step::{StepOptions, write_step};
     use crate::testutil::{
-        Tri, cone_wedge_cut_by_a_tilted_plane, mitre_block, model_of, on_the_plate,
-        pin_with_cross_hole, revolution, rounded_box, rounded_sector, slab_with_top_edge,
+        Tri, arc, cone_wedge_cut_by_a_tilted_plane, mitre_block, model_of, on_the_plate,
+        pin_with_cross_hole, prism, revolution, rounded_box, rounded_sector, slab_with_top_edge,
         slanted_pin, turned,
     };
     use crate::validate::{cross, dot, norm, sub};
@@ -199,9 +203,10 @@ mod tests {
     }
 
     /// Two rounded sectors side by side, the second with its corner on the origin, at `scale` times the size, `steps`
-    /// facets and turned by `angles`. The first has a wall of 0.01 under its rounded edge, a strip of a cylinder a few
-    /// deviations across; the second has a wall and a torus that are as wide as can be.
+    /// facets and turned by `angles`. The first has a wall of `strip` under its rounded edge, a strip of a cylinder; the
+    /// second has a wall and a torus that are as wide as can be.
     fn thin_strip_beside_wide_faces(
+        strip: f64,
         scale: f64,
         steps: (usize, usize),
         angles: [f64; 3],
@@ -210,7 +215,7 @@ mod tests {
             let sector = rounded_sector((20.0 * scale, FRAC_PI_2, height * scale), scale, steps);
             turned(&sector, [0.0; 3], [at * scale, 0.0, 0.0])
         };
-        let both = [sector(1.01, -22.0), sector(10.0, 0.0)].concat();
+        let both = [sector(1.0 + strip, -22.0), sector(10.0, 0.0)].concat();
         let solid = prepare(&model_of(&turned(&both, angles, [0.0; 3]))).unwrap();
         let brep = solid.brep_chords(true, true, true, true, false).unwrap();
         (
@@ -222,13 +227,13 @@ mod tests {
     #[test]
     fn a_thin_strip_beside_wide_faces_goes_back_to_triangles_and_does_not_cost_them() {
         // The torus of the second sector needs the wide cap on the origin: the file used to be built again with the
-        // narrow cap, all of it, which lost that torus (and kept the strip). Now the strip goes back to triangles and
-        // the torus stays, in a file that declares less than a share of the size. At every size, turned or not, and
-        // at three meshes.
+        // narrow cap, all of it, which lost that torus (and kept the strip). Now the strip, 0.003 across (a few
+        // deviations: under 64 of them whatever it is judged by) goes back to triangles and the torus stays, in a file
+        // that declares less than a share of the size. At every size, turned or not, and at three meshes.
         for steps in [(24, 16), (27, 18), (36, 24)] {
             for scale in [0.1, 1.0, 10.0] {
                 for angles in [[0.0; 3], [0.5, -0.9, 1.3]] {
-                    let (brep, share) = thin_strip_beside_wide_faces(scale, steps, angles);
+                    let (brep, share) = thin_strip_beside_wide_faces(0.003, scale, steps, angles);
                     assert_eq!(
                         brep.cylindrical_faces, 1,
                         "{steps:?}, x{scale}, turned {angles:?}: the wall of the second sector only"
@@ -255,7 +260,7 @@ mod tests {
         // and at two meshes.
         for steps in [(18, 12), (21, 14)] {
             for scale in [0.1, 1.0, 10.0] {
-                let (brep, share) = thin_strip_beside_wide_faces(scale, steps, [0.0; 3]);
+                let (brep, share) = thin_strip_beside_wide_faces(0.003, scale, steps, [0.0; 3]);
                 assert_eq!(brep.toroidal_faces, 0, "{steps:?}, x{scale}: the torus");
                 assert!(
                     brep.deviation <= share,
@@ -665,6 +670,58 @@ mod tests {
         (of, seam)
     }
 
+    /// A stadium (two flat sides and two half circles of radius `6 s`) standing `20 s` high, whose cap is a plane a
+    /// tenth of a degree off square: the cap meets each half circle along an arc of an ellipse, a B-spline that goes
+    /// on straight into the line where the cap meets a flat side.
+    fn stadium_with_a_cap_a_hair_off_square(s: f64, steps: usize) -> Vec<Tri> {
+        let mut profile: Vec<[f32; 2]> = Vec::new();
+        for (x, from, to) in [
+            (10.0 * s, -FRAC_PI_2, FRAC_PI_2),
+            (-10.0 * s, FRAC_PI_2, 3.0 * FRAC_PI_2),
+        ] {
+            profile.extend(
+                arc((x, 0.0), 6.0 * s, from, to, steps)
+                    .into_iter()
+                    .map(|(x, y)| [x as f32, y as f32]),
+            );
+        }
+        let top = (20.0 * s) as f32;
+        let mut shape = prism(&profile, 0.0, top);
+        for corner in shape.iter_mut().flatten().filter(|c| c[2] == top) {
+            corner[2] += (0.002 * f64::from(corner[0])) as f32;
+        }
+        shape
+    }
+
+    /// For every end of a B-spline edge that a straight edge goes on from within 2 degrees (`TANGENT_COSINE`), how
+    /// far the curve leaves it from leaving along it: one plus the cosine of the angle between the two.
+    fn ends_off_a_straight_edge(brep: &Brep) -> Vec<f64> {
+        let mut off = Vec::new();
+        for (e, curve) in brep.curves.iter().enumerate() {
+            let Curve::Spline(i) = curve else { continue };
+            let spline = &brep.splines[*i as usize];
+            let [a, b] = brep.edges[e];
+            for (v, into) in [
+                (a, spline.tangent(0.0)),
+                (b, spline.tangent(1.0).map(|x| -x)),
+            ] {
+                for (n, ends) in brep.edges.iter().enumerate() {
+                    if n == e || !matches!(brep.curves[n], Curve::Line) || !ends.contains(&v) {
+                        continue;
+                    }
+                    let other =
+                        brep.points[(if ends[0] == v { ends[1] } else { ends[0] }) as usize];
+                    let away = sub(other, brep.points[v as usize]);
+                    let cosine = dot(into, away) / (norm(into) * norm(away));
+                    if cosine <= -0.9994 {
+                        off.push(1.0 + cosine);
+                    }
+                }
+            }
+        }
+        off
+    }
+
     #[test]
     fn the_brep_with_its_runs_smoothed_is_a_closed_one_with_the_same_faces_and_only_corners_of_two_edges_gone()
      {
@@ -705,6 +762,14 @@ mod tests {
                     slanted_pin(6.0 * s, 20.0 * s, 0.4, sides),
                 ));
             }
+            shapes.push((
+                format!("pin with a cap a hair off square x{s}"),
+                slanted_pin(6.0 * s, 20.0 * s, 0.002, 192),
+            ));
+            shapes.push((
+                format!("stadium with a cap a hair off square x{s}"),
+                stadium_with_a_cap_a_hair_off_square(s, 48),
+            ));
             for (columns, nodes) in [(48usize, 8usize), (96, 8)] {
                 shapes.push((
                     format!("cross hole {columns},{nodes} x{s}"),
@@ -739,33 +804,8 @@ mod tests {
                     after.smooth_chords();
                     assert_a_closed_brep(&after, &at);
                     // An end of a spline that a straight edge goes on from within 2 degrees leaves along that edge.
-                    for (e, curve) in after.curves.iter().enumerate() {
-                        let Curve::Spline(i) = curve else { continue };
-                        let spline = &after.splines[*i as usize];
-                        let [a, b] = after.edges[e];
-                        for (v, into) in [
-                            (a, spline.tangent(0.0)),
-                            (b, spline.tangent(1.0).map(|x| -x)),
-                        ] {
-                            for (n, ends) in after.edges.iter().enumerate() {
-                                if n == e
-                                    || !matches!(after.curves[n], Curve::Line)
-                                    || !ends.contains(&v)
-                                {
-                                    continue;
-                                }
-                                let other = after.points
-                                    [(if ends[0] == v { ends[1] } else { ends[0] }) as usize];
-                                let away = sub(other, after.points[v as usize]);
-                                let cosine = dot(into, away) / (norm(into) * norm(away));
-                                if cosine <= -0.9994 {
-                                    assert!(
-                                        cosine <= -1.0 + 1e-9,
-                                        "{at}: a curve leaves a straight edge by {cosine}"
-                                    );
-                                }
-                            }
-                        }
+                    for off in ends_off_a_straight_edge(&after) {
+                        assert!(off <= 1e-9, "{at}: a curve leaves a straight edge by {off}");
                     }
                     // The same faces on the same surfaces, no more declared, no more edges.
                     assert_eq!(before.faces.len(), after.faces.len(), "{at}");
@@ -854,6 +894,94 @@ mod tests {
     }
 
     #[test]
+    fn a_plane_across_a_cone_or_a_hair_off_square_to_a_pin_meets_it_along_one_edge() {
+        // A cone cut by a tilted plane, along an arc of an ellipse, and a pin whose cap is a tenth of a degree off square
+        // (`PLANE_ANGLE` takes it for square, and its corners are up to a thousandth of the radius off any circle): the
+        // edge is the curve where the two surfaces cross, one B-spline, and the rest is straight or the circle of the
+        // foot. The mesh has a chord for every column of facets, and the edge was as many as these until the runs of
+        // chords were smoothed (a ring that goes all round, and a face with a seam, never are).
+        for s in [0.1, 1.0, 10.0] {
+            let wedge = cone_wedge_cut_by_a_tilted_plane((20.0 * s, FRAC_PI_2, 12.0 * s), 0.25, 24);
+            let pin = slanted_pin(6.0 * s, 20.0 * s, 0.002, 192);
+            for (name, shape, edges) in [("cone wedge", wedge, (7, 1, 1)), ("pin", pin, (1, 1, 1))]
+            {
+                for angles in [[0.0; 3], [0.5, -0.9, 1.3]] {
+                    let part = on_the_plate(&turned(&shape, angles, [0.0; 3]));
+                    let solid = prepare(&model_of(&part)).expect("a valid solid");
+                    let brep = solid
+                        .brep_all(true, true, true, true, (true, true))
+                        .unwrap();
+                    let count = |wanted: fn(&Curve) -> bool| {
+                        brep.curves.iter().filter(|c| wanted(c)).count()
+                    };
+                    assert_eq!(
+                        (
+                            count(|c| matches!(c, Curve::Line)),
+                            count(|c| matches!(c, Curve::Spline(_))),
+                            count(|c| matches!(c, Curve::Circle { .. })),
+                        ),
+                        edges,
+                        "{name} x{s} turned {angles:?}: lines, splines and circles"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_curve_of_two_surfaces_that_leaves_a_straight_edge_a_degree_off_is_turned_along_it() {
+        // The ends of the two arcs of the stadium are turned a degree away, as the corners of a noisy mesh leave
+        // them (the arcs are no run: each goes between two corners of the part), and smoothing turns them back.
+        for s in [0.1, 1.0, 10.0] {
+            for angles in [[0.0; 3], [0.5, -0.9, 1.3]] {
+                let part = on_the_plate(&turned(
+                    &stadium_with_a_cap_a_hair_off_square(s, 48),
+                    angles,
+                    [0.0; 3],
+                ));
+                let mut brep = prepare(&model_of(&part))
+                    .expect("a valid solid")
+                    .brep_all(true, true, true, true, (true, true))
+                    .unwrap();
+                let at = format!("x{s} turned {angles:?}");
+                let (sin, cos) = 1.0f64.to_radians().sin_cos();
+                for curve in &brep.curves {
+                    let Curve::Spline(i) = curve else { continue };
+                    let spline = &mut brep.splines[*i as usize];
+                    let (first, last) = (spline.points[0], spline.points[spline.points.len() - 1]);
+                    let turn = |t: [f64; 3]| {
+                        let unit = t.map(|x| x / norm(t));
+                        let helper = if unit[2].abs() < 0.9 {
+                            [0.0, 0.0, 1.0]
+                        } else {
+                            [1.0, 0.0, 0.0]
+                        };
+                        let side = cross(unit, helper);
+                        let side = side.map(|x| x / norm(side));
+                        let across = cross(side, unit);
+                        Some(std::array::from_fn(|k| unit[k] * cos + across[k] * sin))
+                    };
+                    let ends = [turn(spline.tangent(0.0)), turn(spline.tangent(1.0))];
+                    spline.set_ends(first, last, ends);
+                }
+                // The arcs set the deviation that the file declares and smoothing never raises it: leave room, as the
+                // other faces of a part do, for a curve turned back that is a hair farther off than it was.
+                brep.deviation *= 2.0;
+                let before = ends_off_a_straight_edge(&brep);
+                assert_eq!(before.len(), 4, "{at}: the ends beside a straight edge");
+                assert!(
+                    before.iter().all(|&off| off > 1e-5),
+                    "{at}: turned: {before:?}"
+                );
+                brep.smooth_chords();
+                let after = ends_off_a_straight_edge(&brep);
+                assert_eq!(after.len(), 4, "{at}");
+                assert!(after.iter().all(|&off| off <= 1e-9), "{at}: {after:?}");
+            }
+        }
+    }
+
+    #[test]
     fn an_outline_too_long_to_judge_keeps_its_chords_and_a_shorter_limit_is_the_only_difference() {
         // The torus of the rounded sector has an outline of a few dozen points once its edges are cut in pieces: with
         // a limit under that the runs of chords stay as they are, with the limit of the program they are two splines.
@@ -939,6 +1067,85 @@ mod tests {
             let mut declared = before.clone();
             declared.smooth_chords();
             assert!(declared.edges.len() < before.edges.len(), "x{scale}");
+        }
+    }
+
+    /// A pin of radius 5 and height 10, 48 facets round, with its top edge rounded by 0.02 in 4 steps, or (with `hole`) a
+    /// washer of that size with a hole of radius 2 whose top edge is rounded in the same way: a ring fillet 250 times as
+    /// long as it is wide, a torus whose major radius is 250 times its minor one. At `scale` times that size, moved by
+    /// `at` (times `scale`) along the first axis.
+    fn part_with_a_thin_ring(hole: bool, scale: f64, at: f64) -> Vec<Tri> {
+        let (round, height) = (0.02, 10.0);
+        let profile = if hole {
+            let mut profile = vec![(2.0, 0.0), (5.0, 0.0), (5.0, height)];
+            profile.extend(arc((2.0 + round, height - round), round, FRAC_PI_2, PI, 4));
+            profile
+        } else {
+            let mut profile = vec![(0.0, 0.0), (5.0, 0.0), (5.0, height - round)];
+            profile.extend(
+                arc((5.0 - round, height - round), round, 0.0, FRAC_PI_2, 4)
+                    .into_iter()
+                    .skip(1),
+            );
+            profile.push((0.0, height));
+            profile
+        };
+        let profile: Vec<(f64, f64)> = profile
+            .iter()
+            .map(|&(r, z)| (r * scale, z * scale))
+            .collect();
+        turned(&revolution(&profile, 48), [0.0; 3], [at * scale, 0.0, 0.0])
+    }
+
+    #[test]
+    fn a_thin_ring_beside_wide_faces_stays_a_face_when_only_the_wide_cap_made_it_thin() {
+        // The torus of the rounded sector on the origin needs the wide cap, which raises what the file declares to where
+        // the ring fillet, 0.03 across, is narrower than 64 deviations: it used to go back to triangles, a few hundred of
+        // them. Its own corners and chords are off its surfaces by nothing, and it is a face again, the ring and the
+        // torus of the sector, ten faces in all, in a file that declares what it did. A pin and a washer, at every size,
+        // turned or not, moved or not, at three meshes of the sector.
+        for hole in [false, true] {
+            for steps in [(24, 16), (27, 18), (36, 24)] {
+                for scale in [0.1, 1.0, 10.0] {
+                    for (angles, shift) in [
+                        ([0.0; 3], [0.0; 3]),
+                        ([0.5, -0.9, 1.3], [0.0; 3]),
+                        ([0.0; 3], [100.0 * scale; 3]),
+                    ] {
+                        let sector =
+                            rounded_sector((20.0 * scale, FRAC_PI_2, 10.0 * scale), scale, steps);
+                        let both = [part_with_a_thin_ring(hole, scale, -30.0), sector].concat();
+                        let solid = prepare(&model_of(&turned(&both, angles, shift))).unwrap();
+                        let brep = solid.brep_chords(true, true, true, true, false).unwrap();
+                        let share = crate::precision::BOUNDARY_RELATIVE
+                            * crate::precision::diameter(&solid.mesh.vertices);
+                        let at = format!(
+                            "hole {hole}, {steps:?}, x{scale}, turned {angles:?}, moved {shift:?}"
+                        );
+                        assert_eq!(brep.toroidal_faces, 2, "{at}: {} faces", brep.faces.len());
+                        assert!(brep.faces.len() < 20, "{at}: {} faces", brep.faces.len());
+                        assert!(brep.deviation <= share, "{at}");
+                        assert_a_closed_brep(&brep, &at);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn where_the_faces_are_counted_by_patches_the_thin_ring_is_not_given_back() {
+        // `--nurbs` counts a patch of loose triangles as one face, so the build that gives the thin ring back to the file
+        // (see above) is left out there: the ring stays the triangles it was, at every size.
+        for scale in [0.1, 1.0, 10.0] {
+            let sector = rounded_sector((20.0 * scale, FRAC_PI_2, 10.0 * scale), scale, (36, 24));
+            let both = [part_with_a_thin_ring(false, scale, -30.0), sector].concat();
+            let mut solid = prepare(&model_of(&both)).unwrap();
+            let with = solid.brep_chords(true, true, true, true, false).unwrap();
+            solid.patch_faces = true;
+            let without = solid.brep_chords(true, true, true, true, false).unwrap();
+            assert_eq!(with.toroidal_faces, 2, "x{scale}");
+            assert!(without.toroidal_faces < 2, "x{scale}");
+            assert!(without.faces.len() > with.faces.len(), "x{scale}");
         }
     }
 }

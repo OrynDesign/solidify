@@ -51,6 +51,7 @@ use crate::spline::{self, BSpline};
 use crate::step::format::snap;
 use crate::topology::Topology;
 use crate::validate::{cross, dot, norm, sub};
+use std::sync::atomic::Ordering;
 
 const NONE: u32 = u32::MAX;
 /// How many times regions are given up before all of them are.
@@ -428,10 +429,14 @@ struct Context<'a> {
     positions: Vec<[f64; 3]>,
     /// Surfaces that touch are made to touch exactly, and the rings and corners follow (see `contact`).
     exact: bool,
+    /// The box of the mesh, in the rounds of the faces that were too thin for the file only (see `settle`): a corner that
+    /// a face takes out of it goes back with the face.
+    bounds: Option<([f64; 3], [f64; 3])>,
 }
 
 enum Attempt {
-    Done(Box<Brep>),
+    /// The faces, and how far each curved face (by its place in `Regions::curved`) is off the surfaces that meet it.
+    Done(Box<Brep>, Vec<f64>),
     /// Regions to give up before trying again, triangles whose units go back to their flat regions, the faces that lose
     /// them, and what the file declares without the chords of those (see `Regions::held`).
     Demote(Vec<bool>, Vec<u32>, Vec<u32>, f64),
@@ -533,19 +538,86 @@ fn build_with(
         topology,
         positions: mesh.vertices.iter().map(|v| v.map(f64::from)).collect(),
         exact,
+        bounds: None,
     };
-    // The directions whose circles have been started somewhere else already.
-    let mut turned: Vec<[f64; 3]> = Vec::new();
-    // The lines whose circles have been started at a vertex of a loop of several edges.
-    let mut aligned: Vec<Curved> = Vec::new();
-    let mut rounds = 0;
-    let mut peels = 0;
-    let mut chords_checked = false;
+    let start = Rounds {
+        regions,
+        turned: Vec::new(),
+        aligned: Vec::new(),
+        rounds: 0,
+        peels: 0,
+        chords_checked: false,
+    };
+    settle(&cx, &input, start, (with_corners, together), false)
+}
+
+/// Whether `surface` is a torus whose tube crosses its own axis within the width that a file can tell apart
+/// (`chords::THIN_DEVIATIONS` of `floor`, what it declares, with the cap of the chords raised to it): its two sheets touch,
+/// a sphere for all that the file says.
+fn deep_spindle(surface: &Curved, floor: f64) -> bool {
+    floor > 0.0
+        && matches!(surface, Curved::Torus(t) if t.major < t.minor
+            && t.major < chords::THIN_DEVIATIONS * floor)
+}
+
+/// The box of the mesh, with the rounding of its largest coordinate round it.
+fn box_of(mesh: &Mesh) -> ([f64; 3], [f64; 3]) {
+    let mut bounds = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for v in &mesh.vertices {
+        for (i, &c) in v.iter().enumerate() {
+            bounds.0[i] = bounds.0[i].min(f64::from(c));
+            bounds.1[i] = bounds.1[i].max(f64::from(c));
+        }
+    }
+    let slack = f64::from(f32::EPSILON)
+        * bounds
+            .0
+            .iter()
+            .chain(&bounds.1)
+            .fold(0.0, |m: f64, c| m.max(c.abs()));
+    (bounds.0.map(|c| c - slack), bounds.1.map(|c| c + slack))
+}
+
+/// Where the rounds of [`settle`] stand.
+#[derive(Clone)]
+struct Rounds {
+    regions: Regions,
+    /// The directions whose circles have been started somewhere else already.
+    turned: Vec<[f64; 3]>,
+    /// The lines whose circles have been started at a vertex of a loop of several edges.
+    aligned: Vec<Curved>,
+    rounds: usize,
+    peels: usize,
+    chords_checked: bool,
+}
+
+/// The rounds of [`build_with`] from `start`: the faces are built, and what they ask to give up goes back to triangles,
+/// until they ask for nothing. `input` is what the build began with. `spare` is the rest of a file whose wide cap left
+/// curved faces too thin for what the file declares (see below): there a face is judged by its own deviation, and
+/// nothing is built with the cap that it had.
+fn settle(
+    cx: &Context,
+    input: &Regions,
+    start: Rounds,
+    (with_corners, together): (bool, bool),
+    spare: bool,
+) -> Result<Brep, String> {
+    let (mesh, topology, exact) = (cx.mesh, cx.topology, cx.exact);
+    let Rounds {
+        mut regions,
+        mut turned,
+        mut aligned,
+        mut rounds,
+        mut peels,
+        mut chords_checked,
+    } = start;
     // The file built with the narrow cap of the chords, all of it, when its faces ask for that (see below).
     let mut narrow: Option<Brep> = None;
+    // The rounds as they stood when curved faces went back for being thin that were wide for their own deviation.
+    let mut fork: Option<Rounds> = None;
     while rounds < MAX_ROUNDS {
-        match attempt(&cx, &regions)? {
-            Attempt::Done(brep) => {
+        match attempt(cx, &regions)? {
+            Attempt::Done(brep, off_by) => {
                 // The curved faces that move the volume of the part by more than they may go back to
                 // triangles, those that move it the most first, and the faces are built again.
                 let volumes = brep.chord_volumes(mesh);
@@ -561,28 +633,109 @@ fn build_with(
                     // Faces are counted as they would be without the units that faces kept part of (`Brep::units_saved`):
                     // a face that keeps part of its units is no whole face, and the cap is not to change for that.
                     // Going back takes regions away, so it ends.
-                    let thin = chords::THIN_DEVIATIONS * brep.deviation;
-                    let too_thin: Vec<bool> = if regions.wide_chords {
-                        let pinched = pinched(
-                            &cx,
-                            &regions,
-                            crate::step::UNCERTAINTY_MARGIN * brep.deviation,
-                        );
-                        curved_widths(&cx, &regions)
+                    let (widths, pinched) = if regions.wide_chords {
+                        (
+                            curved_widths(cx, &regions),
+                            pinched(
+                                cx,
+                                &regions,
+                                crate::step::UNCERTAINTY_MARGIN * brep.deviation,
+                            ),
+                        )
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
+                    // Thin is a matter of the deviation of the face: it is the deviation of the file that a curved face
+                    // is too thin for, which a face that is off by less is not (what keeps the file at what it was is
+                    // the second build of a file, which is held to what the first declares).
+                    let file_thin = chords::THIN_DEVIATIONS * brep.deviation;
+                    // The builds that look for fewer faces than the rounds leave (below) are made where the faces are made
+                    // exact, which is where the faces of the file are built that are kept (the other builds of the file are
+                    // what those are judged against), and where the faces are counted as they are (not by patches: `--nurbs`).
+                    let searches = exact && !regions.patch_faces;
+                    let thin_for = |limit: &dyn Fn(usize) -> f64| -> Vec<bool> {
+                        widths
                             .iter()
                             .zip(&pinched)
-                            .map(|(&w, &p)| w < thin || p)
+                            .enumerate()
+                            .map(|(k, (&w, &p))| p || w < limit(k))
                             .collect()
+                    };
+                    let thin_alone = thin_for(&|k| {
+                        chords::THIN_DEVIATIONS
+                            * off_by[k]
+                                .max(regions.boundary_tolerance)
+                                .min(brep.deviation)
+                    });
+                    let too_thin = if spare {
+                        thin_alone.clone()
                     } else {
-                        Vec::new()
+                        thin_for(&|_| file_thin)
                     };
                     if too_thin.contains(&true) {
-                        if narrow.is_none() {
-                            let mut again = input.clone();
-                            again.wide_chords = false;
-                            narrow =
-                                build_with(mesh, topology, again, exact, (with_corners, together))
-                                    .ok();
+                        if !spare {
+                            // Those that are thin for the file only go back in the file kept as it stands (the rest of it
+                            // is built with the regions as they are, and so is `fork`, with those kept).
+                            if searches && fork.is_none() && thin_alone != too_thin {
+                                let mut spared = regions.clone();
+                                let mut bad = vec![false; regions.count()];
+                                bad[regions.planes.len()..].copy_from_slice(&thin_alone);
+                                spared.demote(&bad);
+                                fork = Some(Rounds {
+                                    regions: spared,
+                                    turned: turned.clone(),
+                                    aligned: aligned.clone(),
+                                    rounds,
+                                    peels,
+                                    chords_checked: false,
+                                });
+                            }
+                            if narrow.is_none() {
+                                let mut again = input.clone();
+                                again.wide_chords = false;
+                                let flags = (with_corners, together);
+                                // A build of these faces that went before kept a second narrow build (below): this one
+                                // begins with the cap that it was built with, which is what the first narrow build declares
+                                // as well, to within what the numbers of another build change.
+                                let found =
+                                    f64::from_bits(input.floor_found.load(Ordering::Relaxed));
+                                if searches && found > 0.0 {
+                                    let mut raised = again.clone();
+                                    raised.chord_floor = found;
+                                    narrow = build_with(mesh, topology, raised, exact, flags)
+                                        .ok()
+                                        .filter(|n| declared(n) <= 1.01 * found);
+                                }
+                                if narrow.is_none() {
+                                    narrow =
+                                        build_with(mesh, topology, again.clone(), exact, flags)
+                                            .ok();
+                                    // The file declares what the first narrow build is off by in its worst place, and that is
+                                    // what every chord may be off by without raising it: a second narrow build with that cap
+                                    // keeps what the narrow cap alone gave up, and is kept when it has fewer faces and
+                                    // declares no more (a hundredth is rounding).
+                                    let floor = narrow.as_ref().map_or(0.0, declared);
+                                    if searches
+                                        && floor
+                                            > chords::CHORD_CAP_OVER_BOUNDARY
+                                                * again.boundary_tolerance.min(again.budget)
+                                    {
+                                        again.chord_floor = floor;
+                                        if let Ok(second) =
+                                            build_with(mesh, topology, again, exact, flags)
+                                            && let Some(first) = &narrow
+                                            && second.faces.len() + second.units_saved
+                                                < first.faces.len() + first.units_saved
+                                            && declared(&second) <= 1.01 * floor
+                                        {
+                                            narrow = Some(second);
+                                            input
+                                                .floor_found
+                                                .store(floor.to_bits(), Ordering::Relaxed);
+                                        }
+                                    }
+                                }
+                            }
                         }
                         let mut bad = vec![false; regions.count()];
                         bad[regions.planes.len()..].copy_from_slice(&too_thin);
@@ -590,16 +743,33 @@ fn build_with(
                         chords_checked = false;
                         continue;
                     }
-                    return Ok(match narrow {
-                        Some(n)
-                            if n.faces.len() + n.units_saved
-                                <= brep.faces.len() + brep.units_saved
-                                || declared(&brep) > declared(&n).max(regions.chord_base) =>
+                    if let Some(n) = narrow.filter(|n| {
+                        n.faces.len() + n.units_saved <= brep.faces.len() + brep.units_saved
+                            || declared(&brep) > declared(n).max(regions.chord_base)
+                    }) {
+                        return Ok(n);
+                    }
+                    if let Some(fork) = fork {
+                        // The file keeps the wide cap, with faces sent back that were thin only for the deviation of the
+                        // file: the rounds go on from where those went back, with every face judged by its own deviation,
+                        // and it is kept when it has fewer faces and declares no more than the first (a hundredth is
+                        // rounding, as in `made_exact`). It is only made with `searches`: where the faces are counted by
+                        // patches (`--nurbs`) a patch of loose triangles is one face, and the faces that this gives back are not.
+                        let guarded = Context {
+                            positions: cx.positions.clone(),
+                            bounds: Some(box_of(mesh)),
+                            ..*cx
+                        };
+                        if let Ok(own) =
+                            settle(&guarded, input, fork, (with_corners, together), true)
+                            && own.faces.len() + own.units_saved
+                                < brep.faces.len() + brep.units_saved
+                            && declared(&own) <= (1.01 * declared(&brep)).max(regions.noise)
                         {
-                            n
+                            return Ok(own);
                         }
-                        _ => *brep,
-                    });
+                    }
+                    return Ok(*brep);
                 }
                 let mut bad = vec![false; regions.count()];
                 for k in too_much {
@@ -691,8 +861,8 @@ fn build_with(
         }
     }
     regions = Regions::none(mesh.triangles.len());
-    match attempt(&cx, &regions)? {
-        Attempt::Done(brep) => Ok(*brep),
+    match attempt(cx, &regions)? {
+        Attempt::Done(brep, _) => Ok(*brep),
         _ => Err("the faces of the model could not be built".into()),
     }
 }
@@ -785,7 +955,9 @@ impl Brep {
     /// where the chords go and leaves the outlines of the two faces (of at most [`MAX_TOUCH_NODES`] points) clear of
     /// themselves. The faces are the
     /// same; the run has fewer vertices and edges. A run that does not pass stays as it is. It is made once the faces
-    /// are chosen, since the uncertainty that it lowers is what chooses them.
+    /// are chosen, since the uncertainty that it lowers is what chooses them. A B-spline that no run takes (the curve
+    /// where two surfaces cross, made through the corners at once) is kept, but its ends turn to the edges that go on
+    /// from them, as those of the new ones do.
     pub(crate) fn smooth_chords(&mut self) {
         self.smooth_chords_within(MAX_TOUCH_NODES);
     }
@@ -893,6 +1065,25 @@ impl Brep {
         };
         // The smallest deviation that the uncertainty a file declares can tell from none.
         let floor = crate::step::MIN_UNCERTAINTY / crate::step::UNCERTAINTY_MARGIN;
+        // Where an edge goes on from an end of a curve within a couple of degrees (`TANGENT_COSINE`), the curve leaves
+        // that end the way the edge arrives, as a CAD kernel takes the two for a chain of tangent edges: the direction
+        // for each end of `curve`, given the vertex it starts at and the one it ends at, each with its own edge there.
+        let aim_of = |curve: &BSpline, ends: [(u32, usize); 2]| -> [Option<[f64; 3]>; 2] {
+            let into = [curve.tangent(0.0), curve.tangent(1.0).map(|x| -x)];
+            [0, 1].map(|k| {
+                let (v, own) = ends[k];
+                let into = into[k].map(|x| x / norm(into[k]));
+                incident[v as usize]
+                    .iter()
+                    .map(|&e| e as usize)
+                    .filter(|&e| e != own)
+                    .filter_map(|e| leaving(e, v))
+                    .map(|d| (dot(d, into), d))
+                    .filter(|&(c, _)| c <= -TANGENT_COSINE)
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, d)| d)
+            })
+        };
         let mut taken = vec![false; count];
         let mut smoothed: Vec<Smoothed> = Vec::new();
         for first in 0..count {
@@ -979,26 +1170,13 @@ impl Brep {
             else {
                 continue;
             };
-            // Where an edge goes on from an end of the curve within a couple of degrees (`TANGENT_COSINE`), the curve
-            // leaves that end the way the edge arrives, as a CAD kernel takes the two for a chain of tangent edges.
-            let into = [curve.tangent(0.0), curve.tangent(1.0).map(|x| -x)];
-            let aim = [0, 1].map(|k| {
-                let (v, own) = if k == 0 {
-                    (ends[0], run[0].0)
-                } else {
-                    (ends[ends.len() - 1], run[run.len() - 1].0)
-                };
-                let into = into[k].map(|x| x / norm(into[k]));
-                incident[v as usize]
-                    .iter()
-                    .map(|&e| e as usize)
-                    .filter(|&e| e != own)
-                    .filter_map(|e| leaving(e, v))
-                    .map(|d| (dot(d, into), d))
-                    .filter(|&(c, _)| c <= -TANGENT_COSINE)
-                    .min_by(|a, b| a.0.total_cmp(&b.0))
-                    .map(|(_, d)| d)
-            });
+            let aim = aim_of(
+                &curve,
+                [
+                    (ends[0], run[0].0),
+                    (ends[ends.len() - 1], run[run.len() - 1].0),
+                ],
+            );
             if aim.iter().any(Option::is_some) {
                 curve.set_ends(points[0], points[points.len() - 1], aim);
                 worst = self.off_faces(&curve, faces);
@@ -1010,6 +1188,41 @@ impl Brep {
                 smoothed.push(Smoothed {
                     run,
                     vertices: ends,
+                    faces,
+                    curve,
+                    worst,
+                });
+            }
+        }
+        // A curve that is an edge already (where two surfaces cross, made through the corners of the mesh) and no run
+        // takes is not made again, but it leaves its ends the way the edges that go on from them arrive.
+        let mut in_run = vec![false; count];
+        for s in &smoothed {
+            for &(e, _) in &s.run {
+                in_run[e] = true;
+            }
+        }
+        for e in (0..count).filter(|&e| !in_run[e]) {
+            let (Curve::Spline(i), [a, b], faces) = (self.curves[e], self.edges[e], faces_of[e])
+            else {
+                continue;
+            };
+            let free_form = |f: u32| matches!(self.faces[f as usize].surface, Surface::Nurbs(_));
+            if a == b || faces.contains(&NONE) || faces.iter().any(|&f| free_form(f)) {
+                continue;
+            }
+            let mut curve = self.splines[i as usize].clone();
+            let aim = aim_of(&curve, [(a, e), (b, e)]);
+            if aim.iter().all(Option::is_none) {
+                continue;
+            }
+            let (first, last) = (curve.points[0], curve.points[curve.points.len() - 1]);
+            curve.set_ends(first, last, aim);
+            let worst = self.off_faces(&curve, faces);
+            if worst <= self.deviation.max(floor) {
+                smoothed.push(Smoothed {
+                    run: vec![(e, true)],
+                    vertices: vec![a, b],
                     faces,
                     curve,
                     worst,
@@ -2859,9 +3072,32 @@ fn curved_widths(cx: &Context, regions: &Regions) -> Vec<f64> {
         .collect()
 }
 
-/// Which curved regions are a torus with a corner within `within` of its axis: its tube touches the axis there, a pinch
-/// narrower than what the file declares, which OpenCASCADE finds degenerate once the face is meshed (a corner blend that
-/// fitting finds with a major radius a few microns over the minor one, and a wide cap lets through).
+/// How far the line through `centre` along `axis` is from a triangle: nothing where it goes through it.
+fn axis_gap(triangle: [[f64; 3]; 3], centre: [f64; 3], axis: [f64; 3]) -> f64 {
+    // Seen along the axis the line is the origin of a plane and the triangle a triangle of it.
+    let flat = triangle.map(|p| {
+        let q = sub(p, centre);
+        let along = dot(q, axis);
+        std::array::from_fn(|i| q[i] - along * axis[i])
+    });
+    let turn = |a: [f64; 3], b: [f64; 3]| dot(cross(sub(b, a), a.map(|x| -x)), axis);
+    let sides = [
+        turn(flat[0], flat[1]),
+        turn(flat[1], flat[2]),
+        turn(flat[2], flat[0]),
+    ];
+    if sides.iter().all(|&s| s >= 0.0) || sides.iter().all(|&s| s <= 0.0) {
+        return 0.0;
+    }
+    (0..3)
+        .map(|i| segment_gap([0.0; 3], [0.0; 3], flat[i], flat[(i + 1) % 3]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Which curved regions are a torus whose axis goes through a triangle of it, or within `within` of one: its tube touches
+/// the axis there, a pinch narrower than what the file declares, which OpenCASCADE finds degenerate once the face is
+/// meshed (a corner blend that fitting finds with a major radius a few microns over the minor one, and a wide cap lets
+/// through; one that is a dome round a point of its axis has no corner near it, only a triangle that the axis goes through).
 fn pinched(cx: &Context, regions: &Regions, within: f64) -> Vec<bool> {
     let mut near = vec![false; regions.curved.len()];
     for (t, corners) in cx.mesh.triangles.iter().enumerate() {
@@ -2871,12 +3107,11 @@ fn pinched(cx: &Context, regions: &Regions, within: f64) -> Vec<bool> {
         }
         let k = r as usize - regions.planes.len();
         if let Curved::Torus(torus) = &regions.curved[k] {
-            near[k] |= corners.iter().any(|&v| {
-                norm(cross(
-                    sub(cx.positions[v as usize], torus.centre),
-                    torus.axis,
-                )) < within
-            });
+            near[k] |= axis_gap(
+                corners.map(|v| cx.positions[v as usize]),
+                torus.centre,
+                torus.axis,
+            ) < within;
         }
     }
     near
@@ -2961,6 +3196,20 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     let mut chord_lines: Vec<(u32, u32, u32)> = Vec::new();
     // The circles and free-form curves that were found: (segment, the curved region, what is across).
     let mut curves: Vec<(u32, u32, u32)> = Vec::new();
+    // The edge of `chain` as the curve where the curved region `c` and what is across it cross: says whether there is one.
+    let crossing_of = |c: u32, other: u32, chain: &mut Chain, segments: &mut Segments| {
+        let across = if regions.is_curved(other) {
+            Side::Curved(regions.curved(other))
+        } else {
+            Side::Plane(&regions.planes[other as usize])
+        };
+        let sides = [Side::Curved(regions.curved(c)), across];
+        // Two surfaces that graze one another along the chain (the neighbouring pieces
+        // of one fillet that fitting found) have no curve of their own to speak of: the
+        // corners put on both of them slide along them. Their edge is the chords.
+        let grazing = regions.fit && grazes(cx, chain, &sides);
+        !grazing && crossing_segment(cx, sides, (tolerance, regions.budget), chain, segments)
+    };
     for (e, &on_boundary) in boundary.iter().enumerate() {
         if !on_boundary || segments.of[e] != NONE {
             continue;
@@ -2998,8 +3247,14 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                         continue;
                     }
                     if regions.chords {
-                        // Not a circle after all (the vertices of the exporter lie off it): the
-                        // faces end along the chords of the chain.
+                        // Not a circle after all (the vertices of the exporter lie off it, or the plane is a few
+                        // ten-thousandths of a radian off square to the axis, so that the faces meet along an ellipse
+                        // that no circle is within the limit of): the curve where they cross, and the chords of the
+                        // chain where they have none.
+                        if crossing_of(c, other, &mut chain, &mut segments) {
+                            curves.push((segments.curve.len() as u32 - 1, c, other));
+                            continue;
+                        }
                         chord_border = Some((c, other));
                     } else {
                         // Give both surfaces up, and mark the chain so that it is not looked at
@@ -3034,25 +3289,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                 }
                 Boundary::Crossing => {
                     chain.collect(e as u32, topology, &held, &is_node);
-                    let across = if regions.is_curved(other) {
-                        Side::Curved(regions.curved(other))
-                    } else {
-                        Side::Plane(&regions.planes[other as usize])
-                    };
-                    let sides = [Side::Curved(regions.curved(c)), across];
-                    // Two surfaces that graze one another along the chain (the neighbouring pieces
-                    // of one fillet that fitting found) have no curve of their own to speak of: the
-                    // corners put on both of them slide along them. Their edge is the chords.
-                    let grazing = regions.fit && grazes(cx, &chain, &sides);
-                    if !grazing
-                        && crossing_segment(
-                            cx,
-                            sides,
-                            (tolerance, regions.budget),
-                            &mut chain,
-                            &mut segments,
-                        )
-                    {
+                    if crossing_of(c, other, &mut chain, &mut segments) {
                         curves.push((segments.curve.len() as u32 - 1, c, other));
                         continue;
                     }
@@ -3073,7 +3310,24 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                         continue;
                     }
                 }
-                Boundary::Line => cone_border = cone_plane_border(regions, c, other),
+                Boundary::Line => {
+                    cone_border = cone_plane_border(regions, c, other);
+                    // A plane that cuts a cone along a curve (the rim of a chamfer in a flat face) is one edge, the curve
+                    // where the two cross, and not a B-spline for every chord of the mesh that is left of it below.
+                    if cone_border.is_some() && regions.chords && !facets[other as usize] {
+                        chain.collect(e as u32, topology, &held, &is_node);
+                        chain.points.clear();
+                        chain
+                            .points
+                            .extend(chain.vertices.iter().map(|&v| cx.positions[v as usize]));
+                        if straight_cuts(&chain.points, tolerance).len() > 2
+                            && crossing_of(c, other, &mut chain, &mut segments)
+                        {
+                            curves.push((segments.curve.len() as u32 - 1, c, other));
+                            continue;
+                        }
+                    }
+                }
                 Boundary::Chords => chord_border = Some((c, other)),
                 Boundary::Unsupported => {
                     bad[c as usize] = true;
@@ -3222,6 +3476,9 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     // units takes out of the declared uncertainty with the corners of the units it gives back).
     let mut plane_deviation = 0.0f64;
     let mut corner_deviation = vec![0.0f64; regions.curved.len()];
+    // How far each curved face is off the surfaces that meet it: its corners from all of them, its chords from the two
+    // they run between.
+    let mut own_deviation = vec![0.0f64; regions.curved.len()];
     let mut points: Vec<[f64; 3]> = Vec::new();
     let mut moved: Vec<bool> = Vec::new();
     let mut touching: Vec<u32> = Vec::new();
@@ -3259,18 +3516,22 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                 exact,
                 regions.bands,
             );
+            let mut worst = 0.0f64;
             for plane in &planes {
                 deviation = deviation.max(plane.distance(at).abs());
                 plane_deviation = plane_deviation.max(plane.distance(at).abs());
+                worst = worst.max(plane.distance(at).abs());
             }
             for surface in &curved {
                 deviation = deviation.max(surface.distance(at).abs());
+                worst = worst.max(surface.distance(at).abs());
             }
             for &r in &touching {
                 if regions.is_curved(r) {
                     let k = r as usize - regions.planes.len();
                     corner_deviation[k] =
                         corner_deviation[k].max(regions.curved(r).distance(at).abs());
+                    own_deviation[k] = own_deviation[k].max(worst);
                 }
             }
             // A corner that could not be put on a curved surface within the limit of the
@@ -3282,7 +3543,10 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                     && !crate::contact::on_contact_lines(at, &planes, &curved))
                     || planes
                         .iter()
-                        .any(|plane| plane.distance(at).abs() > regions.budget);
+                        .any(|plane| plane.distance(at).abs() > regions.budget)
+                    || cx.bounds.is_some_and(|(low, high)| {
+                        (0..3).any(|i| at[i] > high[i] || at[i] < low[i])
+                    });
                 for &r in &touching {
                     if regions.is_curved(r)
                         && (too_far || regions.curved(r).distance(at).abs() > ceiling)
@@ -3429,6 +3693,8 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             segments.splines.push(curve);
         } else {
             chord_deviation = chord_deviation.max(off);
+            let k = c as usize - regions.planes.len();
+            own_deviation[k] = own_deviation[k].max(off);
             // A face that has given units back is held to what the file declares without them (`Regions::held`), and
             // goes back whole where it is not.
             let held = regions.held.get(c as usize).copied().unwrap_or(false);
@@ -3458,7 +3724,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     let base = if regions.wide_chords {
         regions.chord_base
     } else {
-        ceiling
+        ceiling.max(regions.chord_floor / chords::CHORD_CAP_OVER_BOUNDARY)
     };
     let planar = regions.planes.len();
     let mut checked: Vec<(f64, f64)> = Vec::new();
@@ -3476,6 +3742,11 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             off = off.max(regions.planes[across as usize].distance(middle).abs());
         }
         chord_deviation = chord_deviation.max(off);
+        for r in [c, across] {
+            if regions.is_curved(r) {
+                own_deviation[r as usize - planar] = own_deviation[r as usize - planar].max(off);
+            }
+        }
         let mut facets = sag[c as usize - planar];
         if regions.is_curved(across) {
             facets = facets.max(sag[across as usize - planar]);
@@ -3877,6 +4148,11 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                 }
                 _ => false,
             };
+            // With the cap raised to what the file declares, no face on a torus whose tube crosses its own axis within the
+            // width that the file can tell apart (`chords::THIN_DEVIATIONS` of what it declares): its two sheets touch, a
+            // sphere for all that the file says, and a patch of it has its outline on one sheet and the pole of the other
+            // beside it, so that OpenCASCADE takes the other side of the outline.
+            let valid = valid && !deep_spindle(surface, regions.chord_floor);
             // A loop that touches itself or turns back on itself is no outline, whatever it goes round.
             let valid = valid
                 && !ids.iter().any(|&i| {
@@ -4114,7 +4390,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
     let (max_distance, mean_distance, vertex_distance) =
         vertex_distances(cx, regions, &points, &brep_id[..vertices]);
     let triangle_face = faces_of_triangles(region, &first_triangle, faces.len());
-    Ok(Attempt::Done(Box::new(Brep {
+    let brep = Box::new(Brep {
         points,
         moved,
         edges: segments
@@ -4148,7 +4424,8 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         vertex_distance,
         node_of: brep_id[..vertices].to_vec(),
         units_saved: regions.units_saved(),
-    })))
+    });
+    Ok(Attempt::Done(brep, own_deviation))
 }
 
 /// The number of the face every triangle ended up in: a free triangle is a face of its
@@ -4666,6 +4943,7 @@ mod tests {
                     topology: &topology,
                     positions,
                     exact: false,
+                    bounds: None,
                 };
                 assert_eq!(
                     pinched(&cx, &regions, 2.5 * scale),
@@ -4700,6 +4978,7 @@ mod tests {
                 topology: &topology,
                 positions: mesh.vertices.iter().map(|v| v.map(f64::from)).collect(),
                 exact: false,
+                bounds: None,
             };
             let widths = curved_widths(&cx, &regions);
             assert_eq!(widths.len(), 1, "the wall is the one curved region");
@@ -4709,6 +4988,209 @@ mod tests {
                 "x{scale}: {}",
                 widths[0]
             );
+        }
+    }
+
+    #[test]
+    fn a_torus_whose_axis_goes_through_a_triangle_of_it_is_pinched_with_no_corner_near() {
+        use crate::curved::Torus;
+        // The dome of a torus of major radius 0.5 and minor radius 1, whose tube crosses its axis, on a puck: the profile
+        // stops 0.3 short of the axis, and a flat cap closes the dome as a fan from one of its corners (a mesh whose pole
+        // is no vertex). No corner of the dome is nearer its axis than 0.3, and the axis goes through the cap. The same
+        // at every size and turn.
+        for scale in [0.1, 1.0, 10.0] {
+            for angles in [[0.0; 3], [0.4, -0.7, 1.1]] {
+                let theta = (-0.2f64).acos();
+                let mut profile = vec![(0.0, -1.0), (1.5, -1.0)];
+                profile.extend(arc((0.5, 0.0), 1.0, 0.0, theta, 12));
+                profile.push((0.0, theta.sin()));
+                let profile: Vec<(f64, f64)> = profile
+                    .iter()
+                    .map(|&(r, z)| (r * scale, z * scale))
+                    .collect();
+                // The triangles that end at the axis are taken out, and the cap goes in as a fan from a corner of its ring.
+                let (mut triangles, mut ring) = (Vec::new(), Vec::new());
+                for t in revolution(&profile, 47) {
+                    match t
+                        .iter()
+                        .position(|p| p[0] == 0.0 && p[1] == 0.0 && p[2] > 0.0)
+                    {
+                        Some(k) => ring.push((t[(k + 1) % 3], t[(k + 2) % 3])),
+                        None => triangles.push(t),
+                    }
+                }
+                let first = ring[0].0;
+                triangles.extend(
+                    ring.iter()
+                        .filter(|&&(p, q)| p != first && q != first)
+                        .map(|&(p, q)| [first, p, q]),
+                );
+                let mut builder = MeshBuilder::new();
+                for t in turned(&triangles, angles, [0.0; 3]) {
+                    builder.push_triangle(t);
+                }
+                let mesh = builder.finish();
+                let topology = Topology::build(&mesh).unwrap();
+                let axis = turn_by(angles, [0.0, 0.0, 1.0]);
+                let mut regions = Regions::none(mesh.triangles.len());
+                regions.curved.push(Curved::Torus(Torus {
+                    centre: [0.0; 3],
+                    axis,
+                    ref_dir: turn_by(angles, [1.0, 0.0, 0.0]),
+                    major: 0.5 * scale,
+                    minor: scale,
+                    concave: false,
+                }));
+                let positions: Vec<[f64; 3]> =
+                    mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+                let mut nearest = f64::INFINITY;
+                for (t, corners) in mesh.triangles.iter().enumerate() {
+                    if corners.iter().all(|&v| {
+                        regions.curved[0].distance(positions[v as usize]).abs() < 1e-5 * scale
+                    }) {
+                        regions.region_of[t] = 0;
+                        for &v in corners {
+                            nearest = nearest.min(norm(cross(positions[v as usize], axis)));
+                        }
+                    }
+                }
+                assert!(nearest > 0.29 * scale, "x{scale}: {nearest}");
+                let cx = Context {
+                    mesh: &mesh,
+                    topology: &topology,
+                    positions,
+                    exact: false,
+                    bounds: None,
+                };
+                assert_eq!(
+                    pinched(&cx, &regions, 0.2 * scale),
+                    [true],
+                    "x{scale}, turned {angles:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_torus_whose_tube_crosses_its_axis_within_what_the_file_tells_apart_is_a_deep_spindle() {
+        use crate::curved::Torus;
+        use crate::testutil::turn_by;
+        // A tube of minor radius 1 whose centre is 0.5 from the axis: its two sheets are 0.5 apart at the axis, which is a
+        // sphere for a file that declares 0.01 (64 times that is wider than the ring) and a torus for one that declares
+        // 0.005. A ring torus, a horn (the tube touches the axis) and every torus where the cap is not raised are not. At
+        // every size and turn.
+        for scale in [0.1f64, 1.0, 10.0] {
+            for angles in [[0.0; 3], [0.4, -0.7, 1.1]] {
+                let torus = |major: f64| {
+                    Curved::Torus(Torus {
+                        centre: [100.0 * scale; 3],
+                        axis: turn_by(angles, [0.0, 0.0, 1.0]),
+                        ref_dir: turn_by(angles, [1.0, 0.0, 0.0]),
+                        major: major * scale,
+                        minor: scale,
+                        concave: false,
+                    })
+                };
+                let at = format!("x{scale}, turned {angles:?}");
+                assert!(deep_spindle(&torus(0.5), 0.01 * scale), "{at}");
+                assert!(!deep_spindle(&torus(0.5), 0.005 * scale), "{at}");
+                assert!(!deep_spindle(&torus(0.5), 0.0), "{at}: no raised cap");
+                assert!(!deep_spindle(&torus(1.0), 0.01 * scale), "{at}: a horn");
+                assert!(!deep_spindle(&torus(3.0), 0.01 * scale), "{at}: a ring");
+            }
+        }
+    }
+
+    #[test]
+    fn the_cap_of_a_chord_without_the_wide_cap_rises_to_what_the_file_declares() {
+        use crate::testutil::zigzag_corner_with_rough_foot;
+        // A quarter of a cylinder of radius 6 written as a zigzag, whose foot is a chain of chords against loose triangles that
+        // sag by 6e-4: with a boundary limit of 1e-5 the narrow cap (twice that) is far under it and the wall goes back; with
+        // the cap raised to what a file declares (`Regions::chord_floor`, 1e-2) the chords of the foot are as faithful as the
+        // facets beside them and it stays. At every size.
+        for scale in [0.1f64, 1.0, 10.0] {
+            // (The fixture has lengths of its own in the planes of the foot: it is scaled once built.)
+            let part: Vec<[[f32; 3]; 3]> =
+                zigzag_corner_with_rough_foot((12.0, 6.0, 8.0), (36, 36), 0.03)
+                    .iter()
+                    .map(|t| t.map(|c| c.map(|x| (f64::from(x) * scale) as f32)))
+                    .collect();
+            let part = crate::testutil::turned(&part, [0.0; 3], [100.0 * scale; 3]);
+            let mut builder = MeshBuilder::new();
+            for t in part {
+                builder.push_triangle(t);
+            }
+            let mesh = builder.finish();
+            let topology = Topology::build(&mesh).unwrap();
+            let mut regions = grow(&mesh, &topology);
+            crate::shapes::find(&mesh, &topology, &mut regions);
+            assert_eq!(regions.curved.len(), 1, "x{scale}: the wall");
+            (regions.chords, regions.reach, regions.wide_chords) = (true, f64::INFINITY, false);
+            (regions.budget, regions.boundary_tolerance) = (1e-2 * scale, 1e-5 * scale);
+            let wall = regions.planes.len();
+            let cx = Context {
+                mesh: &mesh,
+                topology: &topology,
+                positions: mesh.vertices.iter().map(|v| v.map(f64::from)).collect(),
+                exact: false,
+                bounds: None,
+            };
+            let mut goes_back = |floor: f64| {
+                regions.chord_floor = floor * scale;
+                match attempt(&cx, &regions).unwrap() {
+                    // (With `chord_units` the wall gives back the triangles beside the chords that are off.)
+                    Attempt::Demote(bad, units, ..) => bad[wall] || !units.is_empty(),
+                    _ => false,
+                }
+            };
+            assert!(goes_back(0.0), "x{scale}: under the narrow cap");
+            assert!(!goes_back(1e-2), "x{scale}: under the raised cap");
+        }
+    }
+
+    #[test]
+    fn a_corner_that_a_curved_face_takes_out_of_the_box_of_the_mesh_sends_the_face_back() {
+        // A sector of a disc of radius 20 and height 10 whose wall is a cylinder: where it ends against the flat sides it
+        // has corners at the extremes of the box of the mesh. Within that box the wall stays a face; with a box a twentieth
+        // of the radius smaller on every side a corner is out of it, and the wall goes back to triangles. At every size.
+        for scale in [0.1f64, 1.0, 10.0] {
+            let (radius, height) = (20.0 * scale, 10.0 * scale);
+            let mut outline = vec![[0.0f32, 0.0]];
+            outline.extend((0..=36).map(|k| {
+                let angle = std::f64::consts::FRAC_PI_2 * f64::from(k) / 36.0;
+                [(radius * angle.cos()) as f32, (radius * angle.sin()) as f32]
+            }));
+            let mut builder = MeshBuilder::new();
+            for t in prism(&outline, 0.0, height as f32) {
+                builder.push_triangle(t);
+            }
+            let mesh = builder.finish();
+            let topology = Topology::build(&mesh).unwrap();
+            let mut regions = grow(&mesh, &topology);
+            crate::shapes::find(&mesh, &topology, &mut regions);
+            assert_eq!(regions.curved.len(), 1, "x{scale}: the wall");
+            (regions.chords, regions.reach) = (true, f64::INFINITY);
+            (regions.budget, regions.boundary_tolerance) = (1e-3 * scale, 1e-3 * scale);
+            let wall = regions.planes.len();
+            let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+            let goes_back = |inset: f64| {
+                let cx = Context {
+                    mesh: &mesh,
+                    topology: &topology,
+                    positions: positions.clone(),
+                    exact: false,
+                    bounds: Some((
+                        [-inset, -inset, -inset],
+                        [radius + inset, radius + inset, height + inset],
+                    )),
+                };
+                match attempt(&cx, &regions).unwrap() {
+                    Attempt::Demote(bad, ..) => bad[wall],
+                    _ => false,
+                }
+            };
+            assert!(!goes_back(1e-6 * scale), "x{scale}: within the box");
+            assert!(goes_back(-0.05 * radius), "x{scale}: out of the box");
         }
     }
 
@@ -4809,6 +5291,7 @@ mod tests {
             topology: &topology,
             positions: mesh.vertices.iter().map(|v| v.map(f64::from)).collect(),
             exact: false,
+            bounds: None,
         };
         let chain = Chain {
             vertices: (0..mesh.vertices.len() as u32).collect(),

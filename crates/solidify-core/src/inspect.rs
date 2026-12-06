@@ -311,7 +311,7 @@ pub fn analyse(model: &LoadedModel, faces: FaceMode) -> Result<Analysis> {
 /// # Errors
 /// The same as [`analyse`].
 pub fn analyse_with_fit(model: &LoadedModel, faces: FaceMode, fit: bool) -> Result<Analysis> {
-    analysed(model, faces, fit, crate::solid::FIT_BUDGET_SHARES)
+    analysed(model, faces, fit, crate::solid::FIT_BUDGET_SHARES, false)
 }
 
 /// [`analyse_with_fit`] for `--nurbs` (see [`Analysis::export_nurbs`]): the faces that fitting finds are judged with one
@@ -322,11 +322,17 @@ pub fn analyse_with_fit(model: &LoadedModel, faces: FaceMode, fit: bool) -> Resu
 /// # Errors
 /// The same as [`analyse`].
 pub fn analyse_for_nurbs(model: &LoadedModel, faces: FaceMode, fit: bool) -> Result<Analysis> {
-    let narrow = analysed(model, faces, fit, crate::solid::FIT_BUDGET_SHARES_NURBS)?;
+    let narrow = analysed(
+        model,
+        faces,
+        fit,
+        crate::solid::FIT_BUDGET_SHARES_NURBS,
+        true,
+    )?;
     if !fit || narrow.totals().patches == 0 {
         return Ok(narrow); // the budget is that of fitting, and a wider one takes in loose triangles: nothing to choose
     }
-    let wide = analysed(model, faces, fit, crate::solid::FIT_BUDGET_SHARES)?;
+    let wide = analysed(model, faces, fit, crate::solid::FIT_BUDGET_SHARES, true)?;
     Ok(
         if wide_is_clearly_fewer(wide.totals().faces, narrow.totals().faces) {
             wide
@@ -345,9 +351,16 @@ fn wide_is_clearly_fewer(wide: usize, narrow: usize) -> bool {
     wide as f64 <= crate::planar::MIN_GAIN * narrow as f64
 }
 
-fn analysed(model: &LoadedModel, faces: FaceMode, fit: bool, shares: f64) -> Result<Analysis> {
+fn analysed(
+    model: &LoadedModel,
+    faces: FaceMode,
+    fit: bool,
+    shares: f64,
+    patch_faces: bool,
+) -> Result<Analysis> {
     let mut solid = prepare(model)?;
     solid.fit_shares = shares;
+    solid.patch_faces = patch_faces;
     let (merge, cylinders, align) = recognition(faces);
     let brep = solid
         .placed_brep_chords(merge, cylinders, align, true, fit)

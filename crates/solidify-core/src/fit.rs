@@ -69,6 +69,19 @@ const MAX_SEED_SIZE: usize = 24 * SEED_GROWTH * SEED_GROWTH * SEED_GROWTH;
 /// The first guess of a fit is dropped when its median distance from the corners is more than
 /// this share of the size of the patch.
 const PRESCREEN: f64 = 0.15;
+/// A sphere or a torus is dropped as soon as it is fitted when the median corner of its patch is more than this many
+/// limits off it, and the robust fits that follow are not made. A fit is kept when [`MIN_SHARE`] of the corners end
+/// within one limit, and those fits (they leave out what is three medians off) bring a median down by a factor of five
+/// at the most: 99.9% of the fits that took a neighbourhood in the 46 truth parts had it within five limits at first. The
+/// neighbourhoods that no family takes are most of the work of a search, and the sphere and the torus are the last two
+/// families that each of them pays for.
+const FIRST_MEDIAN_LIMITS: f64 = 5.0;
+/// The same for a cylinder, farther: a cylinder of a coarse mesh that the robust fits took had its median 5.4 limits off at
+/// first, and in the small neighbourhood (taken across the end of a surface, with corners of the next one that pull the
+/// first fit off for ten limits and more) a cylinder is not judged at all by its first fit. A cone is never judged so: its
+/// first fit is the rough one that [`polish_cone`] finishes, and judged with the others the search went on to cones so small
+/// that the faces round them failed the fidelity check of a model of the corpus.
+const FIRST_MEDIAN_LIMITS_CYLINDER: f64 = 8.0;
 /// A surface must take at least this many triangles to be one.
 pub(crate) const MIN_TRIANGLES: usize = 8;
 /// A facet lies inside its surface by at most this fraction of the radius (the sag of a facet
@@ -111,6 +124,19 @@ const DEPTH: u32 = 4;
 const REFIT_GROWTH: f64 = 1.6;
 /// The corners inside a face are within this many tolerances of it.
 const INTERIOR: f64 = 3.0;
+/// A group that fails the checks of its corners is cut and tried once more (see [`tighten`]) when no more than this
+/// share of the corners inside it is off its surface, and when the cut takes no more than this share of its units: a
+/// fringe of facets that `grow` took in beside a neighbour that is tangent to the surface is a ring round a group of
+/// dozens of facets or more, a tenth of it at most, and a group that has to lose more is a mixture of surfaces.
+const MAX_FRINGE: f64 = 0.1;
+/// The corners inside the group alone are fitted again when there are this many of them for each number of the
+/// surface (the numbers of a cone are not told apart by fewer: its apex goes where the border of the group
+/// is not, and a fit that is exact inside is millimetres off the border).
+const FIT_CORNERS_PER_NUMBER: usize = 4;
+/// The steps of the least squares fit of [`tighten`], and the times it goes on from where it stopped (a fit with
+/// a nearly flat valley stops once a step gains little, and the next step starts with a longer one).
+const POLISH_STEPS: usize = 200;
+const POLISH_ROUNDS: usize = 4;
 /// The median corner of a face is within this many tolerances of its surface. The corners that an
 /// exporter puts off it, on the edge it shares with another surface, are a few tolerances off (model G 1.5 to
 /// 4, model F 1.7 to 3) and are a minority of a face. A strip one facet wide has nothing but corners on
@@ -224,7 +250,10 @@ impl Ruler {
                 let d = sub(x, [p[3], p[4], p[5]]);
                 let h = dot(d, a);
                 let rho = norm([d[0] - h * a[0], d[1] - h * a[1], d[2] - h * a[2]]);
-                (rho - p[6]).hypot(h) - p[7]
+                // Not `hypot`: libm's is a hundred instructions where a square root is one, and a fifth of what a search spends
+                // went to it; the sizes here are nowhere near the overflow that `hypot` is for.
+                let e = rho - p[6];
+                (e * e + h * h).sqrt() - p[7]
             }
         }
     }
@@ -1391,7 +1420,9 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, t
                     // of them are looked at twice.
                     let mut spare = 0;
                     let fit_work = if quick { &mut *work } else { &mut spare };
-                    let Some(surface) = fit_family(&patch, family, limit, fit_work, quick) else {
+                    let Some(surface) =
+                        fit_family(&patch, family, limit, fit_work, quick, round > 0)
+                    else {
                         continue;
                     };
                     // The units of the neighbourhood that are on it start the growth, the rest are
@@ -1751,13 +1782,15 @@ fn flat(patch: &Patch, limit: f64) -> bool {
 /// across the end of a surface has corners of the next one, which pull the fit off. The surface
 /// is fitted, the corners that are far from it (more than the limit and three times the median)
 /// are left out, and it is fitted again to the rest; it is kept if most of the corners are within
-/// `limit` of it. `quick` is the rough schedule of [`refine_with`], made for neighbourhoods that are no surface.
+/// `limit` of it. `quick` is the rough schedule of [`refine_with`], made for neighbourhoods that are no surface;
+/// `across_end` says that the patch is the small neighbourhood, taken across the end of a surface.
 fn fit_family(
     patch: &Patch,
     family: Family,
     limit: f64,
     work: &mut u64,
     quick: bool,
+    across_end: bool,
 ) -> Option<Surface> {
     if patch.points.len() < 7 {
         return None;
@@ -1782,10 +1815,18 @@ fn fit_family(
         return None;
     }
     let mut fit = refine_with(&points, start, limit, work, quick)?;
-    for _ in 0..2 {
+    for round in 0..2 {
         let mut residuals: Vec<f64> = points.iter().map(|&x| fit.distance(x).abs()).collect();
         residuals.sort_by(f64::total_cmp);
         let median = residuals[residuals.len() / 2];
+        let far = match family {
+            Family::Cylinder if !across_end => Some(FIRST_MEDIAN_LIMITS_CYLINDER),
+            Family::Sphere | Family::Torus => Some(FIRST_MEDIAN_LIMITS),
+            Family::Cylinder | Family::Cone => None,
+        };
+        if round == 0 && far.is_some_and(|far| median > far * limit) {
+            return None;
+        }
         let cut = (3.0 * median).max(2.0 * limit);
         let kept: Vec<[f64; 3]> = points
             .iter()
@@ -1999,7 +2040,7 @@ fn is_cones(
             continue;
         }
         let patch = patch_of(units, &piece);
-        let Some(cone) = fit_family(&patch, Family::Cone, limit, work, true) else {
+        let Some(cone) = fit_family(&patch, Family::Cone, limit, work, true, false) else {
             continue;
         };
         let mut own = Vec::new();
@@ -2120,7 +2161,8 @@ fn weights_of(units: &Units, members: &[u32]) -> usize {
 /// The last fit of the units found, and the checks that make them a surface: enough triangles,
 /// every corner inside the surface within the tolerance and every corner on its boundary within
 /// the limit, the facets all on one side of it, and a surface that does not go all the way round
-/// its axis. `None` when it is not.
+/// its axis. `None` when it is not. A group that fails the checks of its corners only for a fringe is cut
+/// and judged again (see [`tighten`]).
 fn settle(
     units: &Units,
     around: &Around,
@@ -2129,6 +2171,138 @@ fn settle(
     limit: f64,
     tolerance: f64,
     work: &mut u64,
+) -> Option<Found> {
+    settle_with(units, around, members, first, limit, tolerance, work, true)
+}
+
+/// The corners of the units of `members` that every triangle round is in a unit of it.
+fn inside_corners(
+    units: &Units,
+    around: &Around,
+    members: &[u32],
+    inside_unit: &std::collections::HashSet<u32>,
+) -> Vec<u32> {
+    let mut interior: Vec<u32> = Vec::new();
+    let mut own = Vec::new();
+    for &u in members {
+        corners_of(units, u, &mut own);
+        for &v in &own {
+            // Inside the group when every triangle round the corner is in it.
+            if around
+                .triangles(v)
+                .iter()
+                .all(|&t| inside_unit.contains(&units.of(t)))
+            {
+                interior.push(v);
+            }
+        }
+    }
+    interior.sort_unstable();
+    interior.dedup();
+    interior
+}
+
+/// A torus whose ring is wider than its tube. The surface of one that is not crosses itself, and a face on it has a wire
+/// that crosses itself for OpenCASCADE; a polish that takes the ring down to a point (a ring of half a micron round a tube
+/// of three millimetres) has found a sphere, which fits with four numbers instead of eight, not a torus.
+fn is_a_ring(surface: &Surface) -> bool {
+    surface.family != Family::Torus || surface.p[6] > surface.p[7]
+}
+
+/// The surface fitted again to the corners inside a group alone, which are on it when it is a face (a corner on the border
+/// may be the next surface's), and the units of the border that have a corner farther than [`INTERIOR`] tolerances
+/// from it taken off, round after round. The fit of all the corners is pulled by the fringe: a cone of a millimetre
+/// is five tolerances off at its inside corners, and a torus of thousands of facets is refused for one corner of
+/// the neighbour's. `None` when more than [`MAX_FRINGE`] of the corners inside are off the surface (before or after the
+/// fit), when the fit is a torus that is no ring (see [`is_a_ring`]), or when the cut takes more than that of the units.
+#[allow(clippy::too_many_arguments)]
+fn tighten(
+    units: &Units,
+    around: &Around,
+    members: &[u32],
+    surface: Surface,
+    interior: &[u32],
+    limit: f64,
+    tolerance: f64,
+    work: &mut u64,
+) -> Option<(Vec<u32>, Surface)> {
+    let cx = units.cx;
+    let reach = (INTERIOR * tolerance.max(1e-9)).min(limit);
+    let inner: Vec<[f64; 3]> = interior.iter().map(|&v| cx.positions[v as usize]).collect();
+    let few_off = |s: &Surface| {
+        let off = inner
+            .iter()
+            .filter(|&&x| s.distance(x).abs() > reach)
+            .count();
+        off as f64 <= MAX_FRINGE * inner.len() as f64
+    };
+    if !few_off(&surface) {
+        return None;
+    }
+    let mut fit = surface;
+    let mut now = cost(&fit, &inner, limit);
+    for _ in 0..POLISH_ROUNDS {
+        let next = lm(&inner, fit, limit, POLISH_STEPS, work)?;
+        let after = cost(&next, &inner, limit);
+        if after >= now {
+            break;
+        }
+        let gain = now - after;
+        fit = next;
+        now = after;
+        if gain < 1e-3 * now {
+            break;
+        }
+    }
+    if !few_off(&fit) || !is_a_ring(&fit) {
+        return None;
+    }
+    let mut kept: std::collections::HashSet<u32> = members.iter().copied().collect();
+    let mut own = Vec::new();
+    loop {
+        let mut gone = Vec::new();
+        for &u in &kept {
+            corners_of(units, u, &mut own);
+            let on_border = own.iter().any(|&v| {
+                around
+                    .triangles(v)
+                    .iter()
+                    .any(|&t| !kept.contains(&units.of(t)))
+            });
+            if on_border
+                && own
+                    .iter()
+                    .any(|&v| fit.distance(cx.positions[v as usize]).abs() > reach)
+            {
+                gone.push(u);
+            }
+        }
+        if gone.is_empty() {
+            break;
+        }
+        for u in gone {
+            kept.remove(&u);
+        }
+        *work += kept.len() as u64;
+        if (kept.len() as f64) < (1.0 - MAX_FRINGE) * members.len() as f64 {
+            return None;
+        }
+    }
+    let mut kept: Vec<u32> = kept.into_iter().collect();
+    kept.sort_unstable();
+    Some((kept, fit))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn settle_with(
+    units: &Units,
+    around: &Around,
+    members: Vec<u32>,
+    first: Surface,
+    limit: f64,
+    tolerance: f64,
+    work: &mut u64,
+    may_tighten: bool,
 ) -> Option<Found> {
     let cx = units.cx;
     let planar = units.planar;
@@ -2149,36 +2323,27 @@ fn settle(
     } else {
         first
     };
-    if worst(&surface) > limit || !plausible(&surface, &patch, tolerance, limit) {
-        return None;
-    }
     // The corners inside the group: every triangle round them is in it.
     let mut inside_unit = std::collections::HashSet::new();
     inside_unit.extend(members.iter().copied());
-    let mut interior: Vec<u32> = Vec::new();
-    let mut own = Vec::new();
-    for &u in &members {
-        corners_of(units, u, &mut own);
-        for &v in &own {
-            // Inside the group when every triangle round the corner is in it.
-            if around
-                .triangles(v)
-                .iter()
-                .all(|&t| inside_unit.contains(&units.of(t)))
-            {
-                interior.push(v);
-            }
-        }
-    }
-    interior.sort_unstable();
-    interior.dedup();
-    if interior.len() >= 10
+    let interior = inside_corners(units, around, &members, &inside_unit);
+    let corners_off = interior.len() >= 10
         && interior.iter().any(|&v| {
             surface.distance(cx.positions[v as usize]).abs() > INTERIOR * tolerance.max(1e-9)
-        })
+        });
+    if may_tighten
+        && (worst(&surface) > limit || corners_off)
+        && interior.len() >= FIT_CORNERS_PER_NUMBER * MAX_PARAMETERS
+        && let Some((kept, tight)) = tighten(
+            units, around, &members, surface, &interior, limit, tolerance, work,
+        )
     {
+        return settle_with(units, around, kept, tight, limit, tolerance, work, false);
+    }
+    if worst(&surface) > limit || !plausible(&surface, &patch, tolerance, limit) || corners_off {
         return None;
     }
+    let mut own = Vec::new();
     // The surface must not go all the way round its axis (see [`MAX_TURN`]), except a cylinder: the wall of a hole or a
     // pin that the march did not find (see [`drop_closed_beside_others`]).
     if surface.family != Family::Cylinder && turn_about(&surface, &patch) > MAX_TURN {
@@ -2830,7 +2995,10 @@ mod tests {
                 let (sin, cos) = p[6].sin_cos();
                 radial * cos - h * sin
             }
-            Family::Torus => (radial - p[6]).hypot(h) - p[7],
+            Family::Torus => {
+                let e = radial - p[6];
+                (e * e + h * h).sqrt() - p[7]
+            }
         }
     }
 
@@ -3407,6 +3575,116 @@ mod tests {
         }
     }
 
+    /// The patch of a grid of `cols` by `rows` facets (two triangles each) over the surface `at(s, t)`, `s` and `t` in `[0, 1]`,
+    /// every point put where `place` puts it.
+    fn grid_patch(
+        at: &dyn Fn(f64, f64) -> [f64; 3],
+        (cols, rows): (usize, usize),
+        place: &dyn Fn([f64; 3]) -> [f64; 3],
+    ) -> Patch {
+        let corner = |i: usize, j: usize| place(at(i as f64 / cols as f64, j as f64 / rows as f64));
+        let mut patch = Patch {
+            points: (0..=rows)
+                .flat_map(|j| (0..=cols).map(move |i| (i, j)))
+                .map(|(i, j)| corner(i, j))
+                .collect(),
+            middles: Vec::new(),
+            normals: Vec::new(),
+            weights: Vec::new(),
+            corners: Vec::new(),
+        };
+        for j in 0..rows {
+            for i in 0..cols {
+                for facet in [
+                    [(i, j), (i + 1, j), (i + 1, j + 1)],
+                    [(i, j), (i + 1, j + 1), (i, j + 1)],
+                ] {
+                    let c = facet.map(|(a, b)| corner(a, b));
+                    patch
+                        .normals
+                        .push(unit(cross(sub(c[1], c[0]), sub(c[2], c[0]))));
+                    patch
+                        .middles
+                        .push(std::array::from_fn(|k| (c[0][k] + c[1][k] + c[2][k]) / 3.0));
+                    patch.weights.push(1.0);
+                    patch
+                        .corners
+                        .push(facet.map(|(a, b)| b * (cols + 1) + a).to_vec());
+                }
+            }
+        }
+        patch
+    }
+
+    #[test]
+    fn a_fit_whose_median_corner_is_far_off_is_dropped_without_the_fits_that_follow() {
+        let axis = unit([0.4, -0.7, 1.1]);
+        let (u, v) = frame_of(axis);
+        for scale in [0.1, 1.0, 10.0] {
+            let limit = 1e-3 * scale;
+            for placed in [false, true] {
+                let place = |x: [f64; 3]| -> [f64; 3] {
+                    let x = x.map(|c| c * scale);
+                    if placed {
+                        std::array::from_fn(|i| u[i] * x[0] + v[i] * x[1] + axis[i] * x[2])
+                    } else {
+                        x
+                    }
+                };
+                // Most of a quarter turn of a cylinder of radius 5: fitted, whatever the size and the way it lies.
+                let round = grid_patch(
+                    &|s, t| [5.0 * (1.5 * s).cos(), 5.0 * (1.5 * s).sin(), 6.0 * t],
+                    (8, 6),
+                    &place,
+                );
+                assert!(
+                    fit_family(&round, Family::Cylinder, limit, &mut 0, true, false).is_some(),
+                    "scale {scale}, placed {placed}"
+                );
+                // A wavy sheet that no family fits (its waves are thirty limits high), three corners of it a hundred off:
+                // after the first fit, which leaves the median corner far off, nothing more is fitted.
+                let mut wavy = grid_patch(
+                    &|s, t| [6.0 * s, 6.0 * t, 0.03 * (9.0 * s).sin() * (7.0 * t).cos()],
+                    (8, 6),
+                    &place,
+                );
+                let up = unit(sub(place([0.0, 0.0, 1.0]), place([0.0, 0.0, 0.0])));
+                for k in [3, 17, 30] {
+                    for (c, d) in wavy.points[k].iter_mut().zip(up) {
+                        *c += 100.0 * limit * d;
+                    }
+                }
+                for family in FAMILIES {
+                    let Some((start, kept)) = wavy.start(family) else {
+                        continue;
+                    };
+                    let (mut first, mut all, mut small) = (0, 0, 0);
+                    refine_with(&wavy.points_of(&kept), start, limit, &mut first, true);
+                    assert!(fit_family(&wavy, family, limit, &mut all, true, false).is_none());
+                    assert!(fit_family(&wavy, family, limit, &mut small, true, true).is_none());
+                    // A cone is never judged by its first fit, and a cylinder not in the small neighbourhood: the robust
+                    // fits are made (three corners of the sheet are a hundred limits off, which they leave out). The others
+                    // stop after the first fit, or before it when the first guess is dropped before it is fitted.
+                    let judged = |across_end: bool| match family {
+                        Family::Cone => false,
+                        Family::Cylinder => !across_end,
+                        _ => true,
+                    };
+                    for (across_end, work) in [(false, all), (true, small)] {
+                        assert!(
+                            if judged(across_end) {
+                                work == first || work == 0
+                            } else {
+                                work > first || work == 0
+                            },
+                            "{family:?}, across the end {across_end}, scale {scale}, placed {placed}: {work} of work, {first} for the first fit"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn fitting_looks_at_what_is_left_whatever_the_number_of_triangles() {
         assert!(!worth_trying(&Regions::none(0)), "nothing is left");
@@ -3563,6 +3841,135 @@ mod tests {
                 "{refine}x, scale {scale}, placed {placed}: {triangles} of {all}"
             );
         }
+    }
+
+    /// What [`settle`] says of the torus of a rounded sector taken together with every unit beside it that a search may use
+    /// (the wall under it, whose foot is eight radii off the torus): whether it takes the group as it is, what it makes of it
+    /// once it may cut a fringe (the surface and its triangles), and how many triangles the group has and the torus found by
+    /// itself.
+    fn settled_with_the_wall(
+        refine: usize,
+        scale: f64,
+        placed: bool,
+    ) -> (bool, Option<(Curved, usize)>, (usize, usize)) {
+        let flat = rounded_sector(
+            (20.0 * scale, FRAC_PI_2, 10.0 * scale),
+            scale,
+            (12 * refine, 8 * refine),
+        );
+        let triangles = if placed {
+            turned(
+                &flat,
+                [0.4, -0.7, 1.1],
+                [35.0 * scale, -20.0 * scale, 15.0 * scale],
+            )
+        } else {
+            flat
+        };
+        let part = part(&triangles);
+        let regions = grow(&part.mesh, &part.topology);
+        let cx = build_context(
+            &part.mesh,
+            &part.topology,
+            &part.positions,
+            &regions,
+            regions.tolerance,
+        );
+        let planar = regions.planes.len() as u32;
+        let (limit, tolerance) = (regions.boundary_tolerance, regions.tolerance);
+        let mut taken = vec![false; regions.planes.len() + part.mesh.triangles.len()];
+        let torus = find(&cx, limit, &mut taken, 0)
+            .into_iter()
+            .find(|f| f.surface.kind() == crate::curved::Kind::Torus)
+            .expect("a torus");
+        let first = surface_of(&torus.surface).expect("its numbers");
+        let units = Units { cx: &cx, planar };
+        let around = Around::new(&cx);
+        let ok = eligible(&units, &vec![false; taken.len()]);
+        let group: Vec<u32> = (0..ok.len() as u32).filter(|&u| ok[u as usize]).collect();
+        let count = |list: &[u32]| {
+            let mut n = 0;
+            list.iter()
+                .for_each(|&u| units.each_triangle(u, |_| n += 1));
+            n
+        };
+        let on_torus: Vec<u32> = (torus.members.iter().copied())
+            .chain(torus.triangles.iter().map(|&t| planar + t))
+            .collect();
+        let sizes = (count(&group), count(&on_torus));
+        let settle = |may_tighten| {
+            settle_with(
+                &units,
+                &around,
+                group.clone(),
+                first,
+                limit,
+                tolerance,
+                &mut 0,
+                may_tighten,
+            )
+        };
+        let cut = settle(true).map(|f| {
+            let own: Vec<u32> = (f.members.iter().copied())
+                .chain(f.triangles.iter().map(|&t| planar + t))
+                .collect();
+            (f.surface, count(&own))
+        });
+        (settle(false).is_some(), cut, sizes)
+    }
+
+    #[test]
+    fn a_torus_whose_ring_has_shrunk_to_a_point_is_a_sphere_and_no_ring() {
+        // The tube of three millimetres round a ring of half a micron: the polish of a patch of a sphere (the corner
+        // where three fillets meet) takes a torus there, and a face on it is invalid in OpenCASCADE.
+        for scale in [0.1, 1.0, 10.0] {
+            let ring = |major: f64, minor: f64| {
+                surface(
+                    Family::Torus,
+                    &[0.0, 0.0, 1.0, 1.0, 2.0, 3.0, major * scale, minor * scale],
+                )
+            };
+            assert!(is_a_ring(&ring(5.0, 3.0)), "x{scale}");
+            assert!(is_a_ring(&ring(3.1, 3.0)), "x{scale}");
+            assert!(!is_a_ring(&ring(3.0, 3.0)), "x{scale}: a horn");
+            assert!(!is_a_ring(&ring(0.0005, 3.0)), "x{scale}: a point");
+            assert!(!is_a_ring(&ring(2.0, 3.0)), "x{scale}: a spindle");
+        }
+        let cylinder = surface(Family::Cylinder, &[0.0, 0.0, 1.0, 1.0, 2.0, 3.0, 0.5]);
+        assert!(is_a_ring(&cylinder), "only a torus is judged");
+    }
+
+    #[test]
+    fn a_fringe_of_the_wall_beside_a_torus_is_cut_and_the_torus_is_what_is_left() {
+        // The wall is 6% of the group at 2x the tessellation and 3% at 4x, whatever the size or the way it lies.
+        for (refine, scale, placed) in [(2, 1.0, false), (3, 0.1, true), (4, 10.0, true)] {
+            let (as_it_is, cut, (group, torus)) = settled_with_the_wall(refine, scale, placed);
+            let all = 12 * refine * 8 * refine * 2;
+            let case = format!("{refine}x, scale {scale}, placed {placed}");
+            assert!(
+                group > torus && torus * 99 >= all * 98 && group * 10 <= torus * 11,
+                "{case}: {group} in the group, {torus} on the torus of {all}"
+            );
+            assert!(!as_it_is, "{case}: the foot of the wall is off the torus");
+            let (surface, triangles) =
+                cut.unwrap_or_else(|| panic!("{case}: the torus once the wall is cut"));
+            let Curved::Torus(t) = &surface else {
+                panic!("{case}: {surface:?}");
+            };
+            assert!(
+                (t.major / scale - 19.0).abs() < 2e-3 && (t.minor / scale - 1.0).abs() < 2e-3,
+                "{case}: {t:?}"
+            );
+            // Every triangle of the torus but a few at its ends, and none of the wall's.
+            assert!(
+                triangles <= all && triangles * 100 >= all * 99,
+                "{case}: {triangles} of {all}"
+            );
+        }
+        // At the tessellation of 1x the wall is more than a tenth of what is judged: not a fringe.
+        let (as_it_is, cut, (group, torus)) = settled_with_the_wall(1, 1.0, false);
+        assert!(group * 10 > torus * 11, "{group} {torus}");
+        assert!(!as_it_is && cut.is_none());
     }
 
     #[test]

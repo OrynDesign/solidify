@@ -146,6 +146,13 @@ pub(crate) struct Regions {
     /// curved face too thin for the uncertainty that the file would declare ([`chords::THIN_DEVIATIONS`]), and keeps
     /// the build with fewer faces unless that declares more than a share of the size of the part.
     pub wide_chords: bool,
+    /// The least that the cap of a chord is, in a build without the wide cap: what the file declares anyway (`brep::settle`
+    /// makes a second narrow build with it). Zero for the first.
+    pub chord_floor: f64,
+    /// The `chord_floor` that a second narrow build of an earlier build of these faces (a clone of this one: they share it)
+    /// was kept with, as the bits of an `f64`, zero while there is none: the builds that follow begin with it instead of
+    /// making the first narrow build to find it.
+    pub floor_found: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Whether a chord beyond its cap takes back the units beside it (a flat region or a loose triangle: see
     /// [`Regions::demote_units`]) and the face keeps the rest, or takes back the whole face, as it did: `brep::build_with`
     /// judges the first against the second.
@@ -154,6 +161,10 @@ pub(crate) struct Regions {
     /// from across the band of the double root (`contact::across_the_band`): `brep::made_exact` builds again without it
     /// where the corners that moved to follow it raise what the file declares.
     pub bands: bool,
+    /// Whether the faces are counted as `--nurbs` writes them, a patch of loose triangles that share edges being one face
+    /// (see [`crate::analyse_for_nurbs`]): `brep::settle` leaves out the builds that look for fewer faces there, whose
+    /// count of faces (a face for every loose triangle) is not the one that matters.
+    pub patch_faces: bool,
     /// The faces that have given units back for a chord that was off (`brep::build_with` keeps it between its rounds), and
     /// the most that a chord of such a face may be off its surface from then on: what the file declares without the chords
     /// of those faces, so that keeping part of a face does not raise it: the lowest of what it was at each round that gave
@@ -183,8 +194,11 @@ impl Regions {
             boundary_tolerance: 0.0,
             chord_base: 0.0,
             wide_chords: false,
+            chord_floor: 0.0,
+            floor_found: Default::default(),
             chord_units: false,
             bands: true,
+            patch_faces: false,
             held: Vec::new(),
             held_to: f64::INFINITY,
             noise: 0.0,
@@ -371,8 +385,11 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
             0.0
         },
         wide_chords: true,
+        chord_floor: 0.0,
+        floor_found: Default::default(),
         chord_units: true,
         bands: true,
+        patch_faces: false,
         held: Vec::new(),
         held_to: f64::INFINITY,
         noise: noise(mesh),
