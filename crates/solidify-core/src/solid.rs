@@ -984,6 +984,238 @@ mod tests {
     }
 
     #[test]
+    fn a_pin_or_a_bore_with_a_cone_or_a_torus_or_another_pin_on_its_axis_comes_to_the_same_faces_at_any_size_turn_and_mesh()
+     {
+        use crate::testutil::{Tri, arc, revolution, turned};
+        use std::f64::consts::{FRAC_PI_2, PI};
+        let on_axis = |mut p: Vec<(f64, f64)>| {
+            p.extend([(0.0, p[p.len() - 1].1), (0.0, p[0].1)]);
+            p.dedup();
+            p
+        };
+        let pin = || on_axis(vec![(5.0, 0.0), (5.0, 10.0)]);
+        let chamfered = || on_axis(vec![(5.0, 0.0), (5.0, 9.0), (4.0, 10.0)]);
+        let rounded = || {
+            let mut p = vec![(5.0, 0.0)];
+            p.extend(arc((3.5, 8.5), 1.5, 0.0, FRAC_PI_2, 6));
+            on_axis(p)
+        };
+        // A disc with a bore through it: a cone at its mouth, or the mouth rounded.
+        let countersunk = vec![
+            (2.5, 0.0),
+            (20.0, 0.0),
+            (20.0, 10.0),
+            (4.0, 10.0),
+            (2.5, 8.5),
+        ];
+        let mut mouth_rounded = vec![(2.5, 0.0), (20.0, 0.0), (20.0, 10.0)];
+        mouth_rounded.extend(arc((4.0, 8.5), 1.5, FRAC_PI_2, PI, 6));
+        // (what it is, its profile, the faces of the whole file, its cylinders, cones, tori)
+        let shapes = vec![
+            ("a pin", vec![pin()], 3, (1, 0, 0)),
+            ("a pin with a chamfer", vec![chamfered()], 4, (1, 1, 0)),
+            ("a pin with a rounded edge", vec![rounded()], 4, (1, 0, 1)),
+            ("a countersunk bore", vec![countersunk], 5, (2, 1, 0)),
+            (
+                "a bore with a rounded mouth",
+                vec![mouth_rounded],
+                5,
+                (2, 0, 1),
+            ),
+            ("two pins on one axis", vec![pin(), pin()], 6, (2, 0, 0)),
+        ];
+        for (name, profiles, faces, (cylinders, cones, tori)) in shapes {
+            for sides in [24, 48, 96] {
+                for (scale, angles, shift) in [
+                    (1.0, [0.0; 3], [0.0; 3]),
+                    (0.1, [0.0; 3], [0.0; 3]),
+                    (10.0, [0.0; 3], [0.0; 3]),
+                    (1.0, [0.4, -0.7, 1.1], [35.0, -20.0, 15.0]),
+                    (10.0, [1.3, 0.2, -2.1], [-5.0, 60.0, 15.0]),
+                ] {
+                    // The second pin is 14 above the first, the whole as large as `scale` says.
+                    let part: Vec<Tri> = profiles
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(k, profile)| {
+                            let lifted: Vec<(f64, f64)> = profile
+                                .iter()
+                                .map(|&(r, z)| (r, z + 14.0 * k as f64))
+                                .collect();
+                            revolution(&lifted, sides)
+                        })
+                        .map(|t| t.map(|p| p.map(|x| (f64::from(x) * scale) as f32)))
+                        .collect();
+                    let part = turned(&part, angles, shift.map(|x| x * scale));
+                    let solid = prepare(&model_of(&part)).unwrap();
+                    let brep = solid.brep(true, true, true).unwrap();
+                    let at = format!("{name}, {sides} sides, scale {scale}, turned {angles:?}");
+                    assert_eq!(brep.faces.len(), faces, "{at}");
+                    assert_eq!(
+                        (
+                            brep.cylindrical_faces,
+                            brep.conical_faces,
+                            brep.toroidal_faces
+                        ),
+                        (cylinders, cones, tori),
+                        "{at}"
+                    );
+                    let size = planar::size_of(&solid.mesh);
+                    assert!(
+                        brep.deviation.max(edge_mismatch(&brep)) <= 3e-4 * size,
+                        "{at}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pin_with_a_window_cut_in_its_wall_is_a_cylinder_with_a_hole_at_any_size_turn_and_mesh() {
+        use crate::testutil::{Tri, pin_with_window, turned};
+        // The wall goes all round the axis with a hole of four edges in it (two arcs and two lines): the loop of the hole is
+        // no closed curve, and a face that goes all round with a hole like that was given up whole (231 and 455 flat faces).
+        // One cylinder, the two ends, and the top, bottom, two sides and floor of the pocket.
+        for (columns, half) in [(192, 16), (384, 32)] {
+            for (scale, angles, shift) in [
+                (1.0, [0.0; 3], [0.0; 3]),
+                (0.1, [0.0; 3], [0.0; 3]),
+                (10.0, [0.0; 3], [0.0; 3]),
+                (1.0, [0.4, -0.7, 1.1], [35.0, -20.0, 15.0]),
+                (10.0, [1.3, 0.2, -2.1], [-5.0, 60.0, 15.0]),
+            ] {
+                let part = pin_with_window(
+                    (5.0 * scale, 10.0 * scale),
+                    (columns, half),
+                    (3.0 * scale, 7.0 * scale),
+                    1.5 * scale,
+                );
+                let part: Vec<Tri> = turned(&part, angles, shift.map(|x| x * scale));
+                let solid = prepare(&model_of(&part)).unwrap();
+                let brep = solid.brep(true, true, true).unwrap();
+                let at = format!("{columns} columns, scale {scale}, turned {angles:?}");
+                assert_eq!((brep.faces.len(), brep.cylindrical_faces), (8, 1), "{at}");
+                let size = planar::size_of(&solid.mesh);
+                assert!(
+                    brep.deviation.max(edge_mismatch(&brep)) <= 3e-4 * size,
+                    "{at}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_seam_of_a_cylinder_never_runs_along_an_edge_of_its_own_face_at_any_size_turn_and_mesh() {
+        use crate::brep::{Oriented, Surface};
+        use crate::testutil::{Tri, pin_with_bite, turned};
+        // A pin with a wedge bitten out of its foot: the wall goes all round and its lower edge runs up round the bite, so the
+        // circles start at a side of it, where that edge has two vertices on the line (the foot and the roof of the bite). A
+        // seam from the one at the foot runs along the side over an edge of the face, a wire that crosses itself for
+        // OpenCASCADE; from the one at the roof it goes up to the top circle and no further.
+        for (columns, half) in [(96, 8), (192, 16)] {
+            for (scale, angles, shift) in [
+                (1.0, [0.0; 3], [0.0; 3]),
+                (0.1, [0.0; 3], [0.0; 3]),
+                (10.0, [0.0; 3], [0.0; 3]),
+                (1.0, [0.4, -0.7, 1.1], [35.0, -20.0, 15.0]),
+                (0.1, [-1.2, 0.3, 2.0], [-5.0, 60.0, 15.0]),
+                (10.0, [1.3, 0.2, -2.1], [-5.0, 60.0, 15.0]),
+                (1.0, [2.5, 1.0, 0.6], [3.0, 4.0, -7.0]),
+                (10.0, [0.9, -2.2, 0.1], [35.0, -20.0, 15.0]),
+            ] {
+                let part = pin_with_bite((5.0 * scale, 10.0 * scale), (columns, half), 3.0 * scale);
+                let part: Vec<Tri> = turned(&part, angles, shift.map(|x| x * scale));
+                let solid = prepare(&model_of(&part)).unwrap();
+                let brep = solid.brep(true, true, true).unwrap();
+                let at = format!("{columns} columns, scale {scale}, turned {angles:?}");
+                assert_eq!((brep.faces.len(), brep.cylindrical_faces), (6, 1), "{at}");
+                let margin = 1e-3 * planar::size_of(&solid.mesh);
+                for face in &brep.faces {
+                    if !matches!(face.surface, Surface::Curved(_)) {
+                        continue;
+                    }
+                    // The seam is the edge that the loops of the face run both ways.
+                    let used: Vec<Oriented> = brep
+                        .loops_of(face)
+                        .iter()
+                        .flat_map(|l| brep.edges_of(l))
+                        .copied()
+                        .collect();
+                    let seam = used
+                        .iter()
+                        .find(|o| {
+                            used.contains(&Oriented {
+                                edge: o.edge,
+                                forward: !o.forward,
+                            })
+                        })
+                        .expect("the cylinder has a seam");
+                    let [a, b] = brep.edges[seam.edge as usize].map(|v| brep.points[v as usize]);
+                    let (line, length) = (sub(b, a), norm(sub(b, a)));
+                    for v in used.iter().flat_map(|o| brep.edges[o.edge as usize]) {
+                        let p = sub(brep.points[v as usize], a);
+                        let along = dot(p, line) / length;
+                        let off = norm(sub(p, line.map(|x| x * along / length)));
+                        assert!(
+                            off > margin || !(margin..length - margin).contains(&along),
+                            "{at}: a vertex of the face is on its seam"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_seam_of_a_cylinder_leaves_two_vertices_at_one_azimuth_when_the_mesh_is_a_hair_off_the_start_of_its_circles()
+     {
+        use crate::brep::{Oriented, Surface};
+        use crate::testutil::{Tri, pin_with_bite, turned};
+        // The pin with a bite, turned about its axis by a few ten thousandths of a radian: the corners of the bite, where the
+        // seam leaves the lower loop, are within a reach of where the circles start and not on it. A seam from there to the
+        // circle at the top leans, and OpenCASCADE gives no triangles to a cone with a seam like that; the circles start where
+        // the corners are, and the seam is the straight line of the surface (two ends at one azimuth to the last digits).
+        for lean in [3e-5, 1e-4, 3e-4] {
+            for scale in [0.1, 1.0, 10.0] {
+                let part = pin_with_bite((5.0 * scale, 10.0 * scale), (96, 8), 3.0 * scale);
+                let part: Vec<Tri> = turned(&part, [0.0, 0.0, lean], [0.0; 3]);
+                let solid = prepare(&model_of(&part)).unwrap();
+                let brep = solid.brep(true, true, true).unwrap();
+                let at = format!("lean {lean}, scale {scale}");
+                assert_eq!((brep.faces.len(), brep.cylindrical_faces), (6, 1), "{at}");
+                for face in &brep.faces {
+                    let Surface::Curved(k) = face.surface else {
+                        continue;
+                    };
+                    let used: Vec<Oriented> = brep
+                        .loops_of(face)
+                        .iter()
+                        .flat_map(|l| brep.edges_of(l))
+                        .copied()
+                        .collect();
+                    let seam = used
+                        .iter()
+                        .find(|o| {
+                            used.contains(&Oriented {
+                                edge: o.edge,
+                                forward: !o.forward,
+                            })
+                        })
+                        .expect("the cylinder has a seam");
+                    let surface = &brep.curved[k as usize];
+                    let [a, b] = brep.edges[seam.edge as usize]
+                        .map(|v| surface.angle(brep.points[v as usize]));
+                    let apart = (a - b).rem_euclid(std::f64::consts::TAU);
+                    assert!(
+                        apart.min(std::f64::consts::TAU - apart) < 1e-9,
+                        "{at}: the seam leans by {apart}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_chord_across_the_inflection_of_an_s_of_two_cylinders_is_no_face() {
         use crate::testutil::{Tri, s_slab, turned};
         // The wall of a slab that is an S: a cylinder of radius 2 that turns it by 45 degrees and one of radius 4 that turns it
