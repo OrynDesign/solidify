@@ -673,6 +673,44 @@ a build where each curved face is judged by its own deviation (a corner out of t
 and the box guard keeps 409 faces that a looser rule on planes would give (the sphere of part-02). Not kept, measured on 46 parts x 3 meshes: cone lines beyond `held_to` to the peel (`off_segments`) instead of the whole face: no effect, the cone reaches the line with 10 triangles
 and `demote_units` sends it back; the narrow build against the wide and the second build on part-35: the narrow wins by 560 faces.
 
+### Cylinders that go all the way round beside a fillet, the pieces that a curved region gives back, and curves that cross (`align`, 6 December)
+
+A cylinder that goes all the way round (the wall of a hole, a pin) beside a torus, a cone or another cylinder on its axis was taken apart by `fit::drop_closed_beside_others`, because `brep` starts the
+circles of every surface on one line at one azimuth and the seam of the wall crossed the loops of its neighbours (a torus round the mouth of a hole came back as its thousands of facets). It stays now
+when its outline is one piece with no pinch (`settle`); the start of the circles is turned to the azimuth that leaves the most triangles in faces whose loops all have a vertex there (`seam_turns`),
+the seam runs between the nearest vertices on its line (`seam_ends`), and for a line with a cone every loop starts at a vertex exactly on the half plane of the seam (`exact_turns`, `Attempt::Exact`:
+OpenCASCADE gives no triangles to a cone whose seam leans by 1.5e-7 radians at the deflection of the fidelity check; a cylinder or a torus is meshed at any lean).
+
+Apart from it, a curved region in several pieces that no edge joins gives back only the pieces smaller than the largest when that one is valid alone (`minor_pieces`, as the peel does).
+
+Two curves of a flat loop that cross (the thin neck of a cone: corpus corpus-25 had a plane of 0.0104 mm2 that OpenCASCADE repairs into a figure of eight) are no outline for the flat face (`chords_cross`, the points
+along every edge sorted along the longest axis of the loop), but the face is not given back in the first round and not at any price: `attempt` builds it and lists it (`Attempt::Done`), and `settle` gives its
+triangles back at the end of the rounds, after the budget of the chords and the thin faces, and keeps that build only where the file declares no more than before and has no more faces than the triangles that
+went back add (rounds that run out give all of them; the rule of the second narrow build and of `made_exact`, no new threshold). Two files of the held-out half showed what the first round does. corpus-46
+(a sleeve for a Raspberry Pi): a spline of 148 chords overshoots by 8 mm between a chord of 31 mm and chords of 0.11 mm and crosses a line of the loop of a plane of 274 triangles; the budget of the chords gives
+that curve back, the loop is clear and the plane stays (145 faces declaring 1.08e-3 mm in both modes), where the plane that went back in the first round ended with 372 faces (223 in `--nurbs`) and 148 loose
+triangles. corpus-38 (a pot): 40 slivers of two triangles between a cone and a plane have an arch of the two that comes out through their far side; the file is not valid for OpenCASCADE with them (the face that
+is not is the cone, of 53 edges) and was not before, but giving them back leaves the chords of the cone off its surface and the file declares 1.97 mm for 7.1e-5 (942 faces for 845; the limit of the file is
+5.2e-2 mm), so they stay. Of the 170 files of the dev half and the 46 parts at three meshes, six are not what the same build without the check makes: corpus-25 (valid, and not without the check; 3,713 to 3,717
+faces) and five at the fine mesh (+1 to +4 faces, valid before and after, declaring what they declared); `place_edges` is the same with and without it. The test is a rectangle of two triangles beside a cone
+whose conic comes out through its far side.
+
+The three commits (`minor_pieces` and the crossing, the closed cylinders, this note) on `sw-dev` with `thin` and `heaps` of 6 December, the 46 parts: faces 187,448 to 184,309 at the medium mesh (-1.7%), 75,946 to
+74,893 at the coarse (-1.4%), 675,896 to 672,043 at the fine (45 parts, -0.6%); the 170 files (the 46 parts at three meshes and the dev half) are valid for OpenCASCADE, two were not before (the part-23 at the
+coarse mesh, the part-27 part-27 mount at the fine); the places of `place_edges` with excess 252 to 239 (hi 173 to 159, the sum of excess 3,969 to 3,594: part-22 hi 11 to 2, part-08 2 to 0, part-23
+7 to 4; one place goes up, part-33 12 to 13 with hi the same); the dev half of the corpus in both modes has no model up by 5% (median 1.000, mean 0.961 and 0.992 against the evening baselines)
+and no line is worse than them.
+
+Costs: instructions of the seven of the CPU gate against `sw-dev`: 1.003 model A, 1.302 model E (1.26 against the one of 4 December: the search with fitting, which the reference computes and throws away for it, is
+kept for 70 faces of 73,565 there: five builds for three, and it declares 0.0143 mm for 0.0027, 2.3e-4 of the diagonal; without the fit 1.004 times), 1.000 model B, 1.016 model F, 1.067 belt (the loops of curves
+that the check looks at), 1.000 and 0.842 the two `--nurbs`; the restart of the crossing costs none (1.000 on all seven against the face given back in the first round, belt 0.993); model F goes from 791 to 746 faces
+in the default mode and from 434 to 448 in `--nurbs` (the pieces given back are heaps that the B-spline patch of the whole region took as one); part-29 at the coarse mesh is 1.1e-3 under the volume of its mesh
+(limit 1e-3, 7.1e-4 before: its bore, a 38-gon, is a cylinder whose circle is 0.46% larger, 6.8 mm3 of 21,864); part-23 has more excess where a cylinder meets the torus round it (sum 164 to 197: the curve is a
+65-point polyline because `circle_segment` refuses it, the height spread being 3.9e-2 mm against 2.8e-3).
+
+Not done: closed cylinders are still given back (15 of the 46 parts when counted, before `thin` and `heaps`); the cylinder and the torus of the part-23 are exactly tangent (R + r is the radius of the
+cylinder), the first thing to look at for a circle of contact that is no circle.
+
 ## The 201 faces that sit beside a joint a hundredth of a degree off (class Xb)
 
 Press/Pull of a flat or cylindrical face of 4 mm2 or more beside a curved one works 73% of the time where the worst joint of the face is under a hundredth of a

@@ -153,11 +153,9 @@ const MIN_TURN: f64 = 0.15;
 /// fillet of radius 612 over 64 mm is off its plane by 750 limits; the specks of bigger fillets, 14 to 69).
 const GENTLE_SAG_LIMITS: f64 = 100.0;
 /// The most that a fitted surface may go round its axis, as a share of a turn: all the way round its edges would be circles,
-/// which the march finds with the exact numbers a circle gives. A cylinder may go all the way round where it shares its axis
-/// with no other surface ([`drop_closed_beside_others`]); this still limits what [`merge_fragments`] joins.
+/// which the march finds with the exact numbers a circle gives. A cylinder may go all the way round, the wall of a hole or a pin
+/// that the march did not find; this still limits what [`merge_fragments`] joins.
 const MAX_TURN: f64 = std::f64::consts::TAU * 0.92;
-/// Two surfaces with parallel axes share one when the axes are this many limits apart: what `brep` takes for one line.
-const SAME_AXIS_LIMITS: f64 = 8.0;
 /// Two neighbouring flat facets of a round surface turn by at most thirty degrees (a cosine).
 const MAX_FACET_COS: f64 = 0.866_025_403_784_438_6;
 
@@ -1203,76 +1201,11 @@ fn find_with(
         }
         seeds = Some(next);
     }
-    drop_closed_beside_others(&units, &mut search.found, (&mut search.done, taken), limit);
     if search.cut_short {
         taken.copy_from_slice(&before);
         return (Vec::new(), search.work);
     }
     (search.found, search.work)
-}
-
-/// The cylinders that go all the way round their axis and share it with another surface (found by the march or by
-/// fitting), taken apart: `brep` turns the start of the circles of every surface about one line together and gives back,
-/// whole, the second that asks for another start (`Attempt::Align`), so that a torus round the mouth of a hole came back
-/// as its thousands of facets once the wall of the hole was a cylinder beside it, and the file as a whole as the one made
-/// without fitting. A hole or a pin that stands alone is kept.
-fn drop_closed_beside_others(
-    units: &Units,
-    found: &mut Vec<Found>,
-    (done, taken): (&mut [bool], &mut [bool]),
-    limit: f64,
-) {
-    use crate::curved::Kind;
-    let cx = units.cx;
-    let planar = units.planar;
-    let unit_ids = |f: &Found| -> Vec<u32> {
-        f.members
-            .iter()
-            .copied()
-            .chain(f.triangles.iter().map(|&t| planar + t))
-            .collect()
-    };
-    let share = |a: &Curved, b: &Curved| {
-        matches!(b.kind(), Kind::Cylinder | Kind::Cone | Kind::Torus)
-            && norm(cross(a.axis(), b.axis())) <= crate::cylinder::AXIS_ANGLE
-            && norm(cross(sub(b.origin(), a.origin()), a.axis())) <= SAME_AXIS_LIMITS * limit
-    };
-    let goes_round = |f: &Found| {
-        let (u, v) = frame_of(f.surface.axis());
-        let origin = f.surface.origin();
-        let mut own = Vec::new();
-        let mut angles = Vec::new();
-        for id in unit_ids(f) {
-            corners_of(units, id, &mut own);
-            angles.extend(own.iter().map(|&c| {
-                let d = sub(cx.positions[c as usize], origin);
-                dot(d, v).atan2(dot(d, u))
-            }));
-        }
-        angular_span(angles) > MAX_TURN
-    };
-    let mut k = 0;
-    while k < found.len() {
-        let beside = |own: &Curved| {
-            cx.regions.curved.iter().any(|c| share(own, c))
-                || found
-                    .iter()
-                    .enumerate()
-                    .any(|(j, f)| j != k && share(own, &f.surface))
-        };
-        if found[k].surface.kind() != Kind::Cylinder
-            || !goes_round(&found[k])
-            || !beside(&found[k].surface)
-        {
-            k += 1;
-            continue;
-        }
-        for id in unit_ids(&found[k]) {
-            done[id as usize] = false;
-            taken[id as usize] = false;
-        }
-        found.swap_remove(k);
-    }
 }
 
 /// One round of seeds: every unit that is not taken in the first, only the `seeds` after it. A `thin` round (after the
@@ -2344,9 +2277,15 @@ fn settle_with(
         return None;
     }
     let mut own = Vec::new();
-    // The surface must not go all the way round its axis (see [`MAX_TURN`]), except a cylinder: the wall of a hole or a
-    // pin that the march did not find (see [`drop_closed_beside_others`]).
-    if surface.family != Family::Cylinder && turn_about(&surface, &patch) > MAX_TURN {
+    // The surface must not go all the way round its axis (see [`MAX_TURN`]), except a cylinder that is a ring: the wall
+    // of a hole or a pin that the march did not find, in one piece and with no corner where its rim touches itself (two
+    // halves that only meet at the far side are no face for `brep`, and are found each by itself).
+    if turn_about(&surface, &patch) > MAX_TURN
+        && (surface.family != Family::Cylinder || {
+            let (pieces, _, pinched) = outline_of(cx, &members, units);
+            pieces != 1 || pinched != 0
+        })
+    {
         return None;
     }
     // A polygon is no round surface: two flat facets that touch turn by 30 degrees at most
@@ -3556,7 +3495,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cylinder_that_goes_all_round_is_found_alone_on_its_axis_and_not_beside_another_surface() {
+    fn a_cylinder_that_goes_all_round_is_found_whether_it_is_alone_on_its_axis_or_not() {
         for (scale, angles) in [
             (1.0, [0.0; 3]),
             (0.1, [0.0; 3]),
@@ -3564,13 +3503,49 @@ mod tests {
             (1.0, [0.4, -0.7, 1.1]),
         ] {
             for sides in [24, 48, 96] {
-                let found = pins(scale, sides, 1, angles);
-                assert_eq!(found.len(), 1, "scale {scale}, {sides} sides: {found:?}");
-                // Two pins on one axis: one of them is left to `brep`'s one start of the circles, not both.
-                assert!(
-                    pins(scale, sides, 2, angles).len() < 2,
-                    "scale {scale}, {sides} sides"
-                );
+                for count in [1, 2] {
+                    let found = pins(scale, sides, count, angles);
+                    assert_eq!(
+                        found.len(),
+                        count,
+                        "scale {scale}, {sides} sides, {count} pins: {found:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The cylinders found in a [`crate::testutil::notched_pin`] of radius 5 (times `scale`), turned and moved.
+    fn notched_pin(
+        scale: f64,
+        sides: u32,
+        (notches, mouth): (&[f64], f64),
+        angles: [f64; 3],
+    ) -> Vec<(crate::curved::Kind, usize, Curved)> {
+        let triangles =
+            crate::testutil::notched_pin(5.0 * scale, 10.0 * scale, sides, (notches, mouth));
+        found_in(&turned(&triangles, angles, [35.0, -20.0, 15.0]))
+            .into_iter()
+            .filter(|f| f.0 == crate::curved::Kind::Cylinder)
+            .collect()
+    }
+
+    #[test]
+    fn a_cylinder_in_two_pieces_is_found_as_two_and_one_in_a_piece_that_goes_all_round_as_one() {
+        for (scale, angles) in [
+            (1.0, [0.0; 3]),
+            (0.1, [0.0; 3]),
+            (10.0, [0.0; 3]),
+            (1.0, [0.4, -0.7, 1.1]),
+        ] {
+            for sides in [48, 96] {
+                // Two notches of a thirty-sixth of a turn each: the wall goes over MAX_TURN, in two halves that meet at no
+                // edge. `brep` has no face of two pieces: a cylinder each.
+                let two = notched_pin(scale, sides, (&[90.0, 270.0], 5.0), angles);
+                assert_eq!(two.len(), 2, "scale {scale}, {sides} sides: {two:?}");
+                // One notch leaves one piece, that goes all round but for the notch: a face with a single outline.
+                let one = notched_pin(scale, sides, (&[90.0], 5.0), angles);
+                assert_eq!(one.len(), 1, "scale {scale}, {sides} sides: {one:?}");
             }
         }
     }
