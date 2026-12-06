@@ -472,26 +472,29 @@ pub(crate) fn made_exact(mesh: &Mesh, topology: &Topology, regions: Regions, pla
     // cylinders that touch made tangent together (`contact::make_cylinders_tangent`) first, and then as it was without:
     // the corner where two cylinders that are exactly tangent meet a flat face is on their line of contact, off a
     // third surface there by what the data disagree about, which has raised what the file declares and lost all of it.
-    for together in [true, false] {
-        for with_corners in [true, false] {
-            match build_with(
-                mesh,
-                topology,
-                regions.clone(),
-                true,
-                (with_corners, together),
-            ) {
-                // (A hundredth is rounding: the same surfaces found at another tolerance differ by that. So is what is
-                // under the rounding of the numbers of the mesh: a part whose faces are all exact declares a picometre, no
-                // more.)
-                Ok(exact)
-                    if exact.faces.len() <= plain.faces.len()
-                        && declared(&exact) <= (1.01 * declared(&plain)).max(noise) =>
-                {
-                    return exact;
-                }
-                _ => {}
+    // The first of them also puts the corners that the data cannot tell from one on a line of contact onto it from across
+    // the band of its double root (`Regions::bands`): the edges that end at such a corner follow it, and where that raises
+    // what the file declares the same build goes without.
+    for (together, with_corners, bands) in [
+        (true, true, true),
+        (true, true, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, false),
+    ] {
+        let mut again = regions.clone();
+        again.bands = bands;
+        match build_with(mesh, topology, again, true, (with_corners, together)) {
+            // (A hundredth is rounding: the same surfaces found at another tolerance differ by that. So is what is
+            // under the rounding of the numbers of the mesh: a part whose faces are all exact declares a picometre, no
+            // more.)
+            Ok(exact)
+                if exact.faces.len() <= plain.faces.len()
+                    && declared(&exact) <= (1.01 * declared(&plain)).max(noise) =>
+            {
+                return exact;
             }
+            _ => {}
         }
     }
     plain
@@ -3254,6 +3257,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                 &curved,
                 tolerance.min(regions.reach / MAX_MOVE),
                 exact,
+                regions.bands,
             );
             for plane in &planes {
                 deviation = deviation.max(plane.distance(at).abs());
@@ -3271,9 +3275,11 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             }
             // A corner that could not be put on a curved surface within the limit of the
             // boundary (see `chords::boundary_limit`) is not on it: the face goes back. So does a
-            // curved face at a corner that a plane is off by more than fitting may add.
+            // curved face at a corner that a plane is off by more than fitting may add. (A corner on a line of
+            // contact may have come that far across the band of its double root: `contact::across_the_band`.)
             if regions.chords {
-                let too_far = norm(sub(at, cx.positions[v])) > regions.reach
+                let too_far = (norm(sub(at, cx.positions[v])) > regions.reach
+                    && !crate::contact::on_contact_lines(at, &planes, &curved))
                     || planes
                         .iter()
                         .any(|plane| plane.distance(at).abs() > regions.budget);
@@ -4406,19 +4412,37 @@ fn place_on(
     curved: &[Curved],
     tolerance: f64,
     exact: bool,
+    bands: bool,
 ) -> [f64; 3] {
     if curved.is_empty() {
         return place(original, planes, tolerance);
     }
     let limit = MAX_MOVE * tolerance;
     // Where surfaces touch exactly along a line the corner is where that line meets the others: the steps below
-    // end anywhere within the double root, or give up when the exact place is beyond the limit.
+    // end anywhere within the double root, or give up when the exact place is beyond the limit; a corner in that
+    // band is then put on the line all the same (`across_the_band`).
     if exact {
         let on_line = crate::contact::on_contact_line(original, planes, curved);
         if on_line != original && norm(sub(on_line, original)) <= limit {
             return on_line;
         }
     }
+    let found = place_by_steps(original, planes, curved, limit);
+    if exact && bands {
+        // The corner goes onto the line if no surface is farther from it than from the place the steps ended on, or
+        // than the limit: the data cannot tell better.
+        let worst = (planes.iter().map(|s| s.distance(found).abs()))
+            .chain(curved.iter().map(|s| s.distance(found).abs()))
+            .fold(limit, f64::max);
+        if let Some(at) = crate::contact::across_the_band(original, planes, curved, limit, worst) {
+            return at;
+        }
+    }
+    found
+}
+
+/// The Gauss-Newton steps of [`place_on`]: `original` where they find no place within `limit` of it.
+fn place_by_steps(original: [f64; 3], planes: &[Plane], curved: &[Curved], limit: f64) -> [f64; 3] {
     for damping in [1e-10, 1e-8, 1e-6, 1e-4, 1e-2, 1.0] {
         let mut p = original;
         for _ in 0..8 {
