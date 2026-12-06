@@ -119,6 +119,115 @@ pub fn candidates(analysis: &Analysis, options: &StudyOptions) -> Vec<bool> {
         .collect()
 }
 
+/// The longest edge of every triangle of `mesh`.
+fn longest_edges(mesh: &Mesh) -> Vec<f64> {
+    mesh.triangles
+        .iter()
+        .map(|t| {
+            let p = |k: usize| mesh.vertices[t[k] as usize].map(f64::from);
+            let d = |a: usize, b: usize| norm(sub(p(a), p(b)));
+            d(0, 1).max(d(1, 2)).max(d(2, 0))
+        })
+        .collect()
+}
+
+/// The flat faces (of `faces`) that are too long for the facets of the region they lie in. `region[t]` is the smooth region of
+/// triangle `t` (`u32::MAX` if it is no candidate), `face[t]` the flat face it belongs to (`u32::MAX` if it is loose) and
+/// `long[t]` its longest edge. A face is too long when one of its triangles is more than `scale` times the median longest edge
+/// of the loose triangles of its region (of all its candidates where the region has fewer loose ones than `min_loose`: the
+/// median of a handful says nothing about the facets). The ratio is between lengths of one mesh, so it does not change with
+/// the size of the part or with how finely it is meshed.
+fn oversized_faces(
+    region: &[u32],
+    face: &[u32],
+    long: &[f64],
+    faces: usize,
+    min_loose: usize,
+    scale: f64,
+) -> Vec<bool> {
+    let median = |mut edges: Vec<f64>| {
+        edges.sort_by(f64::total_cmp);
+        edges[edges.len() / 2]
+    };
+    let mut loose: BTreeMap<u32, Vec<f64>> = BTreeMap::new();
+    let mut all: BTreeMap<u32, Vec<f64>> = BTreeMap::new();
+    for (t, &r) in region.iter().enumerate().filter(|(_, r)| **r != u32::MAX) {
+        all.entry(r).or_default().push(long[t]);
+        if face[t] == u32::MAX {
+            loose.entry(r).or_default().push(long[t]);
+        }
+    }
+    let typical: BTreeMap<u32, f64> = all
+        .into_iter()
+        .map(|(r, every)| {
+            let own = loose.remove(&r).filter(|l| l.len() >= min_loose);
+            (r, median(own.unwrap_or(every)))
+        })
+        .collect();
+    let mut big = vec![false; faces];
+    for (t, &r) in region.iter().enumerate().filter(|(_, r)| **r != u32::MAX) {
+        if face[t] != u32::MAX && long[t] > scale * typical[&r] {
+            big[face[t] as usize] = true;
+        }
+    }
+    big
+}
+
+/// The smooth regions of the triangles of `mask`: those joined across the edges that do not bend sharply.
+fn smooth_regions(
+    topology: &Topology,
+    shape: &Shape,
+    mask: &[bool],
+    options: &StudyOptions,
+) -> DisjointSets {
+    let cosine = options.crease_degrees.to_radians().cos();
+    let mut sets = DisjointSets::new(mask.len());
+    for &[a, b] in &topology.edge_triangles {
+        if mask[a as usize]
+            && mask[b as usize]
+            && dot(shape.normals[a as usize], shape.normals[b as usize]) >= cosine
+        {
+            sets.union(a, b);
+        }
+    }
+    sets
+}
+
+/// The flat faces that [`candidates`] counts as facets but that are walls: too long for the facets of their region
+/// ([`StudyOptions::max_facet_scale`]). A writer that cannot make a face of a patch tries it again without them.
+pub(crate) fn wall_faces(
+    analysis: &Analysis,
+    topology: &Topology,
+    options: &StudyOptions,
+) -> Vec<bool> {
+    let mesh = analysis.mesh();
+    let mask = candidates(analysis, options);
+    let mut sets = smooth_regions(topology, &Shape::of(mesh), &mask, options);
+    let region: Vec<u32> = (0..mask.len())
+        .map(|t| {
+            if mask[t] {
+                sets.find(t as u32)
+            } else {
+                u32::MAX
+            }
+        })
+        .collect();
+    let face: Vec<u32> = (0..mask.len())
+        .map(|t| match analysis.owner(t) {
+            Owner::Face(i) => i as u32,
+            Owner::Patch(_) => u32::MAX,
+        })
+        .collect();
+    oversized_faces(
+        &region,
+        &face,
+        &longest_edges(mesh),
+        analysis.faces().len(),
+        options.min_triangles,
+        options.max_facet_scale,
+    )
+}
+
 /// How many faces of the file the triangles stand for: one for every leftover triangle and one for
 /// every recognised face they belong to.
 pub fn faces_of(analysis: &Analysis, triangles: &[u32]) -> usize {
@@ -388,19 +497,7 @@ pub(crate) fn layout(
     let mesh = analysis.mesh();
     let mask = candidates(analysis, options);
     let shape = Shape::of(mesh);
-    let cosine = options.crease_degrees.to_radians().cos();
-    let smooth = |a: u32, b: u32| {
-        mask[a as usize]
-            && mask[b as usize]
-            && dot(shape.normals[a as usize], shape.normals[b as usize]) >= cosine
-    };
-    // Smooth regions: candidates joined across edges that do not bend sharply.
-    let mut sets = DisjointSets::new(mesh.triangles.len());
-    for &[a, b] in &topology.edge_triangles {
-        if smooth(a, b) {
-            sets.union(a, b);
-        }
-    }
+    let mut sets = smooth_regions(topology, &shape, &mask, options);
     let mut region_of_root = vec![u32::MAX; mesh.triangles.len()];
     let mut regions: Vec<Vec<u32>> = Vec::new();
     for t in 0..mesh.triangles.len() as u32 {
@@ -439,20 +536,25 @@ pub(crate) fn layout(
 /// The plane of every recognised flat face that is no candidate (the facets of a curved surface are no faces to
 /// cut against), in the frame of the mesh.
 pub(crate) fn plane_faces(analysis: &Analysis, options: &StudyOptions) -> Vec<Option<Plane>> {
-    let shift = analysis.mesh().offset;
-    analysis
-        .faces()
-        .iter()
-        .map(|face| match face.geometry {
-            Geometry::Plane { normal, offset } if face.triangles > options.max_facet_triangles => {
-                Some(Plane {
-                    point: normal.map(|c| c * (offset - dot(normal, shift))),
-                    normal,
-                })
-            }
-            _ => None,
+    (0..analysis.faces().len())
+        .map(|i| {
+            (analysis.faces()[i].triangles > options.max_facet_triangles)
+                .then(|| plane_of(analysis, i))
+                .flatten()
         })
         .collect()
+}
+
+/// The plane of face `face` of `analysis` if it is flat, in the frame of the mesh.
+pub(crate) fn plane_of(analysis: &Analysis, face: usize) -> Option<Plane> {
+    let shift = analysis.mesh().offset;
+    match analysis.faces()[face].geometry {
+        Geometry::Plane { normal, offset } => Some(Plane {
+            point: normal.map(|c| c * (offset - dot(normal, shift))),
+            normal,
+        }),
+        _ => None,
+    }
 }
 
 /// The flat face across every edge of the outline of `piece` that has one, as a function of the edge (the
@@ -769,5 +871,78 @@ mod tests {
             .filter(|&t| matches!(analysis.owner(t as usize), Owner::Patch(_)))
             .collect();
         assert_eq!(faces_of(&analysis, &leftover), leftover.len());
+    }
+
+    /// The ratio that a flat face needs over its facets to be a wall.
+    fn scale() -> f64 {
+        StudyOptions::default().max_facet_scale
+    }
+
+    /// Three regions as `oversized_faces` is given them, `k` being the scale: 40 loose facets of edge about one and two flat faces of
+    /// two triangles (face 0: edges three quarters of `k` times the facets', face 1: five quarters); 30 loose facets a tenth the
+    /// size and a flat face of three quarters of `k` times theirs (face 2); and a region of flat faces alone (faces 3 and 4, one of
+    /// them three quarters of `k` times the other).
+    fn three_regions(unit: f64, k: f64) -> (Vec<u32>, Vec<u32>, Vec<f64>) {
+        let (mut region, mut face, mut long) = (Vec::new(), Vec::new(), Vec::new());
+        let mut add = |r: u32, f: u32, l: f64, n: usize| {
+            for j in 0..n {
+                region.push(r);
+                face.push(f);
+                long.push(l * (1.0 + 0.1 * (j % 3) as f64 - 0.1) * unit);
+            }
+        };
+        add(0, u32::MAX, 1.0, 40);
+        add(0, 0, 0.75 * k, 2);
+        add(0, 1, 1.25 * k, 2);
+        add(1, u32::MAX, 0.1, 30);
+        add(1, 2, 0.075 * k, 2);
+        add(2, 3, 2.0, 6);
+        add(2, 4, 1.5 * k, 2);
+        add(u32::MAX, u32::MAX, 50.0, 3); // not candidates
+        (region, face, long)
+    }
+
+    #[test]
+    fn a_flat_face_longer_than_the_facets_of_its_region_by_the_scale_is_a_wall() {
+        let (region, face, long) = three_regions(1.0, scale());
+        let big = oversized_faces(&region, &face, &long, 5, 20, scale());
+        // Face 1 is over the scale times the facets (a wall), face 0 under it (a facet), face 2 the same under it with the facets
+        // of its own region, which are ten times smaller than the others (a facet); the region of flat faces alone has no facets to
+        // compare with and goes by the median of its own: the six-triangle face is the typical one, the other is under the scale.
+        assert_eq!(big, [false, true, false, false, false], "{big:?}");
+        // A ratio just over one turns every face that is longer than the median of its region.
+        let all = oversized_faces(&region, &face, &long, 5, 20, 1.2);
+        assert_eq!(all, [true, true, true, false, true], "{all:?}");
+    }
+
+    #[test]
+    fn what_makes_a_flat_face_a_wall_does_not_change_with_the_size_of_the_part() {
+        let (region, face, long) = three_regions(1.0, scale());
+        let reference = oversized_faces(&region, &face, &long, 5, 20, scale());
+        for unit in [0.1, 10.0, 1e-3, 1e3] {
+            let (r, f, l) = three_regions(unit, scale());
+            assert_eq!(
+                oversized_faces(&r, &f, &l, 5, 20, scale()),
+                reference,
+                "{unit}"
+            );
+        }
+        // A mesh cut twice as fine, the flat faces as they were, makes them walls: the facets are the measure.
+        let finer: Vec<f64> = long
+            .iter()
+            .zip(&face)
+            .map(|(&l, &f)| if f == u32::MAX { 0.5 * l } else { l })
+            .collect();
+        let big = oversized_faces(&region, &face, &finer, 5, 20, scale());
+        assert_eq!(big[..3], [true, true, true], "{big:?}");
+    }
+
+    #[test]
+    fn a_plate_with_no_flat_face_among_its_facets_has_no_wall() {
+        let analysis = analysis_of(36, 27);
+        let topology = Topology::build(analysis.mesh()).expect("a closed mesh");
+        let walls = wall_faces(&analysis, &topology, &StudyOptions::default());
+        assert_eq!(walls.len(), analysis.faces().len());
+        assert!(!walls.contains(&true));
     }
 }

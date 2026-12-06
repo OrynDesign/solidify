@@ -197,6 +197,132 @@ pub(crate) fn bumped_plate(
     all
 }
 
+/// A closed block `w` by `h` with a free top (a ripple along each side, which add: the surface has no twist) whose right-hand
+/// side is no wall but a flat ramp that goes down from the top to the bottom at `slope` (fall over run): one flat face of `ny + 1`
+/// triangles, each many times longer than a cell of the top, that meets the top along a curve (the top ends where it meets the
+/// plane of the ramp, so that every vertex of that curve is in the plane): a free-form top that ends in a sloping flat, the way a
+/// CAD part does. The triangles of the solid, in the form the readers give (corners are `f32`); the first `2 * nx * ny` are the
+/// top's.
+pub(crate) fn plate_with_ramp(
+    nx: usize,
+    ny: usize,
+    (w, h): (f64, f64),
+    slope: f64,
+) -> Vec<[[f32; 3]; 3]> {
+    let height = 3.0;
+    let surface = |x: f64, y: f64| height + 0.5 * (x / 4.0).sin() + 0.35 * (y / 5.0).cos();
+    let ramp = |x: f64| height - slope * (x - w);
+    // Where the row at `y` meets the ramp: the top rises less than the ramp falls, so the gap between them has one zero.
+    let end = |y: f64| {
+        let (mut low, mut high) = (w - 8.0, w + 8.0);
+        for _ in 0..60 {
+            let mid = 0.5 * (low + high);
+            if surface(mid, y) > ramp(mid) {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        0.5 * (low + high)
+    };
+    let y_at = |j: usize| h * j as f64 / ny as f64;
+    let ends: Vec<f64> = (0..=ny).map(|j| end(y_at(j))).collect();
+    let x_at = |i: usize, j: usize| ends[j] * i as f64 / nx as f64;
+    let top = |i: usize, j: usize| {
+        let (x, y) = (x_at(i, j), y_at(j));
+        [x as f32, y as f32, surface(x, y) as f32]
+    };
+    let bottom = |i: usize, j: usize| [x_at(i, j) as f32, y_at(j) as f32, 0.0f32];
+    let foot = w + height / slope;
+    let (q0, q1) = ([foot as f32, 0.0, 0.0], [foot as f32, h as f32, 0.0]);
+    let sq = |p: [f32; 3], q: [f32; 3]| {
+        (0..3)
+            .map(|k| (f64::from(p[k]) - f64::from(q[k])).powi(2))
+            .sum::<f64>()
+    };
+    let mut all: Vec<[[f32; 3]; 3]> = Vec::new();
+    let quad = |all: &mut Vec<[[f32; 3]; 3]>, a, b, c, d| {
+        if sq(a, c) <= sq(b, d) {
+            all.extend([[a, b, c], [a, c, d]]);
+        } else {
+            all.extend([[a, b, d], [b, c, d]]);
+        }
+    };
+    for i in 0..nx {
+        for j in 0..ny {
+            quad(
+                &mut all,
+                top(i, j),
+                top(i + 1, j),
+                top(i + 1, j + 1),
+                top(i, j + 1),
+            );
+        }
+    }
+    let tops = all.len();
+    for i in 0..nx {
+        for j in 0..ny {
+            quad(
+                &mut all,
+                bottom(i, j),
+                bottom(i + 1, j),
+                bottom(i + 1, j + 1),
+                bottom(i, j + 1),
+            );
+        }
+    }
+    // The ramp and the bottom under it are fans from the foot of the ramp; its sides are triangles in the walls.
+    for j in 0..ny {
+        all.push([q0, top(nx, j), top(nx, j + 1)]);
+        all.push([q0, bottom(nx, j + 1), bottom(nx, j)]);
+    }
+    all.push([q0, top(nx, ny), q1]);
+    all.push([q0, q1, bottom(nx, ny)]);
+    all.push([top(nx, 0), bottom(nx, 0), q0]);
+    all.push([top(nx, ny), q1, bottom(nx, ny)]);
+    for i in 0..nx {
+        quad(
+            &mut all,
+            top(i, 0),
+            top(i + 1, 0),
+            bottom(i + 1, 0),
+            bottom(i, 0),
+        );
+        quad(
+            &mut all,
+            top(i + 1, ny),
+            top(i, ny),
+            bottom(i, ny),
+            bottom(i + 1, ny),
+        );
+    }
+    for j in 0..ny {
+        quad(
+            &mut all,
+            top(0, j + 1),
+            top(0, j),
+            bottom(0, j),
+            bottom(0, j + 1),
+        );
+    }
+    // Everything but the top is flat: turn each triangle so that its normal points away from the middle of the solid.
+    let middle = [w as f32 / 2.0, h as f32 / 2.0, 1.5f32];
+    for t in &mut all[tops..] {
+        let sub = |p: [f32; 3], q: [f32; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+        let (u, v) = (sub(t[1], t[0]), sub(t[2], t[0]));
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let out = sub(t[0], middle);
+        if n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0.0 {
+            t.swap(1, 2);
+        }
+    }
+    all
+}
+
 /// The mesh of `positions` and `triangles`, with the corners rounded to `f32` as a reader does.
 pub(crate) fn mesh_of(positions: &[[f64; 3]], triangles: &[[u32; 3]]) -> crate::Mesh {
     crate::Mesh {

@@ -19,13 +19,21 @@ found and fitted, what the writer does with them, the limits, and what is left.
   the area; seven negative tests check that a corrupted file is refused for the stated reason.
 - **Cut, choose, guard.** A patch that fails for a reason that smaller pieces may not have (its surface wanders or
   leaves the facets, its outline is too far from it, it crosses the plane of a flat face) is cut into pieces by a fraction of
-  its reach, every flat facet face going wholly to the piece that holds most of its triangles, three times at most, and the
+  its reach, every flat facet face going wholly to the piece that holds most of its triangles, five times at most, and the
   pieces are tried in its place; the pieces that touch are then joined again, two at a time, wherever the patch of the two passes
   the same checks and its edges are no farther from it than those of either, so that the file declares no more (`join`): the edge between two surfaces fitted apart is a crease of up to a degree in the file where the part has
   none (on the 46 CAD parts of the truth bench the B-spline faces went from 2,158 to 1,959). Of the surfaces that result the ones that take the most faces for what they spend of two
   budgets (3e-4 of the area of the mesh and 5e-4 of its volume, the fractions of the 1e-3 that the checks of the part allow
   a curved face) are written first. Whatever is written passes the checks below and, as the last one, that no edge of the
   file is run along twice the same way (a face that is, stays triangles).
+- **Walls and the fit budget** (4 December). A flat face of up to 12 triangles with an edge over 4 times the median longest edge of its
+  loose neighbours is a wall, not a facet (the sag goes with the square of the length; 3 to 6 give the same files, 2 and 8 lose
+  faces); where a cut fails the patch is also tried without its walls (`peel`, whose planes close only such patches) and what takes
+  more faces off the file is kept; five cuts, not three. `--nurbs` takes the normal fit budget (two shares) only where it leaves
+  clearly fewer faces (`planar::MIN_GAIN`) than one share (`analyse_for_nurbs`): alone it takes cylinders back to facets (+13.8%
+  faces on a dev model) and leaves a dome face that the box check of OpenCASCADE misses. 30 CAD parts 17,954 to 9,951 faces (heaps
+  77 to 59), 46 truth parts 99,708 to 87,675, dev half 159,730 to 157,130; CPU 1.34 at the median, 1.42 in total (walls and cuts
+  alone 1.03 and 1.54). Not done: thin ribbons that wander, outlines along free-form and analytic faces, one search for both budgets.
 - **In Fusion** (2706.1.17): the files of the model F with B-spline faces and with B-spline curves for the edges,
   written by Solidify, open as one solid each; chamfer, fillet and Press/Pull work on the B-spline edges and faces;
   no warning; volumes 1,302.0 and 1,296.787 mm3, as predicted (the lower one is the file whose three large patches

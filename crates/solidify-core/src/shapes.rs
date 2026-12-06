@@ -21,7 +21,7 @@
 //! to start from: it is looked for beyond the rim of the cylinder it cuts
 //! ([`crate::crossing`]).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::Mesh;
 use crate::bands;
@@ -157,30 +157,8 @@ fn absorb_free_units(cx: &cylinder::Context, found: &mut [Found], taken: &mut [b
         let Curved::Cylinder(cylinder) = &surface else {
             continue;
         };
-        let (u, v) = cylinder::frame_of(cylinder.axis);
-        let span = |own: &[u32]| {
-            let angles = own
-                .iter()
-                .flat_map(|&t| cx.triangles[t as usize])
-                .map(|c| {
-                    let d = sub(cx.positions[c as usize], cylinder.origin);
-                    dot(d, v).atan2(dot(d, u))
-                })
-                .collect();
-            crate::fit::angular_span(angles)
-        };
-        let on_surface = |t: u32| {
-            let corners = cx.triangles[t as usize].map(|v| cx.positions[v as usize]);
-            if corners.iter().any(|&p| surface.distance(p).abs() > limit) {
-                return false;
-            }
-            let middle: [f64; 3] =
-                std::array::from_fn(|i| (corners[0][i] + corners[1][i] + corners[2][i]) / 3.0);
-            let normal = cx.triangle_normal(t);
-            surface
-                .gradient(middle)
-                .is_some_and(|facing| dot(normal, facing).abs() >= ABSORB_FACING)
-        };
+        let span = |own: &[u32]| span_of(cx, cylinder, own);
+        let on_surface = |t: u32| is_facet_of(cx, &surface, limit, t);
         let mut queue: Vec<u32> = group
             .members
             .iter()
@@ -277,6 +255,106 @@ fn absorb_free_units(cx: &cylinder::Context, found: &mut [Found], taken: &mut [b
     }
 }
 
+/// How much of the circle of `cylinder` the triangles `own` span (radians).
+fn span_of(cx: &cylinder::Context, cylinder: &Cylinder, own: &[u32]) -> f64 {
+    let (u, v) = cylinder::frame_of(cylinder.axis);
+    let angles = own
+        .iter()
+        .flat_map(|&t| cx.triangles[t as usize])
+        .map(|c| {
+            let d = sub(cx.positions[c as usize], cylinder.origin);
+            dot(d, v).atan2(dot(d, u))
+        })
+        .collect();
+    crate::fit::angular_span(angles)
+}
+
+/// Is the triangle `t` a facet of `surface`: its corners on it, to `limit`, and its normal along the surface's?
+fn is_facet_of(cx: &cylinder::Context, surface: &Curved, limit: f64, t: u32) -> bool {
+    let corners = cx.triangles[t as usize].map(|v| cx.positions[v as usize]);
+    if corners.iter().any(|&p| surface.distance(p).abs() > limit) {
+        return false;
+    }
+    let middle: [f64; 3] =
+        std::array::from_fn(|i| (corners[0][i] + corners[1][i] + corners[2][i]) / 3.0);
+    let normal = cx.triangle_normal(t);
+    surface
+        .gradient(middle)
+        .is_some_and(|facing| dot(normal, facing).abs() >= ABSORB_FACING)
+}
+
+/// A flat region that is the facets of two cylinders at once goes to them.
+///
+/// A region goes whole to a cylinder when its corners lie on it, but where two cylinders of opposite bends touch (the
+/// S of a slot's wall, of a hook) a mesh that steps both by one angle has a node on the line where they touch, and the chord
+/// from the last node of one to the first of the other runs straight through it: two facets in one plane, a region that
+/// no cylinder takes whole, and a flat face between the two that stands at the angle of the chord to both (the sag of a
+/// facet over its width: 2.8 degrees for facets of 5.5), which cuts the chain of tangent faces of the design. When every
+/// triangle of such a region lies on one of the cylinders beside it (and the region is more than one cylinder's), the
+/// region is no face: its triangles go to the cylinders that they lie on, which meet along their line of contact.
+fn split_between_cylinders(cx: &cylinder::Context, found: &mut [Found], taken: &mut [bool]) {
+    let planar = cx.regions.planes.len();
+    let limit = ABSORB_CORNERS * cx.tolerance;
+    // For each region still free beside a cylinder: the cylinders, and the triangles of the region that lie on each.
+    let mut claims: BTreeMap<u32, Vec<(usize, Vec<u32>)>> = BTreeMap::new();
+    for (g, group) in found.iter().enumerate() {
+        let Curved::Cylinder(cylinder) = &group.surface else {
+            continue;
+        };
+        let mut beside: BTreeSet<u32> = BTreeSet::new();
+        let own = group
+            .members
+            .iter()
+            .flat_map(|&m| cx.tris_of(m).iter().copied())
+            .chain(group.triangles.iter().copied());
+        for t in own {
+            for side in 0..3 {
+                let e = cx.topology.sides[t as usize][side].0 as usize;
+                let [a, b] = cx.topology.edge_triangles[e];
+                let r = cx.regions.region_of[if a == t { b } else { a } as usize];
+                if (r as usize) < planar && !taken[r as usize] {
+                    beside.insert(r);
+                }
+            }
+        }
+        for r in beside {
+            let on: Vec<u32> = cx
+                .tris_of(r)
+                .iter()
+                .copied()
+                .filter(|&t| is_facet_of(cx, &group.surface, limit, t))
+                .collect();
+            if !on.is_empty() && span_of(cx, cylinder, &on) <= ABSORB_SPAN {
+                claims.entry(r).or_default().push((g, on));
+            }
+        }
+    }
+    for (r, list) in claims {
+        let own = cx.tris_of(r);
+        let owner = |t: u32| list.iter().find(|(_, on)| on.contains(&t)).map(|&(g, _)| g);
+        let first = owner(own[0]);
+        if first.is_none()
+            || own.iter().any(|&t| owner(t).is_none())
+            || own.iter().all(|&t| owner(t) == first)
+        {
+            continue;
+        }
+        taken[r as usize] = true;
+        for &t in own {
+            if let Some(g) = owner(t) {
+                found[g].triangles.push(t);
+            }
+        }
+        for group in found.iter_mut() {
+            for ring in &mut group.rings {
+                ring.neighbours.retain(|t| !own.contains(t));
+            }
+            group.sides.retain(|t| !own.contains(t));
+            group.crossed.retain(|t| !own.contains(t));
+        }
+    }
+}
+
 /// The candidates of a search that was not confirmed (`defer`), with what fitting finds in the
 /// units that nothing took (the fillets round a tilted hole, a chamfer cut by another surface: they
 /// have no circle to be marched from, and end against chords, see [`crate::fit`]), confirmed
@@ -294,8 +372,10 @@ fn fit_and_confirm(
     pass.found
         .extend(crate::fit::candidates(&cx, limit, &mut pass.taken));
     absorb_free_units(&cx, &mut pass.found, &mut pass.taken);
+    split_between_cylinders(&cx, &mut pass.found, &mut pass.taken);
     resolve(&cx, mesh.triangles.len(), &mut pass.found);
     merge_cylinders(&cx, mesh.triangles.len(), &mut pass.found, tolerance);
+    crate::fit::mend_outlines(&cx, &mut pass.found, &mut pass.taken);
     pass.found
 }
 
@@ -594,15 +674,17 @@ mod tests {
         let mut regions = grow(&mesh, &topology);
         let before = regions.region_of.clone();
         find(&mesh, &topology, &mut regions);
-        let [Curved::Cylinder(wall)] = &regions.curved[..] else {
-            panic!("the wall is the one surface here");
+        // The wall is the first surface found; the rows of the stretched dome that have slivers are what the
+        // search of the thin facets takes for cones (a row is a band between two circles).
+        let Some(Curved::Cylinder(wall)) = regions.curved.first() else {
+            panic!("the wall is the first surface here");
         };
         assert_eq!(wall.radius, 5.0);
         let planar = regions.planes.len() as u32;
         let covered = regions.region_of.iter().filter(|&&r| r == planar).count();
         assert_eq!(covered, 2 * 96, "the 96 quads of the wall and nothing else");
         // The flat faces are what `grow` made them.
-        let first = regions.region_of.iter().position(|&r| r != planar).unwrap();
+        let first = regions.region_of.iter().position(|&r| r < planar).unwrap();
         assert_eq!(regions.region_of[first], before[first]);
     }
 

@@ -50,20 +50,13 @@ LADDER = "k-ladder"  # the prefix of the synthetic files of the kit 10a (ladder.
 CLOSE = 1e-6  # mm: two middle points of an edge of the same file of the original are the same place (they are computed the same way)
 
 
-def prior_places(kit, name):
-    """({id: middle point of the edge of the original} of the `c-chain` places of the baseline kit for the file `name` (`NAME` without the side), the highest id of ANY place of the file: the
-    new places are numbered after it, so that an id never means two places in the two kits), ({}, 0) if the baseline has no such file."""
-    path = os.path.join(kit, "targets", name + "__original.json")
-    if not os.path.exists(path):
-        return {}, 0
-    with open(path, encoding="utf-8") as f:
-        edges = json.load(f).get("edges", [])
-    return {t["places"][0]: t["mid_mm"] for t in edges if t.get("stratum") == "c-chain" and t.get("places")}, max((int(t["places"][0][1:]) for t in edges if t.get("places")), default=0)
+prior_places = bk.prior_places  # kit9/build_kit9.py: the big kit needs it too
 
 
-def pick_places(entries, prior, top=0):
+def pick_places(entries, prior, top=0, known=()):
     """([(id, entry)] in the order of the ids, [ids of the baseline that the file lost]): the entries of the file (`slim` rows of kit_targets.classify_edges) that are a place: those of the
-    baseline (the same edge of the original) keep their id and the label `c-chain` whatever ours has become, the other `c-chain` ones are new places numbered after `top`, the highest id of the baseline."""
+    baseline (the same edge of the original) keep their id and the label `c-chain` whatever ours has become, the other `c-chain` ones are new places numbered after `top`, the highest id of the baseline;
+    so are the ones at a middle point of `known` (the edges of the original that are a place for another reason: kit_targets.chain_edges, the places of the earlier kits), labelled `c-chain` too."""
     free = 1 + max([top] + [int(i[1:]) for i in prior])
     found, taken = [], set()
     for e in sorted(entries, key=lambda e: e["orig"]):
@@ -72,8 +65,8 @@ def pick_places(entries, prior, top=0):
         if same:
             found.append((same[0], dict(e, stratum="c-chain", ours_stratum=e["stratum"])))
             taken.add(same[0])
-        elif e["stratum"] == "c-chain":
-            found.append(("E%d" % free, dict(e, ours_stratum="c-chain")))
+        elif e["stratum"] == "c-chain" or any(math.dist(m, mid) <= CLOSE for m in known):
+            found.append(("E%d" % free, dict(e, stratum="c-chain", ours_stratum=e["stratum"])))
             free += 1
     return sorted(found, key=lambda x: int(x[0][1:])), sorted(set(prior) - taken, key=lambda i: int(i[1:]))
 

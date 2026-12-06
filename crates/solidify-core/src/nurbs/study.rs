@@ -55,6 +55,13 @@ pub struct StudyOptions {
     /// A flat face of at most this many triangles is taken for a facet of a curved surface and
     /// counted with the free-form ones (surveys only).
     pub max_facet_triangles: usize,
+    /// A flat face of few triangles is a facet of the surface around it, and not a wall of its own, only when its longest edge
+    /// is no more than this many times the median longest edge of the loose triangles of its smooth region (writers only:
+    /// the walls of a patch are taken out of it before it is cut). The facets of one surface are cut to the same sag, so their
+    /// size follows its curvature, and a flat face of the same few triangles that is several times longer than the loose ones
+    /// beside it sags as many times as much from the surface its neighbours follow. A ratio between lengths of one mesh does
+    /// not change with the size of the part or with how finely it is meshed. Infinite: no flat face is a wall.
+    pub max_facet_scale: f64,
     /// A patch that a writer cannot make a face of, for a reason that smaller pieces may not have, is cut into pieces and
     /// they are tried instead; a piece that fails is cut again, this many times at most (zero: never).
     pub max_cuts: usize,
@@ -75,7 +82,12 @@ impl Default for StudyOptions {
             layout_radius: 45.0,
             crease_degrees: 35.0,
             max_facet_triangles: 12,
-            max_cuts: 3,
+            // The sag of a facet goes with the square of its length: one four times the length of the loose ones sags sixteen
+            // times as much, and from there a flat face is a wall.
+            max_facet_scale: 4.0,
+            // Five halvings: a region of thousands of triangles has pieces that are still too big for a surface after three,
+            // and the faces of the file do not change with a sixth.
+            max_cuts: 5,
             fit_patches: true,
         }
     }

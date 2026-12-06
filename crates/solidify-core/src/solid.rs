@@ -43,7 +43,8 @@ use crate::{regular, shapes};
 pub(crate) const FIT_BUDGET_SHARES: f64 = crate::chords::CHORD_CAP_OVER_BOUNDARY;
 
 /// What fitting was let add before [`FIT_BUDGET_SHARES`] was the cap of a chord: one share. `--nurbs`, which is
-/// opt-in and judged on files of its own, keeps it (see [`crate::analyse_for_nurbs`]).
+/// opt-in and judged on files of its own, takes the faces found with it where the normal budget does not leave
+/// clearly fewer faces (see [`crate::analyse_for_nurbs`]).
 pub(crate) const FIT_BUDGET_SHARES_NURBS: f64 = 1.0;
 
 /// How far fitting may put anything of a face from its surface: what the search without it has (`base`,
@@ -107,7 +108,7 @@ pub struct Solid {
     /// True when `mesh.resolution` is the step of the lattice that the numbers lie on and not the digits
     /// of a text file.
     pub(crate) lattice_only: bool,
-    /// What fitting may add, in boundary shares of the size of the part ([`FIT_BUDGET_SHARES`] unless `--nurbs`).
+    /// What fitting may add, in boundary shares of the size of the part ([`FIT_BUDGET_SHARES`] or, for `--nurbs`, one share).
     pub(crate) fit_shares: f64,
 }
 
@@ -973,6 +974,50 @@ mod tests {
             );
             let size = planar::size_of(&solid.mesh);
             assert!(fitted.deviation.max(edge_mismatch(&fitted)) <= 3e-4 * size);
+        }
+    }
+
+    #[test]
+    fn the_chord_across_the_inflection_of_an_s_of_two_cylinders_is_no_face() {
+        use crate::testutil::{Tri, s_slab, turned};
+        // The wall of a slab that is an S: a cylinder of radius 2 that turns it by 45 degrees and one of radius 4 that turns it
+        // back, cut in facets of one angle, so that the two facets either side of the node where they touch are one plane. That
+        // plane is no face of the part: the cylinders touch along a line, and a flat face between them at 2.8 degrees to both
+        // cuts the chain of tangent faces. The same nine faces (two cylinders, seven flat) at every size, turn and mesh.
+        let part = |scale: f64, steps: usize, turn: bool| -> Vec<Tri> {
+            let part: Vec<Tri> = s_slab(
+                2.0 * scale,
+                4.0 * scale,
+                std::f64::consts::FRAC_PI_4,
+                steps,
+                3.0 * scale,
+                5.0 * scale,
+            );
+            if turn {
+                turned(
+                    &part,
+                    [0.4, -0.7, 1.1],
+                    [35.0 * scale, -20.0 * scale, 15.0 * scale],
+                )
+            } else {
+                part
+            }
+        };
+        for (scale, steps, turn) in [
+            (1.0, 8, false),
+            (0.1, 8, false),
+            (10.0, 8, false),
+            (1.0, 8, true),
+            (1.0, 16, false),
+            (10.0, 5, true),
+        ] {
+            let solid = prepare(&model_of(&part(scale, steps, turn))).unwrap();
+            let fitted = solid.brep_chords(true, true, true, true, true).unwrap();
+            assert_eq!(
+                (fitted.faces.len(), fitted.cylindrical_faces),
+                (9, 2),
+                "scale {scale}, {steps} facets, turned {turn}"
+            );
         }
     }
 

@@ -4,7 +4,7 @@
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
 """Second half of the kit 9 builder: the config.json (the profile `full` of kit_targets.py, the battery on the chosen parts), the checks (the probe validates the config,
-`check-edges` finds 0 bad targets, the kit is at most 150 MB), the estimate and the three texts: INFO.txt, KIT.md and msg.txt. usage: finish_kit9.py OUTDIR [--max-mb 150]"""
+`check-edges` finds 0 bad targets, the kit is at most 150 MB), the estimate and the three texts: INFO.txt, KIT.md and msg.txt. usage: finish_kit9.py OUTDIR [--max-mb 150] [--number 11] [--date 1/12/2026]"""
 import argparse
 import collections
 import glob
@@ -24,8 +24,7 @@ import build_kit9 as bk  # noqa: E402  (the lists of parts)
 
 BASE = {"input_dir": "", "output_dir": "", "show_progress": True, "time_limit_s": 1800, "chamfer_mm": [0.2], "fillet_mm": [1], "min_edge_mm": 2.0, "min_angle_deg": 20.0, "slow_s": 10,
         "op_budget_s": 240, "resume": None, "fillet_skip_after_chamfer_fail": True, "battery_v2": True, "chains_limit_s": 300}  # the probe 1.5: seconds per file and operation, the rule of the fillet, the new calls
-GROUPS = {"a": "i difetti noti (giri 7 e 8) e un pezzo con un tubo", "b": "il pezzo con 39 tubi", "e": "il resto delle parti del censimento dei giri 7 e 8", "f": "la maglia fine di un pezzo dove i tubi tolgono il 63% delle facce", "y": "i pezzi dove Fusion si è bloccato sui raccordi di catene di corde",
-          "z": "il file più grosso del kit, per ultimo"}
+GROUPS = {"a": "i difetti noti (giri 7 e 8) e un pezzo con un tubo", "e": "il resto delle parti del censimento dei giri 7 e 8", "f": "la maglia fine di un pezzo dove i tubi tolgono il 63% delle facce", "y": "i pezzi dove Fusion si è bloccato sui raccordi di catene di corde"}
 
 
 def counts(kit):
@@ -56,6 +55,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("outdir")
     ap.add_argument("--max-mb", type=float, default=150)
+    ap.add_argument("--number", type=int, default=11, help="the number of the kit: its texts and the name of the report folder")
+    ap.add_argument("--date", default="1/12/2026", help="the day of the kit, as written in KIT.md")
     a = ap.parse_args()
     out, kit = os.path.abspath(a.outdir), os.path.abspath(a.outdir) + "/kit"
     with open(out + "/info.json", encoding="utf-8") as f:
@@ -102,7 +103,7 @@ def main():
     nfiles, nparts, nf, ne = len(files), by_variant["original"], sum(v[0] for v in files.values()), sum(v[1] for v in files.values())
     h = seconds / 3600
     with open(out + "/INFO.txt", "w", encoding="utf-8") as f:
-        f.write("kit 11: %d STEP files (%s), %d parts, %.1f MB\n" % (nfiles, ", ".join("%s %d" % kv for kv in sorted(by_variant.items())), nparts, sizes))
+        f.write("kit %d: %d STEP files (%s), %d parts, %.1f MB\n" % (a.number, nfiles, ", ".join("%s %d" % kv for kv in sorted(by_variant.items())), nparts, sizes))
         f.write("targets: %d faces (x%d Press/Pull) and %d edges (x3 tests); %d tests of targets; %d files paired with their original; battery on %d parts\n" % (nf, len(config["pull_mm"]), ne, tests, paired, len(battery)))
         for g in sorted(by_group):
             c = by_group[g]
@@ -114,29 +115,29 @@ def main():
     lo, hi = max(1, round(0.7 * h)), round(1.6 * h + 1.5)
     nur, ble = by_variant["nurbs"], by_variant["blends"]
     with open(out + "/KIT.md", "w", encoding="utf-8") as f:
-        f.write(KIT_MD.format(maxf=bk.MAX_FACES_OURS, left=", ".join(info["left_out"]) or "nessuno", nfiles=nfiles, nparts=nparts, nf=nf, ne=ne, tests=tests, lo=lo, hi=hi, h="%.1f" % h, mb="%.0f" % sizes, nur=nur, ble=ble, paired=paired, nbat=len(battery), battery=", ".join(battery),
-                              ga=by_group["a"]["parts"], gb=by_group["b"]["parts"], ge=by_group["e"]["parts"], gf=by_group["f"]["parts"], gy=by_group["y"]["parts"], gz=by_group["z"]["parts"]))
+        f.write(KIT_MD.format(number=a.number, date=a.date, maxf=bk.MAX_FACES_OURS, left=", ".join(info["left_out"]) or "nessuno", nfiles=nfiles, nparts=nparts, nf=nf, ne=ne, tests=tests, lo=lo, hi=hi, h="%.1f" % h, mb="%.0f" % sizes, nur=nur, ble=ble, paired=paired, nbat=len(battery), battery=", ".join(battery),
+                              ga=by_group["a"]["parts"], ge=by_group["e"]["parts"], gf=by_group["f"]["parts"], gy=by_group["y"]["parts"]))
     with open(out + "/msg.txt", "w", encoding="utf-8") as f:
-        f.write(MSG.format(nfiles=nfiles, nparts=nparts, nf=nf, ne=ne, nbat=len(battery)))
+        f.write(MSG.format(number=a.number, nfiles=nfiles, nparts=nparts, nf=nf, ne=ne, nbat=len(battery)))
     print(open(out + "/INFO.txt").read())
 
 
 NOTES = """notes: (1) the class S/Xs/Xb/F of a face is that of OUR normal file; a variant gets the face at the same point. The B-spline faces of a variant (area 0.5 mm2 or more, at most 20 per part) are strata of their own, bs-nurbs and bs-blends.
 (2) a part whose normal file has more than {edges} faces has no edge census (its edges are 4 at random, the probe's own sample) and its faces are the B-spline places only.
-(3) left out of the kit: the parts of more than {maxf} faces ({left}) and the fine mesh of the parts of the group b-.
+(3) left out of the kit: the parts of more than {maxf} faces ({left}) and the beds (`BED`); a part has the variants `--nurbs` and `--blends` only if it is in `VARIANT_PARTS`.
 (4) the draws are per part (the seed is a hash of the part), and the c-chain stratum is not drawn at all: EVERY c-chain place of a part is a target (the question of the week); the other strata are drawn (6 a-line, 6 b-arc, 12 d-spline, 10 e-blend, 8 f-other; three times more in the parts of the group a-).
 (5) the fillet of 1 mm on two edges of part-22 (blocked Fusion at every round, 110 to 160 s and a restart by hand each) is left out.
 (6) time_limit_s and survey_limit_s are 1800 s per file; the probe 1.5 spends at most 240 s per file and operation (op_budget_s) and skips the fillet where both chamfers failed on a short sharp edge (fillet_skip_after_chamfer_fail).
 """
 
-MSG = ("chore: add the kit 11, the big kit for the Fusion probe 1.5, to this temporary review branch: {nparts} parts with the CAD original, our file made by the program of the end of the day "
+MSG = ("chore: add the kit {number}, the big kit for the Fusion probe 1.5, to this temporary review branch: {nparts} parts with the CAD original, our file made by the program of the end of the day "
        "of the 1st of December (the recognition of the fans of facets, the ring of the cone as a circle, the fit budget) and, where they differ, the same part with `--nurbs` and `--blends`, "
        "{nfiles} STEP files in all, every one with the survey (the types that Fusion gives our faces, the tangent chains as Fusion sees them, volume, area and inertia, the fidelity measured "
        "by Fusion against the original, the round trip, sections and projection), {nf} faces tried with Press/Pull of 0.1 and 1 mm in both directions and {ne} edges with the chamfer of "
        "0.2 mm, the fillet of 1 mm and the chamfer on the edge alone (every place of a chain of every part is a target), each target at the same place in every file of its part, and the "
        "battery of operations (shell, draft, split, hole, scale, mirror, combine) on {nbat} parts; the instructions are in `KIT.md`, the reports are not kept in this branch")
 
-KIT_MD = """# Kit 11 per Fusion (1/12/2026): il kit grosso, con tutte le correzioni di oggi
+KIT_MD = """# Kit {number} per Fusion ({date}): il kit grosso, con tutte le correzioni di oggi
 
 Il tuo tempo: circa 5 minuti di preparazione; poi l'attesa è senza intervento, stimata in **{lo}-{hi} ore** (centrale {h}; {nfiles} file, {nparts} parti; il tempo vero dipende soprattutto da quanti blocchi ci sono). Questo ramo (`last-rev`) è temporaneo: è l'ultimo `sw-dev` più un solo commit con il kit; i rapporti vecchi non ci sono più (li hai nel tuo clone). **Il ramo è stato riscritto: ripeti il punto 1 anche se lo avevi già scaricato.**
 
@@ -144,20 +145,20 @@ Il tuo tempo: circa 5 minuti di preparazione; poi l'attesa è senza intervento, 
 1. Nel tuo clone: `git fetch origin` e `git switch -C last-rev origin/last-rev`.
 2. **Prima di lanciare**: svuota la cartella `C:\\Users\\<tu>\\SolidifyProbe\\`. Se all'avvio lo script ti chiede «Riprendere la prova interrotta?» e non ti aspettavi un blocco, rispondi **No**.
 3. In Fusion: Utilità > Script e componenti aggiuntivi > Script, cartella `scripts\\fusion\\SolidifyProbe` del clone > Esegui. Quando chiede la cartella, scegli `kit`. Le impostazioni sono in `kit\\config.json` e gli elenchi di facce e spigoli da provare, uno per file, in `kit\\targets\\`. La versione dello script è la **1.5** (se la finestra dice 1.4 il clone non è aggiornato).
-4. Disattiva la sospensione e il blocco dello schermo del PC; non usare Fusion finché non compare la finestra col riassunto. I file vanno in ordine alfabetico: prima i gruppi `a-` e `b-`, poi `e-` e `f-`, poi `y-` e per ultimo `z-`. Se devi fermarti prima, Annulla salva comunque il rapporto di quello che è stato fatto.
+4. Disattiva la sospensione e il blocco dello schermo del PC; non usare Fusion finché non compare la finestra col riassunto. I file vanno in ordine alfabetico: prima il gruppo `a-`, poi `e-` e `f-`, per ultimo `y-`. Se devi fermarti prima, Annulla salva comunque il rapporto di quello che è stato fatto.
 5. **Quando sembra fermo, guarda il testo della finestra di avanzamento**: cambia ogni pochi secondi anche nelle fasi lunghe («rilievo: catene…», «batteria: guscio…», «fedeltà: distanza…», «cerco il bersaglio 3 di 8»). Se il testo cambia, anche piano, **Fusion non è bloccato: aspetta**.
 6. **Se Fusion è davvero bloccato** (il testo non cambia da 10 minuti e Fusion non risponde): chiudi Fusion (Gestione attività), riaprilo, rilancia lo script scegliendo le STESSE cartelle (kit e uscita) e rispondi **Sì** a «Riprendere la prova interrotta?». Riparte da dove era, segna come blocco la prova che non è tornata (solo per quel file e quel controllo) e non rifà quelle già fatte. Non tenere aperti `fusion_report.json` e `.md` mentre gira.
 7. Per il giro lungo puoi lasciare acceso `SolidifyWatch.ps1 -StallSeconds 600` (in una finestra PowerShell a parte: chiude Fusion da solo se una prova resta ferma 10 minuti, e tu poi riprendi come al punto 6). **Non è mai stato provato su Windows**: se non parte, vai avanti senza.
 
 ## Cosa mi devi rimandare
-Da `C:\\Users\\<tu>\\SolidifyProbe\\`: `fusion_report.md`, `fusion_report.json` e `fusion_progress.jsonl`. Copiali in una cartella `report11/` del clone e: `git add report11`, `git commit -m "report: fusion 11"`, `git push origin last-rev` (push normale, senza forza).
+Da `C:\\Users\\<tu>\\SolidifyProbe\\`: `fusion_report.md`, `fusion_report.json` e `fusion_progress.jsonl`. Copiali in una cartella `report{number}/` del clone e: `git add report{number}`, `git commit -m "report: fusion {number}"`, `git push origin last-rev` (push normale, senza forza).
 
 ## Cosa contiene il kit
-**{nfiles} file STEP, {nparts} parti, {mb} MB.** Per ogni parte: `__original` (il file CAD), `__ours` (il nostro file col programma di fine giornata) e, solo dove il file è diverso dal nostro, `__nurbs` ({nur} parti: `--nurbs`) e `__blends` ({ble} parti: `--blends`); le due varianti sono nel kit per controllare che col programma nuovo non cambino di comportamento (la loro decisione è già presa: restano opzionali). Su ogni file: il rilievo senza operazioni (tipi di faccia e di spigolo come li vede Fusion, **le catene tangenti come le vede Fusion su TUTTI i file**: con la sonda 1.5 costa secondi, volume, area, momenti, andata e ritorno STEP, sezioni, proiezione) e, sui {paired} file che hanno il proprio originale accanto, la **fedeltà misurata da Fusion**.
+**{nfiles} file STEP, {nparts} parti, {mb} MB.** Per ogni parte: `__original` (il file CAD), `__ours` (il nostro file col programma di fine giornata) e, solo dove il file è diverso dal nostro, `__nurbs` ({nur} parti: `--nurbs`) e `__blends` ({ble} parti: `--blends`), solo sulle quattro parti dove differiscono di più dal nostro (le varianti non migliorano le catene: restano opzionali, un controllo di regressione). Su ogni file: il rilievo senza operazioni (tipi di faccia e di spigolo come li vede Fusion, **le catene tangenti come le vede Fusion su TUTTI i file**: con la sonda 1.5 costa secondi, volume, area, momenti, andata e ritorno STEP, sezioni, proiezione) e, sui {paired} file che hanno il proprio originale accanto, la **fedeltà misurata da Fusion**.
 - **Le prove**: {nf} facce con Premi/Tira ±0,1 e ±1 mm e {ne} spigoli con smusso 0,2 mm sulla catena tangente, smusso 0,2 mm sul solo spigolo e raccordo 1 mm (saltato dove i due smussi sono falliti su uno spigolo corto e vivo: compare come «saltata»); **ogni faccia e ogni spigolo è provato nello STESSO punto in tutti i file della parte** (il numero del punto è nella riga `why` del rapporto). **Di ogni parte sono bersagli TUTTI i posti `c-chain`** (gli spigoli di catena: la domanda della settimana, non un campione) e un campione degli altri strati. In tutto circa {tests} prove con bersaglio.
 - **La batteria** (guscio, sformo, divisione di faccia, foro, scala, specchio, divisione di corpo, combina taglio/unione/intersezione) sulle parti che rappresentano le altre: {battery}; con le chiamate nuove della sonda 1.5 (guscio, sformo e foro riescono come sull'originale: verificato nel giro 10a); sposta-faccia non c'è più (non esiste in un modello parametrico).
-- **Gruppi**: `a-` ({ga} parti: i difetti noti e un pezzo con un tubo), `b-` ({gb}: il pezzo con 39 tubi), `e-` ({ge}: il resto), `f-` ({gf}: la maglia fine di un pezzo con tubi), `y-` ({gy}: `part-45` e `part-22`, dove Fusion si bloccava sui raccordi: i due raccordi che si bloccano sempre sono stati tolti), `z-` ({gz}: il file più grosso, per ultimo).
-- **Da sapere**: le facce B-spline delle varianti sono un gruppo di prove a parte (`bs-nurbs`, `bs-blends`); le classi S/Xs/Xb/F sono quelle del nostro file normale. I pezzi troppo grossi per scegliere gli spigoli (il pezzo del gruppo `b-` e il file `z-`) hanno solo le facce B-spline e 4 spigoli a caso; i pezzi di più di {maxf} facce (nessuno: {left}) sono fuori dal kit.
+- **Gruppi**: `a-` ({ga} parti: i difetti noti e un pezzo con un tubo), `e-` ({ge}: il resto), `f-` ({gf}: la maglia fine di un pezzo con tubi), `y-` ({gy}: `part-45` e `part-22`, dove Fusion si bloccava sui raccordi: i due raccordi che si bloccano sempre sono stati tolti). Niente piatti di stampa (ordine del manutentore: pesanti e senza interesse) e niente file grosso per ultimo.
+- **Da sapere**: le facce B-spline delle varianti sono un gruppo di prove a parte (`bs-nurbs`, `bs-blends`); le classi S/Xs/Xb/F sono quelle del nostro file normale. Un pezzo troppo grosso per scegliere gli spigoli ha solo le facce B-spline delle varianti e 4 spigoli a caso (qui nessuno); i pezzi di più di {maxf} facce (nessuno: {left}) sono fuori dal kit.
 - Limiti larghi (30 minuti per file, 30 per il rilievo): la durata non conta. Con la sonda 1.5 una stessa operazione usa al massimo 240 secondi per file (poi le altre uguali sono «saltate»).
 
 ## Cosa decide questo giro

@@ -18,6 +18,7 @@ import argparse
 import collections
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -68,9 +69,13 @@ PARTS_E = (  # the 29 parts of the kit 8 (28 of the census of the round 7 and pa
     "part-34",
 )
 FIRST = ("part-27", "part-33", "part-35")  # a-: the defects of the round 8 and a part with a tube
-BIG_TUBES = ("part-18",)  # b-: 39 tubes, too many faces for the census (targets are the B-spline faces only)
 RISKY = ("part-45", "part-22")  # y-: fillets of 1 mm on chains of chords block Fusion (rounds 7 and 8): last but the bed
-LAST = "part-10"  # z-: the biggest file, for the progress of the script
+BED = re.compile(r"(^|-)(bed|plate)s?(-|$)")  # the print beds (`part-10`, `part-07`: the maintainer's order of 3/12) and any other part named bed or plate: heavy and of no interest
+# the variants `--nurbs` and `--blends` (they do not improve the chains: round 11) are in the kit for these parts only, the four of at most 3,000 faces where both differ most from ours (faces of nurbs and
+# blends against ours at the round 11: +-2,180, +-1,350, +-1,060, +-470), 1 hour of Fusion instead of 4.9; a part that has no census (more than `MAX_EDGES` faces) has targets only through its variants: it is left out
+VARIANT_PARTS = ("part-23", "part-33", "part-20", "part-36")
+# the kits whose `c-chain` places stay places whatever ours has made of them (a chain that the program writes as one edge is the success to see, not a place to lose)
+EARLIER_KITS = (R + "/scratch/kit9/final-final/kit", R + "/scratch/kit9/final-big1/kit")
 FINE = ("part-21-fine",)  # f-: the fine mesh of a part where the tubes take 63% of the faces (3,345 faces, 1,238 with `--blends`)
 BATTERY_PARTS = ("part-27", "part-33", "part-45", "part-35", "part-29",
                  "part-14", "part-28", "part-18")
@@ -149,6 +154,23 @@ def cached_rows(side, path, original, census):
 
 # ------------------------------------------------------------------------------------------------ targets: the files of one part
 
+def relabel(e, known):
+    """The entry `e` of `classify_edges` with the stratum that the ORIGINAL gives: `c-chain` if its edge is at a middle point of `known` (the edges of the original on a tangent chain with a curved face, and the
+    `c-chain` places of the earlier kits), whatever ours has made of it; `ours_stratum` is the stratum as ours has it today (the old way: `c-chain` only where ours is a chain of several edges)."""
+    chain = e["stratum"] != "c-chain" and any(math.dist(m, e["original"]["mid"]) <= 1e-6 for m in known)
+    return dict(e, stratum="c-chain" if chain else e["stratum"], ours_stratum=e["stratum"])
+
+
+def prior_places(kit, name):
+    """({id: middle point of the edge of the original} of the `c-chain` places of the kit for the file `name` (`NAME` without the side), the highest id of ANY place of the file), ({}, 0) if the kit has no such file."""
+    path = os.path.join(kit, "targets", name + "__original.json")
+    if not os.path.exists(path):
+        return {}, 0
+    with open(path, encoding="utf-8") as f:
+        edges = json.load(f).get("edges", [])
+    return {t["places"][0]: t["mid_mm"] for t in edges if t.get("stratum") == "c-chain" and t.get("places")}, max((int(t["places"][0][1:]) for t in edges if t.get("places")), default=0)
+
+
 def find(step, point):
     """(face, a point inside it) of `step` at `point`, or None: the face must be at the place (`NEAR` of the diagonal) and the point on it by the probe's rule."""
     i, d = step.locate(point)
@@ -198,7 +220,7 @@ def targets_job(plan_path):
                 continue
             t = kt.edge_targets_of([entry], "original" if side == "original" else "ours")[0]
             t["why"] = clip(t["why"].replace(": ", " @%s: " % e["id"], 1))
-            t["places"], t["ours_stratum"] = [e["id"]], e["entry"]["stratum"]
+            t["places"], t["ours_stratum"] = [e["id"]], e["entry"].get("ours_stratum", e["entry"]["stratum"])
             edges.append(t)
         kt.write("%s/%s__%s.json" % (plan["out"], plan["name"], side), "%s__%s.step" % (plan["name"], side), faces, edges)
 
@@ -206,10 +228,10 @@ def targets_job(plan_path):
 # ------------------------------------------------------------------------------------------------ the kit
 
 def part_files(conv, part):
-    """{side: path} of the files of a part that the kit has: ours and original always, nurbs where its geometry differs from ours, blends where it differs from both."""
+    """{side: path} of the files of a part that the kit has: ours and original always, and for a part of `VARIANT_PARTS` nurbs where its geometry differs from ours, blends where it differs from both."""
     paths = {"ours": "%s/ours/%s.step" % (conv[0], part), "original": "%s/%s.step" % (TRUTH, part[:-5] if part.endswith("-fine") else part)}
     shas = {"ours": body_sha(paths["ours"])}
-    for side, d in (("nurbs", conv[1]), ("blends", conv[2])):
+    for side, d in (("nurbs", conv[1]), ("blends", conv[2])) if part in VARIANT_PARTS else ():
         p = "%s/%s/%s.step" % (d, side, part)
         s = body_sha(p)
         if s not in shas.values():
@@ -218,13 +240,13 @@ def part_files(conv, part):
 
 
 def name_of(part):
-    return ("a" if part in FIRST else "b" if part in BIG_TUBES else "f" if part in FINE else "y" if part in RISKY else "z" if part == LAST else "e") + "-" + part
+    return ("a" if part in FIRST else "f" if part in FINE else "y" if part in RISKY else "e") + "-" + part
 
 
 def candidate_parts(conv, only):
-    """The 29 parts of the kit 8, the bed and every other truth part with a tube (its blends file differs from ours), without the ones of more than `MAX_FACES_OURS` faces."""
-    base = list(PARTS_E) + [LAST] + list(FINE)
-    tubes = [p for p in sorted(os.listdir(WORK)) if p not in base and "blends" in part_files(conv, p)]
+    """The 29 parts of the kit 8 (without the beds), the fine mesh and every part of `VARIANT_PARTS` with a tube (its blends file differs from ours), without the ones of more than `MAX_FACES_OURS` faces."""
+    base = [p for p in PARTS_E if not BED.search(p)] + list(FINE)
+    tubes = [p for p in sorted(os.listdir(WORK)) if p not in base and not BED.search(p) and "blends" in part_files(conv, p)]
     out, left = [], []
     for p in base + tubes:
         n = int(subprocess.run(["grep", "-c", "ADVANCED_FACE", "%s/ours/%s.step" % (conv[0], p)], capture_output=True, text=True).stdout or 0)
@@ -260,6 +282,10 @@ def build(a):
             c = {k: n * f for k, n in CENSUS.items()}
             drawn.update(kt.draw_strata({part: v["rows"]["ours"]["faces"]}, c["xs"], c["s_blend"], c["s_plain"], c["curved"], c["f"], c["per_file"], pseed(part)))
         if v["rows"]["ours"]["edges"]:
+            known = kt.chain_edges(v["paths"]["original"]) + [m for kit in EARLIER_KITS for m in prior_places(kit, name_of(part))[0].values()]
+            for r in v["rows"].values():  # the stratum `c-chain` is the original's, in every file of the part (a variant's twin of an edge is the same place)
+                if r.get("edges"):
+                    r["edges"] = [relabel(e, known) for e in r["edges"]]
             edges_of = [e for e in v["rows"]["ours"]["edges"] if not any(max(abs(a - b) for a, b in zip(e["ours"]["mid"], m)) < 1e-3 for m in HANG_EDGES.get(part, ()))]
             drawn_edges.update(kt.draw_edges({part: edges_of}, {k: n * f for k, n in EDGE_QUOTA.items()}, EDGE_PER_FILE, pseed(part)))
     totals = collections.Counter()

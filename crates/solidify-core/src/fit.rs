@@ -41,6 +41,7 @@ use std::collections::VecDeque;
 pub(crate) const BY_DEFAULT: bool = true;
 
 use crate::bands::Units;
+use crate::chords::THIN_DEVIATIONS;
 use crate::curved::{Cone, Curved, Sphere, Torus};
 use crate::cylinder::{
     Context, Cylinder, Found, axis_of, design, fit_circle, frame_of, start_direction,
@@ -78,8 +79,11 @@ pub(crate) const MIN_TRIANGLES: usize = 8;
 const MAX_SAG: f64 = 0.05;
 /// A seed surface has at least this share of the corners of its neighbourhood within the limit.
 const MIN_SHARE: f64 = 0.6;
-/// Facets of a neighbourhood do not cross a crease sharper than this (cosine of the angle).
-const CREASE: f64 = 0.707;
+/// Facets of a neighbourhood do not cross a crease sharper than this (cosine of the angle): 37.5 degrees, half way
+/// between the 30 that neighbouring facets of one round surface turn by at most (`MAX_FACET_COS`) and the 45 of a
+/// chamfer, so that the edge of a chamfer is a crease whichever way the facets on its two sides lean (at 45 degrees
+/// it was one or not by the noise, and a neighbourhood that crosses it is no surface for any family).
+const CREASE: f64 = 0.793_353_340_291_235_2;
 /// The normal of a facet is within this angle of the normal of the surface where it is (cosine):
 /// a facet that spans a good part of a small fillet leans by half of what it turns.
 const FACING: f64 = 0.94;
@@ -118,9 +122,16 @@ const TYPICAL: f64 = 3.0 * INTERIOR;
 /// A fillet turns by at least this angle about its axis, and a profile arc spans at least this
 /// much: a surface that bends by less is a plane that the noise has bent.
 const MIN_TURN: f64 = 0.15;
+/// A cylinder or a cone that turns by less than [`MIN_TURN`] is a surface only if no plane within this many limits fits
+/// it: corners that a plane is off by two orders of magnitude over the noise are not a plane that the noise has bent (a
+/// fillet of radius 612 over 64 mm is off its plane by 750 limits; the specks of bigger fillets, 14 to 69).
+const GENTLE_SAG_LIMITS: f64 = 100.0;
 /// The most that a fitted surface may go round its axis, as a share of a turn: all the way round its edges would be circles,
-/// which the march finds with the exact numbers a circle gives.
+/// which the march finds with the exact numbers a circle gives. A cylinder may go all the way round where it shares its axis
+/// with no other surface ([`drop_closed_beside_others`]); this still limits what [`merge_fragments`] joins.
 const MAX_TURN: f64 = std::f64::consts::TAU * 0.92;
+/// Two surfaces with parallel axes share one when the axes are this many limits apart: what `brep` takes for one line.
+const SAME_AXIS_LIMITS: f64 = 8.0;
 /// Two neighbouring flat facets of a round surface turn by at most thirty degrees (a cosine).
 const MAX_FACET_COS: f64 = 0.866_025_403_784_438_6;
 
@@ -524,17 +535,23 @@ fn polish_cone(points: &[[f64; 3]], fit: Surface, scale: f64, work: &mut u64) ->
     let mut lambda = 1e-3;
     'steps: for _ in 0..CONE_POLISH_STEPS {
         *work += (points.len() * (N + 2)) as u64;
-        let here = build(&t);
+        // The cone and the cones a step of each number off it, which are the same for every point.
+        let here = build(&t).ruler();
+        let ups: Vec<Ruler> = (0..N)
+            .map(|k| {
+                let mut up = t;
+                up[k] += 1e-7;
+                build(&up).ruler()
+            })
+            .collect();
         let mut a = [[0.0; MAX_PARAMETERS]; MAX_PARAMETERS];
         let mut g = [0.0; MAX_PARAMETERS];
         for &x in points {
             let r = here.distance(x);
             let w = 1.0 / (1.0 + (r / scale).powi(2));
             let mut j = [0.0; MAX_PARAMETERS];
-            for (k, slot) in j.iter_mut().enumerate().take(N) {
-                let mut up = t;
-                up[k] += 1e-7;
-                *slot = (build(&up).distance(x) - r) / 1e-7;
+            for (slot, up) in j.iter_mut().zip(&ups) {
+                *slot = (up.distance(x) - r) / 1e-7;
             }
             for r1 in 0..N {
                 g[r1] += w * j[r1] * r;
@@ -1127,7 +1144,11 @@ fn find_with(
     };
     let mut seeds: Option<Vec<bool>> = None;
     for round in 0..=RETRIES {
-        seed_round(&mut search, taken, seeds.as_deref());
+        // A search that went through every seed of the plain round goes on to the thin round; one that stalled or
+        // ran out of work has no more to spend on it.
+        if seed_round(&mut search, taken, seeds.as_deref(), false) {
+            seed_round(&mut search, taken, seeds.as_deref(), true);
+        }
         let mut freed = trim_ends(
             &units,
             &ok,
@@ -1153,6 +1174,7 @@ fn find_with(
         }
         seeds = Some(next);
     }
+    drop_closed_beside_others(&units, &mut search.found, (&mut search.done, taken), limit);
     if search.cut_short {
         taken.copy_from_slice(&before);
         return (Vec::new(), search.work);
@@ -1160,8 +1182,74 @@ fn find_with(
     (search.found, search.work)
 }
 
-/// One round of seeds: every unit that is not taken in the first, only the `seeds` after it.
-fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>) {
+/// The cylinders that go all the way round their axis and share it with another surface (found by the march or by
+/// fitting), taken apart: `brep` turns the start of the circles of every surface about one line together and gives back,
+/// whole, the second that asks for another start (`Attempt::Align`), so that a torus round the mouth of a hole came back
+/// as its thousands of facets once the wall of the hole was a cylinder beside it, and the file as a whole as the one made
+/// without fitting. A hole or a pin that stands alone is kept.
+fn drop_closed_beside_others(
+    units: &Units,
+    found: &mut Vec<Found>,
+    (done, taken): (&mut [bool], &mut [bool]),
+    limit: f64,
+) {
+    use crate::curved::Kind;
+    let cx = units.cx;
+    let planar = units.planar;
+    let unit_ids = |f: &Found| -> Vec<u32> {
+        f.members
+            .iter()
+            .copied()
+            .chain(f.triangles.iter().map(|&t| planar + t))
+            .collect()
+    };
+    let share = |a: &Curved, b: &Curved| {
+        matches!(b.kind(), Kind::Cylinder | Kind::Cone | Kind::Torus)
+            && norm(cross(a.axis(), b.axis())) <= crate::cylinder::AXIS_ANGLE
+            && norm(cross(sub(b.origin(), a.origin()), a.axis())) <= SAME_AXIS_LIMITS * limit
+    };
+    let goes_round = |f: &Found| {
+        let (u, v) = frame_of(f.surface.axis());
+        let origin = f.surface.origin();
+        let mut own = Vec::new();
+        let mut angles = Vec::new();
+        for id in unit_ids(f) {
+            corners_of(units, id, &mut own);
+            angles.extend(own.iter().map(|&c| {
+                let d = sub(cx.positions[c as usize], origin);
+                dot(d, v).atan2(dot(d, u))
+            }));
+        }
+        angular_span(angles) > MAX_TURN
+    };
+    let mut k = 0;
+    while k < found.len() {
+        let beside = |own: &Curved| {
+            cx.regions.curved.iter().any(|c| share(own, c))
+                || found
+                    .iter()
+                    .enumerate()
+                    .any(|(j, f)| j != k && share(own, &f.surface))
+        };
+        if found[k].surface.kind() != Kind::Cylinder
+            || !goes_round(&found[k])
+            || !beside(&found[k].surface)
+        {
+            k += 1;
+            continue;
+        }
+        for id in unit_ids(&found[k]) {
+            done[id as usize] = false;
+            taken[id as usize] = false;
+        }
+        found.swap_remove(k);
+    }
+}
+
+/// One round of seeds: every unit that is not taken in the first, only the `seeds` after it. A `thin` round (after the
+/// plain one, which has the same seeds and so is never changed by it) is made of neighbourhoods that do not cross the short end
+/// of a thin facet, only for the seeds that are thin facets. Says whether the round went through all its seeds.
+fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, thin: bool) -> bool {
     let units = search.units;
     let cx = units.cx;
     let planar = units.planar;
@@ -1235,28 +1323,36 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>) {
     }
     order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut last_find = *work;
+    let mut through = true;
     for (index, &(_, seed)) in order.iter().enumerate() {
         if done[seed as usize] || tried[seed as usize] {
             continue;
         }
+        if thin && !is_thin(units, seed) {
+            continue;
+        }
         if *work - last_find > stall {
+            through = false;
             break;
         }
         if *work > budget {
             // Only the first round, which has every seed, can tell how far the search got.
-            if seeds.is_none() {
+            if seeds.is_none() && !thin {
                 *cut_short = (index as f64) < MIN_SEEDS_TRIED * order.len() as f64;
             }
+            through = false;
             break;
         }
         let mut best: Option<(Surface, Vec<u32>)> = None;
+        let mut gentle: Option<(Surface, Vec<u32>)> = None;
+        let mut rescued = false;
         let mut last_group: Vec<u32> = Vec::new();
         'sizes: for (round, &first) in SEED_SIZES.iter().enumerate() {
             // The middle neighbourhood grows while it is flat, or while the surface that fits it is only too
             // short to turn by what a fillet does (and there is more of it to take).
             let mut size = first;
             loop {
-                let group = neighbourhood(units, ok, done, seed, size);
+                let group = neighbourhood(units, ok, done, seed, size, thin);
                 last_group.clone_from(&group);
                 let triangles = group.iter().map(|&u| weight(units, u)).sum::<usize>();
                 if triangles < MIN_TRIANGLES.min(size) {
@@ -1276,7 +1372,13 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>) {
                 // torus spread two ways. What the spread says is not tried against the wrong kind.
                 let thickness = patch.thickness();
                 let mut short = false;
-                for family in FAMILIES {
+                // The rough fit of a cone through a strip a few facets wide stops at a tilted cone of another
+                // angle (the axis, the apex and the angle of such a strip all do nearly the same to its corners; ten
+                // degrees off is what it leaves for a chamfer of 45), which the full schedule brings to the true one.
+                // So a neighbourhood that no family took, in both sizes, is fitted once more as a cone by the full
+                // schedule, and is taken only if it is all one cone.
+                let rescue = (round + 1 == SEED_SIZES.len()).then_some((Family::Cone, false));
+                for (family, quick) in FAMILIES.iter().map(|&f| (f, true)).chain(rescue) {
                     let spread = match family {
                         Family::Cylinder | Family::Cone => thickness <= 0.1,
                         Family::Sphere => thickness >= 0.005,
@@ -1285,7 +1387,11 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>) {
                     if !spread || refused[seed as usize] & family.bit() != 0 {
                         continue;
                     }
-                    let Some(surface) = fit_family(&patch, family, limit, work) else {
+                    // The work of that second look is not the search's: the budget is for the seeds, and nine in ten
+                    // of them are looked at twice.
+                    let mut spare = 0;
+                    let fit_work = if quick { &mut *work } else { &mut spare };
+                    let Some(surface) = fit_family(&patch, family, limit, fit_work, quick) else {
                         continue;
                     };
                     // The units of the neighbourhood that are on it start the growth, the rest are
@@ -1301,19 +1407,31 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>) {
                                 && sag_ok(&surface, middle_of(cx, &own))
                         })
                         .collect();
-                    if weights_of(units, &inside) < MIN_TRIANGLES.min(size) {
+                    if weights_of(units, &inside) < MIN_TRIANGLES.min(size)
+                        || (!quick && inside.len() < group.len())
+                    {
                         continue;
                     }
                     let on_it = patch_of(units, &inside);
                     if !plausible_with(&surface, &on_it, cx.tolerance, limit, false) {
                         continue;
                     }
-                    if !plausible(&surface, &on_it, cx.tolerance, limit) {
+                    // A cylinder or a cone that turns by less than a fillet does is too short: it is made bigger first.
+                    let short_turn = matches!(surface.family, Family::Cylinder | Family::Cone)
+                        && turn_about(&surface, &on_it) < MIN_TURN;
+                    let drawn = plausible(&surface, &on_it, cx.tolerance, limit);
+                    if short_turn || !drawn {
                         // Only a neighbourhood that is all on the surface is too small: one that is across the end
                         // of it would have the next surface in it, however big.
                         short |= inside.len() == group.len();
+                        // ...and if no bigger one is on the surface (the whole face turns by little: a fillet of
+                        // radius 612 over 64 mm), the first that is drawn is the face.
+                        if short_turn && drawn && inside.len() == group.len() && gentle.is_none() {
+                            gentle = Some((surface, inside));
+                        }
                         continue;
                     }
+                    rescued = !quick;
                     best = Some((surface, inside));
                     break 'sizes;
                 }
@@ -1323,7 +1441,7 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>) {
                 size *= SEED_GROWTH;
             }
         }
-        let Some((surface, group)) = best else {
+        let Some((surface, group)) = best.or(gentle) else {
             // Nothing fits here, and the neighbours that were looked at with it are in the same
             // place: they are not tried one by one (a tenth of the time, and the seeds that are
             // left are the ones that no failed neighbourhood took in).
@@ -1352,12 +1470,35 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>) {
                 // A surface was there, and it is not one that can be a face: the units that took
                 // part in it are not seeds of the same search again.
                 tried[seed as usize] = true;
-                for &u in &grown {
+                // The second look at a neighbourhood no family took (`rescued`) shuts out of the seeds only that
+                // neighbourhood: what it grew to is not a surface, and the seeds across it may still find one.
+                for &u in if rescued { &last_group } else { &grown } {
                     tried[u as usize] = true;
                 }
             }
         }
     }
+    through && !*cut_short
+}
+
+/// Whether the units `kept` of a face of `all` have more pieces, loops round the rim or pinched corners than the face
+/// had (`brep` gives such a face back whole: see `brep::outline_count`).
+fn breaks_outline(units: &Units, all: &[u32], kept: &[u32]) -> bool {
+    let triangles_of = |list: &[u32]| {
+        let mut set = std::collections::HashSet::new();
+        for &u in list {
+            units.each_triangle(u, |t| {
+                set.insert(t);
+            });
+        }
+        set
+    };
+    let (whole, part) = (triangles_of(all), triangles_of(kept));
+    let list: Vec<u32> = whole.iter().copied().collect();
+    let count = |set: &std::collections::HashSet<u32>| {
+        crate::brep::outline_count(units.cx.topology, &list, |t| set.contains(&t))
+    };
+    count(&part) > count(&whole)
 }
 
 /// What the faces found have against loose triangles is a chain of chords, and `brep` gives a face
@@ -1389,13 +1530,25 @@ fn trim_ends(
                 .collect();
             let free = |u: u32| ok[u as usize] && !done[u as usize];
             let surface = found[k].surface.clone();
-            let kept = peel(
-                units,
-                &free,
-                unit_list.clone(),
-                &|x| surface.distance(x),
-                limit,
-            );
+            let judge = |base: f64| {
+                peel(
+                    units,
+                    &free,
+                    unit_list.clone(),
+                    &|x| surface.distance(x),
+                    limit,
+                    base,
+                )
+            };
+            let mut kept = judge(limit);
+            // Taking units off a face can leave it in more pieces or with holes, and `brep` gives such a face back
+            // whole: the cap of the build, which `brep` accepts the chords by, is the one to judge it by then.
+            if kept
+                .as_ref()
+                .is_some_and(|k| k.len() < unit_list.len() && breaks_outline(units, &unit_list, k))
+            {
+                kept = judge(units.cx.regions.chord_base);
+            }
             let kept_set: std::collections::HashSet<u32> = kept.iter().flatten().copied().collect();
             if kept
                 .as_ref()
@@ -1429,9 +1582,74 @@ fn trim_ends(
     }
 }
 
+/// A neighbourhood that is `thin` does not cross the short end of a thin facet: it leaves a unit by an edge at least this
+/// share of the longest edge of the two or not at all. A strip of a fine tessellated fillet is a hundred times as long as
+/// it is wide, and across its end is the next surface, with another axis, that no one cylinder fits with it; a quarter
+/// is an aspect of 4:1, past the 3:1 of the triangles of an even mesh (found flat from an eighth to a half).
+const THIN_LINK: f64 = 0.25;
+
+/// Whether a unit has a short end: a triangle with an edge under [`THIN_LINK`] of its longest.
+fn is_thin(units: &Units, u: u32) -> bool {
+    let cx = units.cx;
+    let mut thin = false;
+    units.each_triangle(u, |t| {
+        let mut edges = [0.0f64; 3];
+        for (side, edge) in edges.iter_mut().enumerate() {
+            let [a, b] = cx.topology.edges[cx.topology.sides[t as usize][side].0 as usize];
+            *edge = norm(sub(cx.positions[a as usize], cx.positions[b as usize]));
+        }
+        let longest = edges.iter().copied().fold(0.0, f64::max);
+        thin |= edges.iter().any(|&e| e < THIN_LINK * longest);
+    });
+    thin
+}
+
+/// The longest edge of the triangles of a unit.
+fn longest(units: &Units, u: u32) -> f64 {
+    let cx = units.cx;
+    let mut longest = 0.0f64;
+    units.each_triangle(u, |t| {
+        for side in 0..3 {
+            let [a, b] = cx.topology.edges[cx.topology.sides[t as usize][side].0 as usize];
+            longest = longest.max(norm(sub(
+                cx.positions[a as usize],
+                cx.positions[b as usize],
+            )));
+        }
+    });
+    longest
+}
+
+/// The longest edge that the units `u` and `o` share.
+fn link(units: &Units, u: u32, o: u32) -> f64 {
+    let cx = units.cx;
+    let mut longest = 0.0f64;
+    units.each_triangle(u, |t| {
+        for side in 0..3 {
+            let e = cx.topology.sides[t as usize][side].0 as usize;
+            let [x, y] = cx.topology.edge_triangles[e];
+            if units.of(x) == o || units.of(y) == o {
+                let [a, b] = cx.topology.edges[e];
+                longest = longest.max(norm(sub(
+                    cx.positions[a as usize],
+                    cx.positions[b as usize],
+                )));
+            }
+        }
+    });
+    longest
+}
+
 /// The units within reach of `seed` through eligible units, about `size` triangles of them,
-/// never across a crease.
-fn neighbourhood(units: &Units, ok: &[bool], done: &[bool], seed: u32, size: usize) -> Vec<u32> {
+/// never across a crease (nor, if `thin`, across the short end of a thin facet).
+fn neighbourhood(
+    units: &Units,
+    ok: &[bool],
+    done: &[bool],
+    seed: u32,
+    size: usize,
+    thin: bool,
+) -> Vec<u32> {
     let mut group = vec![seed];
     let mut seen = std::collections::HashSet::new();
     seen.insert(seed);
@@ -1448,6 +1666,9 @@ fn neighbourhood(units: &Units, ok: &[bool], done: &[bool], seed: u32, size: usi
                 continue;
             }
             if dot(units.normal(u), units.normal(o)) < CREASE {
+                continue;
+            }
+            if thin && link(units, u, o) < THIN_LINK * longest(units, u).max(longest(units, o)) {
                 continue;
             }
             triangles += weight(units, o);
@@ -1500,35 +1721,44 @@ fn patch_of(units: &Units, group: &[u32]) -> Patch {
     }
 }
 
-/// Does a plane fit the patch within `limit`? Then it is flat as far as the file can tell, and
-/// the planar recognition owns it.
-fn flat(patch: &Patch, limit: f64) -> bool {
-    let (normal, _) = {
-        let mut cov = [[0.0; 3]; 3];
-        let mean = patch.mean();
-        for &x in &patch.points {
-            let d = sub(x, mean);
-            for i in 0..3 {
-                for j in 0..3 {
-                    cov[i][j] += d[i] * d[j];
-                }
+/// How far the corners of the patch are from the plane that fits it best, at the most.
+fn plane_spread(patch: &Patch) -> f64 {
+    let mean = patch.mean();
+    let mut cov = [[0.0; 3]; 3];
+    for &x in &patch.points {
+        let d = sub(x, mean);
+        for i in 0..3 {
+            for j in 0..3 {
+                cov[i][j] += d[i] * d[j];
             }
         }
-        (unit(smallest_eigenvector(cov)), mean)
-    };
-    let mean = patch.mean();
+    }
+    let normal = unit(smallest_eigenvector(cov));
     patch
         .points
         .iter()
-        .all(|&x| dot(sub(x, mean), normal).abs() <= limit)
+        .map(|&x| dot(sub(x, mean), normal).abs())
+        .fold(0.0, f64::max)
+}
+
+/// Does a plane fit the patch within `limit`? Then it is flat as far as the file can tell, and
+/// the planar recognition owns it.
+fn flat(patch: &Patch, limit: f64) -> bool {
+    plane_spread(patch) <= limit
 }
 
 /// `family` fitted to a patch, trimmed of what does not belong to it: a neighbourhood that is
 /// across the end of a surface has corners of the next one, which pull the fit off. The surface
 /// is fitted, the corners that are far from it (more than the limit and three times the median)
 /// are left out, and it is fitted again to the rest; it is kept if most of the corners are within
-/// `limit` of it.
-fn fit_family(patch: &Patch, family: Family, limit: f64, work: &mut u64) -> Option<Surface> {
+/// `limit` of it. `quick` is the rough schedule of [`refine_with`], made for neighbourhoods that are no surface.
+fn fit_family(
+    patch: &Patch,
+    family: Family,
+    limit: f64,
+    work: &mut u64,
+    quick: bool,
+) -> Option<Surface> {
     if patch.points.len() < 7 {
         return None;
     }
@@ -1551,7 +1781,7 @@ fn fit_family(patch: &Patch, family: Family, limit: f64, work: &mut u64) -> Opti
     if off[off.len() / 2] > PRESCREEN * extent {
         return None;
     }
-    let mut fit = refine_with(&points, start, limit, work, true)?;
+    let mut fit = refine_with(&points, start, limit, work, quick)?;
     for _ in 0..2 {
         let mut residuals: Vec<f64> = points.iter().map(|&x| fit.distance(x).abs()).collect();
         residuals.sort_by(f64::total_cmp);
@@ -1566,7 +1796,7 @@ fn fit_family(patch: &Patch, family: Family, limit: f64, work: &mut u64) -> Opti
             break;
         }
         points = kept;
-        fit = refine_with(&points, fit, limit, work, true)?;
+        fit = refine_with(&points, fit, limit, work, quick)?;
     }
     let near = patch
         .points
@@ -1604,7 +1834,7 @@ fn sag_radius(surface: &Surface, middle: [f64; 3]) -> f64 {
 
 /// Could the surface be one a designer drew? Not a radius smaller than [`MIN_RADIUS_LIMITS`] boundary
 /// limits (`limit`), nor a cone that is a cylinder or a plane, nor one that its own corners are
-/// typically far from (see [`TYPICAL`]), nor one that the patch does not turn round by [`MIN_TURN`].
+/// typically far from (see [`TYPICAL`]), nor one that the patch does not turn round by [`MIN_TURN`] (see [`turns`]).
 fn plausible(surface: &Surface, patch: &Patch, tolerance: f64, limit: f64) -> bool {
     plausible_with(surface, patch, tolerance, limit, true)
 }
@@ -1631,12 +1861,12 @@ fn plausible_with(
     let p = &surface.p;
     match surface.family {
         Family::Cylinder => {
-            p[6] >= MIN_RADIUS_LIMITS * limit && (!turned || turn_about(surface, patch) >= MIN_TURN)
+            p[6] >= MIN_RADIUS_LIMITS * limit && (!turned || turns(surface, patch, limit))
         }
         Family::Sphere => p[3] >= MIN_RADIUS_LIMITS * limit,
         Family::Cone => {
             let half = p[6].abs();
-            (0.026..=1.48).contains(&half) && (!turned || turn_about(surface, patch) >= MIN_TURN)
+            (0.026..=1.48).contains(&half) && (!turned || turns(surface, patch, limit))
         }
         Family::Torus => {
             p[7] >= MIN_RADIUS_LIMITS * limit
@@ -1646,6 +1876,12 @@ fn plausible_with(
                         && profile_turn(surface, patch) >= MIN_TURN))
         }
     }
+}
+
+/// Does the patch bend like a surface that was drawn: round its axis by [`MIN_TURN`], or by less when no plane within
+/// [`GENTLE_SAG_LIMITS`] limits of its corners fits it (the whole face of a big fillet turns by little).
+fn turns(surface: &Surface, patch: &Patch, limit: f64) -> bool {
+    turn_about(surface, patch) >= MIN_TURN || !flat(patch, GENTLE_SAG_LIMITS * limit)
 }
 
 /// How far round its axis the corners of the patch go (radians).
@@ -1763,7 +1999,7 @@ fn is_cones(
             continue;
         }
         let patch = patch_of(units, &piece);
-        let Some(cone) = fit_family(&patch, Family::Cone, limit, work) else {
+        let Some(cone) = fit_family(&patch, Family::Cone, limit, work, true) else {
             continue;
         };
         let mut own = Vec::new();
@@ -1943,8 +2179,9 @@ fn settle(
     {
         return None;
     }
-    // The surface must not go all the way round its axis (see [`MAX_TURN`]).
-    if turn_about(&surface, &patch) > MAX_TURN {
+    // The surface must not go all the way round its axis (see [`MAX_TURN`]), except a cylinder: the wall of a hole or a
+    // pin that the march did not find (see [`drop_closed_beside_others`]).
+    if surface.family != Family::Cylinder && turn_about(&surface, &patch) > MAX_TURN {
         return None;
     }
     // A polygon is no round surface: two flat facets that touch turn by 30 degrees at most
@@ -2001,15 +2238,16 @@ fn settle(
 }
 
 /// The units of `members` whose edges on the boundary are all within what a chord may be off
-/// `surface` (the middle of the edge, as far as [`crate::chords::chord_limit`] allows for the
-/// sag of the facets), after the ones that are not are taken off in rounds: each round leaves a
-/// new boundary. `None` when too little is left.
+/// `surface` (the middle of the edge, as far as [`crate::chords::chord_limit_over`] allows for the
+/// sag of the facets, with the cap that goes with `base`), after the ones that are not are taken off in rounds: each
+/// round leaves a new boundary. `None` when too little is left.
 fn peel(
     units: &Units,
     free: &dyn Fn(u32) -> bool,
     mut members: Vec<u32>,
     distance: &dyn Fn([f64; 3]) -> f64,
     limit: f64,
+    base: f64,
 ) -> Option<Vec<u32>> {
     let cx = units.cx;
     // What was taken off in an earlier round is loose for the rounds after it.
@@ -2032,7 +2270,7 @@ fn peel(
                 distance(m).abs()
             })
             .fold(0.0f64, f64::max);
-        let allowed = crate::chords::chord_limit(limit, sag);
+        let allowed = crate::chords::chord_limit_over(limit, base, sag);
         let mut bad = std::collections::HashSet::new();
         for &u in &members {
             let mut off = false;
@@ -2065,6 +2303,165 @@ fn peel(
         }
         members.retain(|u| !bad.contains(u));
         taken_off.extend(bad);
+    }
+}
+
+/// The most rounds of giving back a corner or a piece that [`mended`] makes of one face.
+const MENDS: usize = 8;
+
+/// A face found by fitting whose single rim loop touches itself at a corner, or that is in more than one piece, is no
+/// outline for `brep` (one piece, one loop, no pinched corner: `brep::outline_count`) and goes back to triangles whole:
+/// a torus of eight hundred facets was lost to one corner where two of its tips meet. What hangs on by a corner or off
+/// the main piece is given back instead (see [`mended`]); a face with a hole or two loops is not touched (`brep` takes
+/// some of them as they are), nor one whose outline cannot be made clean.
+pub(crate) fn mend_outlines(cx: &Context, found: &mut [Found], taken: &mut [bool]) {
+    let planar = cx.regions.planes.len() as u32;
+    let units = Units { cx, planar };
+    let around = Around::new(cx);
+    for g in found
+        .iter_mut()
+        .filter(|g| g.rings.is_empty() && g.sides.is_empty())
+    {
+        let all: Vec<u32> = g
+            .members
+            .iter()
+            .copied()
+            .chain(g.triangles.iter().map(|&t| planar + t))
+            .collect();
+        let Some(kept) = mended(&units, &around, &all) else {
+            continue;
+        };
+        for &u in all.iter().filter(|u| !kept.contains(u)) {
+            taken[u as usize] = false;
+        }
+        g.members = kept.iter().copied().filter(|&u| u < planar).collect();
+        g.triangles = kept
+            .iter()
+            .filter(|&&u| u >= planar)
+            .map(|&u| u - planar)
+            .collect();
+    }
+}
+
+/// The units of a face that are left when what makes its outline unclean is given back, or `None` when the outline is
+/// clean already, cannot be made clean, or less than [`MIN_TRIANGLES`] is left. Round after round (at most [`MENDS`]):
+/// of several pieces only the biggest stays, and at a corner where the rim touches itself only the biggest of the fans
+/// of triangles that meet there (ties to the lowest triangle).
+fn mended(units: &Units, around: &Around, all: &[u32]) -> Option<Vec<u32>> {
+    let cx = units.cx;
+    // One loop round the rim as it is: with two (a hole, or the two rings of a pin or a hole that goes all the way
+    // round, which `brep` takes as they are, and which thin to nothing if they are cut) it is left alone.
+    if outline_of(cx, all, units).1 != 1 {
+        return None;
+    }
+    let mut kept = all.to_vec();
+    for _ in 0..MENDS {
+        let pieces = pieces_of(units, &kept);
+        if pieces.len() > 1 {
+            kept = pieces
+                .into_iter()
+                .max_by_key(|p| (weights_of(units, p), std::cmp::Reverse(p[0])))
+                .expect("a piece");
+            continue;
+        }
+        let triangles: std::collections::HashSet<u32> = kept
+            .iter()
+            .flat_map(|&u| {
+                let mut own = Vec::new();
+                units.each_triangle(u, |t| own.push(t));
+                own
+            })
+            .collect();
+        let mut corners: Vec<u32> = triangles
+            .iter()
+            .flat_map(|&t| cx.triangles[t as usize])
+            .collect();
+        corners.sort_unstable();
+        corners.dedup();
+        let mut give: Vec<u32> = Vec::new();
+        for v in corners {
+            // The fans of the face at the corner: its triangles joined through the edges that run from it.
+            let mut left: Vec<u32> = around
+                .triangles(v)
+                .iter()
+                .copied()
+                .filter(|t| triangles.contains(t))
+                .collect();
+            left.sort_unstable();
+            let mut fans: Vec<Vec<u32>> = Vec::new();
+            while let Some(first) = left.pop() {
+                let mut fan = vec![first];
+                let mut at = 0;
+                while at < fan.len() {
+                    let t = fan[at];
+                    at += 1;
+                    let (joined, rest): (Vec<u32>, Vec<u32>) = left.iter().partition(|&&o| {
+                        cx.triangles[t as usize]
+                            .iter()
+                            .any(|&w| w != v && cx.triangles[o as usize].contains(&w))
+                    });
+                    fan.extend(joined);
+                    left = rest;
+                }
+                fans.push(fan);
+            }
+            fans.sort_by_key(|f| (std::cmp::Reverse(f.len()), f.iter().copied().min()));
+            for fan in fans.iter().skip(1) {
+                give.extend(fan.iter().map(|&t| units.of(t)));
+            }
+        }
+        if give.is_empty() {
+            let clean = outline_of(cx, &kept, units) == (1, 1, 0);
+            let enough = weights_of(units, &kept) >= MIN_TRIANGLES;
+            // A strip a few tens of deviations wide is no face the file can hold (`chords::THIN_DEVIATIONS`).
+            let wide =
+                width_of(cx, &kept, units) >= THIN_DEVIATIONS * cx.regions.boundary_tolerance;
+            return (clean && enough && wide && kept.len() < all.len()).then_some(kept);
+        }
+        kept.retain(|u| !give.contains(u));
+    }
+    None
+}
+
+/// The triangles of the units, as a list and as a set.
+fn triangle_set(units: &Units, list: &[u32]) -> (Vec<u32>, std::collections::HashSet<u32>) {
+    let mut set = std::collections::HashSet::new();
+    let mut triangles = Vec::new();
+    for &u in list {
+        units.each_triangle(u, |t| {
+            set.insert(t);
+            triangles.push(t);
+        });
+    }
+    (triangles, set)
+}
+
+/// The pieces, rim loops and pinched corners of the units (`brep::outline_parts`).
+fn outline_of(cx: &Context, list: &[u32], units: &Units) -> (usize, usize, usize) {
+    let (triangles, set) = triangle_set(units, list);
+    crate::brep::outline_parts(cx.topology, &triangles, |t| set.contains(&t))
+}
+
+/// How wide the units are: twice their area over the length of their rim, as `brep` judges a curved face thin.
+fn width_of(cx: &Context, list: &[u32], units: &Units) -> f64 {
+    let (triangles, set) = triangle_set(units, list);
+    let (mut area, mut rim) = (0.0, 0.0);
+    for &t in &triangles {
+        let [a, b, c] = cx.triangles[t as usize].map(|v| cx.positions[v as usize]);
+        area += norm(cross(sub(b, a), sub(c, a))) / 2.0;
+        for (side, _) in cx.triangles[t as usize].iter().enumerate() {
+            let e = cx.topology.sides[t as usize][side].0 as usize;
+            let [x, y] = cx.topology.edge_triangles[e];
+            if !set.contains(if x == t { &y } else { &x }) {
+                let [p, q] = cx.topology.edges[e];
+                rim += norm(sub(cx.positions[p as usize], cx.positions[q as usize]));
+            }
+        }
+    }
+    if rim > 0.0 {
+        2.0 * area / rim
+    } else {
+        f64::INFINITY
     }
 }
 
@@ -2136,7 +2533,7 @@ fn surface_of(curved: &Curved) -> Option<Surface> {
 
 /// Makes one surface of the neighbouring pieces of a cylinder or a torus that were found apart (a long fillet is fitted
 /// strip by strip, each strip with numbers of its own, and `merge_cylinders` only joins pieces whose numbers agree to a few
-/// tolerances): two neighbours of one kind are one face when a single surface fits the corners of both within the limit of
+/// tolerances): two neighbours of one kind (or a smaller cone, torus or sphere beside the bigger piece) are one face when a single surface fits the corners of both within the limit of
 /// the boundary, and the facets, their sides and the way round are as for any surface found by fitting (see [`settle`]).
 /// The surface of the bigger piece starts the fit; its triangles take the smaller one's. Returns how many were joined.
 pub(crate) fn merge_fragments(
@@ -2188,8 +2585,17 @@ pub(crate) fn merge_fragments(
             };
             let key = (big, small, tris[big].len(), tris[small].len());
             let (c_big, c_small) = (&regions.curved[big], &regions.curved[small]);
+            // A smaller piece of a fitted family that is not the bigger one's (a torus of a dozen facets of a
+            // cylinder's rim: few facets fit every family) goes to the bigger surface as it is, when every corner
+            // of it is on that surface and the facets lie as for any surface found by fitting: the numbers of
+            // the bigger piece (the radius that a tangent fillet was made exact to) are not moved by a few facets.
+            let mixed = c_big.kind() != c_small.kind();
             if refused.contains(&key)
-                || c_big.kind() != c_small.kind()
+                || mixed
+                    && !matches!(
+                        c_small,
+                        Curved::Cone(_) | Curved::Torus(_) | Curved::Sphere(_)
+                    )
                 || c_big.concave() != c_small.concave()
             {
                 continue;
@@ -2216,7 +2622,11 @@ pub(crate) fn merge_fragments(
                 .then(|| {
                     let points: Vec<[f64; 3]> =
                         corners.iter().map(|&v| positions[v as usize]).collect();
-                    let fit = refine(&points, start, limit, &mut work)?;
+                    let fit = if mixed {
+                        start
+                    } else {
+                        refine(&points, start, limit, &mut work)?
+                    };
                     let patch = Patch {
                         points,
                         middles: Vec::new(),
@@ -2263,11 +2673,12 @@ pub(crate) fn merge_fragments(
             });
             match merged {
                 Some((fit, patch)) => {
-                    let curved = curved_of(&fit, &patch, concave, limit);
                     for &t in &tris[small] {
                         regions.region_of[t as usize] = (planar + big) as u32;
                     }
-                    regions.curved[big] = curved;
+                    if !mixed {
+                        regions.curved[big] = curved_of(&fit, &patch, concave, limit);
+                    }
                     joined += 1;
                     continue 'rounds;
                 }
@@ -2652,10 +3063,13 @@ mod tests {
     }
 
     /// The units on the torus of a rounded sector of `columns` columns (major radius 19, minor 1, its
-    /// centre on the axis at height 9), and how many of them stay when everything beside the torus is
-    /// loose triangles (the wall found by no other search): the ring where the two meet is then a chain
-    /// of chords.
-    fn units_left_with_a_loose_wall(columns: usize) -> (usize, Option<usize>) {
+    /// centre on the axis at height 9) with everything beside the torus loose triangles (the wall found
+    /// by no other search): the ring where the two meet is then a chain of chords. `f` gets the units,
+    /// the torus, the units on it and the limit of the boundary.
+    fn with_the_torus_units<R>(
+        columns: usize,
+        f: impl FnOnce(&Units, &dyn Fn([f64; 3]) -> f64, Vec<u32>, f64) -> R,
+    ) -> R {
         let triangles = crate::testutil::on_the_plate(&rounded_sector(
             (20.0, FRAC_PI_2, 10.0),
             1.0,
@@ -2685,16 +3099,57 @@ mod tests {
         }
         group.sort_unstable();
         group.dedup();
-        let inside: std::collections::HashSet<u32> = group.iter().copied().collect();
-        let free = |u: u32| !inside.contains(&u);
-        let kept = peel(
-            &units,
-            &free,
-            group.clone(),
-            &torus,
-            regions.boundary_tolerance,
-        );
-        (group.len(), kept.map(|k| k.len()))
+        f(&units, &torus, group, regions.boundary_tolerance)
+    }
+
+    /// How many of the units on the torus stay when everything beside it is loose triangles.
+    fn units_left_with_a_loose_wall(columns: usize) -> (usize, Option<usize>) {
+        with_the_torus_units(columns, |units, torus, group, limit| {
+            let inside: std::collections::HashSet<u32> = group.iter().copied().collect();
+            let free = |u: u32| !inside.contains(&u);
+            let kept = peel(units, &free, group.clone(), torus, limit, limit);
+            (group.len(), kept.map(|k| k.len()))
+        })
+    }
+
+    #[test]
+    fn units_taken_off_the_middle_of_a_face_break_its_outline_and_those_off_its_end_do_not() {
+        // The torus of 36 columns in three bands of units across the tube: without the band in the middle the face is
+        // two pieces (`brep` would give it back), without the first or the last it is one, as it was.
+        with_the_torus_units(36, |units, _, group, _| {
+            let height = |u: u32| {
+                let mut z = 0.0;
+                let mut n = 0.0;
+                units.each_triangle(u, |t| {
+                    let c = units.cx.triangles[t as usize];
+                    z += c
+                        .iter()
+                        .map(|&v| units.cx.positions[v as usize][2])
+                        .sum::<f64>();
+                    n += 3.0;
+                });
+                z / n
+            };
+            let mut by_height = group.clone();
+            by_height.sort_by(|&a, &b| height(a).total_cmp(&height(b)));
+            let third = by_height.len() / 3;
+            let without = |band: std::ops::Range<usize>| -> Vec<u32> {
+                by_height
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, _)| !band.contains(k))
+                    .map(|(_, &u)| u)
+                    .collect()
+            };
+            assert!(!breaks_outline(units, &group, &group));
+            assert!(!breaks_outline(units, &group, &without(0..third)));
+            assert!(!breaks_outline(
+                units,
+                &group,
+                &without(2 * third..by_height.len())
+            ));
+            assert!(breaks_outline(units, &group, &without(third..2 * third)));
+        });
     }
 
     #[test]
@@ -2709,6 +3164,54 @@ mod tests {
         assert!(left > 0 && left < all / 2, "{left} of {all} units");
         let (all, left) = units_left_with_a_loose_wall(90);
         assert_eq!(left, Some(all), "{all} units");
+    }
+
+    /// How many units the neighbourhood of one wall of a prism of `sides` sides takes in: the walls turn by 360 / `sides` degrees.
+    fn units_round_a_wall(sides: usize, scale: f64) -> usize {
+        use crate::testutil::{polygon, prism, turned};
+        let outline = polygon(sides, 5.0 * scale, [0.0, 0.0], 0.0);
+        let triangles = turned(
+            &prism(&outline, 0.0, (4.0 * scale) as f32),
+            [0.4, -0.7, 1.1],
+            [3.0, -2.0, 1.0],
+        );
+        let part = part(&triangles);
+        let regions = grow(&part.mesh, &part.topology);
+        let cx = build_context(
+            &part.mesh,
+            &part.topology,
+            &part.positions,
+            &regions,
+            regions.tolerance,
+        );
+        let planar = regions.planes.len() as u32;
+        let units = Units { cx: &cx, planar };
+        let count = planar as usize + part.mesh.triangles.len();
+        let wall = (0..planar)
+            .find(|&r| cx.tris_of(r).len() == 2)
+            .expect("a wall");
+        neighbourhood(
+            &units,
+            &vec![true; count],
+            &vec![false; count],
+            wall,
+            10_000,
+            false,
+        )
+        .len()
+    }
+
+    #[test]
+    fn a_neighbourhood_crosses_the_edge_of_a_prism_of_eleven_sides_and_not_one_of_nine() {
+        // 32.7 degrees between walls is the turn of a facet of a round surface, 40 is the edge of a chamfer.
+        for scale in [0.1, 1.0, 10.0] {
+            assert_eq!(
+                units_round_a_wall(11, scale),
+                11,
+                "at {scale} times the size"
+            );
+            assert_eq!(units_round_a_wall(9, scale), 1, "at {scale} times the size");
+        }
     }
 
     #[test]
@@ -2759,6 +3262,149 @@ mod tests {
             tolerance,
             3.0 * tolerance
         ));
+    }
+
+    #[test]
+    fn a_big_fillet_that_turns_by_little_is_plausible_where_no_plane_near_fits() {
+        // Sixteen corners about a cylinder of radius 600 that go 0.1 radian round (under MIN_TURN), in two rows.
+        let patch = |scale: f64| Patch {
+            points: (0..16)
+                .map(|k| {
+                    let angle = 0.1 * f64::from(k / 2) / 7.0;
+                    let at = |r: f64| {
+                        [
+                            r * angle.cos(),
+                            r * angle.sin(),
+                            f64::from(k % 2) * 4.0 * scale,
+                        ]
+                    };
+                    at(600.0 * scale)
+                })
+                .collect(),
+            middles: Vec::new(),
+            normals: Vec::new(),
+            weights: Vec::new(),
+            corners: Vec::new(),
+        };
+        for scale in [0.1, 1.0, 10.0] {
+            let cylinder = surface(
+                Family::Cylinder,
+                &[0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 600.0 * scale],
+            );
+            let drawn = |limit: f64| plausible(&cylinder, &patch(scale), limit / 3.0, limit);
+            // The best plane is off by about 0.4 times the size: that is hundreds of a limit of a thousandth of it...
+            assert!(drawn(1e-3 * scale), "at {scale} times the size");
+            // ...a few dozen of a hundredth of it, and a plane that the noise has bent is not told from the surface.
+            assert!(!drawn(1e-2 * scale), "at {scale} times the size");
+        }
+    }
+
+    /// A slab 60 long and 12 high whose top is an arc of 24 sides that sags `sag_limits` limits of the mesh over its
+    /// chord (the limit is found on a first try with the sag of the size), the whole turned and moved: the cylinders found.
+    fn slab_with_a_gentle_arc(
+        scale: f64,
+        sag_limits: f64,
+        angles: [f64; 3],
+    ) -> Vec<(crate::curved::Kind, usize, Curved)> {
+        let (width, facets) = (60.0 * scale, 24);
+        let mesh = |sag: f64| {
+            let radius = width * width / (8.0 * sag);
+            let half = (width / (2.0 * radius)).asin();
+            let mut outline = vec![[0.0, 0.0], [width, 0.0]];
+            for k in 0..=facets {
+                let a = -half + 2.0 * half * f64::from(k) / f64::from(facets);
+                outline.push([
+                    width / 2.0 - radius * a.sin(),
+                    radius * (a.cos() - half.cos()) + 12.0 * scale,
+                ]);
+            }
+            let profile: Vec<[f32; 2]> =
+                outline.iter().map(|p| [p[0] as f32, p[1] as f32]).collect();
+            turned(
+                &crate::testutil::prism(&profile, 0.0, (12.0 * scale) as f32),
+                angles,
+                [35.0, -20.0, 15.0],
+            )
+        };
+        let first = part(&mesh(1.0 * scale));
+        let limit = grow(&first.mesh, &first.topology).boundary_tolerance;
+        let found = found_in(&mesh(sag_limits * limit));
+        found
+            .into_iter()
+            .filter(|f| f.0 == crate::curved::Kind::Cylinder)
+            .collect()
+    }
+
+    #[test]
+    fn a_cylinder_that_turns_by_little_is_found_when_no_plane_near_fits_it_and_is_left_flat_when_one_does()
+     {
+        for (scale, angles) in [
+            (1.0, [0.0; 3]),
+            (0.1, [0.0; 3]),
+            (10.0, [0.0; 3]),
+            (1.0, [0.4, -0.7, 1.1]),
+        ] {
+            // A turn of a tenth of a radian over the chord, under MIN_TURN: hundreds of limits of sag.
+            let found = slab_with_a_gentle_arc(scale, 400.0, angles);
+            assert_eq!(found.len(), 1, "scale {scale}: {found:?}");
+            // And a sag of ten limits is a plane that the noise has bent.
+            assert!(
+                slab_with_a_gentle_arc(scale, 10.0, angles).is_empty(),
+                "scale {scale}"
+            );
+        }
+    }
+
+    /// `count` pins of `sides` sides and radius 5 (times `scale`) on one axis, 10 high and 4 apart, the whole turned and
+    /// moved: the cylinders found.
+    fn pins(
+        scale: f64,
+        sides: u32,
+        count: usize,
+        angles: [f64; 3],
+    ) -> Vec<(crate::curved::Kind, usize, Curved)> {
+        let profile: Vec<[f32; 2]> = (0..sides)
+            .map(|k| {
+                let a = std::f64::consts::TAU * f64::from(k) / f64::from(sides);
+                [
+                    (5.0 * scale * a.cos()) as f32,
+                    (5.0 * scale * a.sin()) as f32,
+                ]
+            })
+            .collect();
+        let mut triangles = Vec::new();
+        for i in 0..count {
+            let z = 14.0 * scale * i as f64;
+            triangles.extend(crate::testutil::prism(
+                &profile,
+                z as f32,
+                (z + 10.0 * scale) as f32,
+            ));
+        }
+        found_in(&turned(&triangles, angles, [35.0, -20.0, 15.0]))
+            .into_iter()
+            .filter(|f| f.0 == crate::curved::Kind::Cylinder)
+            .collect()
+    }
+
+    #[test]
+    fn a_cylinder_that_goes_all_round_is_found_alone_on_its_axis_and_not_beside_another_surface() {
+        for (scale, angles) in [
+            (1.0, [0.0; 3]),
+            (0.1, [0.0; 3]),
+            (10.0, [0.0; 3]),
+            (1.0, [0.4, -0.7, 1.1]),
+        ] {
+            for sides in [24, 48, 96] {
+                let found = pins(scale, sides, 1, angles);
+                assert_eq!(found.len(), 1, "scale {scale}, {sides} sides: {found:?}");
+                // Two pins on one axis: one of them is left to `brep`'s one start of the circles, not both.
+                assert!(
+                    pins(scale, sides, 2, angles).len() < 2,
+                    "scale {scale}, {sides} sides"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3063,6 +3709,34 @@ mod tests {
     }
 
     #[test]
+    fn the_fillets_of_a_chain_of_long_thin_strips_are_a_cylinder_each() {
+        use crate::curved::Kind;
+        // The top edge of a twelve-sided prism, rounded in 9 to 36 facets: every side is a strip many times as long as it is
+        // wide that ends against the next at a mitre with an axis 30 degrees off, so a neighbourhood that crosses the short end
+        // of a facet has two cylinders in it and no one cylinder fits it.
+        for scale in [0.1, 1.0, 10.0] {
+            for steps in [9, 18, 36] {
+                for angles in [[0.0; 3], [0.4, -0.7, 1.1]] {
+                    let prism = crate::testutil::polygon_with_rounded_top(
+                        12,
+                        30.0 * scale,
+                        10.0 * scale,
+                        0.8 * scale,
+                        steps,
+                    );
+                    let shift = [3.0 * scale, -2.0 * scale, 7.0 * scale];
+                    let found = found_in(&turned(&prism, angles, shift));
+                    let cylinders = found.iter().filter(|f| f.0 == Kind::Cylinder).count();
+                    assert_eq!(
+                        cylinders, 12,
+                        "x{scale} {steps} facets turned {angles:?}: {found:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_cone_fitted_through_a_strip_comes_to_its_axis_and_its_angle() {
         // The two rows of corners of a flank a millimetre wide, 500 mm from the origin (the
         // numbers of an f32), from a cone that is nine tenths of a degree off its axis.
@@ -3247,6 +3921,128 @@ mod tests {
         }
     }
 
+    /// A cone, a torus or a sphere that stands where a few facets of `cylinder` are (any family fits a few facets: the
+    /// numbers are of no consequence, a piece is judged by the fit of the two together), whichever `family` is.
+    fn small_piece_like(cylinder: &Curved, family: usize) -> Curved {
+        let Curved::Cylinder(c) = cylinder else {
+            panic!("a cylinder");
+        };
+        match family {
+            0 => Curved::Cone(Cone {
+                apex: std::array::from_fn(|i| c.origin[i] - 1e3 * c.radius * c.axis[i]),
+                axis: c.axis,
+                ref_dir: c.ref_dir,
+                half_angle: 1e-3,
+                base: 1e3 * c.radius,
+                concave: false,
+            }),
+            1 => Curved::Torus(Torus {
+                centre: std::array::from_fn(|i| c.origin[i] + 1e3 * c.radius * c.ref_dir[i]),
+                axis: cross(c.axis, c.ref_dir),
+                ref_dir: c.ref_dir,
+                major: 1e3 * c.radius,
+                minor: c.radius,
+                concave: false,
+            }),
+            _ => Curved::Sphere(Sphere {
+                centre: c.origin,
+                axis: c.axis,
+                ref_dir: c.ref_dir,
+                radius: c.radius,
+                concave: false,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_smaller_piece_of_another_family_is_one_face_with_the_cylinder_that_fits_both() {
+        // The corner of a plate, a quarter cylinder of radius 8 found as a cylinder and, beside it, the last quarter of
+        // its facets found as a cone, a torus or a sphere (a handful of facets fit every family): the corners of the
+        // piece are on the cylinder, and joined they are one face of it. The same at a tenth and ten times the size and
+        // turned about a skew axis. A second cylinder of radius 14 beside a cone is no part of the first.
+        use std::f64::consts::FRAC_PI_2;
+        let side = 30.0;
+        for (scale, angles) in [
+            (1.0, [0.0; 3]),
+            (0.1, [0.0; 3]),
+            (10.0, [0.0; 3]),
+            (1.0, [0.4, -0.7, 1.1]),
+        ] {
+            for family in 0..3 {
+                let c = [side - 8.0, side - 8.0];
+                let arcs = [(c, 8.0, 0.0, FRAC_PI_2, 24usize)];
+                let (part, mut regions, found) =
+                    plate_with_rounded_corner(&arcs, side, scale, angles);
+                let planar = regions.planes.len();
+                let triangles = &found[0];
+                let (most, few) = triangles.split_at(3 * triangles.len() / 4);
+                regions.original = regions.region_of.clone();
+                let cylinder = cylinder_about(c, 8.0, scale, angles, 0.0, 0.0);
+                let small = small_piece_like(&cylinder, family);
+                regions.curved = vec![cylinder, small];
+                for &t in most {
+                    regions.region_of[t as usize] = planar as u32;
+                }
+                for &t in few {
+                    regions.region_of[t as usize] = planar as u32 + 1;
+                }
+                let before = regions.faces();
+                assert_eq!(
+                    merge_fragments(&part.mesh, &part.topology, &mut regions),
+                    1,
+                    "x{scale} {angles:?} family {family}"
+                );
+                assert_eq!(
+                    regions.faces(),
+                    before - 1,
+                    "x{scale} {angles:?} family {family}"
+                );
+                let owner = regions.region_of[triangles[0] as usize];
+                assert!(
+                    triangles
+                        .iter()
+                        .all(|&t| regions.region_of[t as usize] == owner)
+                );
+                let Curved::Cylinder(joined) = regions.curved(owner) else {
+                    panic!("a cylinder: x{scale} {angles:?} family {family}");
+                };
+                // The bigger piece keeps its numbers: a few facets do not move them.
+                assert_eq!(
+                    joined.radius,
+                    8.0 * scale,
+                    "x{scale} {angles:?} family {family}"
+                );
+            }
+            // Beside a cylinder of radius 6, a quarter of the facets of one of radius 14 that it is tangent to, found as a
+            // cone: no surface fits both.
+            let quarter = std::f64::consts::FRAC_PI_4;
+            let (r1, r2) = (6.0f64, 14.0f64);
+            let c2y = side - r2;
+            let c1 = [side - r1, c2y + (r2 - r1) * quarter.sin()];
+            let p1 = [c1[0] + r1 * quarter.cos(), c1[1] + r1 * quarter.sin()];
+            let c2 = [p1[0] - r2 * quarter.cos(), p1[1] - r2 * quarter.sin()];
+            let arcs = [
+                (c1, r1, 0.0, quarter, 16usize),
+                (c2, r2, quarter, 2.0 * quarter, 16usize),
+            ];
+            let (part, mut regions, found) = plate_with_rounded_corner(&arcs, side, scale, angles);
+            let planar = regions.planes.len();
+            regions.original = regions.region_of.clone();
+            let small = small_piece_like(&cylinder_about(c2, r2, scale, angles, 0.0, 0.0), 0);
+            regions.curved = vec![cylinder_about(c1, r1, scale, angles, 0.0, 0.0), small];
+            for (k, triangles) in found.iter().enumerate() {
+                for &t in triangles {
+                    regions.region_of[t as usize] = (planar + k) as u32;
+                }
+            }
+            assert_eq!(
+                merge_fragments(&part.mesh, &part.topology, &mut regions),
+                0,
+                "x{scale} {angles:?}"
+            );
+        }
+    }
+
     #[test]
     fn neighbouring_cylinders_of_two_radii_are_not_joined() {
         // A corner rounded by a cylinder of radius 6 for the first half and one of radius 14 for the second, tangent
@@ -3285,6 +4081,200 @@ mod tests {
                 "x{scale} {angles:?}"
             );
             assert_eq!(regions.faces(), before);
+        }
+    }
+
+    #[test]
+    fn a_countersink_that_the_rough_fit_misses_is_a_cone_by_the_full_fit() {
+        use crate::curved::Kind;
+        use crate::testutil::turn_by;
+        // A 45 degree cone of two millimetres between a bore and a flat top, over 86 degrees, written by zigzags between rows
+        // of corners: the rough fit of a seed leaves it a cone of another angle (60 degrees, its axis ten degrees off) that
+        // most of the corners are not within the limit of, and the full one finds it. At a tenth, one and ten times the
+        // size, turned by angles of no kind, a long way from the origin, and with the rows of corners of three meshes.
+        let angles = [0.3, -0.5, 0.8];
+        let axis = turn_by(angles, [0.0, 0.0, 1.0]);
+        for scale in [0.1, 1.0, 10.0] {
+            for columns in [9usize, 10, 11, 12] {
+                let small: Vec<Tri> = countersink_sector(1.5, columns, 0.0)
+                    .iter()
+                    .map(|t| t.map(|v| v.map(|c| (f64::from(c) * scale) as f32)))
+                    .collect();
+                let found = found_in(&turned(
+                    &small,
+                    angles,
+                    [100.0 * scale, -50.0 * scale, 20.0],
+                ));
+                let cones: Vec<_> = found.iter().filter(|f| f.0 == Kind::Cone).collect();
+                assert_eq!(cones.len(), 1, "{scale} {columns}: {found:?}");
+                let Curved::Cone(c) = &cones[0].2 else {
+                    unreachable!()
+                };
+                assert!(
+                    (c.half_angle.to_degrees() - 45.0).abs() < 0.05,
+                    "{scale} {columns}: {c:?}"
+                );
+                let off = dot(unit(c.axis), axis).abs().acos().to_degrees();
+                assert!(
+                    off < 0.05,
+                    "{scale} {columns}: the axis is {off} degrees off"
+                );
+                // Four strips of 2 * columns + 1 triangles.
+                assert_eq!(
+                    cones[0].1,
+                    4 * (2 * columns + 1),
+                    "{scale} {columns}: {found:?}"
+                );
+            }
+        }
+    }
+
+    /// A sector of an annulus (outer radius 10, `angle` radians) with a bore that has a countersink (a 45 degree cone of two
+    /// millimetres, from radius 2.75 to 4.75), written the way an exporter does: every row of the wall has its own number of
+    /// points along the arc, so the facets zigzag between the rows and nothing but the rows of corners says what the cone is.
+    fn countersink_sector(angle: f64, columns: usize, shift: f64) -> Vec<Tri> {
+        let rows: [Row; 6] = [
+            (2.75, -3.0, columns),
+            (2.75, 0.0, columns + 1),
+            (3.25, 0.5, columns),
+            (3.75, 1.0, columns + 1),
+            (4.25, 1.5, columns),
+            (4.75, 2.0, columns + 1),
+        ];
+        let outer: Vec<Row> = rows.iter().map(|r| (10.0, r.1, columns)).collect();
+        let inward = |m: [f64; 3]| [-m[0], -m[1], 0.0];
+        let outward = |m: [f64; 3]| [m[0], m[1], 0.0];
+        let mut triangles = Vec::new();
+        for pair in rows.windows(2) {
+            triangles.extend(zigzag_strip(angle, (pair[0], pair[1]), &inward));
+        }
+        for pair in outer.windows(2) {
+            triangles.extend(zigzag_strip(angle, (pair[0], pair[1]), &outward));
+        }
+        triangles.extend(zigzag_strip(angle, (rows[0], outer[0]), &|_| {
+            [0.0, 0.0, -1.0]
+        }));
+        triangles.extend(zigzag_strip(angle, (rows[5], outer[5]), &|_| {
+            [0.0, 0.0, 1.0]
+        }));
+        for (theta, sign) in [(0.0, -1.0), (angle, 1.0)] {
+            let aside = [-sign * f64::sin(theta), sign * f64::cos(theta), 0.0];
+            let at = |radius: f64, z: f64| row_point(theta, (radius, z, 1), 1);
+            for pair in rows.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                let quad = [at(a.0, a.1), at(b.0, b.1), at(10.0, b.1), at(10.0, a.1)];
+                triangles.push(facing([quad[0], quad[1], quad[2]], &|_| aside));
+                triangles.push(facing([quad[0], quad[2], quad[3]], &|_| aside));
+            }
+        }
+        turned(&triangles, [0.0; 3], [shift, -shift / 2.0, 20.0])
+    }
+
+    /// What `brep::outline_parts` counts: pieces, rim loops and corners where the outline touches itself.
+    type Counts = (usize, usize, usize);
+
+    /// The units of a block of `size.0` by `size.1` quads of the torus of a rounded sector (columns about the axis, rows
+    /// across the tube, two triangles each), with the quads `cut` (counted from the corner of the block) left out, at
+    /// `columns` columns, at `scale`, turned and moved when `placed`: the units, and the outline of them that
+    /// `brep::outline_parts` counts, and what [`mended`] makes of them (the triangles that are left, their outline).
+    fn a_torus_block(
+        (columns, scale, placed): (usize, f64, bool),
+        size: (usize, usize),
+        cut: &[(usize, usize)],
+    ) -> (Counts, Option<(usize, Counts)>) {
+        let rows = 24;
+        let flat = rounded_sector(
+            (20.0 * scale, FRAC_PI_2, 10.0 * scale),
+            scale,
+            (columns, rows),
+        );
+        let triangles = if placed {
+            turned(
+                &flat,
+                [0.4, -0.7, 1.1],
+                [35.0 * scale, -20.0 * scale, 15.0 * scale],
+            )
+        } else {
+            flat
+        };
+        let part = part(&triangles);
+        assert_eq!(part.mesh.triangles.len(), triangles.len());
+        let regions = grow(&part.mesh, &part.topology);
+        let cx = build_context(
+            &part.mesh,
+            &part.topology,
+            &part.positions,
+            &regions,
+            regions.tolerance,
+        );
+        let units = Units {
+            cx: &cx,
+            planar: regions.planes.len() as u32,
+        };
+        let around = Around::new(&cx);
+        // `rounded_sector` writes 4 triangles (floor, top, two of the wall) and then 2 for each row of every column.
+        let (c0, r0) = (columns / 2 - size.0 / 2, rows / 2 - size.1 / 2);
+        let mut group: Vec<u32> = Vec::new();
+        for i in 0..size.0 {
+            for j in 0..size.1 {
+                if !cut.contains(&(i, j)) {
+                    let first = (c0 + i) * (4 + 2 * rows) + 4 + 2 * (r0 + j);
+                    group.extend([first, first + 1].map(|t| units.of(t as u32)));
+                }
+            }
+        }
+        group.sort_unstable();
+        group.dedup();
+        let outline = |list: &[u32]| {
+            let mut set = std::collections::HashSet::new();
+            let mut tris = Vec::new();
+            for &u in list {
+                units.each_triangle(u, |t| {
+                    set.insert(t);
+                    tris.push(t);
+                });
+            }
+            crate::brep::outline_parts(cx.topology, &tris, |t| set.contains(&t))
+        };
+        let before = outline(&group);
+        let after =
+            mended(&units, &around, &group).map(|kept| (weights_of(&units, &kept), outline(&kept)));
+        (before, after)
+    }
+
+    #[test]
+    fn a_face_whose_rim_touches_itself_is_mended_and_a_hole_or_a_ring_is_not() {
+        // The same blocks of a torus at three tessellations, three sizes, turned and moved: no threshold goes with the mesh.
+        for columns in [18, 36, 90] {
+            for scale in [0.1, 1.0, 10.0] {
+                for placed in [false, true] {
+                    let at = (columns, scale, placed);
+                    // A clean block stays as it is.
+                    assert_eq!(a_torus_block(at, (4, 3), &[]), ((1, 1, 0), None), "{at:?}");
+                    // A notch at a corner and a hole that touch at a vertex: one piece, one loop, one pinched corner.
+                    let (before, after) = a_torus_block(at, (4, 3), &[(0, 0), (1, 1)]);
+                    assert_eq!(before, (1, 1, 1), "{at:?}");
+                    let (units, outline) = after.unwrap_or_else(|| panic!("mended {at:?}"));
+                    assert_eq!(outline, (1, 1, 0), "{at:?}");
+                    assert!((MIN_TRIANGLES..2 * 12).contains(&units), "{units} {at:?}");
+                    // Two pieces that touch at one corner: the one that is kept is clean.
+                    let touching: Vec<(usize, usize)> = (0..4)
+                        .flat_map(|i| (0..4).map(move |j| (i, j)))
+                        .filter(|&(i, j)| (i < 2) != (j < 2))
+                        .collect();
+                    let (before, after) = a_torus_block(at, (4, 4), &touching);
+                    assert_eq!(before, (2, 1, 1), "{at:?}");
+                    assert_eq!(after, Some((8, (1, 1, 0))), "{at:?}");
+                    // Two pieces apart have a loop each: left as they are (a ring of a pin has two).
+                    let (before, after) = a_torus_block(at, (5, 3), &[(2, 0), (2, 1), (2, 2)]);
+                    assert_eq!(before, (2, 2, 0), "{at:?}");
+                    assert_eq!(after, None, "{at:?}");
+                    // A hole is not mended: `brep` takes no curved face with one.
+                    let (before, after) = a_torus_block(at, (3, 3), &[(1, 1)]);
+                    assert_eq!(before, (1, 2, 0), "{at:?}");
+                    assert_eq!(after, None, "{at:?}");
+                }
+            }
         }
     }
 }

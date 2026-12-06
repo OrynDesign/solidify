@@ -346,6 +346,51 @@ pub fn slab_with_top_edge(
     triangles
 }
 
+/// A prism over a regular polygon of `sides` sides about the origin (`radius` to its corners) and `height` tall, its top
+/// edge rounded by `edge` in `steps` facets: every side of it is a cylinder, a strip of `steps` long thin quads, that ends
+/// against the next at a mitre with an axis that turns by a polygon's angle.
+pub fn polygon_with_rounded_top(
+    sides: usize,
+    radius: f64,
+    height: f64,
+    edge: f64,
+    steps: usize,
+) -> Vec<Tri> {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    // The rows of a side: (how far in from the wall, height); a polygon moves in along the bisector of its corner.
+    let rows: Vec<(f64, f64)> = std::iter::once((0.0, 0.0))
+        .chain((0..=steps).map(|j| {
+            let angle = FRAC_PI_2 * j as f64 / steps as f64;
+            (
+                edge * (1.0 - angle.cos()),
+                height - edge + edge * angle.sin(),
+            )
+        }))
+        .collect();
+    let at = |i: usize, row: usize| -> [f32; 3] {
+        let angle = TAU * (i % sides) as f64 / sides as f64;
+        let reach = radius - rows[row].0 / (PI / sides as f64).cos();
+        [
+            (reach * angle.cos()) as f32,
+            (reach * angle.sin()) as f32,
+            rows[row].1 as f32,
+        ]
+    };
+    let top = rows.len() - 1;
+    let mut triangles = Vec::new();
+    for i in 0..sides {
+        let j = i + 1;
+        triangles.push([[0.0, 0.0, 0.0], at(j, 0), at(i, 0)]);
+        triangles.push([[0.0, 0.0, height as f32], at(i, top), at(j, top)]);
+        for row in 0..top {
+            let (a, b, c, d) = (at(i, row), at(j, row), at(j, row + 1), at(i, row + 1));
+            triangles.push([a, b, c]);
+            triangles.push([a, c, d]);
+        }
+    }
+    triangles
+}
+
 /// A box `width` x `depth` x `height` centred on the origin with every edge rounded by
 /// `radius`: six flat faces, twelve strips of a cylinder (one long strip of `steps`
 /// facets each) and eight triangular patches of a sphere (`steps` x `steps`
@@ -515,6 +560,55 @@ pub fn ellipse(n: usize, a: f64, b: f64, centre: [f64; 2], phase: f64) -> Vec<[f
             ]
         })
         .collect()
+}
+
+/// A slab whose right wall is an S: a cylinder of radius `r1` that turns the wall by `turn` radians, then one of radius `r2`
+/// bending the other way that turns it back (tangent to the first where they meet), between straight walls of length `lead`
+/// that continue the S tangentially at both ends. Both arcs are cut in `steps` facets of one angle, as an exporter that
+/// bounds the angle does: the node on the inflection is on the chord that joins its two neighbours, so the last facet of the
+/// first arc and the first of the second lie in one plane. The caps are strips across the slab, one plane each.
+pub fn s_slab(r1: f64, r2: f64, turn: f64, steps: usize, lead: f64, height: f64) -> Vec<Tri> {
+    // The right wall from below, the way up turning by the angle `theta` from the vertical: to the right, then back.
+    let width = r1 + r2;
+    let mut wall: Vec<[f64; 2]> = vec![[width, -lead], [width, 0.0]];
+    let mut at = [width, 0.0];
+    let mut centre = [width + r1, 0.0];
+    for (radius, sign) in [(r1, 1.0), (r2, -1.0)] {
+        if sign < 0.0 {
+            centre = [at[0] - r2 * turn.cos(), at[1] + r2 * turn.sin()];
+        }
+        let from = if sign > 0.0 { 0.0 } else { turn };
+        for k in 1..=steps {
+            let theta = from + sign * turn * k as f64 / steps as f64;
+            at = [
+                centre[0] - sign * radius * theta.cos(),
+                centre[1] + sign * radius * theta.sin(),
+            ];
+            wall.push(at);
+        }
+    }
+    wall.push([at[0], at[1] + lead]);
+    let (z0, z1) = (0.0f32, height as f32);
+    let v = |p: [f64; 2], z: f32| [p[0] as f32, p[1] as f32, z];
+    // The outline counter-clockwise: the right wall up, then the left wall down through a node at every height.
+    let mut outline = wall.clone();
+    outline.extend(wall.iter().rev().map(|p| [0.0, p[1]]));
+    let mut triangles = Vec::new();
+    for i in 0..outline.len() {
+        let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+        triangles.push([v(a, z0), v(b, z0), v(b, z1)]);
+        triangles.push([v(a, z0), v(b, z1), v(a, z1)]);
+    }
+    for pair in wall.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let quad = |z: f32| [v([0.0, a[1]], z), v(a, z), v(b, z), v([0.0, b[1]], z)];
+        let (top, bottom) = (quad(z1), quad(z0));
+        triangles.push([top[0], top[1], top[2]]);
+        triangles.push([top[0], top[2], top[3]]);
+        triangles.push([bottom[0], bottom[2], bottom[1]]);
+        triangles.push([bottom[0], bottom[3], bottom[2]]);
+    }
+    triangles
 }
 
 /// A convex profile (counter-clockwise) extruded from `z0` to `z1`: the caps are

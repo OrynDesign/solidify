@@ -1288,6 +1288,43 @@ impl Brep {
     }
 }
 
+/// The triangles of `of` that `member` keeps and that are not in the largest of the pieces (joined by edges) that they
+/// make up: the first of the largest if several are.
+fn minor_pieces(topology: &Topology, of: &[u32], member: impl Fn(u32) -> bool) -> Vec<u32> {
+    let mut seen = std::collections::HashSet::new();
+    let mut pieces: Vec<Vec<u32>> = Vec::new();
+    for &t0 in of.iter().filter(|&&t| member(t)) {
+        if !seen.insert(t0) {
+            continue;
+        }
+        let (mut piece, mut stack) = (vec![t0], vec![t0]);
+        while let Some(t) = stack.pop() {
+            for (e, _) in topology.sides[t as usize] {
+                let [a, b] = topology.edge_triangles[e as usize];
+                let other = if a == t { b } else { a };
+                if member(other) && seen.insert(other) {
+                    piece.push(other);
+                    stack.push(other);
+                }
+            }
+        }
+        pieces.push(piece);
+    }
+    let largest = pieces.iter().enumerate().fold(0, |best, (k, p)| {
+        if p.len() > pieces[best].len() {
+            k
+        } else {
+            best
+        }
+    });
+    pieces
+        .into_iter()
+        .enumerate()
+        .filter(|&(k, _)| k != largest)
+        .flat_map(|(_, p)| p)
+        .collect()
+}
+
 /// The triangles whose units go back to their flat regions when those of `first` do (see [`Regions::chord_units`]): the
 /// units of curved faces that then stand beside loose triangles by an edge whose middle is off the face by more than
 /// `limit` of it (the check of the chords, on the edges of the mesh), and so on from them, to the end.
@@ -1373,7 +1410,21 @@ fn cascade(
 
 /// How many pieces, loops round the rim and corners where it touches itself the triangles `of` make up, `member` being
 /// the ones that count (a patch with one outline is one piece and one loop, and touches itself nowhere: 2).
-fn outline_count(topology: &Topology, of: &[u32], member: impl Fn(u32) -> bool) -> usize {
+pub(crate) fn outline_count(
+    topology: &Topology,
+    of: &[u32],
+    member: impl Fn(u32) -> bool,
+) -> usize {
+    let (pieces, rims, pinched) = outline_parts(topology, of, member);
+    pieces + rims + pinched
+}
+
+/// The three counts that `outline_count` adds: pieces, rim loops and corners where the outline touches itself.
+pub(crate) fn outline_parts(
+    topology: &Topology,
+    of: &[u32],
+    member: impl Fn(u32) -> bool,
+) -> (usize, usize, usize) {
     use std::collections::{HashMap, HashSet};
     let mut degree: HashMap<u32, usize> = HashMap::new();
     let mut rim: Vec<[u32; 2]> = Vec::new();
@@ -1415,7 +1466,11 @@ fn outline_count(topology: &Topology, of: &[u32], member: impl Fn(u32) -> bool) 
         loops.insert(a, b);
     }
     let rims: HashSet<u32> = degree.keys().map(|&v| root(&mut loops, v)).collect();
-    pieces + rims.len() + degree.values().filter(|&&d| d > 2).count()
+    (
+        pieces,
+        rims.len(),
+        degree.values().filter(|&&d| d > 2).count(),
+    )
 }
 
 /// The surfaces (their numbers in the list of the volumes) to give up so that the rest move the volume
@@ -3514,7 +3569,8 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             touched.sort_unstable();
             touched.dedup();
             // A face whose units that stay have more pieces, loops or pinched corners than it had is no outline for the
-            // loops of the next round (`loop_touches_itself`, a loop that is not one): it goes back whole now.
+            // loops of the next round (`loop_touches_itself`, a loop that is not one): its smaller pieces go back too
+            // when the largest alone has no more than it had, and the face goes back whole when not.
             let mut gone = vec![false; region.len()];
             for &t in &peeled {
                 gone[t as usize] = true;
@@ -3528,9 +3584,18 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             for &r in &touched {
                 let of = &triangles[r as usize];
                 let own = |t: u32| region[t as usize] == r;
-                if outline_count(topology, of, |t| own(t) && !gone[t as usize])
-                    > outline_count(topology, of, own)
+                let kept = |t: u32| own(t) && !gone[t as usize];
+                let before = outline_count(topology, of, own);
+                if outline_count(topology, of, kept) <= before {
+                    continue;
+                }
+                let smaller = minor_pieces(topology, of, kept);
+                let aside: std::collections::HashSet<u32> = smaller.iter().copied().collect();
+                if !smaller.is_empty()
+                    && outline_count(topology, of, |t| kept(t) && !aside.contains(&t)) <= before
                 {
+                    peeled.extend(smaller);
+                } else {
                     bad[r as usize] = true;
                 }
             }
@@ -6649,6 +6714,45 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(count(&|t| t == first || t == apart), 4);
+        }
+    }
+
+    #[test]
+    fn the_pieces_beside_the_largest_are_the_ones_that_a_broken_outline_gives_back() {
+        // A sphere of eight stacks and twelve slices at any size and turned: the cap at the top and a smaller one at
+        // the bottom are two pieces of the triangles that are kept, and the bottom one is what goes back.
+        for (scale, angles) in [
+            (1.0, [0.0; 3]),
+            (0.1, [0.5, -0.9, 1.3]),
+            (10.0, [2.0, 0.3, -1.1]),
+        ] {
+            let sphere: Vec<_> = uv_sphere(8, 12, 1.0)
+                .iter()
+                .map(|t| t.map(|v| v.map(|c| c * scale)))
+                .collect();
+            let mut builder = MeshBuilder::new();
+            for t in turned(&sphere, angles, [3.0, -4.0, 5.0]) {
+                builder.push_triangle(t);
+            }
+            let mesh = builder.finish();
+            let topology = Topology::build(&mesh).unwrap();
+            let all: Vec<u32> = (0..mesh.triangles.len() as u32).collect();
+            let height = |t: u32| {
+                sphere[t as usize]
+                    .iter()
+                    .map(|v| f64::from(v[2]))
+                    .sum::<f64>()
+                    / 3.0
+                    / f64::from(scale)
+            };
+            let kept = |t: u32| height(t) > 0.3 || height(t) < -0.8;
+            let bottom: Vec<u32> = all.iter().copied().filter(|&t| height(t) < -0.8).collect();
+            assert!(!bottom.is_empty());
+            let mut back = minor_pieces(&topology, &all, kept);
+            back.sort_unstable();
+            assert_eq!(back, bottom);
+            // One piece has nothing beside it.
+            assert!(minor_pieces(&topology, &all, |t| height(t) > 0.3).is_empty());
         }
     }
 

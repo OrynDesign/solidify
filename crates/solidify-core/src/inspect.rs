@@ -314,13 +314,35 @@ pub fn analyse_with_fit(model: &LoadedModel, faces: FaceMode, fit: bool) -> Resu
     analysed(model, faces, fit, crate::solid::FIT_BUDGET_SHARES)
 }
 
-/// [`analyse_with_fit`] for `--nurbs` (see [`Analysis::export_nurbs`]): fitting may add what it could before
-/// the cap of a chord was its budget, so that the faces that the patches are made beside do not change.
+/// [`analyse_with_fit`] for `--nurbs` (see [`Analysis::export_nurbs`]): the faces that fitting finds are judged with one
+/// share of the budget, which is what fitting was let add before and what the patches of `--nurbs` were first made
+/// beside, and with the normal budget where that leaves clearly fewer faces. The second search is made only where
+/// triangles are left loose: a wider budget takes in what the first one leaves.
 ///
 /// # Errors
 /// The same as [`analyse`].
 pub fn analyse_for_nurbs(model: &LoadedModel, faces: FaceMode, fit: bool) -> Result<Analysis> {
-    analysed(model, faces, fit, crate::solid::FIT_BUDGET_SHARES_NURBS)
+    let narrow = analysed(model, faces, fit, crate::solid::FIT_BUDGET_SHARES_NURBS)?;
+    if !fit || narrow.totals().patches == 0 {
+        return Ok(narrow); // the budget is that of fitting, and a wider one takes in loose triangles: nothing to choose
+    }
+    let wide = analysed(model, faces, fit, crate::solid::FIT_BUDGET_SHARES)?;
+    Ok(
+        if wide_is_clearly_fewer(wide.totals().faces, narrow.totals().faces) {
+            wide
+        } else {
+            narrow
+        },
+    )
+}
+
+/// Is the search with the normal budget clearly fewer faces than the one with one share? A wider budget takes in the
+/// faces that fitting finds with more deviation and gives back whole the thin ones that this deviation passes (the
+/// two builds differ in what is found, not by a few faces), so, as for the build with the coarser tolerance of a
+/// rounded file (`planar::MIN_GAIN`), a build is taken where it is clearly fewer faces: a gain of a few in a hundred
+/// is not worth the other faces that come with it.
+fn wide_is_clearly_fewer(wide: usize, narrow: usize) -> bool {
+    wide as f64 <= crate::planar::MIN_GAIN * narrow as f64
 }
 
 fn analysed(model: &LoadedModel, faces: FaceMode, fit: bool, shares: f64) -> Result<Analysis> {
@@ -1335,11 +1357,11 @@ mod tests {
     }
 
     #[test]
-    fn nurbs_keeps_the_faces_that_fitting_made_before_it_was_let_add_two_shares() {
+    fn nurbs_takes_the_normal_budget_only_where_it_leaves_clearly_fewer_faces() {
         use crate::testutil::{counterbore_beside_countersink, turned};
-        // The countersink whose corners are off by 2.5 shares, turned about a skew axis: nine faces where fitting may
-        // add what a chord of the search without it may be off, 41 recognised (the rest triangles) where it may add
-        // one share, which is what `--nurbs` keeps (its patches are made beside the faces that it gets).
+        // The countersink whose corners are off by 2.5 shares, turned about a skew axis: nine faces where fitting may add
+        // what a chord of the search without it may be off, 41 where it may add one share: clearly fewer, so `--nurbs`
+        // takes the nine; and a few faces fewer in a hundred are not a gain.
         let part = turned(
             &counterbore_beside_countersink(1e-3),
             [0.4, -0.7, 1.1],
@@ -1348,7 +1370,10 @@ mod tests {
         let model = model_of(&part);
         let wide = analyse_with_fit(&model, FaceMode::Aligned, true).unwrap();
         let nurbs = analyse_for_nurbs(&model, FaceMode::Aligned, true).unwrap();
-        assert_eq!((wide.faces().len(), nurbs.faces().len()), (9, 41));
+        assert_eq!((wide.faces().len(), nurbs.faces().len()), (9, 9));
+        assert!(wide_is_clearly_fewer(79, 100));
+        assert!(!wide_is_clearly_fewer(81, 100));
+        assert!(!wide_is_clearly_fewer(100, 100));
     }
 
     #[test]

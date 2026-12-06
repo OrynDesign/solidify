@@ -5,7 +5,7 @@
 
 """The analyser of the report of the kit 10 (or of the kit 9, filtered to the `c-chain` places): did our file work in Fusion where the CAD original works?
 
-    an10.py REPORT.json [--originals REPORT9.json] [--before REPORT_BEFORE.json] [--targets KIT/targets] [--stratum c-chain|all]
+    an10.py REPORT.json [--originals REPORT9.json] [--before REPORT_BEFORE.json] [--targets KIT/targets] [--stratum c-chain|all] [--round NAME=REPORT:TARGETS ...] [--control NAME]
 
 THE INDICATOR, for each operation (`chamfer0.2` on the tangent chain, `chamfer0.2_single` on the edge alone, `fillet1`): the places where the original works and ours works too, over the
 places where the original works (a hang counts as a failure; a test left out, `skipped`, is counted apart: the fillet that the probe skips where both chamfers failed would have mostly
@@ -18,7 +18,11 @@ against that of the original, with the indicator for each case.
 `--before` (another report of this kit, or the round 9): the same places in both (the id `@E12` of the `why`), the transitions of OUR file operation by operation, failed to worked and worked
 to failed, where the original works in both; and the control, the original itself in the two reports (the same file, the same place: it must give the same). The pairing is checked: the original's
 edge of a place must be at the same point in both reports, else it stops with status 2 and no tables; `--targets` also checks, as `fusion_pairs.py` does, that the `why` of the report is the
-kit's own at the index the report gives it. Exit status 0; 2 if a report cannot be read or the pairing is off."""
+kit's own at the index the report gives it.
+
+`--round` (repeated, in order), `--control`: the join of the rounds by the POSITION of the original's edge (`join_rounds.py`, which says how), this report being the last round `now` (its `--targets` give
+the positions): the ids and the strata of the places change from kit to kit, the edge of the CAD does not. THE SHELL (`shell0.5` on a face, the faces of the kit's battery): ours ok of tried by part and
+the pairs at the same face as the original (the original from `--originals` where the kit has none), with the pairs where only ours fails. Exit status 0; 2 if a report cannot be read or the pairing is off."""
 import argparse
 import collections
 import json
@@ -29,33 +33,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import fusion_pairs as fp  # noqa: E402
 import fusion_survey as fs  # noqa: E402
+import join_rounds as jr  # noqa: E402
+from join_rounds import OPS, collect, kind_of, read  # noqa: E402,F401  (reading a report and the order of the operations: the join's, one place for them)
 
-OPS = ("chamfer0.2", "chamfer0.2_single", "fillet1")  # the order of the tables; any other test of an edge that the report has follows
 LADDER = re.compile(r"k-ladder-(exact|chords|arcs|lines)-(convex|concave|straight)-(x|n\d+|k\d+)$")  # the name of a file of the ladder (ladder.py)
 SAME_POINT = 1e-4  # mm: the original's edge of a place is at the same point in two reports of the same file (Fusion reads it back the same)
-
-
-def read(path):
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
-
-
-def kind_of(why, word):
-    """The kind that the `why` of a target says for `word` (`nostro` = ours, `originale`): `c-chain @E1: nostro line (catena di 7), originale arc` gives `line` and `arc`."""
-    m = re.search(r"%s (\w+)" % word, why)
-    return m.group(1) if m else "?"
-
-
-def collect(report):
-    """{(part, variant): {id: {"why", "stratum", "ops": {op: outcome}, "chain", "mid"}}} for the edge targets of a report."""
-    out = collections.defaultdict(dict)
-    for m in report["models"]:
-        for rec in m.get("sample", {}).get("edges", []):
-            why = (rec.get("target") or {}).get("why") or ""
-            for i in fp.PLACE.findall(why):
-                out[fs.split(m["file"])][i] = {"why": why, "stratum": why.split(" @")[0], "ops": {op: fp.outcome(rec, op) for op in rec.get("tests") or {}},
-                                               "chain": rec.get("chain"), "mid": rec.get("mid_mm")}
-    return out
 
 
 def pairs(data, stratum):
@@ -171,17 +153,42 @@ def transitions(before, data, stratum):
     return "\n".join(out)
 
 
+def shell(faces):
+    """The shell (`shell0.5`: the face is removed and the body hollowed) of ours against the original at the same face (`faces`: `fusion_pairs.places` of the report, the original's faces completed from
+    another report), by part: ours ok of tried, then the pairs (both tried) both ok / ONLY ours fails / only the original fails / both fail. '' if the report has no test of the shell."""
+    rows, total = [], collections.Counter()
+    for op in sorted({op for d in faces.values() for r in d["faces"].values() for op in r["ops"] if op.startswith("shell")}):
+        for (part, variant), d in sorted(faces.items()):
+            tried = {i: r["ops"][op] for i, r in d["faces"].items() if variant == "ours" and r["ops"].get(op) in fp.DONE}
+            theirs = faces.get((part, "original"), {"faces": {}})["faces"]
+            c = collections.Counter(fp.pair_class(o, theirs[i]["ops"].get(op)) for i, o in tried.items() if i in theirs and theirs[i]["ops"].get(op) in fp.DONE)
+            if tried:
+                rows.append([op, part, "%d/%d" % (sum(o == "ok" for o in tried.values()), len(tried)), sum(c.values()), c["both ok"], c["ONLY"], c["ref only"], c["both failed"]])
+                total.update(c, ok=sum(o == "ok" for o in tried.values()), tried=len(tried))
+    if not rows:
+        return ""
+    n = sum(total[k] for k in ("both ok", "ONLY", "ref only", "both failed"))
+    rows.append(["ALL", "", "%d/%d" % (total["ok"], total["tried"]), n, total["both ok"], total["ONLY"], total["ref only"], total["both failed"]])
+    return ("E. THE SHELL: ours ok of tried per part, and at the same faces as the original (pairs where both were tried; ONLY = ours fails where the original works): ONLY %s\n" % fp.fmt(total["ONLY"], n)
+            + fs.table(rows, ["test", "part", "ours ok", "pairs", "both ok", "ONLY", "orig only", "both failed"]))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("report")
     ap.add_argument("--originals", help="a report that has the `__original` files of the places (the round 9), for a kit that has only ours")
+    ap.add_argument("--round", action="append", default=[], metavar="NAME=REPORT:TARGETS[:TARGETS]", help="a round before this report, for the join by position (`join_rounds.py`); this report is the round `now`")
+    ap.add_argument("--control", help="the round of `--round` whose original is the original of every round")
     ap.add_argument("--before")
     ap.add_argument("--targets", help="the kit's targets/ folder: checks the pairing of every target against the kit's JSON")
     ap.add_argument("--stratum", default="c-chain", help="the places of this stratum (the label of the why); `all` for every place (default c-chain)")
     a = ap.parse_args(argv)
+    if a.round and not a.targets:
+        ap.error("--round needs --targets: the kit's folder gives the position of the places of this report")
     try:
         reports = [read(p) for p in (a.report, a.before) if p]
-        originals = collect(read(a.originals)) if a.originals else {}
+        originals = read(a.originals) if a.originals else {"models": []}
+        rounds = [jr.parse(s) for s in a.round]
     except (OSError, ValueError) as ex:
         print("cannot read the report: %s" % ex, file=sys.stderr)
         return 2
@@ -191,7 +198,11 @@ def main(argv=None):
             print("THE PAIRING IS OFF: %d targets whose `why` in the report is not the kit's at index - 1 (first: %s). No tables." % (len(bad), bad[0]))
             return 2
     data = collect(reports[0])
-    for (part, variant), d in originals.items():  # the places of ours that the report has: the original's record of the other report
+    faces = fp.places(reports[0])[0]
+    for (part, variant), d in fp.places(originals)[0].items():  # the faces of the original in the other report, for the shell
+        if variant == "original" and (part, "ours") in faces and (part, "original") not in faces:
+            faces[part, "original"] = {"faces": {i: d["faces"][i] for i in faces[part, "ours"]["faces"] if i in d["faces"]}}
+    for (part, variant), d in collect(originals).items():  # the places of ours that the report has: the original's record of the other report
         if variant == "original" and (part, "ours") in data and (part, "original") not in data:
             data[part, "original"] = {i: d[i] for i in data[part, "ours"] if i in d}
     off = [(p, i) for p, i, o, g in pairs(data, "all") if o["stratum"] != g["stratum"]]
@@ -210,7 +221,9 @@ def main(argv=None):
             print("THE PAIRING IS OFF: %d places whose original's edge is not at the same point in the two reports (first: %s %s). No tables." % (len(bad), *bad[0]))
             return 2
         sections.append(transitions(before, data, a.stratum))
-    print(head + "\n\n" + "\n\n".join(x for x in sections + [ladder(data)] if x))
+    if rounds:
+        sections.append(jr.section(rounds + [("now", reports[0], [a.targets])], a.control, a.stratum))
+    print(head + "\n\n" + "\n\n".join(x for x in sections + [shell(faces), ladder(data)] if x))
     return 0
 
 

@@ -29,23 +29,24 @@
 //! for what they spend of the budget of area and of volume of the part ([`MAX_AREA_BUDGET`] and [`MAX_VOLUME_BUDGET`])
 //! first, until the budgets are spent.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::Analysis;
 use crate::blend::{self, Field, MAX_NEIGHBOURS, Strip};
 use crate::blend_surface;
 use crate::brep::{Brep, Curve, Face, Loop, Oriented, Surface};
+use crate::inspect::Owner;
 use crate::mesh::Mesh;
 use crate::nurbs::{
     BSplineSurface, BYTES_PER_CONTROL_POINT, BYTES_PER_FACE, BYTES_PER_LOOP_EDGE,
     BYTES_PER_SURFACE, Edge, EdgeShape, LocalPatch, MAX_OFFSET, MOST_POINTS, Outcome, PatchStudy,
     Plane, Reach, Shape, Skip, StudyOptions, Survey, check_at_the_knots, claim_faces, cut_region,
-    faces_across, fit_with_edges, plane_faces,
+    faces_across, fit_with_edges, plane_faces, plane_of, wall_faces,
 };
 use crate::precision::noise_bound;
 use crate::spline::BSpline;
 use crate::topology::Topology;
-use crate::validate::{cross, dot, norm, sub};
+use crate::validate::{DisjointSets, cross, dot, norm, sub};
 
 /// The points of an edge, besides its ends, that its distance from the surface is measured at.
 const EDGE_POINTS: usize = 8;
@@ -179,6 +180,11 @@ struct World<'a> {
     topology: Topology,
     /// The plane of every flat face that is no facet of a curved surface.
     planes: Vec<Option<Plane>>,
+    /// The same with the walls added: the flat faces that the survey counts as facets but are walls ([`wall_faces`]), whose
+    /// planes a patch is made against only where it was made without them ([`place`]).
+    planes_with_walls: Vec<Option<Plane>>,
+    /// The flat faces that are walls.
+    walls: Vec<bool>,
     /// The size of the mesh, its diameter ([`crate::precision::diameter`]): the same turned or moved.
     size: f64,
     /// The area of the mesh and its volume.
@@ -225,6 +231,12 @@ impl<'a> World<'a> {
             volume += dot(sub(a, centre), cross(sub(b, centre), sub(c, centre))) / 6.0;
         }
         let topology = Topology::build(mesh).expect("the survey was made of it");
+        let walls = wall_faces(analysis, &topology, options);
+        let planes = plane_faces(analysis, options);
+        let mut planes_with_walls = planes.clone();
+        for (face, _) in walls.iter().enumerate().filter(|(_, wall)| **wall) {
+            planes_with_walls[face] = plane_of(analysis, face);
+        }
         World {
             brep,
             analysis,
@@ -234,12 +246,23 @@ impl<'a> World<'a> {
             sag: facet_sags(mesh, &topology, options.crease_degrees.to_radians()),
             noise: noise_bound(&mesh.vertices).max(0.5 * mesh.resolution),
             topology,
-            planes: plane_faces(analysis, options),
+            planes,
+            planes_with_walls,
+            walls,
             size: crate::precision::diameter(&mesh.vertices),
             area,
             volume: volume.abs(),
             shape: Shape::of(mesh),
             deviation: brep.vertex_distance.iter().copied().fold(0.0, f32::max),
+        }
+    }
+
+    /// The planes of the flat faces that a patch is made against: with the walls where it was made without them.
+    fn planes_of(&self, without_walls: bool) -> &[Option<Plane>] {
+        if without_walls {
+            &self.planes_with_walls
+        } else {
+            &self.planes
         }
     }
 
@@ -255,7 +278,8 @@ impl<'a> World<'a> {
 ///
 /// `options` are those the survey was made with, and `analysis` the analysis it was made of (the faces of the
 /// B-rep are those of its triangles, moved by [`crate::Mesh::offset`]). A patch that fails for a reason that smaller
-/// pieces may not have is cut into pieces and they are tried in its place; of the surfaces that result, those that take
+/// pieces may not have is cut into pieces and they are tried in its place, or tried without the walls that it holds
+/// ([`wall_faces`]), whichever takes more faces off the file; of the surfaces that result, those that take
 /// the most faces off the file for what they spend of the budgets of area and of volume are the ones that are written.
 pub(crate) fn with_nurbs(
     brep: &Brep,
@@ -278,6 +302,7 @@ pub(crate) fn with_nurbs(
                 &patch.triangles,
                 Some(&patch.study),
                 0,
+                false,
                 &mut placed,
                 &mut kept,
             );
@@ -443,12 +468,14 @@ fn note(kept: &mut Vec<(String, usize, usize)>, why: &str, triangles: usize) {
 
 /// The patch of `triangles` (ascending) as a replacement put in `found`; or, if it fails for a reason that smaller
 /// pieces may not have, the replacements of its pieces; or the reason, counted in `kept`. The survey studied the
-/// patches it made (`study`), and the pieces of a patch that was cut are not studied but tried at once.
+/// patches it made (`study`), and the pieces of a patch that was cut are not studied but tried at once. `peeled` says that
+/// the patch is what was left of one that held walls, whose planes its outline runs against.
 fn place(
     world: &World,
     triangles: &[u32],
     study: Option<&PatchStudy>,
     cuts: usize,
+    peeled: bool,
     found: &mut Vec<Replacement>,
     kept: &mut Vec<(String, usize, usize)>,
 ) {
@@ -460,30 +487,114 @@ fn place(
             Err(Why::stay("it would not make the file smaller"))
         }
         None if triangles.len() < options.min_triangles => Err(Why::stay("too small")),
-        Some(Outcome::Fitted(_)) | None => replacement(world, triangles, study),
+        Some(Outcome::Fitted(_)) | None => replacement(world, triangles, study, peeled),
     };
     let why = match result {
         Ok(r) => return found.push(r),
         Err(why) => why,
     };
     if why.cut && cuts < options.max_cuts && triangles.len() >= 2 * options.min_triangles {
-        let reach = Reach::Fraction(CUT_REACH);
-        let cut = cut_region(&world.topology, &world.shape, triangles, options, reach);
-        let pieces = claim_faces(world.analysis, cut);
-        if pieces.len() > 1 {
-            // The pieces that touch are joined again where the two together are one surface that passes the checks, so that the
-            // cut leaves the creases that the part needs and no more.
-            let first = found.len();
-            for piece in &pieces {
-                place(world, piece, None, cuts + 1, found, kept);
-            }
-            let mut written: Vec<Replacement> = found.drain(first..).collect();
-            join(world, &mut written);
-            found.append(&mut written);
+        // A patch that holds walls (flat faces that are no facets of the surface) is tried without them as well as cut: what is
+        // left of the one is the surface alone, with the walls for the planes that its outline runs against, and the cut keeps
+        // the walls in the surface and the creases between the pieces. Whichever takes more faces off the file is kept; the cut
+        // when they take as many.
+        let taken = |made: &[Replacement]| {
+            made.iter().map(|r| r.faces.len()).sum::<usize>() as isize - made.len() as isize
+        };
+        let without = peel(world, triangles, cuts);
+        let cut = cut_in_pieces(world, triangles, cuts, peeled);
+        if let Some((mut made, mut left)) = without
+            .into_iter()
+            .chain(cut)
+            .max_by_key(|(made, _)| taken(made))
+        {
+            found.append(&mut made);
+            kept.append(&mut left);
             return;
         }
     }
     note(kept, &why.text, triangles.len());
+}
+
+/// What [`place`] makes of a patch: the replacements, and the reasons that what stays does.
+type Placed = (Vec<Replacement>, Vec<(String, usize, usize)>);
+
+/// What the pieces of `triangles` that are left without its walls come to, when that is at least one replacement.
+fn peel(world: &World, triangles: &[u32], cuts: usize) -> Option<Placed> {
+    let mut placed = Placed::default();
+    for piece in without_walls(world, triangles) {
+        place(
+            world,
+            &piece,
+            None,
+            cuts + 1,
+            true,
+            &mut placed.0,
+            &mut placed.1,
+        );
+    }
+    (!placed.0.is_empty()).then_some(placed)
+}
+
+/// What the pieces of `triangles` cut apart come to, if it can be cut into more than one. The pieces that touch are joined
+/// again where the two together are one surface that passes the checks, so that the cut leaves the creases that the part needs
+/// and no more.
+fn cut_in_pieces(world: &World, triangles: &[u32], cuts: usize, peeled: bool) -> Option<Placed> {
+    let reach = Reach::Fraction(CUT_REACH);
+    let cut = cut_region(
+        &world.topology,
+        &world.shape,
+        triangles,
+        world.options,
+        reach,
+    );
+    let pieces = claim_faces(world.analysis, cut);
+    if pieces.len() < 2 {
+        return None;
+    }
+    let mut placed = Placed::default();
+    for piece in &pieces {
+        place(
+            world,
+            piece,
+            None,
+            cuts + 1,
+            peeled,
+            &mut placed.0,
+            &mut placed.1,
+        );
+    }
+    join(world, &mut placed.0, peeled);
+    Some(placed)
+}
+
+/// The pieces of `triangles` (ascending) that are left when its walls are taken out ([`wall_faces`]): each a set of triangles
+/// that touch by their edges, with no fewer than a patch needs. No piece where it holds no wall.
+fn without_walls(world: &World, triangles: &[u32]) -> Vec<Vec<u32>> {
+    let wall =
+        |t: u32| matches!(world.analysis.owner(t as usize), Owner::Face(i) if world.walls[i]);
+    if !triangles.iter().any(|&t| wall(t)) {
+        return Vec::new();
+    }
+    let rest: Vec<u32> = triangles.iter().copied().filter(|&t| !wall(t)).collect();
+    let mut sets = DisjointSets::new(rest.len());
+    for (i, &t) in rest.iter().enumerate() {
+        for &(edge, _) in &world.topology.sides[t as usize] {
+            let [x, y] = world.topology.edge_triangles[edge as usize];
+            let other = if x == t { y } else { x };
+            if let Ok(j) = rest.binary_search(&other) {
+                sets.union(i as u32, j as u32);
+            }
+        }
+    }
+    let mut pieces: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for (i, &t) in rest.iter().enumerate() {
+        pieces.entry(sets.find(i as u32)).or_default().push(t);
+    }
+    pieces
+        .into_values()
+        .filter(|piece| piece.len() >= world.options.min_triangles)
+        .collect()
 }
 
 /// How many edges of the mesh lie between the triangles `a` and the triangles `b` (each ascending).
@@ -503,10 +614,10 @@ fn edges_between(world: &World, a: &[u32], b: &[u32]) -> usize {
 /// The patch of the triangles of the replacements `a` and `b` as a replacement, if it passes every check of [`replacement`] and
 /// its edges are no farther from its surface than those of either: what the file declares is four times the largest of those
 /// distances, and a join does not raise it.
-fn joined(world: &World, a: &Replacement, b: &Replacement) -> Option<Replacement> {
+fn joined(world: &World, a: &Replacement, b: &Replacement, peeled: bool) -> Option<Replacement> {
     let mut all = [a.members.as_slice(), b.members.as_slice()].concat();
     all.sort_unstable();
-    replacement(world, &all, None)
+    replacement(world, &all, None, peeled)
         .ok()
         .filter(|r| r.edge_distance <= a.edge_distance.max(b.edge_distance))
 }
@@ -515,7 +626,7 @@ fn joined(world: &World, a: &Replacement, b: &Replacement) -> Option<Replacement
 /// the patch of the two is a replacement in its turn: the edge between two surfaces fitted apart is a crease of a fraction of
 /// a degree in the file where the part has none, and every flat face within two faces of it is next to a joint that is not
 /// exact. As many tries as there are pieces, and none twice for the same two.
-fn join(world: &World, written: &mut Vec<Replacement>) {
+fn join(world: &World, written: &mut Vec<Replacement>, peeled: bool) {
     let key = |r: &Replacement| (r.members[0], r.members.len());
     let mut failed = Vec::new();
     for _ in 0..written.len() {
@@ -532,7 +643,7 @@ fn join(world: &World, written: &mut Vec<Replacement>) {
         let Some(((a, b), _)) = pairs.max_by_key(|&(_, n)| n) else {
             return;
         };
-        match joined(world, &written[a], &written[b]) {
+        match joined(world, &written[a], &written[b], peeled) {
             Some(r) => {
                 written[a] = r;
                 written.remove(b);
@@ -573,6 +684,7 @@ fn replacement(
     world: &World,
     triangles: &[u32],
     studied: Option<&PatchStudy>,
+    peeled: bool,
 ) -> Result<Replacement, Why> {
     let (brep, mesh, options) = (world.brep, world.analysis.mesh(), world.options);
     let patch = LocalPatch::new(mesh, triangles);
@@ -629,7 +741,8 @@ fn replacement(
     }
 
     // The same fit and the same runs as the survey's, in the frame of the file.
-    let across = faces_across(world.analysis, &world.topology, triangles, &world.planes);
+    let flat_faces = world.planes_of(peeled);
+    let across = faces_across(world.analysis, &world.topology, triangles, flat_faces);
     // The fit that the survey made, which is what this one would give from the same input, or a new one.
     let (fitted, runs) = match studied.and_then(|study| study.fitted.as_deref()) {
         Some((fit, runs)) => (fit.clone(), runs.clone()),
@@ -637,7 +750,7 @@ fn replacement(
             fit_with_edges(&patch, options, &across).map_err(|skip| Why::cut(skip.to_string()))?
         }
     };
-    let planes = planes_not_crossed(world, &runs, &patch);
+    let planes = planes_not_crossed(world, flat_faces, &runs, &patch);
     let reach = spread(
         &fitted.surface,
         &fitted.uv,
@@ -1349,13 +1462,18 @@ fn facet_sags(mesh: &Mesh, topology: &Topology, crease: f64) -> Vec<f64> {
 /// patch is on (`1.0` or `-1.0`), for those that the mesh does not cross: all its vertices are on one side, or on it to
 /// within a tolerance, and some are off it by more. A patch that bends across a plane, or lies in it, says nothing about
 /// which side its surface is to stay on.
-fn planes_not_crossed(world: &World, runs: &[Edge], patch: &LocalPatch) -> Vec<(Plane, f64)> {
+fn planes_not_crossed(
+    world: &World,
+    flat_faces: &[Option<Plane>],
+    runs: &[Edge],
+    patch: &LocalPatch,
+) -> Vec<(Plane, f64)> {
     let tolerance = world.options.tolerance;
     let mut faces: Vec<usize> = runs.iter().filter_map(|run| run.face).collect();
     faces.sort_unstable();
     faces.dedup();
     let mut planes = Vec::new();
-    for plane in faces.iter().filter_map(|&f| world.planes[f]) {
+    for plane in faces.iter().filter_map(|&f| flat_faces[f]) {
         let off = patch
             .positions
             .iter()
@@ -2028,7 +2146,7 @@ fn rebuild(brep: &Brep, replacements: &[Replacement]) -> Brep {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nurbs::testing::{bumped_plate, moved, rippled_block};
+    use crate::nurbs::testing::{bumped_plate, moved, plate_with_ramp, rippled_block};
     use crate::step::testkit::{StepFile, verify};
     use crate::testutil::{TempFile, Tri, model_of, unit_cube};
     use crate::{ExportOptions, FaceMode, analyse, analyse_with_fit};
@@ -2775,12 +2893,13 @@ mod tests {
     fn the_pieces_of_a_cut_that_one_surface_holds_together_are_one_face_again() {
         // The top of this block needs about 200 control points at a tolerance of 8e-3 and a surface may have a hundred: it is
         // cut, and the pieces were as many faces, with a crease of a fraction of a degree between each two of them (eight for
-        // this mesh, seven for a finer one, five for a coarser): the pieces that one surface holds are one face again, as far as
-        // that does not take its edges farther from it than they were (five, five and four faces).
+        // this mesh, seven for a finer one, five for a coarser, with three cuts at most): the pieces that one surface holds are
+        // one face again, as far as that does not take its edges farther from it than they were (six, five and four faces: the
+        // fourth cut of this mesh makes a sixth face of 24 triangles that three left loose, and the file has 23 faces fewer).
         let (size, tolerance, limit) = ((40.0, 32.0), 8e-3, 100);
         let part = rippled_block(24, 20, size);
         let base = made_within(&part, tolerance, limit);
-        assert!(base.replaced <= 5, "{base:?}");
+        assert!(base.replaced <= 6, "{base:?}");
         assert!(base.triangles * 4 >= 2 * 24 * 20 * 3, "{base:?}");
         for (scale, turn, shift) in put_through() {
             let again = made_within(&moved(&part, scale, turn, shift), tolerance * scale, limit);
@@ -2869,6 +2988,67 @@ mod tests {
         );
         assert_eq!(patches.replaced, 0, "{patches:?}");
         assert_eq!(untimed(&text), untimed(&plain_file(&part)));
+    }
+
+    /// A free top that ends in a flat ramp (a flat face of `ny + 1` triangles, many times longer than the cells of the top).
+    fn ramped() -> (Vec<Tri>, usize, f64) {
+        let (nx, ny) = (36, 10);
+        (
+            plate_with_ramp(nx, ny, (40.0, 12.0), 0.35),
+            2 * nx * ny,
+            3e-3,
+        )
+    }
+
+    #[test]
+    fn a_free_top_that_ends_in_a_flat_ramp_is_one_face_and_the_ramp_stays_flat() {
+        // The ramp is a flat face of a dozen triangles that bends 19 degrees from the top, so the survey counts it among the
+        // facets of the top: no surface follows it, and the patch is cut around it into pieces. The ramp is a wall, not a
+        // facet (its triangles are many times longer than those of the top), and with it out of the patch the top is one face.
+        let (part, top, tolerance) = ramped();
+        // one cut is all that the writer is given here: the walls come out of the patch in one step, where a cut leaves the
+        // ramp in a piece with the top around it
+        let study = StudyOptions {
+            tolerance,
+            max_cuts: 1,
+            ..StudyOptions::default()
+        };
+        let (text, report, patches) = nurbs_file(&part, &study);
+        assert_eq!(
+            (patches.replaced, patches.triangles),
+            (1, top),
+            "{patches:?}"
+        );
+        // the top, the ramp, the bottom and three walls
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.nurbs, found.faces), (1, 6), "{report:?}");
+        assert!(report.bytes < plain_file(&part).len() as u64 / 4);
+        // the same part with the ramp for a facet: the top is cut, and the piece with the ramp in it stays as triangles
+        let facets = StudyOptions {
+            max_facet_scale: f64::INFINITY,
+            ..study
+        };
+        let (_, _, cut) = nurbs_file(&part, &facets);
+        assert!(cut.triangles < top, "{cut:?}");
+    }
+
+    #[test]
+    fn the_ramp_is_a_wall_whatever_the_size_the_place_and_the_mesh_of_the_part() {
+        let (part, top, tolerance) = ramped();
+        let base = made(&part, tolerance);
+        assert_eq!((base.replaced, base.triangles), (1, top), "{base:?}");
+        for (scale, turn, shift) in put_through() {
+            let again = made(&moved(&part, scale, turn, shift), tolerance * scale);
+            assert_eq!(again, base, "scale {scale}, turn {turn:?}, shift {shift:?}");
+        }
+        for nx in [28, 48] {
+            let mesh = made(&plate_with_ramp(nx, 10, (40.0, 12.0), 0.35), tolerance);
+            assert_eq!(
+                (mesh.replaced, mesh.triangles),
+                (1, 20 * nx),
+                "{nx}: {mesh:?}"
+            );
+        }
     }
 
     /// The real models that have patches the library fits, converted with `--nurbs`: the faces on B-spline

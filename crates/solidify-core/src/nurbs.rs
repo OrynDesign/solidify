@@ -37,7 +37,9 @@ pub(crate) use boundary::Plane;
 pub(crate) use check::check_at_the_knots;
 pub(crate) use study::{LocalPatch, MAX_OFFSET, fit_with_edges};
 pub(crate) use surface::{BSplineSurface, DEGREE, MOST_POINTS};
-pub(crate) use survey::{Reach, Shape, claim_faces, cut_region, faces_across, plane_faces};
+pub(crate) use survey::{
+    Reach, Shape, claim_faces, cut_region, faces_across, plane_faces, plane_of, wall_faces,
+};
 
 pub use boundary::{BoundaryStudy, Curve, Edge, EdgeShape, Kept};
 pub use check::{Checks, Distances};

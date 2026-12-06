@@ -380,6 +380,16 @@ def chains(rows):
     return [root(n) for n in range(len(rows))]
 
 
+def chain_edges(path, min_length=0.0):
+    """The middle points of the sharp edges of the CAD file `path` at least `min_length` mm long that are on a tangent chain of two or more sharp edges (`chains`) and have a curved face at one side: the
+    places of the question about chains, as the ORIGINAL has them, whatever our file has made of them (our edge may be one B-spline, a chain of chords, or a single edge: the place is the same)."""
+    step = fcl.Step.read(path)
+    rows = edge_rows(step)[0]
+    chain = chains(rows)
+    size = collections.Counter(c for r, c in zip(rows, chain) if r["sharp"])
+    return [r["mid"] for r, c in zip(rows, chain) if r["sharp"] and size[c] >= 2 and r["length"] >= min_length and any(step.kind(i) != "plane" for i in r["sides"])]
+
+
 def edge_targets(rows, vertices, scored, min_length):
     """[{row, score, reasons}] for the sharp rows at least `min_length` mm long that have a face of `scored` ({face: (score, text)}) along
     their tangent chain or at each of their two vertices."""
