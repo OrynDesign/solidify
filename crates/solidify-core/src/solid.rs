@@ -92,6 +92,13 @@ const FLAT_VOLUME: f64 = 1e-12;
 /// mesh below this size is looked at in a second, whatever comes out.
 const LATTICE_PASS_LIMIT: usize = 60_000;
 
+/// A mesh with more triangles than this does not have the pieces of one surface that fitting found apart made one
+/// (`exactly`, below): that is one more build of the faces and one made exact, each as long as the first, and it takes
+/// few faces off a big file (the model E, 92,898 triangles: a fifth of its time for 50 faces of 72,180; of the four
+/// files of the corpus above this size it helped one, by 2 faces of 954). It is the size of the second look at a
+/// lattice, for the same reason: another pass over a mesh this big costs more than it brings back.
+const MERGE_PASS_LIMIT: usize = LATTICE_PASS_LIMIT;
+
 /// A mesh ready to be written as one or more STEP solids.
 #[derive(Debug)]
 pub struct Solid {
@@ -357,7 +364,7 @@ fn build_faces(
     let exactly = |(made, regions): (std::result::Result<Brep, String>, Regions)| {
         made.map(|plain| {
             let exact = brep::made_exact(mesh, topology, regions.clone(), plain);
-            if !regions.fit {
+            if !regions.fit || !merge_pass(mesh.triangles.len()) {
                 return exact;
             }
             // The same with the neighbouring pieces of one surface that fitting found apart made one
@@ -425,6 +432,11 @@ fn build_faces(
 /// triangles.
 fn second_look(lattice_only: bool, triangles: usize) -> bool {
     !lattice_only || triangles <= LATTICE_PASS_LIMIT
+}
+
+/// Is it worth making one the pieces of a surface that fitting found apart in a mesh of this many triangles?
+fn merge_pass(triangles: usize) -> bool {
+    triangles <= MERGE_PASS_LIMIT
 }
 
 /// Why a model cannot be exported as a solid.
@@ -1455,6 +1467,12 @@ mod tests {
         assert!(second_look(false, 10_000_000));
         assert!(second_look(true, 60_000));
         assert!(!second_look(true, 225_154)); // the model A
+    }
+
+    #[test]
+    fn the_pieces_of_a_surface_are_not_made_one_in_a_big_mesh() {
+        assert!(merge_pass(60_000));
+        assert!(!merge_pass(92_898)); // the model E
     }
 
     fn reasons(model: &LoadedModel) -> String {

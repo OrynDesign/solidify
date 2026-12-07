@@ -21,7 +21,9 @@
 //! * [`ring`] is where two surfaces about one axis meet, from the surfaces and not from the corners that were found
 //!   on it, so that the circle is on both to the rounding of the numbers and is tangent where they are;
 //! * [`on_contact_line`] puts a corner where a straight line of contact meets the other surfaces of the corner, and
-//!   [`across_the_band`] does so for a corner that the data cannot tell from one on the line.
+//!   [`across_the_band`] does so for a corner that the data cannot tell from one on the line;
+//! * [`tangent_ring`] and [`on_contact_ring`] do the same for the circle along which a torus touches its cylinder or
+//!   its flat face, or a sphere its cylinder.
 
 use std::collections::{HashMap, HashSet};
 
@@ -1646,6 +1648,183 @@ pub(crate) fn across_the_band(
         .then_some(at)
 }
 
+/// A circle along which two surfaces about one axis touch exactly: the tube of a torus on a cylinder (the wall touches it at
+/// its outer or inner equator, whichever the radius of the circle it follows says) or on a flat face square to its axis, or
+/// a sphere on a cylinder of its own radius.
+struct Hoop {
+    centre: [f64; 3],
+    axis: [f64; 3],
+    radius: f64,
+    /// The flat face (its number in the list of the corner) and the curved surfaces (theirs; a torus on a flat face twice)
+    /// that touch there.
+    flat: Option<usize>,
+    round: [usize; 2],
+}
+
+/// The circles along which the surfaces of a corner touch exactly (see [`Hoop`]), to the rounding of the numbers.
+fn contact_hoops(planes: &[Plane], curved: &[Curved]) -> Vec<Hoop> {
+    let mut hoops = Vec::new();
+    for (round, surface) in curved.iter().enumerate() {
+        let (centre, axis) = match surface {
+            Curved::Torus(t) => (t.centre, t.axis),
+            Curved::Sphere(s) => (s.centre, s.axis),
+            _ => continue,
+        };
+        let exact = EXACT * scale(centre);
+        if let Curved::Torus(t) = surface {
+            for (flat, plane) in planes.iter().enumerate() {
+                let side = plane.distance(centre);
+                if norm(cross(plane.normal, axis)) <= EXACT && (side.abs() - t.minor).abs() <= exact
+                {
+                    hoops.push(Hoop {
+                        centre: std::array::from_fn(|k| centre[k] - side * plane.normal[k]),
+                        axis,
+                        radius: t.major,
+                        flat: Some(flat),
+                        round: [round; 2],
+                    });
+                }
+            }
+        }
+        for (wall, other) in curved.iter().enumerate() {
+            let Curved::Cylinder(c) = other else { continue };
+            let on_axis = norm(cross(sub(centre, c.origin), c.axis)) <= exact;
+            let touches = match surface {
+                Curved::Torus(t) => {
+                    norm(cross(axis, c.axis)) <= EXACT
+                        && [(1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                            .iter()
+                            .any(|&(a, b)| (t.major - (a * c.radius + b * t.minor)).abs() <= exact)
+                }
+                Curved::Sphere(s) => (s.radius - c.radius).abs() <= exact,
+                _ => false,
+            };
+            if on_axis && touches {
+                hoops.push(Hoop {
+                    centre,
+                    axis: c.axis,
+                    radius: c.radius,
+                    flat: None,
+                    round: [wall, round],
+                });
+            }
+        }
+    }
+    hoops
+}
+
+/// How far `p` is from the circle of `hoop`.
+fn off_hoop(hoop: &Hoop, p: [f64; 3]) -> f64 {
+    let from = sub(p, hoop.centre);
+    let height = dot(from, hoop.axis);
+    let across = norm(std::array::from_fn::<f64, 3, _>(|k| {
+        from[k] - height * hoop.axis[k]
+    }));
+    ((across - hoop.radius).powi(2) + height * height).sqrt()
+}
+
+/// The height (along the axis of `own`, from its origin) and the radius of the ring about that axis where `own` and `across`
+/// touch exactly (see [`Hoop`]), from the surfaces and not from the corners found on it: `None` where they do not touch
+/// along a ring. Two surfaces tangent along it meet in a double root (a corner a lateral `x` to the side is `x^2 / 2r` off the
+/// surface), so what the corners say of where the ring is, within the band, is only as good as the square root of how well
+/// they were fitted, and [`ring`] cannot take them for it.
+pub(crate) fn tangent_ring(own: &Curved, across: &Across) -> Option<(f64, f64)> {
+    let (planes, curved) = match across {
+        Across::Plane(plane) => (vec![**plane], vec![own.clone()]),
+        Across::Curved(other) => (Vec::new(), vec![own.clone(), (*other).clone()]),
+    };
+    let hoops = contact_hoops(&planes, &curved);
+    let [hoop] = &hoops[..] else { return None };
+    (norm(cross(hoop.axis, own.axis())) <= EXACT)
+        .then(|| (dot(sub(hoop.centre, own.origin()), own.axis()), hoop.radius))
+}
+
+/// Whether `p` lies on one of the exact circles of contact of the surfaces of a corner (see [`on_contact_ring`]).
+pub(crate) fn on_contact_rings(p: [f64; 3], planes: &[Plane], curved: &[Curved]) -> bool {
+    contact_hoops(planes, curved)
+        .iter()
+        .any(|hoop| off_hoop(hoop, p) <= MEET * scale(p))
+}
+
+/// The corner of a mesh vertex `p` that touches two surfaces along a ring, as [`across_the_band`] does for a line: they meet
+/// in a double root there, so a vertex a lateral `x` to the side of the ring is only `x^2 / 2r` off either (`r` the radius
+/// of the tube), the vertex is as good a sample of the surfaces where it is as on the ring, and the corner of the design is
+/// on the ring, where the faces are tangent. It goes to the place of the ring that the other surfaces of the corner ask for
+/// (where there is none, the nearest) when both surfaces put the vertex within `limit` of them (the vertex is in the band),
+/// when it slides no more than `limit` along the ring, and when no other surface is farther from that place than `allowed`
+/// (or than the rounding of the numbers).
+pub(crate) fn on_contact_ring(
+    p: [f64; 3],
+    planes: &[Plane],
+    curved: &[Curved],
+    limit: f64,
+    allowed: f64,
+) -> Option<[f64; 3]> {
+    let hoops = contact_hoops(planes, curved);
+    let [hoop] = &hoops[..] else { return None };
+    let in_band = hoop
+        .flat
+        .map(|i| planes[i].distance(p))
+        .into_iter()
+        .chain(hoop.round.iter().map(|&j| curved[j].distance(p)))
+        .all(|d| d.abs() <= limit);
+    if !in_band {
+        return None;
+    }
+    let (u, v) = frame_of(hoop.axis);
+    let from = sub(p, hoop.centre);
+    let start = dot(from, v).atan2(dot(from, u));
+    let at = |theta: f64| -> [f64; 3] {
+        let (s, c) = theta.sin_cos();
+        std::array::from_fn(|k| hoop.centre[k] + hoop.radius * (c * u[k] + s * v[k]))
+    };
+    // Along the ring, where the other surfaces would have the corner (as `along_line`, with the arc for the length).
+    let mut theta = start;
+    for _ in 0..8 {
+        let (s, c) = theta.sin_cos();
+        let here = at(theta);
+        let tangent: [f64; 3] = std::array::from_fn(|k| c * v[k] - s * u[k]);
+        let (mut asked, mut weight) = (0.0, 0.0);
+        let mut add = |gradient: [f64; 3], distance: f64| {
+            let slope = dot(gradient, tangent);
+            asked += slope * distance;
+            weight += slope * slope;
+        };
+        for (i, plane) in planes.iter().enumerate() {
+            if hoop.flat != Some(i) {
+                add(plane.normal, plane.distance(here));
+            }
+        }
+        for (j, surface) in curved.iter().enumerate() {
+            if let (false, Some(gradient)) = (hoop.round.contains(&j), surface.gradient(here)) {
+                add(gradient, surface.distance(here));
+            }
+        }
+        if weight < 1e-12 {
+            break; // the other surfaces do not fix a place along the ring
+        }
+        let step = asked / weight;
+        theta -= step / hoop.radius;
+        if step.abs() < 1e-15 * scale(here) {
+            break;
+        }
+    }
+    let found = at(theta);
+    let slid = hoop.radius
+        * ((theta - start + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+            - std::f64::consts::PI);
+    let exact = allowed.max(MEET * scale(found));
+    let meets = planes
+        .iter()
+        .enumerate()
+        .all(|(i, plane)| hoop.flat == Some(i) || plane.distance(found).abs() <= exact)
+        && curved
+            .iter()
+            .enumerate()
+            .all(|(j, s)| hoop.round.contains(&j) || s.distance(found).abs() <= exact);
+    (slid.abs() <= limit && meets).then_some(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2120,6 +2299,222 @@ mod tests {
             );
             // Not where the plane misses the surface.
             assert!(ring(&ball, &Across::Plane(&plane(4.0)), near(4.0, 1.0), spread).is_none());
+        }
+    }
+
+    /// Surfaces about one axis, turned and moved, as the tests of rings need them: the wall of radius 2 (at the origin),
+    /// and the torus, sphere and flat face at `h` along the axis, all in units of the scale.
+    struct Rings {
+        scale: f64,
+        axis: [f64; 3],
+        ref_dir: [f64; 3],
+        origin: [f64; 3],
+    }
+
+    impl Rings {
+        fn new(scale: f64) -> Rings {
+            let turn = |v| turn_by([0.9, 1.4, -0.3], v);
+            Rings {
+                scale,
+                axis: turn([0.0, 0.0, 1.0]),
+                ref_dir: turn([1.0, 0.0, 0.0]),
+                origin: [scale, -scale, 2.0 * scale],
+            }
+        }
+
+        fn at(&self, h: f64) -> [f64; 3] {
+            std::array::from_fn(|i| self.origin[i] + h * self.scale * self.axis[i])
+        }
+
+        fn wall(&self) -> Curved {
+            Curved::Cylinder(Cylinder {
+                origin: self.origin,
+                axis: self.axis,
+                ref_dir: self.ref_dir,
+                radius: 2.0 * self.scale,
+                concave: false,
+            })
+        }
+
+        fn torus(&self, h: f64, major: f64, minor: f64) -> Curved {
+            Curved::Torus(Torus {
+                centre: self.at(h),
+                axis: self.axis,
+                ref_dir: self.ref_dir,
+                major: major * self.scale,
+                minor: minor * self.scale,
+                concave: false,
+            })
+        }
+
+        fn sphere(&self, h: f64, radius: f64) -> Curved {
+            Curved::Sphere(Sphere {
+                centre: self.at(h),
+                axis: self.axis,
+                ref_dir: self.ref_dir,
+                radius: radius * self.scale,
+                concave: false,
+            })
+        }
+
+        fn plane(&self, h: f64) -> Plane {
+            Plane {
+                normal: self.axis,
+                offset: dot(self.axis, self.at(h)),
+            }
+        }
+    }
+
+    #[test]
+    fn the_ring_where_two_surfaces_touch_is_known_from_them_and_not_from_the_corners_found_on_it() {
+        for scale in [0.1, 1.0, 10.0] {
+            let rings = Rings::new(scale);
+            let (wall, spread) = (rings.wall(), 1e-3 * scale);
+            // A torus whose tube touches the wall of radius 2 at its outer equator (1 + 1), at 3 along the axis: the ring is
+            // there, whichever surface is asked and whatever the corners are (they are not asked).
+            let tube = rings.torus(3.0, 1.0, 1.0);
+            let exact = |found: Option<(f64, f64)>, height: f64, radius: f64| {
+                let (h, r) = found.expect("a ring where they touch");
+                assert!(
+                    (h - height * scale).abs() < 1e-12 * scale
+                        && (r - radius * scale).abs() < 1e-12 * scale,
+                    "{h:e} {r:e}"
+                );
+            };
+            exact(tangent_ring(&wall, &Across::Curved(&tube)), 3.0, 2.0);
+            // From the side of the torus, the height is measured from the centre of the torus.
+            exact(tangent_ring(&tube, &Across::Curved(&wall)), 0.0, 2.0);
+            // The inner equator of a torus round the wall (3 - 1) and the ring of a sphere of the radius of the wall.
+            exact(
+                tangent_ring(&wall, &Across::Curved(&rings.torus(3.0, 3.0, 1.0))),
+                3.0,
+                2.0,
+            );
+            exact(
+                tangent_ring(&wall, &Across::Curved(&rings.sphere(1.0, 2.0))),
+                1.0,
+                2.0,
+            );
+            // A torus on a flat face square to the axis: the ring is in the flat face, of the radius of the circle the tube
+            // follows.
+            let round = rings.torus(0.0, 4.0, 1.0);
+            exact(
+                tangent_ring(&round, &Across::Plane(&rings.plane(1.0))),
+                1.0,
+                4.0,
+            );
+            exact(
+                tangent_ring(&round, &Across::Plane(&rings.plane(-1.0))),
+                -1.0,
+                4.0,
+            );
+            // Not where they cut one another, miss a hair, or have no ring to touch along: a plane through the tube, a torus
+            // a millionth off the wall, a sphere that cuts it, a torus a millionth off its axis, a tilted flat face, a flat
+            // face across a cylinder.
+            assert!(tangent_ring(&round, &Across::Plane(&rings.plane(0.5))).is_none());
+            assert!(
+                tangent_ring(&wall, &Across::Curved(&rings.torus(3.0, 1.0, 1.0 + 1e-6))).is_none()
+            );
+            assert!(tangent_ring(&wall, &Across::Curved(&rings.sphere(1.0, 2.5))).is_none());
+            let shifted = Curved::Torus(Torus {
+                centre: std::array::from_fn(|i| rings.at(3.0)[i] + 1e-6 * scale * rings.ref_dir[i]),
+                axis: rings.axis,
+                ref_dir: rings.ref_dir,
+                major: scale,
+                minor: scale,
+                concave: false,
+            });
+            assert!(tangent_ring(&wall, &Across::Curved(&shifted)).is_none());
+            let tilted = Plane {
+                normal: unit(std::array::from_fn(|i| {
+                    rings.axis[i] + 1e-6 * rings.ref_dir[i]
+                })),
+                offset: dot(rings.axis, rings.at(1.0)),
+            };
+            assert!(tangent_ring(&round, &Across::Plane(&tilted)).is_none());
+            assert!(tangent_ring(&wall, &Across::Plane(&rings.plane(1.0))).is_none());
+            // The ring of `ring` is the same where the corners are near it.
+            let near = (3.0 * scale + 1e-6 * scale, 2.0 * scale);
+            assert_eq!(
+                ring(&wall, &Across::Curved(&tube), near, spread),
+                tangent_ring(&wall, &Across::Curved(&tube))
+            );
+        }
+    }
+
+    #[test]
+    fn a_corner_in_the_band_of_a_ring_goes_onto_it_where_the_data_cannot_tell_and_the_rest_meets_it()
+     {
+        for scale in [0.1, 1.0, 10.0] {
+            let rings = Rings::new(scale);
+            let (wall, tube) = (rings.wall(), rings.torus(3.0, 1.0, 1.0));
+            let curved = [wall.clone(), tube.clone()];
+            let limit = 2e-4 * scale;
+            // A vertex of the mesh on the tube, up it by the angle `phi` from the equator: `phi^2 / 2` of the radius off the
+            // wall, which is `0.8 * limit` for the angle that this gives.
+            let phi = (2.0 * 0.8 * limit / scale).sqrt();
+            let vertex = |phi: f64, azimuth: f64| {
+                tube.ring_point(azimuth, scale * phi.sin(), scale * (1.0 + phi.cos()))
+            };
+            let truth = |azimuth: f64| tube.ring_point(azimuth, 0.0, 2.0 * scale);
+            let found =
+                on_contact_ring(vertex(phi, 1.1), &[], &curved, limit, 0.0).expect("on the ring");
+            assert!(
+                norm(sub(found, truth(1.1))) < 1e-12 * scale,
+                "{:e}",
+                norm(sub(found, truth(1.1)))
+            );
+            assert!(on_contact_rings(found, &[], &curved));
+            assert!(
+                wall.distance(found).abs() < 1e-12 * scale
+                    && tube.distance(found).abs() < 1e-12 * scale
+            );
+            // Not where the vertex is out of the band of either surface, or where the surfaces miss one another by a hair.
+            assert!(on_contact_ring(vertex(2.0 * phi, 1.1), &[], &curved, limit, 0.0).is_none());
+            let apart = [wall.clone(), rings.torus(3.0, 1.0, 1.0 + 1e-6)];
+            assert!(on_contact_ring(vertex(phi, 1.1), &[], &apart, limit, 0.0).is_none());
+            assert!(!on_contact_rings(found, &[], &apart));
+            // A flat face through the axis that cuts the ring fixes the place along it, and the corner slides there if that is
+            // no more than `limit` (a vertex `0.5 * limit` along the ring of it), and not otherwise.
+            let side = cross(rings.axis, rings.ref_dir);
+            let direction = |azimuth: f64| -> [f64; 3] {
+                std::array::from_fn(|i| azimuth.cos() * rings.ref_dir[i] + azimuth.sin() * side[i])
+            };
+            let flat = {
+                let normal = cross(rings.axis, direction(1.3));
+                Plane {
+                    normal,
+                    offset: dot(normal, rings.at(0.0)),
+                }
+            };
+            let slide = |along: f64| vertex(phi, 1.3 + along / (2.0 * scale));
+            let found = on_contact_ring(slide(0.5 * limit), &[flat], &curved, limit, 0.0)
+                .expect("where the flat face cuts the ring");
+            assert!(norm(sub(found, truth(1.3))) < 1e-12 * scale);
+            assert!(flat.distance(found).abs() < 1e-12 * scale);
+            assert!(on_contact_ring(slide(3.0 * limit), &[flat], &curved, limit, 0.0).is_none());
+            // ... unless the flat faces disagree on the place along the ring, none of them fixes a better place than the
+            // others, and no surface is farther from where it ends than `allowed`.
+            let other = {
+                let normal = cross(rings.axis, direction(1.3 + 0.4 * limit / (2.0 * scale)));
+                Plane {
+                    normal,
+                    offset: dot(normal, rings.at(0.0)),
+                }
+            };
+            assert!(
+                on_contact_ring(vertex(phi, 1.3), &[flat, other], &curved, limit, 0.0).is_none()
+            );
+            assert!(
+                on_contact_ring(
+                    vertex(phi, 1.3),
+                    &[flat, other],
+                    &curved,
+                    limit,
+                    0.3 * limit
+                )
+                .is_some()
+            );
         }
     }
 

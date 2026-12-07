@@ -654,12 +654,16 @@ pub(crate) fn made_exact(mesh: &Mesh, topology: &Topology, regions: Regions, pla
         let mut again = regions.clone();
         again.bands = bands;
         match build_with(mesh, topology, again, true, (with_corners, together)) {
-            // (A hundredth is rounding: the same surfaces found at another tolerance differ by that. So is what is
-            // under the rounding of the numbers of the mesh: a part whose faces are all exact declares a picometre, no
-            // more.)
+            // (A twentieth is rounding, as for a surface that ends up farther from its corners than it was
+            // (`contact::SLACK`): the same surfaces found at another tolerance differ by a hundredth, and making them
+            // touch moves them by as much as a tolerance, so that the worst chord of the file, a maximum over thousands,
+            // moves with the one it lies on (one chord of a small cylinder at the corner of three surfaces made a part
+            // declare 2.8% more and lost all of it). So is what is under the rounding of the numbers of the mesh: a part
+            // whose faces are all exact declares a picometre, no more.)
             Ok(exact)
                 if exact.faces.len() <= plain.faces.len()
-                    && declared(&exact) <= (1.01 * declared(&plain)).max(noise) =>
+                    && declared(&exact)
+                        <= (crate::contact::SLACK * declared(&plain)).max(noise) =>
             {
                 return exact;
             }
@@ -2443,7 +2447,7 @@ fn circle_segment(
     cx: &Context,
     surface: &Curved,
     across: Across,
-    (tolerance, limit): (f64, f64),
+    (tolerance, limit, bands): (f64, f64, bool),
     chain: &mut Chain,
     is_node: &[bool],
     segments: &mut Segments,
@@ -2459,10 +2463,29 @@ fn circle_segment(
     }
     // Every corner of the chain must be on one circle about the axis.
     let spread = (8.0 * tolerance).min(limit);
-    for &v in &chain.vertices {
-        let (h, rho) = surface.profile(cx.positions[v as usize]);
-        if (h - height).abs() > spread || (rho - radius).abs() > spread {
-            return false;
+    let beside = |p: [f64; 3]| match &across {
+        Across::Plane(plane) => plane.distance(p).abs(),
+        Across::Curved(other) => other.distance(p).abs(),
+    };
+    // Where the two surfaces touch along the ring (a torus on its cylinder or its flat face) the ring is where they touch, from
+    // the surfaces: the corners of the chain lie anywhere in the band of the double root (a lateral `x` from the ring is only
+    // `x^2 / 2r` off the surface), so their heights and radii say nothing of it. They are on it where both surfaces put them
+    // within `spread`.
+    let tangent = (cx.exact && bands)
+        .then(|| crate::contact::tangent_ring(surface, &across))
+        .flatten()
+        .filter(|_| {
+            chain.vertices.iter().all(|&v| {
+                let p = cx.positions[v as usize];
+                surface.distance(p).abs() <= spread && beside(p) <= spread
+            })
+        });
+    if tangent.is_none() {
+        for &v in &chain.vertices {
+            let (h, rho) = surface.profile(cx.positions[v as usize]);
+            if (h - height).abs() > spread || (rho - radius).abs() > spread {
+                return false;
+            }
         }
     }
     let corners = (height, radius);
@@ -2485,7 +2508,9 @@ fn circle_segment(
     };
     // Where the ring is where two surfaces meet it is on both of them exactly: its height and radius follow from the
     // surfaces, and the corners only say which of two places it is.
-    if cx.exact
+    if let Some(ring) = tangent {
+        (height, radius) = ring;
+    } else if cx.exact
         && let Some(exact) = crate::contact::ring(surface, &across, corners, tolerance)
     {
         (height, radius) = exact;
@@ -2515,12 +2540,7 @@ fn circle_segment(
     let mut worst = 0.0f64;
     for angle in sampled {
         let at = surface.ring_point(angle, height, radius);
-        let mut off = surface.distance(at).abs();
-        off = off.max(match &across {
-            Across::Plane(plane) => plane.distance(at).abs(),
-            Across::Curved(other) => other.distance(at).abs(),
-        });
-        worst = worst.max(off);
+        worst = worst.max(surface.distance(at).abs().max(beside(at)));
     }
     // The ring of a surface whose axis is tilted by a few thousandths of a radian against the plane
     // that cuts it (a surface that was fitted, and not found from its circle) is a circle about the
@@ -3603,7 +3623,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                         cx,
                         own,
                         across,
-                        (tolerance, regions.budget),
+                        (tolerance, regions.budget, regions.bands),
                         &mut chain,
                         &is_node,
                         &mut segments,
@@ -3873,7 +3893,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                 }
             }
             // No corner moves farther than a vertex did in the search without fitting (`Regions::reach`).
-            let at = place_on(
+            let mut at = place_on(
                 cx.positions[v],
                 &planes,
                 &curved,
@@ -3881,6 +3901,23 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
                 exact,
                 regions.bands,
             );
+            // A curved surface may take its corner past the box of the mesh by a hair (it bulges between the last
+            // triangles): the corner comes back to the box when that leaves it within what a corner may be off its
+            // surfaces (below), and the faces go back only when it does not.
+            if regions.chords
+                && !curved.is_empty()
+                && let Some((low, high)) = cx.bounds
+            {
+                let inside: [f64; 3] = std::array::from_fn(|i| at[i].clamp(low[i], high[i]));
+                if inside != at
+                    && curved.iter().all(|s| s.distance(inside).abs() <= ceiling)
+                    && planes
+                        .iter()
+                        .all(|p| p.distance(inside).abs() <= regions.budget)
+                {
+                    at = inside;
+                }
+            }
             let mut worst = 0.0f64;
             for plane in &planes {
                 deviation = deviation.max(plane.distance(at).abs());
@@ -3905,7 +3942,8 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
             // contact may have come that far across the band of its double root: `contact::across_the_band`.)
             if regions.chords {
                 let too_far = (norm(sub(at, cx.positions[v])) > regions.reach
-                    && !crate::contact::on_contact_lines(at, &planes, &curved))
+                    && !crate::contact::on_contact_lines(at, &planes, &curved)
+                    && !crate::contact::on_contact_rings(at, &planes, &curved))
                     || planes
                         .iter()
                         .any(|plane| plane.distance(at).abs() > regions.budget)
@@ -5140,6 +5178,11 @@ fn place_on(
         if let Some(at) = crate::contact::across_the_band(original, planes, curved, limit, worst) {
             return at;
         }
+        // Two surfaces that touch along a ring (a torus on its cylinder or its flat face) meet in a double root all round it
+        // as along a line: the steps leave the corner a hair off both, and the circle that ends there misses it.
+        if let Some(at) = crate::contact::on_contact_ring(original, planes, curved, limit, worst) {
+            return at;
+        }
     }
     found
 }
@@ -5579,10 +5622,12 @@ mod tests {
     }
 
     #[test]
-    fn a_corner_that_a_curved_face_takes_out_of_the_box_of_the_mesh_sends_the_face_back() {
+    fn a_curved_face_takes_a_corner_out_of_the_box_of_the_mesh_by_a_hair_or_by_more() {
         // A sector of a disc of radius 20 and height 10 whose wall is a cylinder: where it ends against the flat sides it
         // has corners at the extremes of the box of the mesh. Within that box the wall stays a face; with a box a twentieth
-        // of the radius smaller on every side a corner is out of it, and the wall goes back to triangles. At every size.
+        // of the radius smaller on every side a corner is out of it by more than a corner may be off its surfaces, and the
+        // wall goes back to triangles; with a box a fifth of that smaller only, the corners of the wall come back to the box
+        // and the wall stays. At every size.
         for scale in [0.1f64, 1.0, 10.0] {
             let (radius, height) = (20.0 * scale, 10.0 * scale);
             let mut outline = vec![[0.0f32, 0.0]];
@@ -5603,7 +5648,7 @@ mod tests {
             (regions.budget, regions.boundary_tolerance) = (1e-3 * scale, 1e-3 * scale);
             let wall = regions.planes.len();
             let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
-            let goes_back = |inset: f64| {
+            let attempted = |inset: f64| {
                 let cx = Context {
                     mesh: &mesh,
                     topology: &topology,
@@ -5615,13 +5660,30 @@ mod tests {
                     )),
                     exacted: Default::default(),
                 };
-                match attempt(&cx, &regions).unwrap() {
-                    Attempt::Demote(bad, ..) => bad[wall],
-                    _ => false,
-                }
+                attempt(&cx, &regions).unwrap()
             };
+            let goes_back =
+                |inset: f64| matches!(attempted(inset), Attempt::Demote(bad, ..) if bad[wall]);
             assert!(!goes_back(1e-6 * scale), "x{scale}: within the box");
             assert!(goes_back(-0.05 * radius), "x{scale}: out of the box");
+            let hair = 0.2e-3 * scale;
+            let Attempt::Done(brep, ..) = attempted(-hair) else {
+                panic!("x{scale}: a hair out of the box");
+            };
+            let wall = regions.curved(wall as u32);
+            let corners: Vec<_> = brep
+                .points
+                .iter()
+                .filter(|&&p| wall.distance(p).abs() <= 1e-3 * scale)
+                .collect();
+            assert_eq!(corners.len(), 4, "x{scale}: the corners of the wall");
+            for p in corners {
+                let (low, high) = ([hair; 3], [radius - hair, radius - hair, height - hair]);
+                assert!(
+                    (0..3).all(|i| p[i] >= low[i] && p[i] <= high[i]),
+                    "x{scale}: {p:?} is out of the box"
+                );
+            }
         }
     }
 
@@ -6080,6 +6142,55 @@ mod tests {
             assert_eq!(brep.planar_faces, 1, "x{scale}, turned {angles:?}");
             assert_eq!(brep.conical_faces, 1, "x{scale}, turned {angles:?}");
             assert_closed(&brep);
+        }
+    }
+
+    #[test]
+    fn a_flat_face_whose_conic_crosses_its_far_side_goes_back_where_that_declares_no_more_than_the_noise()
+     {
+        // The same rectangle and cone, with the file as rough as the chord that the cone is left with: a mesh whose numbers
+        // were rounded (`Regions::noise`) by more than the chord is off the cone. Giving the face back declares no more than
+        // that noise and adds one face (two triangles for one flat face), so the rounds give it back where they kept it
+        // before: the rectangle is two loose triangles and the cone is the one face that the file has on a surface.
+        for (scale, angles) in [
+            (1.0, [0.0; 3]),
+            (0.1, [0.0; 3]),
+            (10.0, [0.0; 3]),
+            (1.0, [0.4, -0.7, 1.1]),
+        ] {
+            let built = |width: f64, noise: f64| {
+                let (mesh, topology, mut regions) = cone_beside_a_flat_facet_regions(
+                    (60.0f64.to_radians(), 8.0f64.to_radians(), 0.1, width),
+                    scale,
+                    angles,
+                    (false, true),
+                );
+                regions.noise = noise * scale;
+                (
+                    build(&mesh, &topology, regions).unwrap(),
+                    mesh.triangles.len(),
+                )
+            };
+            // rough: the flat face goes back, the cone stays
+            let (rough, triangles) = built(-0.01, 0.02);
+            assert_eq!(rough.planar_faces, 0, "rough, x{scale}, turned {angles:?}");
+            assert_eq!(rough.conical_faces, 1, "rough, x{scale}, turned {angles:?}");
+            assert_eq!(
+                rough.faces.len(),
+                triangles,
+                "rough, x{scale}, turned {angles:?}"
+            );
+            assert_closed(&rough);
+            // exact: kept, as before
+            let (exact, _) = built(-0.01, 0.0);
+            assert_eq!(exact.planar_faces, 1, "exact, x{scale}, turned {angles:?}");
+            assert_eq!(exact.conical_faces, 1, "exact, x{scale}, turned {angles:?}");
+            // a rectangle beside the chord, on the other side: no crossing, nothing to give back, whatever the noise
+            let (beside, _) = built(0.01, 0.02);
+            assert_eq!(
+                beside.planar_faces, 1,
+                "beside, x{scale}, turned {angles:?}"
+            );
         }
     }
 
@@ -7027,6 +7138,161 @@ mod tests {
         );
         assert_eq!(genus(&brep), 0);
         assert_closed(&brep);
+    }
+
+    /// A pin of radius 5 and 6 high whose top edge is rounded by 1 (the tube of a torus of 4 about the axis), a flat face at the
+    /// bottom and one on top, as a mesh and its regions: the last ring of the wall is `delta` below where the tube touches it,
+    /// on the wall and `delta^2 / 2` off the tube. Sized by `scale` and turned by `angles`.
+    fn pin_with_rounded_top(
+        delta: f64,
+        scale: f64,
+        angles: [f64; 3],
+        bands: bool,
+    ) -> (Mesh, Topology, Regions) {
+        use crate::curved::Torus;
+        use crate::cylinder::Cylinder;
+        let top = 3.0 * scale;
+        let mut profile = vec![
+            (0.0, -3.0 * scale),
+            (5.0 * scale, -3.0 * scale),
+            (5.0 * scale, top - delta * scale),
+        ];
+        let round = arc(
+            (4.0 * scale, top),
+            scale,
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+            8,
+        );
+        profile.extend(round.into_iter().skip(1));
+        profile.push((0.0, top + scale));
+        let mut builder = MeshBuilder::new();
+        for t in turned(&revolution(&profile, 48), angles, [0.0; 3]) {
+            builder.push_triangle(t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let (axis, ref_dir) = (
+            turn_by(angles, [0.0, 0.0, 1.0]),
+            turn_by(angles, [1.0, 0.0, 0.0]),
+        );
+        let below = axis.map(|x| -x);
+        let mut regions = Regions::none(mesh.triangles.len());
+        regions.planes = vec![
+            Plane {
+                normal: below,
+                offset: dot(below, turn_by(angles, [0.0, 0.0, -3.0 * scale])),
+            },
+            Plane {
+                normal: axis,
+                offset: dot(axis, turn_by(angles, [0.0, 0.0, top + scale])),
+            },
+        ];
+        regions.curved = vec![
+            Curved::Cylinder(Cylinder {
+                origin: [0.0; 3],
+                axis,
+                ref_dir,
+                radius: 5.0 * scale,
+                concave: false,
+            }),
+            Curved::Torus(Torus {
+                centre: turn_by(angles, [0.0, 0.0, top]),
+                axis,
+                ref_dir,
+                major: 4.0 * scale,
+                minor: scale,
+                concave: false,
+            }),
+        ];
+        // The triangles whose corners are all on a surface to a hundredth of a thousandth of the size are its.
+        let on = |t: &[u32; 3], distance: &dyn Fn([f64; 3]) -> f64| {
+            t.iter()
+                .all(|&v| distance(mesh.vertices[v as usize].map(f64::from)).abs() < 1e-4 * scale)
+        };
+        for (t, corners) in mesh.triangles.iter().enumerate() {
+            let surfaces = regions.planes.len();
+            regions.region_of[t] = if on(corners, &|p| regions.planes[0].distance(p)) {
+                0
+            } else if on(corners, &|p| regions.planes[1].distance(p)) {
+                1
+            } else if on(corners, &|p| regions.curved[0].distance(p)) {
+                surfaces as u32
+            } else if on(corners, &|p| regions.curved[1].distance(p)) {
+                surfaces as u32 + 1
+            } else {
+                FREE
+            };
+        }
+        regions.original = vec![FREE; mesh.triangles.len()];
+        regions.tolerance = 5e-5 * scale;
+        regions.boundary_tolerance = 14.0 * regions.tolerance;
+        regions.noise = 1e-6 * scale;
+        regions.bands = bands;
+        (mesh, topology, regions)
+    }
+
+    #[test]
+    fn a_torus_meets_its_wall_in_the_exact_circle_though_the_corners_of_the_chain_lie_across_its_band()
+     {
+        // The corners of the chain say nothing of where the ring is, within the band of the double root (a corner a lateral
+        // `x` from a tangent ring is only `x^2 / 2r` off the surface): it is where the surfaces touch, at every size and turn.
+        // Without the band the circle is where the corners are, `delta` below, and not tangent to the torus.
+        for (scale, angles) in [
+            (0.1, [0.0; 3]),
+            (1.0, [0.0; 3]),
+            (10.0, [0.0; 3]),
+            (1.0, [0.4, -0.7, 1.1]),
+        ] {
+            let height_of_ring = |bands: bool| -> (f64, f64) {
+                let (mesh, topology, regions) = pin_with_rounded_top(0.01, scale, angles, bands);
+                let brep = build_with(&mesh, &topology, regions, true, (true, true)).unwrap();
+                assert_eq!(
+                    (brep.cylindrical_faces, brep.toroidal_faces),
+                    (1, 1),
+                    "x{scale}, turned {angles:?}, bands {bands}"
+                );
+                assert_closed(&brep);
+                let torus = brep
+                    .curved
+                    .iter()
+                    .find(|s| s.kind() == Kind::Torus)
+                    .expect("the torus");
+                // The circle of the radius of the wall: how far it is from the torus and from the plane of its equator.
+                let (centre, axis) = brep
+                    .curves
+                    .iter()
+                    .find_map(|c| match c {
+                        Curve::Circle {
+                            centre,
+                            axis,
+                            radius,
+                            ..
+                        } if (radius - 5.0 * scale).abs() < 1e-9 * scale
+                            && dot(sub(*centre, torus.origin()), *axis).abs() < 0.5 * scale =>
+                        {
+                            Some((*centre, *axis))
+                        }
+                        _ => None,
+                    })
+                    .expect("the circle between the wall and the torus");
+                let at = torus.ring_point(0.7, dot(sub(centre, torus.origin()), axis), 5.0 * scale);
+                (
+                    torus.distance(at).abs(),
+                    dot(sub(centre, torus.origin()), axis).abs(),
+                )
+            };
+            let (off, height) = height_of_ring(true);
+            assert!(
+                off < 1e-12 * scale && height < 1e-12 * scale,
+                "x{scale}, turned {angles:?}: {off:e} off the torus, {height:e} off its equator"
+            );
+            let (off, height) = height_of_ring(false);
+            assert!(
+                off > 1e-6 * scale && height > 1e-3 * scale,
+                "x{scale}, turned {angles:?}: {off:e} off the torus, {height:e} off its equator"
+            );
+        }
     }
 
     #[test]

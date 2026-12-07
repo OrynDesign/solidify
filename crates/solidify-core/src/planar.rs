@@ -157,9 +157,11 @@ pub(crate) struct Regions {
     /// [`Regions::demote_units`]) and the face keeps the rest, or takes back the whole face, as it did: `brep::build_with`
     /// judges the first against the second.
     pub chord_units: bool,
-    /// Whether `brep::place_on` may put a corner that the data cannot tell from one on a line of contact onto the line
-    /// from across the band of the double root (`contact::across_the_band`): `brep::made_exact` builds again without it
-    /// where the corners that moved to follow it raise what the file declares.
+    /// Whether `brep::place_on` may put a corner that the data cannot tell from one on a line or a ring of contact onto it
+    /// from across the band of the double root (`contact::across_the_band`, `contact::on_contact_ring`), and `brep` takes the
+    /// corners of a chain in the band of a ring where two surfaces touch for the circle that they touch along
+    /// (`contact::tangent_ring`): `brep::made_exact` builds again without it where the corners that moved to follow it raise
+    /// what the file declares.
     pub bands: bool,
     /// Whether the faces are counted as `--nurbs` writes them, a patch of loose triangles that share edges being one face
     /// (see [`crate::analyse_for_nurbs`]): `brep::settle` leaves out the builds that look for fewer faces there, whose

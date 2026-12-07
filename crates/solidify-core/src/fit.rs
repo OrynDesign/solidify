@@ -172,10 +172,19 @@ const MAX_WORK: u64 = 30_000_000;
 /// finding (a hull of a hundred thousand triangles that gives eleven hundred faces) has gone at most a
 /// third of it between two finds.
 const STALL_WORK: u64 = 10_000_000;
-/// A search that is out of work before it has been through this share of its seeds is dropped as a
+/// A search that is out of work before it has been through this share of its seeds (the units that a surface
+/// took or that a failed look shut out of the seeds, not how far along the order it got) is dropped as a
 /// whole: what it found is a sample of the surfaces, the likeliest ones, and a mesh a little finer
 /// would be cut at another place and give another sample (a hull of a hundred thousand triangles, which
 /// needs ten times the work, gave fragments of canal fillets and a shape that OpenCASCADE refused).
+///
+/// A search that has spent half its work and has been through less than half of this share is on course to be
+/// dropped, and is `sparse`: for the rest of its work it makes one look per seed, the first neighbourhood, and
+/// shuts all of it out when it fails, so that what is left of the work buys the ground that decides whether
+/// the search is kept (a seed looked at twice, in both sizes and by the rescue of the cone, shuts out only the
+/// twelve triangles of the second look, and the next seed over looks at nearly the same triangles again). The price is
+/// the surfaces that only the second look takes (twelve units are inside one surface where twenty-four are not): they are
+/// not found in the second half of the work. Not so where the faces are counted by patches (`--nurbs`: see `seed_round`).
 const MIN_SEEDS_TRIED: f64 = 0.5;
 
 /// The kinds of surface that are fitted, in the order they are tried.
@@ -1118,7 +1127,7 @@ struct Search<'a> {
     found: Vec<Found>,
     /// For every unit, the families that gave it up (see [`find`]), as bits.
     refused: Vec<u8>,
-    /// The work ran out in the first round before [`MIN_SEEDS_TRIED`] of the seeds had been tried.
+    /// The work ran out in the first round before [`MIN_SEEDS_TRIED`] of the seeds had been gone through.
     cut_short: bool,
 }
 
@@ -1286,6 +1295,21 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, t
     order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut last_find = *work;
     let mut through = true;
+    // Only the first round, which has every seed, can tell how far the search got.
+    let all_seeds = seeds.is_none() && !thin;
+    // Where the faces are counted by patches (`--nurbs`) what no surface took is a few faces and not one for every
+    // triangle, and a search that took only part of it cuts the rest in pieces: it is judged there as it always was, by
+    // how far along its seeds it got.
+    let triage = !cx.regions.patch_faces;
+    let covered = |done: &[bool], tried: &[bool]| {
+        order
+            .iter()
+            .filter(|&&(_, u)| done[u as usize] || tried[u as usize])
+            .count() as f64
+            / order.len() as f64
+    };
+    let mut sparse = false;
+    let mut half_way = !(all_seeds && triage);
     for (index, &(_, seed)) in order.iter().enumerate() {
         if done[seed as usize] || tried[seed as usize] {
             continue;
@@ -1297,10 +1321,18 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, t
             through = false;
             break;
         }
+        if !half_way && *work * 2 >= budget {
+            half_way = true;
+            sparse = covered(done, &tried) < MIN_SEEDS_TRIED / 2.0;
+        }
         if *work > budget {
-            // Only the first round, which has every seed, can tell how far the search got.
-            if seeds.is_none() && !thin {
-                *cut_short = (index as f64) < MIN_SEEDS_TRIED * order.len() as f64;
+            if all_seeds {
+                let reached = if triage {
+                    covered(done, &tried)
+                } else {
+                    index as f64 / order.len() as f64
+                };
+                *cut_short = reached < MIN_SEEDS_TRIED;
             }
             through = false;
             break;
@@ -1310,6 +1342,9 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, t
         let mut rescued = false;
         let mut last_group: Vec<u32> = Vec::new();
         'sizes: for (round, &first) in SEED_SIZES.iter().enumerate() {
+            if round > 0 && sparse {
+                break;
+            }
             // The middle neighbourhood grows while it is flat, or while the surface that fits it is only too
             // short to turn by what a fillet does (and there is more of it to take).
             let mut size = first;
@@ -3789,6 +3824,62 @@ mod tests {
         let found = find_with(&cx, limit, &mut taken, 0, 1_000, STALL_WORK).0;
         assert!(found.is_empty(), "{} surfaces", found.len());
         assert!(taken.iter().all(|&t| !t), "units left taken");
+    }
+
+    #[test]
+    fn a_search_that_is_on_course_to_be_dropped_spends_the_rest_of_its_work_on_new_ground() {
+        // An oval wall of 960 facets of unequal width, which no surface fits for more than a few of them and whose seeds
+        // that turn alike are not next to one another (as on an irregular mesh), and a rounded box. A failed look shuts out
+        // its neighbourhood, so a search with many failures has been through more of its seeds than the place of the seed it
+        // has got to says: with a tenth of the work that the whole search takes the test by place leaves it under half of
+        // them (it is the test where the faces are counted by patches, `--nurbs`), the one by ground over half.
+        for scale in [0.1f32, 1.0, 10.0] {
+            let profile: Vec<[f32; 2]> = (0..960)
+                .map(|k| {
+                    let t = std::f64::consts::TAU
+                        * (f64::from(k) + 0.45 * f64::from((k * 7919) % 13) / 13.0)
+                        / 960.0;
+                    [
+                        scale * (30.0 * t.cos()) as f32,
+                        scale * (15.0 * t.sin()) as f32,
+                    ]
+                })
+                .collect();
+            let mut triangles = crate::testutil::prism(&profile, 0.0, 12.0 * scale);
+            let boxed = crate::testutil::rounded_box((40.0, 30.0, 20.0), 4.0, 2);
+            triangles.extend(
+                turned(&boxed, [0.0; 3], [100.0, 0.0, 0.0])
+                    .iter()
+                    .map(|t| t.map(|v| v.map(|x| x * scale))),
+            );
+            let part = part(&triangles);
+            let mut regions = grow(&part.mesh, &part.topology);
+            let units = regions.planes.len() + part.mesh.triangles.len();
+            for (by_patches, kept) in [(false, true), (true, false)] {
+                regions.patch_faces = by_patches;
+                let cx = build_context(
+                    &part.mesh,
+                    &part.topology,
+                    &part.positions,
+                    &regions,
+                    regions.tolerance,
+                );
+                let mut taken = vec![false; units];
+                let limit = regions.boundary_tolerance;
+                let found = find_with(&cx, limit, &mut taken, 0, 3_000_000, STALL_WORK).0;
+                assert_eq!(
+                    !found.is_empty(),
+                    kept,
+                    "x{scale}, by patches {by_patches}: {} surfaces",
+                    found.len()
+                );
+                assert_eq!(
+                    taken.iter().any(|&t| t),
+                    kept,
+                    "x{scale}, by patches {by_patches}: units taken"
+                );
+            }
+        }
     }
 
     #[test]

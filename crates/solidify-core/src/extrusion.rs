@@ -136,10 +136,13 @@ pub(crate) fn candidates(cx: &Context, taken: &[bool]) -> Vec<Found> {
             }
             match grow(cx, seed, link, &used, &mut scratch) {
                 Grown::Wall(group) => {
-                    for &m in &group.members {
-                        used[m as usize] = true;
+                    let made = cylinders_or_wall(cx, *group, &used);
+                    for group in &made {
+                        for &m in &group.members {
+                            used[m as usize] = true;
+                        }
                     }
-                    found.push(*group);
+                    found.extend(made);
                     break;
                 }
                 Grown::No(axis) => {
@@ -155,6 +158,15 @@ pub(crate) fn candidates(cx: &Context, taken: &[bool]) -> Vec<Found> {
         }
     }
     found
+}
+
+/// A wall of facets that are arcs of circles is cylinders, whatever the next surface of the outline is meshed like (the strip
+/// search of [`crate::cylinder`] left it when an end was against loose triangles): the cylinders that are in it replace it and
+/// the rest of its facets, the flat chords between the arcs, are left as the faces they have. `used` marks the regions that
+/// have a surface.
+fn cylinders_or_wall(cx: &Context, wall: Found, used: &[bool]) -> Vec<Found> {
+    let arcs = crate::cylinder::arcs_in(cx, &wall.members, used);
+    if arcs.is_empty() { vec![wall] } else { arcs }
 }
 
 /// A stretch of the boundary of a flat face that a free-form wall may follow: consecutive

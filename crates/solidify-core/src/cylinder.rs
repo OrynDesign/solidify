@@ -272,18 +272,43 @@ pub(crate) fn candidates_and_trims(
     already: &[bool],
 ) -> (Vec<Found>, Vec<Trim>) {
     let planar = cx.regions.planes.len();
-    let mut trims: Vec<Trim> = Vec::new();
     let mut taken = vec![false; planar];
     for (t, &a) in taken.iter_mut().zip(already) {
         *t = a;
     }
+    strips(cx, vertices, taken, 0..planar as u32, false)
+}
+
+/// The cylinders among the facets `members` (flat regions) that are arcs of one, whose ends may also be against loose
+/// triangles that leave the circle ([`Edges::LooseArc`]): the strip search over those facets alone. `taken` marks the
+/// regions that have a surface.
+pub(crate) fn arcs_in(cx: &Context, members: &[u32], taken: &[bool]) -> Vec<Found> {
+    let mut out_of_reach = vec![true; cx.regions.planes.len()];
+    for &m in members {
+        out_of_reach[m as usize] = taken[m as usize];
+    }
+    let vertices = cx.positions.len();
+    strips(cx, vertices, out_of_reach, members.iter().copied(), true).0
+}
+
+/// The strips of facets that are cylinders, grown from the `seeds` among the regions that are not `taken`.
+fn strips(
+    cx: &Context,
+    vertices: usize,
+    mut taken: Vec<bool>,
+    seeds: impl Iterator<Item = u32>,
+    loose: bool,
+) -> (Vec<Found>, Vec<Trim>) {
+    let planar = cx.regions.planes.len();
+    let mut trims: Vec<Trim> = Vec::new();
     // Bit k of `tried[r]`: the k-th link of `r` lies in a strip that was grown
     // and rejected, growing it again from there would find the same.
     let mut tried = vec![0u8; planar];
     let mut found: Vec<Found> = Vec::new();
     let mut scratch = Scratch::new(planar, vertices);
+    scratch.loose = loose;
     // The narrowest facets first.
-    let mut order: Vec<(f64, u32)> = (0..planar as u32)
+    let mut order: Vec<(f64, u32)> = seeds
         .filter(|&r| !cx.links[r as usize].is_empty())
         .map(|r| (facet_width(cx, r, cx.links[r as usize][0].dir), r))
         .collect();
@@ -489,6 +514,8 @@ struct Scratch {
     uneven: Vec<u32>,
     /// What the last group that was found asks to have taken out of the regions beside it.
     trims: Vec<Trim>,
+    /// An arc may end against loose triangles that leave its circle ([`Edges::LooseArc`]).
+    loose: bool,
 }
 
 impl Scratch {
@@ -503,6 +530,7 @@ impl Scratch {
             epoch: 0,
             uneven: Vec::new(),
             trims: Vec::new(),
+            loose: false,
         }
     }
 
@@ -965,7 +993,13 @@ fn grow_group(
         let r = cx.regions.region_of[t as usize];
         (r as usize) < planar && in_group[r as usize]
     };
-    let edges = if ring { Edges::Cylinder } else { Edges::Arc };
+    let edges = if ring {
+        Edges::Cylinder
+    } else if scratch.loose {
+        Edges::LooseArc
+    } else {
+        Edges::Arc
+    };
     // Only a ring that goes all round has curves of its own to end in; an arc ends in lines
     // along its axis and nothing else.
     let mut slanted: Vec<u32> = Vec::new();
@@ -1146,6 +1180,10 @@ pub(crate) enum Edges {
     /// As `Cylinder` for a part of a ring, which ends along the axis: its end must be a line
     /// along the axis with a flat face across, not any edge that has a triangle across.
     Arc,
+    /// As `Arc`, and the end may also be against loose triangles that leave the circle of the group (its corner off the circle
+    /// by more than four tolerances): the surface does not go on there, as it does where the next triangles are on the
+    /// circle. The fillet of another radius that an arc runs into is meshed so (see [`arcs_in`]).
+    LooseArc,
     /// As `Cylinder`, but the chords of a ring need not lie on a circle about the axis: the
     /// wall of a free-form outline, which ends at two heights in curves of any shape.
     Wall,
@@ -1693,19 +1731,27 @@ fn boundary_with(
             }
             let middle = std::array::from_fn(|i| (pa[i] + pb[i]) / 2.0);
             match edges {
-                Edges::Cylinder | Edges::Wall | Edges::Arc => {
+                Edges::Cylinder | Edges::Wall | Edges::Arc | Edges::LooseArc => {
                     // A tangent plane is a flat face that touches along a line of the surface,
                     // along the axis. At the end of an arc nothing else will do: a loose
                     // triangle across, or an edge that slants (the fan of triangles round an
                     // opening), is where the surface goes on, and the arc is part of a larger
-                    // group that has not been found whole.
+                    // group that has not been found whole; unless the loose triangles leave the
+                    // circle of the arc (`LooseArc`): the surface ends there.
                     let tangent = c <= parallel
-                        && (edges != Edges::Arc || {
+                        && (!matches!(edges, Edges::Arc | Edges::LooseArc) || {
                             let turn = (azimuth(pa) - azimuth(pb)).abs();
                             let turn = turn.min(std::f64::consts::TAU - turn);
                             let flat = (cx.regions.region_of[other as usize] as usize)
                                 < cx.regions.planes.len();
-                            flat && rho(pa).max(rho(pb)) * turn <= gap
+                            let leaves = edges == Edges::LooseArc
+                                && cx.triangles[other as usize]
+                                    .into_iter()
+                                    .find(|&v| v != a && v != b)
+                                    .is_some_and(|v| {
+                                        (rho(cx.positions[v as usize]) - rho(pa)).abs() > gap
+                                    });
+                            (flat || leaves) && rho(pa).max(rho(pb)) * turn <= gap
                         });
                     if !tangent {
                         if cuts {
@@ -2442,6 +2488,73 @@ mod tests {
             let arc = ends(Edges::Arc);
             assert!(arc.cuts.iter().any(|c| !c.fine));
         });
+    }
+
+    /// A half pin of radius 5 `scale` (12 facets of 15 degrees), closed by two sides that leave the circle where it ends,
+    /// each side two triangles that are not in one plane: the arc is flat regions, what it ends against is loose triangles.
+    fn half_pin_with_loose_sides(scale: f64) -> Vec<Tri> {
+        use crate::testutil::arc;
+        let mut profile: Vec<[f32; 2]> = arc((0.0, 0.0), 5.0, 0.0, std::f64::consts::PI, 12)
+            .iter()
+            .map(|p| [(p.0 * scale) as f32, (p.1 * scale) as f32])
+            .collect();
+        for p in [[-4.7, -4.0], [4.7, -4.0]] {
+            profile.push([(p[0] * scale) as f32, (p[1] * scale) as f32]);
+        }
+        let top = (10.0 * scale) as f32;
+        let mut triangles = prism(&profile, 0.0, top);
+        // The far top corner of each side moves away from its plane (and not from the plane of the caps).
+        let (low, high) = (profile.len() - 2, profile.len() - 1);
+        let away = (0.8 * scale) as f32;
+        for v in triangles.iter_mut().flatten().filter(|v| v[2] == top) {
+            if v[..2] == profile[low] {
+                v[0] -= away;
+            } else if v[..2] == profile[high] {
+                v[0] += away;
+            }
+        }
+        triangles
+    }
+
+    #[test]
+    fn an_arc_ending_against_loose_triangles_that_leave_its_circle_is_a_cylinder() {
+        use crate::testutil::turned;
+        for scale in [0.1, 1.0, 10.0] {
+            for (angles, shift) in [([0.0; 3], [0.0; 3]), ([0.4, -0.7, 1.1], [3.0, -2.0, 5.0])] {
+                let mut builder = MeshBuilder::new();
+                for t in turned(&half_pin_with_loose_sides(scale), angles, shift) {
+                    builder.push_triangle(t);
+                }
+                let mesh = builder.finish();
+                let topology = Topology::build(&mesh).unwrap();
+                let regions = grow_planes(&mesh, &topology);
+                let positions: Vec<[f64; 3]> =
+                    mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+                let cx = build_context(&mesh, &topology, &positions, &regions, regions.tolerance);
+                let planar = regions.planes.len();
+                // The strip search leaves the arc where it ends against loose triangles that leave its circle...
+                assert!(
+                    candidates(&cx, mesh.vertices.len()).is_empty(),
+                    "scale {scale}"
+                );
+                // ...and over the facets of a wall that no cylinder took (the flat regions of two triangles: the 12 facets
+                // of the arc and the flat side) they are one cylinder.
+                let facets: Vec<u32> = (0..planar as u32)
+                    .filter(|&r| cx.tris_of(r).len() == 2)
+                    .collect();
+                let found = arcs_in(&cx, &facets, &vec![false; planar]);
+                assert_eq!(found.len(), 1, "scale {scale}");
+                let Curved::Cylinder(c) = found[0].surface else {
+                    panic!("not a cylinder");
+                };
+                assert!(
+                    (c.radius - 5.0 * scale).abs() < 1e-3 * scale,
+                    "{}",
+                    c.radius
+                );
+                assert_eq!(found[0].members.len(), 12, "scale {scale}");
+            }
+        }
     }
 
     #[test]
