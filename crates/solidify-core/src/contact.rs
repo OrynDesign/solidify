@@ -32,6 +32,7 @@ use crate::brep::{Across, solve3};
 use crate::curved::{Cone, Curved, Torus};
 use crate::cylinder::{Cylinder, frame_of};
 use crate::planar::{FREE, Plane, Regions};
+use crate::step::format::snap;
 use crate::topology::Topology;
 use crate::validate::{cross, dot, norm, sub};
 
@@ -1035,6 +1036,680 @@ pub(crate) fn make_tangent(
             regions.curved[k] = moved;
         }
     }
+    // In every exact build, the ones that leave out the corners of the cones too: a file that `made_exact` keeps without
+    // them is one whose corners are as far off as these gaps make them.
+    meet_lines(mesh, topology, regions, limit, ceiling);
+}
+
+/// What a surface is to [`meet_lines`].
+#[derive(Clone, Copy, PartialEq)]
+enum Sort {
+    Flat,
+    Cylinder,
+    Cone,
+    /// A torus, a sphere or a free-form wall: slid by no one.
+    Other,
+}
+
+/// How a row of [`meet_lines`] is to be closed.
+#[derive(Clone, Copy, PartialEq)]
+enum Need {
+    /// A contact that holds already, to the rounding of the numbers, and is to go on holding.
+    Hold,
+    /// The gap between two lines of contact at a corner, which is to close if the contacts and the other gaps allow it.
+    Meet,
+    /// A gap that is closed already, to the rounding of the numbers: it is to stay closed, or is given up like a `Meet`
+    /// where the others leave no room, and is no reason in itself to slide anything.
+    Keep,
+}
+
+/// An unknown of [`meet_lines`]: a region and which of its numbers (the offset of a flat face; the two ways across the
+/// axis of a cylinder; the three coordinates of the apex of a cone).
+type Slide = (usize, usize);
+
+/// The most rows of a group that [`slide_group`] solves together (the largest in the 46 parts has 133), and the most gaps it gives
+/// up for the rest to close (the worst first).
+const MOST_SLIDE_ROWS: usize = 400;
+const MOST_GIVEN_UP: usize = 16;
+
+/// A linear row of [`meet_lines`]: `sum coefficient * unknown = wanted`.
+struct Tie {
+    terms: Vec<(Slide, f64)>,
+    wanted: f64,
+    need: Need,
+    /// How near zero the row must come for it to count as closed.
+    tolerance: f64,
+}
+
+/// The least slide that closes the rows `chosen` of `ties` together, with the rows that must go on holding counting a
+/// thousand times as much as the gaps; the gap that the others leave no room for is given up, the worst first, until the
+/// rest closes. `None` where no gap is left to close or a row that must hold cannot.
+fn slide_group(ties: &[Tie], mut chosen: Vec<usize>) -> Option<HashMap<Slide, f64>> {
+    // shortcut: a group of more than `MOST_SLIDE_ROWS` rows, or one that gives up more than `MOST_GIVEN_UP` gaps, is left as
+    // it is: the work is the cube of the rows for each try, and a part with thousands of fillets on a few big faces (not
+    // designed, so that they slide) would be one group; a sparse solve is for when a real part has one.
+    if chosen.len() > MOST_SLIDE_ROWS {
+        return None;
+    }
+    for _ in 0..=MOST_GIVEN_UP {
+        if !chosen.iter().any(|&k| ties[k].need == Need::Meet) {
+            return None;
+        }
+        let mut unknowns: Vec<Slide> = chosen
+            .iter()
+            .flat_map(|&k| ties[k].terms.iter().map(|t| t.0))
+            .collect();
+        unknowns.sort_unstable();
+        unknowns.dedup();
+        let n = chosen.len();
+        let weight: Vec<f64> = chosen
+            .iter()
+            .map(|&k| if ties[k].need == Need::Hold { 1e3 } else { 1.0 })
+            .collect();
+        // The rows have a few terms each: they are kept as the (unknown, coefficient) pairs of those that are there, the
+        // unknowns in order.
+        let matrix: Vec<Vec<(usize, f64)>> = chosen
+            .iter()
+            .zip(&weight)
+            .map(|(&k, &w)| {
+                let mut row: Vec<(usize, f64)> = Vec::new();
+                for &(u, c) in &ties[k].terms {
+                    let at = unknowns.binary_search(&u).expect("an unknown");
+                    match row.iter_mut().find(|entry| entry.0 == at) {
+                        Some(entry) => entry.1 += w * c,
+                        None => row.push((at, w * c)),
+                    }
+                }
+                row.sort_unstable_by_key(|entry| entry.0);
+                row
+            })
+            .collect();
+        // The least slide is `A^t (A A^t)^-1 b`, with a hair of damping for the rows that repeat one another.
+        let mut gram = vec![vec![0.0; n]; n];
+        for i in 0..n {
+            for j in i..n {
+                let (mut x, mut y) = (0, 0);
+                let mut sum = 0.0;
+                while x < matrix[i].len() && y < matrix[j].len() {
+                    match matrix[i][x].0.cmp(&matrix[j][y].0) {
+                        std::cmp::Ordering::Less => x += 1,
+                        std::cmp::Ordering::Greater => y += 1,
+                        std::cmp::Ordering::Equal => {
+                            sum += matrix[i][x].1 * matrix[j][y].1;
+                            x += 1;
+                            y += 1;
+                        }
+                    }
+                }
+                gram[i][j] = sum;
+                gram[j][i] = sum;
+            }
+        }
+        let trace: f64 = (0..n).map(|i| gram[i][i]).sum();
+        for (i, row) in gram.iter_mut().enumerate() {
+            row[i] += 1e-12 * trace / n as f64;
+        }
+        let wanted: Vec<f64> = chosen
+            .iter()
+            .zip(&weight)
+            .map(|(&k, &w)| w * ties[k].wanted)
+            .collect();
+        let lambda = solve_dense(gram, wanted)?;
+        let mut slide = vec![0.0; unknowns.len()];
+        for (row, l) in matrix.iter().zip(&lambda) {
+            for &(c, a) in row {
+                slide[c] += a * l;
+            }
+        }
+        // How far each row is from closed, in its own tolerances.
+        let misses: Vec<f64> = chosen
+            .iter()
+            .map(|&k| {
+                let sum: f64 = ties[k]
+                    .terms
+                    .iter()
+                    .map(|&(u, c)| c * slide[unknowns.binary_search(&u).expect("an unknown")])
+                    .sum();
+                (sum - ties[k].wanted).abs() / ties[k].tolerance
+            })
+            .collect();
+        let worst = |holds: bool| {
+            chosen
+                .iter()
+                .zip(&misses)
+                .enumerate()
+                .filter(|(_, (k, _))| (ties[**k].need == Need::Hold) == holds)
+                .fold(
+                    (0.0, usize::MAX),
+                    |m, (i, (_, &x))| {
+                        if x > m.0 { (x, i) } else { m }
+                    },
+                )
+        };
+        let (hold, meet) = (worst(true), worst(false));
+        if hold.0 <= 1.0 && meet.0 <= 1.0 {
+            // Rows that are not numbers leave `misses` without a worst row: a slide that is not finite is no answer.
+            return slide
+                .iter()
+                .all(|x| x.is_finite())
+                .then(|| unknowns.into_iter().zip(slide).collect());
+        }
+        if meet.1 == usize::MAX || hold.0 > 1.0 && meet.0 <= 1.0 {
+            return None;
+        }
+        chosen.remove(meet.1);
+    }
+    None
+}
+
+/// The corners of four faces where two surfaces touch a flat face along a line each (a cone and a cylinder that end
+/// against one another, between two flat faces): in the design the two lines of contact meet at the corner, and in the
+/// file they miss one another by what the two fits leave (a micron or less, far under the noise), so the corner is put on
+/// one and a hair across the other, and the edge along that one is not tangent at that end (a thousandth of a degree to
+/// a tenth of one: Press/Pull of a face beside it begins to fail at a hundred-thousandth). This slides the surfaces
+/// against one another, without turning any of them (the directions and the angles stay, and with them everything that
+/// is exactly parallel, square or tangent by them): a flat face along its normal, a cylinder across its axis, a cone by
+/// its apex, by the least slide that keeps every contact exact (the flat face and the cylinder it touches, the apex of the
+/// cone on its flat face, two cylinders that touch) and every line of surfaces about one axis on it, and closes the gaps
+/// between the lines of contact that can be closed together (and keeps closed the ones that were, as the same surfaces
+/// slide for the others: a gap a tenth of a micron wide is no corner for `where_they_meet`). All of it is linear. What
+/// stays where it is: a surface that a torus, a sphere or a free-form wall touches (what they touch is no line, and
+/// `make_tangent` has made it exact), a flat face or a cylinder whose numbers are a short decimal (designed as they
+/// are), the radii (equal radii stay equal), and every surface that would have to go farther than `limit` or leave its
+/// corners farther than `ceiling` (or than they were) for the gap to close.
+fn meet_lines(mesh: &Mesh, topology: &Topology, regions: &mut Regions, limit: f64, ceiling: f64) {
+    let planes = regions.planes.len();
+    let count = planes + regions.curved.len();
+    let sorts: Vec<Sort> = (0..count as u32)
+        .map(|r| {
+            if !regions.is_curved(r) {
+                Sort::Flat
+            } else {
+                match regions.curved(r) {
+                    Curved::Cylinder(_) => Sort::Cylinder,
+                    Curved::Cone(_) => Sort::Cone,
+                    _ => Sort::Other,
+                }
+            }
+        })
+        .collect();
+    let mut adjacent: Vec<(u32, u32)> = Vec::new();
+    for &[t, u] in &topology.edge_triangles {
+        let (a, b) = (regions.region_of[t as usize], regions.region_of[u as usize]);
+        if a != b && a != FREE && b != FREE {
+            adjacent.push((a.min(b), a.max(b)));
+        }
+    }
+    adjacent.sort_unstable();
+    adjacent.dedup();
+    // A short decimal is a number that the design had, as a coordinate of the part on a plane or on the axis of a hole.
+    let designed = |v: f64| (v - snap(v as f32)).abs() <= 1e-12 * v.abs().max(1.0);
+    let mut fixed = vec![false; count];
+    for &(a, b) in &adjacent {
+        if sorts[a as usize] == Sort::Other || sorts[b as usize] == Sort::Other {
+            fixed[a as usize] = true;
+            fixed[b as usize] = true;
+        }
+    }
+    for r in 0..count {
+        match sorts[r] {
+            Sort::Flat => fixed[r] |= designed(regions.planes[r].offset),
+            Sort::Cylinder => {
+                if let Curved::Cylinder(c) = regions.curved(r as u32) {
+                    let along = (0..3).filter(|&i| c.axis[i].abs() > 1.0 - 1e-9).count() == 1;
+                    fixed[r] |= along
+                        && (0..3)
+                            .filter(|&i| c.axis[i].abs() < 1e-9)
+                            .all(|i| designed(c.origin[i]));
+                }
+            }
+            _ => {}
+        }
+    }
+    let flat_of = |r: u32| regions.planes[r as usize];
+    let cylinder_of = |r: u32| match regions.curved(r) {
+        Curved::Cylinder(c) => *c,
+        _ => unreachable!("a cylinder"),
+    };
+    // A term of a row for the unknown `k` of region `r`, unless it stays where it is.
+    let term = |r: u32, k: usize, coefficient: f64| -> Vec<(Slide, f64)> {
+        if fixed[r as usize] || coefficient == 0.0 {
+            Vec::new()
+        } else {
+            vec![((r as usize, k), coefficient)]
+        }
+    };
+    // The terms of the displacement `f . shift` of the axis of a cylinder or the apex of a cone (a flat face has none).
+    let shift = |r: u32, f: [f64; 3]| -> Vec<(Slide, f64)> {
+        match sorts[r as usize] {
+            Sort::Cylinder => {
+                let (e1, e2) = frame_of(cylinder_of(r).axis);
+                [term(r, 0, dot(f, e1)), term(r, 1, dot(f, e2))].concat()
+            }
+            Sort::Cone => (0..3).flat_map(|k| term(r, k, f[k])).collect(),
+            _ => Vec::new(),
+        }
+    };
+    /// A line where a flat face is touched by a cylinder or a cone.
+    struct Touch {
+        regions: [u32; 2],
+        line: Line,
+        /// The round surface is a cone: its line goes through the apex.
+        cone: bool,
+    }
+    let mut ties: Vec<Tie> = Vec::new();
+    let mut touches: Vec<Touch> = Vec::new();
+    let mut involved: HashSet<u32> = HashSet::new();
+    for &(a, b) in &adjacent {
+        let (sa, sb) = (sorts[a as usize], sorts[b as usize]);
+        if sa == Sort::Other || sb == Sort::Other || (sa == Sort::Flat && sb == Sort::Flat) {
+            continue;
+        }
+        if sa == Sort::Flat || sb == Sort::Flat {
+            let (f, r) = if sa == Sort::Flat { (a, b) } else { (b, a) };
+            let plane = flat_of(f);
+            let round = regions.curved(r).clone();
+            let Some(line) = contact_lines(&[plane], std::slice::from_ref(&round))
+                .into_iter()
+                .next()
+            else {
+                continue;
+            };
+            let n = plane.normal;
+            let mut terms: Vec<(Slide, f64)> = Vec::new();
+            let wanted = match &round {
+                Curved::Cylinder(c) => {
+                    let side = plane.distance(c.origin);
+                    let sigma = side.signum();
+                    let (e1, e2) = frame_of(c.axis);
+                    terms.extend(term(f, 0, -sigma));
+                    terms.extend(term(r, 0, sigma * dot(n, e1)));
+                    terms.extend(term(r, 1, sigma * dot(n, e2)));
+                    -(side.abs() - c.radius)
+                }
+                Curved::Cone(c) => {
+                    terms.extend(term(f, 0, -1.0));
+                    for (k, along) in n.iter().enumerate() {
+                        terms.extend(term(r, k, *along));
+                    }
+                    -plane.distance(c.apex)
+                }
+                _ => continue,
+            };
+            ties.push(Tie {
+                terms,
+                wanted,
+                need: Need::Hold,
+                tolerance: 1e-9 * scale(line.point),
+            });
+            involved.extend([f, r]);
+            touches.push(Touch {
+                regions: [f, r],
+                line,
+                cone: matches!(round, Curved::Cone(_)),
+            });
+        } else if let (Curved::Cylinder(x), Curved::Cylinder(y)) =
+            (regions.curved(a), regions.curved(b))
+            && !contact_lines(&[], &[regions.curved(a).clone(), regions.curved(b).clone()])
+                .is_empty()
+        {
+            // Two cylinders that touch along a line keep the distance between their axes.
+            let apart = sub(y.origin, x.origin);
+            let across: [f64; 3] =
+                std::array::from_fn(|k| apart[k] - dot(apart, x.axis) * x.axis[k]);
+            let distance = norm(across);
+            if distance <= EXACT * scale(x.origin) {
+                continue;
+            }
+            let toward = across.map(|v| v / distance);
+            let mode = [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)]
+                .into_iter()
+                .min_by(|p, q| {
+                    (distance - p.0 * x.radius - p.1 * y.radius)
+                        .abs()
+                        .total_cmp(&(distance - q.0 * x.radius - q.1 * y.radius).abs())
+                })
+                .expect("a mode");
+            let (xe1, xe2) = frame_of(x.axis);
+            let (ye1, ye2) = frame_of(y.axis);
+            let mut terms: Vec<(Slide, f64)> = Vec::new();
+            terms.extend(term(a, 0, -dot(toward, xe1)));
+            terms.extend(term(a, 1, -dot(toward, xe2)));
+            terms.extend(term(b, 0, dot(toward, ye1)));
+            terms.extend(term(b, 1, dot(toward, ye2)));
+            ties.push(Tie {
+                terms,
+                wanted: -(distance - mode.0 * x.radius - mode.1 * y.radius),
+                need: Need::Hold,
+                tolerance: 1e-9 * scale(x.origin),
+            });
+            involved.extend([a, b]);
+        }
+    }
+    if touches.len() < 2 {
+        return;
+    }
+    // Surfaces about one axis go on being so, touching or not: each is tied to the first before it on the same line.
+    let round: Vec<u32> = (planes..count)
+        .filter(|&r| matches!(sorts[r], Sort::Cylinder | Sort::Cone))
+        .map(|r| r as u32)
+        .collect();
+    let on_axis = |r: u32| match regions.curved(r) {
+        Curved::Cylinder(c) => (c.origin, c.axis),
+        Curved::Cone(c) => (c.apex, c.axis),
+        _ => unreachable!("a surface about an axis"),
+    };
+    let mut before: HashMap<u32, u32> = HashMap::new();
+    for (i, &b) in round.iter().enumerate() {
+        let (pb, ab) = on_axis(b);
+        for &a in &round[..i] {
+            let (pa, aa) = on_axis(a);
+            let from = sub(pb, pa);
+            let off_axis: [f64; 3] = std::array::from_fn(|k| from[k] - dot(from, aa) * aa[k]);
+            if norm(cross(aa, ab)) <= 1e-9 && norm(off_axis) <= 1e-9 * scale(pa) {
+                before.insert(b, a);
+                break;
+            }
+        }
+    }
+    let line_of = |mut r: u32| {
+        while let Some(&a) = before.get(&r) {
+            r = a;
+        }
+        r
+    };
+    let lines_in_use: HashSet<u32> = involved.iter().map(|&r| line_of(r)).collect();
+    for &b in &round {
+        let Some(&a) = before.get(&b) else {
+            continue;
+        };
+        if !lines_in_use.contains(&line_of(b)) {
+            continue;
+        }
+        let (pa, aa) = on_axis(a);
+        let (pb, _) = on_axis(b);
+        let from = sub(pb, pa);
+        let (f1, f2) = frame_of(aa);
+        for f in [f1, f2] {
+            let mut terms: Vec<(Slide, f64)> = Vec::new();
+            terms.extend(shift(b, f));
+            terms.extend(shift(a, f.map(|v| -v)));
+            ties.push(Tie {
+                terms,
+                wanted: -dot(f, from),
+                need: Need::Hold,
+                tolerance: 1e-9 * scale(pa),
+            });
+        }
+    }
+    // The regions of the triangles around every vertex that has four or more.
+    let mut around: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (t, &r) in regions.region_of.iter().enumerate() {
+        if r != FREE {
+            for v in mesh.triangles[t] {
+                around.entry(v).or_default().push(r);
+            }
+        }
+    }
+    let mut corners: Vec<(u32, Vec<u32>)> = around
+        .into_iter()
+        .map(|(v, mut list)| {
+            list.sort_unstable();
+            list.dedup();
+            (v, list)
+        })
+        .filter(|(_, list)| list.len() >= 4)
+        .collect();
+    corners.sort_unstable_by_key(|c| c.0);
+    let touch_of: HashMap<(u32, u32), usize> = touches
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            (
+                (
+                    c.regions[0].min(c.regions[1]),
+                    c.regions[0].max(c.regions[1]),
+                ),
+                i,
+            )
+        })
+        .collect();
+    // How the line of a contact moves with the unknowns: `(unknown, direction)` for each.
+    let motion = |c: &Touch| -> Vec<(Slide, [f64; 3])> {
+        let [f, r] = c.regions;
+        let n = flat_of(f).normal;
+        let mut moves = Vec::new();
+        if !fixed[f as usize] && !c.cone {
+            moves.push(((f as usize, 0), n));
+        }
+        if !fixed[r as usize] {
+            if c.cone {
+                for k in 0..3 {
+                    let mut e = [0.0; 3];
+                    e[k] = 1.0;
+                    moves.push(((r as usize, k), e));
+                }
+            } else {
+                let (e1, e2) = frame_of(cylinder_of(r).axis);
+                for (k, e) in [e1, e2].into_iter().enumerate() {
+                    let across: [f64; 3] = std::array::from_fn(|i| e[i] - dot(e, n) * n[i]);
+                    moves.push(((r as usize, k), across));
+                }
+            }
+        }
+        moves
+    };
+    let mut seen: HashSet<(usize, usize)> = HashSet::new();
+    for (v, list) in &corners {
+        let at = mesh.vertices[*v as usize].map(f64::from);
+        let mut here: Vec<usize> = Vec::new();
+        for (i, &x) in list.iter().enumerate() {
+            for &y in &list[i + 1..] {
+                if let Some(&l) = touch_of.get(&(x, y)) {
+                    here.push(l);
+                }
+            }
+        }
+        for (i, &li) in here.iter().enumerate() {
+            for &lj in &here[i + 1..] {
+                let (first, second) = (&touches[li], &touches[lj]);
+                if first.regions.iter().any(|r| second.regions.contains(r))
+                    || !seen.insert((li, lj))
+                {
+                    continue;
+                }
+                let (p, q) = (first.line.direction, second.line.direction);
+                let across = cross(p, q);
+                let sine = norm(across);
+                if sine < CONTACT_ANGLE {
+                    continue;
+                }
+                let normal = across.map(|x| x / sine);
+                let apart = sub(second.line.point, first.line.point);
+                let gap = dot(apart, normal);
+                // The points of the two lines nearest to one another: the corner is where they should meet.
+                let (b_pq, d_p, e_q) = (dot(p, q), -dot(p, apart), -dot(q, apart));
+                let denominator = 1.0 - b_pq * b_pq;
+                let (s, t) = (
+                    (b_pq * e_q - d_p) / denominator,
+                    (e_q - b_pq * d_p) / denominator,
+                );
+                let meet: [f64; 3] = std::array::from_fn(|k| {
+                    0.5 * (first.line.point[k] + s * p[k] + second.line.point[k] + t * q[k])
+                });
+                let tolerance = 0.5 * MEET * scale(meet);
+                if gap.abs() > limit || norm(sub(meet, at)) > limit {
+                    continue;
+                }
+                let mut terms: Vec<(Slide, f64)> = Vec::new();
+                for (unknown, direction) in motion(second) {
+                    terms.push((unknown, dot(normal, direction)));
+                }
+                for (unknown, direction) in motion(first) {
+                    terms.push((unknown, -dot(normal, direction)));
+                }
+                if terms.is_empty() {
+                    continue;
+                }
+                ties.push(Tie {
+                    terms,
+                    wanted: -gap,
+                    need: if gap.abs() <= tolerance {
+                        Need::Keep
+                    } else {
+                        Need::Meet
+                    },
+                    tolerance,
+                });
+            }
+        }
+    }
+    // The rows that share an unknown are closed together, each group on its own.
+    let mut column: HashMap<Slide, usize> = HashMap::new();
+    for tie in &ties {
+        for &(u, _) in &tie.terms {
+            let next = column.len();
+            column.entry(u).or_insert(next);
+        }
+    }
+    let mut group: Vec<usize> = (0..column.len()).collect();
+    fn root(group: &mut [usize], mut r: usize) -> usize {
+        while group[r] != r {
+            group[r] = group[group[r]];
+            r = group[r];
+        }
+        r
+    }
+    for tie in &ties {
+        let Some(&(head, _)) = tie.terms.first() else {
+            continue;
+        };
+        let first = column[&head];
+        for &(u, _) in &tie.terms {
+            let (x, y) = (root(&mut group, first), root(&mut group, column[&u]));
+            group[x] = y;
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (k, tie) in ties.iter().enumerate() {
+        if let Some(&(u, _)) = tie.terms.first() {
+            groups
+                .entry(root(&mut group, column[&u]))
+                .or_default()
+                .push(k);
+        }
+    }
+    let mut groups: Vec<Vec<usize>> = groups.into_values().collect();
+    groups.sort_unstable();
+    let mut answers: Vec<HashMap<Slide, f64>> = Vec::new();
+    for chosen in groups {
+        if chosen.iter().any(|&k| ties[k].need == Need::Meet)
+            && let Some(answer) = slide_group(&ties, chosen)
+        {
+            answers.push(answer);
+        }
+    }
+    if answers.is_empty() {
+        return;
+    }
+    let mut triangles_of: Vec<Vec<u32>> = vec![Vec::new(); count];
+    for (t, &r) in regions.region_of.iter().enumerate() {
+        if r != FREE {
+            triangles_of[r as usize].push(t as u32);
+        }
+    }
+    // The farthest that a corner of the triangles of region `r` is from a surface.
+    let off = |r: usize, distance: &dyn Fn([f64; 3]) -> f64| -> f64 {
+        triangles_of[r]
+            .iter()
+            .flat_map(|&t| mesh.triangles[t as usize])
+            .map(|v| distance(mesh.vertices[v as usize].map(f64::from)).abs())
+            .fold(0.0, f64::max)
+    };
+    for answer in answers {
+        let mut flats: HashMap<usize, Plane> = HashMap::new();
+        let mut rounds: HashMap<usize, Curved> = HashMap::new();
+        let mut far = 0.0f64;
+        let mut by_unknown: Vec<(&Slide, &f64)> = answer.iter().collect();
+        by_unknown.sort_unstable_by_key(|(unknown, _)| **unknown);
+        for (&(r, k), &x) in by_unknown {
+            far = far.max(x.abs());
+            match sorts[r] {
+                Sort::Flat => flats.entry(r).or_insert(regions.planes[r]).offset += x,
+                Sort::Cylinder => {
+                    let surface = rounds
+                        .entry(r)
+                        .or_insert_with(|| regions.curved[r - planes].clone());
+                    if let Curved::Cylinder(c) = surface {
+                        let (e1, e2) = frame_of(c.axis);
+                        let e = if k == 0 { e1 } else { e2 };
+                        c.origin = std::array::from_fn(|i| c.origin[i] + x * e[i]);
+                    }
+                }
+                Sort::Cone => {
+                    let surface = rounds
+                        .entry(r)
+                        .or_insert_with(|| regions.curved[r - planes].clone());
+                    if let Curved::Cone(c) = surface {
+                        c.apex[k] += x;
+                    }
+                }
+                Sort::Other => {}
+            }
+        }
+        // No surface goes farther than a vertex may, and none leaves its corners farther off than they were or than a corner
+        // on an edge may be (the limits of `make_tangent`).
+        let kept = far <= limit
+            && flats.iter().all(|(&r, plane)| {
+                off(r, &|p| plane.distance(p))
+                    <= ceiling.max(off(r, &|p| regions.planes[r].distance(p)))
+            })
+            && rounds.iter().all(|(&r, surface)| {
+                off(r, &|p| surface.distance(p))
+                    <= ceiling.max(off(r, &|p| regions.curved[r - planes].distance(p)))
+            });
+        if kept {
+            for (r, plane) in flats {
+                regions.planes[r] = plane;
+            }
+            for (r, surface) in rounds {
+                regions.curved[r - planes] = surface;
+            }
+        }
+    }
+}
+
+/// The solution of a system of equations given as rows, or `None` where it has none.
+fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
+    let n = b.len();
+    for col in 0..n {
+        let pivot = (col..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
+        if a[pivot][col].abs() < 1e-300 {
+            return None;
+        }
+        a.swap(col, pivot);
+        b.swap(col, pivot);
+        let pivot_row = a[col].clone();
+        for row in col + 1..n {
+            if a[row][col] == 0.0 {
+                continue; // nothing to take out of this one
+            }
+            let factor = a[row][col] / pivot_row[col];
+            for k in col..n {
+                a[row][k] -= factor * pivot_row[k];
+            }
+            b[row] -= factor * b[col];
+        }
+    }
+    let mut x = vec![0.0; n];
+    for row in (0..n).rev() {
+        let mut sum = b[row];
+        for k in row + 1..n {
+            sum -= a[row][k] * x[k];
+        }
+        x[row] = sum / a[row][row];
+    }
+    Some(x)
 }
 
 /// A flat face is square to the axis of a cylinder that touches it along a line when its normal makes a dot product
@@ -3355,5 +4030,334 @@ mod tests {
                 c.radius
             );
         }
+    }
+    /// The corner of four faces of the tests of `meet_lines`, in the numbers of a part of size `size`, turned by `angles` and
+    /// moved by `shift` (in sizes): the flat face `x = z` that a cone with its apex at the origin touches along the line
+    /// `(t, 0, t)`, the cone, the cylinder of radius 1 about the z axis that ends it at the circle `z = 1`, and the flat face
+    /// `x = 1` that the cylinder touches along `(1, 0, t)`: the two lines meet at `(1, 0, 1)`. The apex is `miss` (in sizes)
+    /// along y from where it was, which the flat face does not mind, so that the line of the cone passes `miss` from the other.
+    /// The mesh is a pyramid on the corner whose four sides are the four faces in the order round it, and half of whose base is
+    /// the region of a torus when `torus` says so (it touches the first flat face and the cone).
+    fn four_faces(
+        size: f64,
+        angles: [f64; 3],
+        shift: [f64; 3],
+        miss: f64,
+        torus: bool,
+    ) -> (Mesh, Topology, Regions) {
+        let place = |v: [f64; 3]| -> [f64; 3] {
+            let p = turn_by(angles, v.map(|x| x * size));
+            std::array::from_fn(|i| p[i] + shift[i] * size)
+        };
+        let direction = |v: [f64; 3]| turn_by(angles, v);
+        let root = std::f64::consts::FRAC_1_SQRT_2;
+        // `x = z` goes through the origin, `x = 1` through (1, 0, 0).
+        let flat = |normal: [f64; 3], through: [f64; 3]| {
+            let normal = direction(normal);
+            Plane {
+                normal,
+                offset: dot(normal, place(through)),
+            }
+        };
+        let first = flat([root, 0.0, -root], [0.0, 0.0, 0.0]);
+        let second = flat([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        let cone = Cone {
+            apex: place([0.0, miss, 0.0]),
+            axis: direction([0.0, 0.0, 1.0]),
+            ref_dir: direction([1.0, 0.0, 0.0]),
+            half_angle: std::f64::consts::FRAC_PI_4,
+            base: size,
+            concave: false,
+        };
+        let cylinder = Cylinder {
+            origin: place([0.0, 0.0, 0.0]),
+            axis: direction([0.0, 0.0, 1.0]),
+            ref_dir: direction([1.0, 0.0, 0.0]),
+            radius: size,
+            concave: false,
+        };
+        let apex = [1.0, miss / 2.0, 1.0];
+        let base = [
+            [1.5, -0.5, 0.5],
+            [1.5, 0.5, 0.5],
+            [0.5, 0.5, 0.5],
+            [0.5, -0.5, 0.5],
+        ];
+        let point = |v: [f64; 3]| place(v).map(|x| x as f32);
+        let mut builder = MeshBuilder::new();
+        for i in 0..4 {
+            builder.push_triangle([point(apex), point(base[i]), point(base[(i + 1) % 4])]);
+        }
+        builder.push_triangle([point(base[0]), point(base[2]), point(base[1])]);
+        builder.push_triangle([point(base[0]), point(base[3]), point(base[2])]);
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let mut regions = Regions::none(mesh.triangles.len());
+        regions.planes = vec![first, second];
+        regions.curved = vec![Curved::Cone(cone), Curved::Cylinder(cylinder)];
+        // The sides in order round the apex: the first flat face, the cone, the cylinder, the second flat face.
+        let sides = [0, 2, 3, 1];
+        let order: Vec<usize> = (0..mesh.triangles.len())
+            .filter(|&t| {
+                mesh.triangles[t].iter().any(|&v| {
+                    point(apex).map(f64::from) == mesh.vertices[v as usize].map(f64::from)
+                })
+            })
+            .collect();
+        for (&t, &r) in order.iter().zip(&sides) {
+            regions.region_of[t] = r;
+        }
+        if torus {
+            regions.curved.push(Curved::Torus(Torus {
+                centre: place([1.0, 0.0, 0.5]),
+                axis: direction([0.0, 0.0, 1.0]),
+                ref_dir: direction([1.0, 0.0, 0.0]),
+                major: size,
+                minor: 0.5 * size,
+                concave: false,
+            }));
+            // The first of the two triangles of the base has the first flat face and the cone beside it.
+            let beside = (0..mesh.triangles.len())
+                .find(|t| !order.contains(t))
+                .expect("a base");
+            regions.region_of[beside] = 4;
+        }
+        (mesh, topology, regions)
+    }
+
+    /// How far the two lines of contact of the four faces are from meeting: the distance of the point nearest to both from
+    /// the one that is farther, `None` where there is no line of contact to either.
+    fn lines_miss(regions: &Regions) -> Option<f64> {
+        let first = contact_lines(&[regions.planes[0]], &[regions.curved[0].clone()]);
+        let second = contact_lines(&[regions.planes[1]], &[regions.curved[1].clone()]);
+        let (a, b) = (first.first()?, second.first()?);
+        let normal = cross(a.direction, b.direction);
+        Some(dot(sub(b.point, a.point), normal.map(|x| x / norm(normal))).abs())
+    }
+
+    /// How far the numbers of the surfaces of two lists are from one another (all of them: the places of the flat faces,
+    /// the axes, the radii and the apexes).
+    fn moved(a: &Regions, b: &Regions) -> f64 {
+        let mut most = 0.0f64;
+        for (p, q) in a.planes.iter().zip(&b.planes) {
+            most = most.max((p.offset - q.offset).abs());
+            most = most.max(norm(sub(p.normal, q.normal)));
+        }
+        for (p, q) in a.curved.iter().zip(&b.curved) {
+            match (p, q) {
+                (Curved::Cylinder(p), Curved::Cylinder(q)) => {
+                    most = most.max(norm(sub(p.origin, q.origin)));
+                    most = most.max(norm(sub(p.axis, q.axis)));
+                    most = most.max((p.radius - q.radius).abs());
+                }
+                (Curved::Cone(p), Curved::Cone(q)) => {
+                    most = most.max(norm(sub(p.apex, q.apex)));
+                    most = most.max(norm(sub(p.axis, q.axis)));
+                    most = most.max((p.half_angle - q.half_angle).abs());
+                }
+                _ => {}
+            }
+        }
+        most
+    }
+
+    #[test]
+    fn two_lines_of_contact_that_miss_one_another_at_a_corner_meet_at_any_size_turn_and_place() {
+        for size in [0.1, 1.0, 10.0, 100.0] {
+            for (angles, shift) in [
+                ([0.3, -0.7, 1.1], [0.123_456, -0.234_567, 0.345_678]),
+                ([2.0, 0.4, -0.9], [-1.5, 0.75, 2.25]),
+                ([0.0, 0.0, 0.0], [0.123_456, -0.234_567, 0.345_678]),
+            ] {
+                let miss = 2e-5;
+                let (mesh, topology, mut regions) = four_faces(size, angles, shift, miss, false);
+                let before = regions.clone();
+                let at = lines_miss(&regions).expect("lines");
+                assert!(
+                    (at - miss * size).abs() <= 1e-9 * size,
+                    "size {size}: the lines miss by {at}"
+                );
+                meet_lines(&mesh, &topology, &mut regions, 1e-3 * size, f64::INFINITY);
+                let after = lines_miss(&regions).expect("lines are still lines of contact");
+                assert!(
+                    after <= MEET * 10.0 * scale(place_of(&regions)),
+                    "size {size} angles {angles:?}: the lines still miss by {after:e}"
+                );
+                // Nothing turns or changes its size; nothing goes farther than the gap asks.
+                let (Curved::Cone(a), Curved::Cone(b)) = (&before.curved[0], &regions.curved[0])
+                else {
+                    panic!("a cone");
+                };
+                assert_eq!(a.axis, b.axis);
+                assert_eq!(a.half_angle, b.half_angle);
+                let (Curved::Cylinder(a), Curved::Cylinder(b)) =
+                    (&before.curved[1], &regions.curved[1])
+                else {
+                    panic!("a cylinder");
+                };
+                assert_eq!(a.axis, b.axis);
+                assert_eq!(a.radius, b.radius);
+                assert_eq!(before.planes[0].normal, regions.planes[0].normal);
+                assert_eq!(before.planes[1].normal, regions.planes[1].normal);
+                let slide = moved(&before, &regions);
+                assert!(
+                    slide > 0.0 && slide <= 2.0 * miss * size,
+                    "size {size}: slid {slide:e}"
+                );
+            }
+        }
+    }
+
+    /// A point of the corner of `four_faces`: where the apex of its cone is.
+    fn place_of(regions: &Regions) -> [f64; 3] {
+        match &regions.curved[0] {
+            Curved::Cone(c) => c.apex,
+            _ => unreachable!("a cone"),
+        }
+    }
+
+    #[test]
+    fn the_flat_faces_and_the_cylinder_of_a_corner_that_are_designed_as_they_are_stay_and_the_cone_goes_to_them()
+     {
+        for size in [0.5, 1.0, 10.0, 100.0] {
+            let (mesh, topology, mut regions) = four_faces(size, [0.0; 3], [0.0; 3], 2e-5, false);
+            let before = regions.clone();
+            meet_lines(&mesh, &topology, &mut regions, 1e-3 * size, f64::INFINITY);
+            assert_eq!(before.planes[0].offset, regions.planes[0].offset);
+            assert_eq!(before.planes[1].offset, regions.planes[1].offset);
+            let (Curved::Cylinder(a), Curved::Cylinder(b)) =
+                (&before.curved[1], &regions.curved[1])
+            else {
+                panic!("a cylinder");
+            };
+            assert_eq!(a.origin, b.origin);
+            let (Curved::Cone(a), Curved::Cone(b)) = (&before.curved[0], &regions.curved[0]) else {
+                panic!("a cone");
+            };
+            assert!(
+                a.apex[1].abs() > 1e-6 * size && b.apex[1].abs() <= 1e-9 * size,
+                "size {size}: apex {:?} to {:?}",
+                a.apex,
+                b.apex
+            );
+            assert!(lines_miss(&regions).expect("lines") <= 1e-9 * size);
+        }
+    }
+
+    #[test]
+    fn a_surface_that_a_torus_touches_stays_where_it_is_and_the_gap_closes_by_the_others() {
+        let size = 3.0;
+        let (mesh, topology, mut regions) =
+            four_faces(size, [0.4, 1.2, -0.3], [0.5, -1.0, 0.25], 2e-5, true);
+        let before = regions.clone();
+        meet_lines(&mesh, &topology, &mut regions, 1e-3 * size, f64::INFINITY);
+        // The first flat face and the cone have the torus beside them: they stay, the cylinder and the other flat face slide.
+        assert_eq!(before.planes[0].offset, regions.planes[0].offset);
+        let (Curved::Cone(a), Curved::Cone(b)) = (&before.curved[0], &regions.curved[0]) else {
+            panic!("a cone");
+        };
+        assert_eq!(a.apex, b.apex);
+        let (Curved::Cylinder(a), Curved::Cylinder(b)) = (&before.curved[1], &regions.curved[1])
+        else {
+            panic!("a cylinder");
+        };
+        assert!(
+            norm(sub(a.origin, b.origin)) > 1e-6,
+            "the cylinder did not slide"
+        );
+        assert!(lines_miss(&regions).expect("lines") <= MEET * 10.0 * scale(place_of(&regions)));
+    }
+
+    #[test]
+    fn a_gap_that_is_more_than_the_limit_is_left_as_it_is() {
+        let size = 2.0;
+        let (mesh, topology, mut regions) =
+            four_faces(size, [0.4, 1.2, -0.3], [0.5, -1.0, 0.25], 2e-5, false);
+        let before = regions.clone();
+        meet_lines(&mesh, &topology, &mut regions, 1e-5 * size, f64::INFINITY);
+        assert_eq!(moved(&before, &regions), 0.0);
+    }
+
+    #[test]
+    fn the_slide_closes_the_gaps_it_can_and_gives_up_the_one_that_the_others_leave_no_room_for() {
+        // Two surfaces that must go on holding one distance (x0 - x1 = 0) and three gaps, two of which ask for the same.
+        let hold = |terms: Vec<(Slide, f64)>| Tie {
+            terms,
+            wanted: 0.0,
+            need: Need::Hold,
+            tolerance: 1e-9,
+        };
+        let meet = |terms: Vec<(Slide, f64)>, wanted: f64| Tie {
+            terms,
+            wanted,
+            need: Need::Meet,
+            tolerance: 1e-9,
+        };
+        let ties = vec![
+            hold(vec![((0, 0), 1.0), ((1, 0), -1.0)]),
+            meet(vec![((0, 0), 1.0)], 3e-5),
+            meet(vec![((1, 0), 1.0)], 3e-5),
+            meet(vec![((1, 0), 1.0)], -4e-5),
+        ];
+        let answer = slide_group(&ties, vec![0, 1, 2, 3]).expect("a slide");
+        assert!((answer[&(0, 0)] - 3e-5).abs() <= 1e-9, "{answer:?}");
+        assert!((answer[&(1, 0)] - 3e-5).abs() <= 1e-9, "{answer:?}");
+        // Nothing to close: no slide.
+        assert!(slide_group(&ties, vec![0]).is_none());
+        // A hold that no slide can keep with the gap: none.
+        let stuck = vec![hold(vec![((0, 0), 1.0)]), meet(vec![((0, 0), 1.0)], 3e-5)];
+        assert!(slide_group(&stuck, vec![0, 1]).is_none());
+        // A gap that is not a number gives no slide to write into a surface.
+        let broken = vec![meet(vec![((0, 0), 1.0)], f64::NAN)];
+        assert!(slide_group(&broken, vec![0]).is_none());
+    }
+
+    #[test]
+    fn a_group_that_is_too_big_or_gives_up_too_many_gaps_is_left_as_it_is() {
+        let meet = |unknown: usize, wanted: f64| Tie {
+            terms: vec![((unknown, 0), 1.0)],
+            wanted,
+            need: Need::Meet,
+            tolerance: 1e-9,
+        };
+        // A gap on each of 399 surfaces closes, on each of 401 the group is too big.
+        let small: Vec<Tie> = (0..MOST_SLIDE_ROWS - 1).map(|k| meet(k, 3e-5)).collect();
+        assert!(slide_group(&small, (0..small.len()).collect()).is_some());
+        let big: Vec<Tie> = (0..MOST_SLIDE_ROWS + 1).map(|k| meet(k, 3e-5)).collect();
+        assert!(slide_group(&big, (0..big.len()).collect()).is_none());
+        // Gaps on one surface that ask for different slides: the worst are given up until one is left, if that is not too many.
+        let few: Vec<Tie> = (1..=3).map(|k| meet(0, k as f64 * 1e-5)).collect();
+        assert!(slide_group(&few, vec![0, 1, 2]).is_some());
+        let many: Vec<Tie> = (1..=MOST_GIVEN_UP + 4)
+            .map(|k| meet(0, k as f64 * 1e-5))
+            .collect();
+        assert!(slide_group(&many, (0..many.len()).collect()).is_none());
+    }
+
+    #[test]
+    fn a_gap_that_is_closed_already_stays_closed_and_is_no_reason_to_slide() {
+        let keep = |terms: Vec<(Slide, f64)>| Tie {
+            terms,
+            wanted: 0.0,
+            need: Need::Keep,
+            tolerance: 1e-9,
+        };
+        let meet = |terms: Vec<(Slide, f64)>, wanted: f64| Tie {
+            terms,
+            wanted,
+            need: Need::Meet,
+            tolerance: 1e-9,
+        };
+        // The gap `x0 + x1 = 4e-5` is closed by the least slide, half and half; the corner that is met already (`x1 = 0`) is
+        // not given the half: all of it goes to the other surface.
+        let ties = vec![
+            meet(vec![((0, 0), 1.0), ((1, 0), 1.0)], 4e-5),
+            keep(vec![((1, 0), 1.0)]),
+        ];
+        let answer = slide_group(&ties, vec![0, 1]).expect("a slide");
+        assert!((answer[&(0, 0)] - 4e-5).abs() <= 1e-9, "{answer:?}");
+        assert!(answer[&(1, 0)].abs() <= 1e-9, "{answer:?}");
+        // Without a gap to close it asks for nothing.
+        assert!(slide_group(&ties, vec![1]).is_none());
     }
 }

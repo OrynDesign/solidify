@@ -742,6 +742,21 @@ On the 14 parts the tangent joints over 1e-5 degrees go 861 to 546, those over 1
 uncertainty goes up on two files only (part-23 x1.028, part-39 at the coarse mesh x1.019); CPU of the seven on top of `align` 1.000 to 1.001. No gain: reaching twice as far for torus contacts (546 to 556 tangents), a hoop for
 the tube of a pipe bend (10 polylines of part-35 become circles, tangents 546 to 547, six sliver cones, 420 to 426 faces); what is left are chord sags of curves that cross at 0.1 to 1 degree (part-26 plane-torus 118, torus-torus 66, cylinder-cylinder 63).
 
+### Where the two lines of contact miss each other at a corner of four faces (`joints`, 7 December)
+
+At a corner where a cone and a cylinder that end against one another each touch a flat face along a line, the two lines meet in the design and in the file miss each other by a micron or less (the fit of the corners of a cone is rank five), so the
+corner sits on one line and a hair across the other and the edge along that one is 1e-3 to 0.1 degree off tangent at that end, where Press/Pull of a face beside it fails from 1e-5. `contact::meet_lines`, in all five variants of `made_exact`, slides
+the surfaces against one another (a flat face along its normal, a cylinder across its axis, a cone by its apex: the least slide, linear in them) so that every contact stays exact and the gaps that can close together do; the worst gap that the others
+leave no room for is given up (at most 16) and a group of more than 400 rows is left as it is. Nothing turns or changes its radius, and a surface beside a torus, a sphere or a free-form wall, a flat face or a cylinder with a short decimal (designed
+as it is) and any slide beyond `limit` stay as they are. A gap closed already is a row that stays closed (`Need::Keep`): without it the slides opened it again.
+
+On the 46 parts at the medium mesh the tangent joints over 1e-5 degrees go 1,647 to 1,345 (the 14 parts 553 to 457), the joints over 1e-3 degrees 485 to 483 and `chain_short` (the faces whose tangent chain lacks a face of the original's: 30 failures
+of 76 against 0 of 54 in round 7) 1,568 to 1,488; the 42 of 173 jobs that change keep their faces, edges and vertices, the declared uncertainty goes up in four cases (file and mesh) by 1.2e-5 of its value at most and down in seven, the CPU of the
+seven is 0.999 to 1.037. `exp_faces` goes 57.20% to 56.90% only because 155 faces pass from Xs with a blend (rate 0.63 of 322 tests) to S with a blend (0.51 of 70): a difference of the table, no mechanism known.
+
+No gain: sliding the radii too or freeing the designed faces (1,324 and 1,325 against 1,326, on the first base). Left, of the 2,353 cylinder-plane and cone-plane edges with a joint of 1e-5 to 1 degree: 1,920 cross at 0.05 degree or more (no tangent
+contact to make exact: part-18 778, the part-10 beds 326), 282 are within 0.05 degree and 1e-3 mm of one (they need a turn), 151 touch with the corners off or are farther.
+
 ## The 201 faces that sit beside a joint a hundredth of a degree off (class Xb)
 
 Press/Pull of a flat or cylindrical face of 4 mm2 or more beside a curved one works 73% of the time where the worst joint of the face is under a hundredth of a
