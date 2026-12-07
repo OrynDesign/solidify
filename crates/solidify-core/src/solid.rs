@@ -227,15 +227,34 @@ impl Solid {
             None => (&self.mesh, &self.topology),
         };
         let again = second_look(self.lattice_only, self.mesh.triangles.len());
-        let mut brep = build_faces(
-            mesh,
-            topology,
-            merge_planes,
-            cylinders,
-            align,
-            again,
-            (chords, fit, self.fit_shares, self.patch_faces),
-        )?;
+        let build = |thin: Option<planar::Strips>| {
+            build_faces(
+                mesh,
+                topology,
+                merge_planes,
+                cylinders,
+                align,
+                again,
+                (chords, fit, self.fit_shares, self.patch_faces, thin),
+            )
+        };
+        // Fitting may take strips of tube along a short arc for tori (`strip_tori`). They are faces that fitting cannot
+        // judge from the strip alone, and one that `brep` gives back leaves a chain of faces beside it given back too: where
+        // one of them is no face in the result, the file is built again without them, and kept only where it has fewer faces
+        // for them and declares no more. Where the faces are counted by patches (`--nurbs`) a patch of loose triangles is one
+        // face as a torus is, and a strip that takes a few triangles off a patch leaves the rest of it in pieces: no strips.
+        let strips = planar::Strips::default();
+        let with = build((!self.patch_faces).then(|| strips.clone()));
+        let taken = std::mem::take(&mut *strips.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut brep = match with {
+            Ok(with) if lost_strips(&with, &taken) == 0 => with,
+            with if taken.is_empty() => with?,
+            with => match (with, build(None)) {
+                (Ok(with), Ok(without)) => fewer_faces(with, without, mesh, self.fit_shares),
+                (Ok(only), Err(_)) | (Err(_), Ok(only)) => only,
+                (Err(error), Err(_)) => return Err(error),
+            },
+        };
         brep.roles.clone_from(&self.roles);
         Ok(brep)
     }
@@ -277,6 +296,36 @@ impl Solid {
     }
 }
 
+/// How many of the strips of tube that fitting took for tori (`Regions::thin_tori`, the triangles of each) are no face on a
+/// torus in `brep`: half or more of their triangles are loose, or on another surface.
+fn lost_strips(brep: &Brep, strips: &[Vec<u32>]) -> usize {
+    let on_torus = |t: u32| {
+        let face = &brep.faces[brep.triangle_face[t as usize] as usize];
+        face.merged
+            && matches!(face.surface, brep::Surface::Curved(k)
+                if brep.curved[k as usize].kind() == crate::curved::Kind::Torus)
+    };
+    let lost =
+        |strip: &&Vec<u32>| strip.iter().filter(|&&t| on_torus(t)).count() * 2 <= strip.len();
+    strips.iter().filter(lost).count()
+}
+
+/// The file `with` something that `without` has none of (see [`Solid::brep_all`]), where it has fewer faces and keeps within
+/// what fitting may add to what the file without it declares and to how far a vertex is from the result, as the faces that
+/// fitting finds do (`fit_budget` in `build_faces`); `without` otherwise.
+fn fewer_faces(with: Brep, without: Brep, mesh: &Mesh, shares: f64) -> Brep {
+    let (tolerance, size) = (planar::tolerance(mesh), planar::size_of(mesh));
+    let declared = |b: &Brep| b.deviation.max(edge_mismatch(b));
+    if with.faces.len() < without.faces.len()
+        && declared(&with) <= fit_budget(declared(&without), tolerance, size, shares)
+        && with.max_distance <= fit_budget(without.max_distance, tolerance, size, shares)
+    {
+        with
+    } else {
+        without
+    }
+}
+
 /// What one search at one tolerance found: the regions of the search without fitting, and those of the
 /// search with it when that found something (see [`crate::fit`]).
 struct Looked {
@@ -294,13 +343,14 @@ fn build_faces(
     cylinders: bool,
     align: bool,
     again: bool,
-    (chords, fit, fit_shares, patch_faces): (bool, bool, f64, bool),
+    (chords, fit, fit_shares, patch_faces, thin): (bool, bool, f64, bool, Option<planar::Strips>),
 ) -> std::result::Result<Brep, String> {
     let recognise = |tolerance: f64, fit: bool| {
         let mut regions = planar::grow_at(mesh, topology, tolerance);
         regions.chords = chords;
         regions.fit = fit;
         regions.patch_faces = patch_faces;
+        regions.thin_tori.clone_from(&thin);
         if cylinders {
             shapes::find(mesh, topology, &mut regions);
         }
@@ -1672,5 +1722,65 @@ mod tests {
             "the model has no usable triangles"
         );
         assert_eq!(Blocker::Topology("x".into()).to_string(), "x");
+    }
+
+    #[test]
+    fn a_fillet_along_a_short_arc_is_one_torus_and_the_file_with_it_is_kept_only_where_it_has_fewer_faces()
+     {
+        use crate::testutil::{model_of, rounded_sector, turned};
+        // The rounded edge of a sector of 4.6 degrees: the strip of tube is no surface for the families (the ring turns by
+        // less than the least turn of a fillet), and without the torus its 576 triangles are faces of their own.
+        // Powers of two: the numbers of the mesh are `f32` and scale exactly with them, so the strip is judged by the same
+        // rounding at every size, which a tenth and ten do not give.
+        for scale in [0.125, 1.0, 8.0] {
+            for angles in [[0.0; 3], [0.4, -0.7, 1.1]] {
+                let sector = turned(
+                    &rounded_sector((7.0 * scale, 0.08, 10.0 * scale), 0.25 * scale, (24, 12)),
+                    angles,
+                    [0.0; 3],
+                );
+                let solid = prepare(&model_of(&sector)).unwrap();
+                let with = solid.brep(true, true, true).unwrap();
+                let at = format!("x{scale}, turned {angles:?}");
+                assert_eq!(with.toroidal_faces, 1, "{at}");
+                // The same file with no curved faces at all keeps the strip as triangles (the ends of the strip, against the
+                // flat sides, stay triangles with the torus too).
+                let without = solid.brep_chords(true, false, false, true, false).unwrap();
+                assert!(
+                    without.faces.len() > 3 * with.faces.len(),
+                    "{at}: {} faces with, {} without",
+                    with.faces.len(),
+                    without.faces.len()
+                );
+                let keep = |a: &Brep, b: &Brep| {
+                    fewer_faces(a.clone(), b.clone(), &solid.mesh, FIT_BUDGET_SHARES)
+                        .faces
+                        .len()
+                };
+                assert_eq!(keep(&with, &without), with.faces.len(), "{at}");
+                // Never the file with more faces over the one with fewer...
+                assert_eq!(keep(&without, &with), with.faces.len(), "{at}");
+                // ...nor one that takes a vertex farther from the result than what fitting may add.
+                let mut far = with.clone();
+                far.max_distance =
+                    precision::BOUNDARY_RELATIVE * planar::size_of(&solid.mesh) * 100.0;
+                assert_eq!(keep(&far, &without), without.faces.len(), "{at}");
+                // The strips are told from the faces by their triangles: the torus is a face in the file with it and the strip
+                // none in the file without it.
+                let strip: Vec<u32> = (0..with.triangle_face.len() as u32)
+                    .filter(|&t| {
+                        matches!(with.faces[with.triangle_face[t as usize] as usize].surface,
+                            brep::Surface::Curved(k) if with.curved[k as usize].kind() == crate::curved::Kind::Torus)
+                    })
+                    .collect();
+                assert!(strip.len() > 300, "{at}: {} triangles", strip.len());
+                assert_eq!(lost_strips(&with, std::slice::from_ref(&strip)), 0, "{at}");
+                assert_eq!(
+                    lost_strips(&without, std::slice::from_ref(&strip)),
+                    1,
+                    "{at}"
+                );
+            }
+        }
     }
 }

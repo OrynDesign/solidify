@@ -177,7 +177,14 @@ pub(crate) struct Regions {
     /// (see [`noise`]): what tells noise from geometry, which the tolerance, a multiple of
     /// it, does not.
     pub noise: f64,
+    /// Whether fitting may take a strip of tube along a short arc for a torus ([`crate::strip_tori`]), and the triangles of
+    /// every such torus it found: `None` where it may not. `Solid::brep_all` builds the file again without them where one of
+    /// them is no face of the result.
+    pub thin_tori: Option<Strips>,
 }
+
+/// The triangles of the strips of tube that fitting took for tori (see [`Regions::thin_tori`]).
+pub type Strips = std::sync::Arc<std::sync::Mutex<Vec<Vec<u32>>>>;
 
 impl Regions {
     /// No region at all: every triangle stays a face of its own.
@@ -204,6 +211,7 @@ impl Regions {
             held: Vec::new(),
             held_to: f64::INFINITY,
             noise: 0.0,
+            thin_tori: None,
         }
     }
 
@@ -395,6 +403,7 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
         held: Vec::new(),
         held_to: f64::INFINITY,
         noise: noise(mesh),
+        thin_tori: None,
     };
     if count == 0 || tolerance <= 0.0 {
         return regions;
