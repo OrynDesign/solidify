@@ -45,6 +45,7 @@ pub mod solid;
 mod spline;
 pub mod step;
 pub mod stl;
+mod strip_tori;
 pub mod threemf;
 mod topology;
 pub mod unit;

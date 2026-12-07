@@ -172,6 +172,10 @@ const MAX_WORK: u64 = 30_000_000;
 /// finding (a hull of a hundred thousand triangles that gives eleven hundred faces) has gone at most a
 /// third of it between two finds.
 const STALL_WORK: u64 = 10_000_000;
+/// What the fits of the strips of tube may cost in a search ([`crate::strip_tori`]), in distance evaluations: a tenth of
+/// [`MAX_WORK`]. They are a few faces in a part (the fillets along short arcs), and the fits of the strips that are
+/// none are what they cost; they are counted apart so that the search for the families goes as far as it did without them.
+const MAX_STRIP_WORK: u64 = MAX_WORK / 10;
 /// A search that is out of work before it has been through this share of its seeds (the units that a surface
 /// took or that a failed look shut out of the seeds, not how far along the order it got) is dropped as a
 /// whole: what it found is a sample of the surfaces, the likeliest ones, and a mesh a little finer
@@ -1122,6 +1126,8 @@ struct Search<'a> {
     /// The work that may go by with no face found, from the start of a round or the last face found: the round stops after it.
     stall: u64,
     work: u64,
+    /// The work of the fits of the strips of tube (see [`MAX_STRIP_WORK`]).
+    strip_work: u64,
     /// The units that a surface of this search has taken.
     done: Vec<bool>,
     found: Vec<Found>,
@@ -1173,6 +1179,7 @@ fn find_with(
         budget,
         stall,
         work: 0,
+        strip_work: 0,
         done: vec![false; count],
         found: Vec::new(),
         refused: vec![closed; count],
@@ -1182,8 +1189,15 @@ fn find_with(
     for round in 0..=RETRIES {
         // A search that went through every seed of the plain round goes on to the thin round; one that stalled or
         // ran out of work has no more to spend on it.
-        if seed_round(&mut search, taken, seeds.as_deref(), false) {
-            seed_round(&mut search, taken, seeds.as_deref(), true);
+        if seed_round(&mut search, taken, seeds.as_deref(), Pass::Plain) {
+            seed_round(&mut search, taken, seeds.as_deref(), Pass::Thin);
+        }
+        // Where the strips of tube may be tori (`Regions::thin_tori`), what the rest left is looked at for them with work of
+        // its own: the fits above took what they could, and the work they spent is no reason to leave a strip as it is.
+        if cx.regions.thin_tori.is_some() && !search.cut_short {
+            let spent = std::mem::take(&mut search.work);
+            seed_round(&mut search, taken, seeds.as_deref(), Pass::Strips);
+            search.work += spent;
         }
         let mut freed = trim_ends(
             &units,
@@ -1217,10 +1231,22 @@ fn find_with(
     (search.found, search.work)
 }
 
-/// One round of seeds: every unit that is not taken in the first, only the `seeds` after it. A `thin` round (after the
+/// What a round of seeds looks for.
+#[derive(Clone, Copy, PartialEq)]
+enum Pass {
+    /// The families, at every seed.
+    Plain,
+    /// The families at the seeds that are thin facets, with neighbourhoods that do not cross their short ends.
+    Thin,
+    /// Only the strips of tube that are tori ([`crate::strip_tori`]), at every seed.
+    Strips,
+}
+
+/// One round of seeds: every unit that is not taken in the first, only the `seeds` after it. A `Thin` round (after the
 /// plain one, which has the same seeds and so is never changed by it) is made of neighbourhoods that do not cross the short end
 /// of a thin facet, only for the seeds that are thin facets. Says whether the round went through all its seeds.
-fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, thin: bool) -> bool {
+fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, pass: Pass) -> bool {
+    let thin = pass == Pass::Thin;
     let units = search.units;
     let cx = units.cx;
     let planar = units.planar;
@@ -1231,10 +1257,11 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, t
         search.budget,
         search.stall,
     );
-    let (done, found, work, refused, cut_short) = (
+    let (done, found, work, strip_work, refused, cut_short) = (
         &mut search.done,
         &mut search.found,
         &mut search.work,
+        &mut search.strip_work,
         &search.refused,
         &mut search.cut_short,
     );
@@ -1296,7 +1323,7 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, t
     let mut last_find = *work;
     let mut through = true;
     // Only the first round, which has every seed, can tell how far the search got.
-    let all_seeds = seeds.is_none() && !thin;
+    let all_seeds = seeds.is_none() && pass == Pass::Plain;
     // Where the faces are counted by patches (`--nurbs`) what no surface took is a few faces and not one for every
     // triangle, and a search that took only part of it cuts the rest in pieces: it is judged there as it always was, by
     // how far along its seeds it got.
@@ -1321,6 +1348,10 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, t
             through = false;
             break;
         }
+        if pass == Pass::Strips && *strip_work > MAX_STRIP_WORK {
+            through = false;
+            break;
+        }
         if !half_way && *work * 2 >= budget {
             half_way = true;
             sparse = covered(done, &tried) < MIN_SEEDS_TRIED / 2.0;
@@ -1340,6 +1371,7 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, t
         let mut best: Option<(Surface, Vec<u32>)> = None;
         let mut gentle: Option<(Surface, Vec<u32>)> = None;
         let mut rescued = false;
+        let mut strip = false;
         let mut last_group: Vec<u32> = Vec::new();
         'sizes: for (round, &first) in SEED_SIZES.iter().enumerate() {
             if round > 0 && sparse {
@@ -1348,15 +1380,24 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, t
             // The middle neighbourhood grows while it is flat, or while the surface that fits it is only too
             // short to turn by what a fillet does (and there is more of it to take).
             let mut size = first;
+            // Set when only a strip of tube asked for the neighbourhood to grow: the families do not look at it again, and what
+            // the search keeps of the seed (`last_group`) and the work it spent are what they were without the strips.
+            let mut only_strips = false;
             loop {
                 let group = neighbourhood(units, ok, done, seed, size, thin);
-                last_group.clone_from(&group);
+                if !only_strips {
+                    last_group.clone_from(&group);
+                }
                 let triangles = group.iter().map(|&u| weight(units, u)).sum::<usize>();
                 if triangles < MIN_TRIANGLES.min(size) {
                     continue 'sizes;
                 }
                 let patch = patch_of(units, &group);
-                *work += patch.points.len() as u64;
+                if only_strips {
+                    *strip_work += patch.points.len() as u64;
+                } else {
+                    *work += patch.points.len() as u64;
+                }
                 let can_grow = round == 0 && size < MAX_SEED_SIZE && triangles >= size;
                 if flat(&patch, limit) {
                     if !can_grow {
@@ -1369,28 +1410,65 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, t
                 // torus spread two ways. What the spread says is not tried against the wrong kind.
                 let thickness = patch.thickness();
                 let mut short = false;
+                let mut short_strip = false;
                 // The rough fit of a cone through a strip a few facets wide stops at a tilted cone of another
                 // angle (the axis, the apex and the angle of such a strip all do nearly the same to its corners; ten
                 // degrees off is what it leaves for a chamfer of 45), which the full schedule brings to the true one.
                 // So a neighbourhood that no family took, in both sizes, is fitted once more as a cone by the full
                 // schedule, and is taken only if it is all one cone.
                 let rescue = (round + 1 == SEED_SIZES.len()).then_some((Family::Cone, false));
-                for (family, quick) in FAMILIES.iter().map(|&f| (f, true)).chain(rescue) {
+                // Last, a strip of tube along a short arc: no family fits it (the line that meets its normals is the
+                // direction of the tube, and the ring turns by less than [`MIN_TURN`]), and the torus is made from the bend of
+                // the tube (`strip_tori`).
+                let strips = cx
+                    .regions
+                    .thin_tori
+                    .is_some()
+                    .then_some((Family::Torus, true, true));
+                let families = (pass != Pass::Strips).then(|| {
+                    FAMILIES
+                        .iter()
+                        .map(|&f| (f, true, false))
+                        .chain(rescue.map(|(f, quick)| (f, quick, false)))
+                });
+                for (family, quick, by_bend) in families.into_iter().flatten().chain(strips) {
+                    if only_strips && !by_bend {
+                        continue;
+                    }
+                    // A strip is the last resort: not while a family waits for the neighbourhood to grow (the face may be a
+                    // bigger one that a family takes, and a strip of it would leave the rest in pieces).
+                    if by_bend && short && can_grow {
+                        continue;
+                    }
                     let spread = match family {
                         Family::Cylinder | Family::Cone => thickness <= 0.1,
                         Family::Sphere => thickness >= 0.005,
-                        Family::Torus => true,
+                        // A strip of tube has the normals of a cylinder: they turn about one line.
+                        Family::Torus => !by_bend || thickness <= 0.1,
                     };
-                    if !spread || refused[seed as usize] & family.bit() != 0 {
+                    if !spread
+                        || refused[seed as usize] & family.bit() != 0
+                        || (by_bend && *strip_work > MAX_STRIP_WORK)
+                    {
                         continue;
                     }
                     // The work of that second look is not the search's: the budget is for the seeds, and nine in ten
                     // of them are looked at twice.
                     let mut spare = 0;
                     let fit_work = if quick { &mut *work } else { &mut spare };
-                    let Some(surface) =
+                    let fitted = if by_bend {
+                        crate::strip_tori::thin_torus(
+                            &patch.points,
+                            patch.cylinder_axis().0,
+                            cx.regions.noise,
+                            strip_work,
+                        )
+                        .map(|p| Surface { family, p })
+                        .filter(|s| turn_about(s, &patch) < MIN_TURN)
+                    } else {
                         fit_family(&patch, family, limit, fit_work, quick, round > 0)
-                    else {
+                    };
+                    let Some(surface) = fitted else {
                         continue;
                     };
                     // The units of the neighbourhood that are on it start the growth, the rest are
@@ -1418,10 +1496,17 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, t
                     // A cylinder or a cone that turns by less than a fillet does is too short: it is made bigger first.
                     let short_turn = matches!(surface.family, Family::Cylinder | Family::Cone)
                         && turn_about(&surface, &on_it) < MIN_TURN;
-                    let drawn = plausible(&surface, &on_it, cx.tolerance, limit);
+                    let drawn_plain = plausible(&surface, &on_it, cx.tolerance, limit);
+                    let drawn_thin = !drawn_plain
+                        && plausible_thin(&surface, &on_it, cx.tolerance, limit, cx.regions);
+                    let drawn = drawn_plain || drawn_thin;
                     if short_turn || !drawn {
                         // Only a neighbourhood that is all on the surface is too small: one that is across the end
                         // of it would have the next surface in it, however big.
+                        if by_bend {
+                            short_strip |= inside.len() == group.len();
+                            continue;
+                        }
                         short |= inside.len() == group.len();
                         // ...and if no bigger one is on the surface (the whole face turns by little: a fillet of
                         // radius 612 over 64 mm), the first that is drawn is the face.
@@ -1431,12 +1516,14 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, t
                         continue;
                     }
                     rescued = !quick;
+                    strip = drawn_thin;
                     best = Some((surface, inside));
                     break 'sizes;
                 }
-                if !(short && can_grow) {
+                if !((short || short_strip) && can_grow) {
                     break;
                 }
+                only_strips = !short;
                 size *= SEED_GROWTH;
             }
         }
@@ -1450,9 +1537,18 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, t
             }
             continue;
         };
-        let members = grow(units, ok, done, group, surface, limit, work);
+        let spent = if strip { &mut *strip_work } else { &mut *work };
+        let members = grow(units, ok, done, group, surface, limit, spent);
         let grown = members.clone();
-        match settle(units, around, members, surface, limit, cx.tolerance, work) {
+        match settle(
+            units,
+            around,
+            members,
+            surface,
+            limit,
+            cx.tolerance,
+            (spent, strip),
+        ) {
             Some(group) => {
                 for &u in &group.members {
                     done[u as usize] = true;
@@ -1462,17 +1558,32 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, t
                     done[(planar + t) as usize] = true;
                     taken[(planar + t) as usize] = true;
                 }
+                if strip && let Some(strips) = &cx.regions.thin_tori {
+                    let triangles = (group.members.iter())
+                        .flat_map(|&m| cx.tris_of(m).iter().copied())
+                        .chain(group.triangles.iter().copied())
+                        .collect();
+                    strips
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(triangles);
+                }
                 found.push(group);
-                last_find = *work;
+                if !strip {
+                    last_find = *work;
+                }
             }
             None => {
                 // A surface was there, and it is not one that can be a face: the units that took
                 // part in it are not seeds of the same search again.
                 tried[seed as usize] = true;
                 // The second look at a neighbourhood no family took (`rescued`) shuts out of the seeds only that
-                // neighbourhood: what it grew to is not a surface, and the seeds across it may still find one.
+                // neighbourhood: what it grew to is not a surface, and the seeds across it may still find one. A strip of
+                // tube that is none leaves the seeds as they were.
                 for &u in if rescued { &last_group } else { &grown } {
-                    tried[u as usize] = true;
+                    if !strip {
+                        tried[u as usize] = true;
+                    }
                 }
             }
         }
@@ -1887,6 +1998,28 @@ fn plausible_with(
     }
 }
 
+/// Where strips of tube may be tori (`Regions::thin_tori`): a torus that turns by less than [`MIN_TURN`] about its axis
+/// is one a designer drew when it is a ring, its tube turns as much as a fillet does, and every corner of the patch is
+/// on it to the rounding of the numbers (`Regions::noise`). A strip that short has too few turns to be told from a tube
+/// that is not one by anything but that: the fits of the cases that do turn are off by tens of times that.
+fn plausible_thin(
+    surface: &Surface,
+    patch: &Patch,
+    tolerance: f64,
+    limit: f64,
+    regions: &Regions,
+) -> bool {
+    regions.thin_tori.is_some()
+        && surface.family == Family::Torus
+        && is_a_ring(surface)
+        && plausible_with(surface, patch, tolerance, limit, false)
+        && profile_turn(surface, patch) >= MIN_TURN
+        && patch
+            .points
+            .iter()
+            .all(|&x| surface.distance(x).abs() <= regions.noise)
+}
+
 /// Does the patch bend like a surface that was drawn: round its axis by [`MIN_TURN`], or by less when no plane within
 /// [`GENTLE_SAG_LIMITS`] limits of its corners fits it (the whole face of a big fillet turns by little).
 fn turns(surface: &Surface, patch: &Patch, limit: f64) -> bool {
@@ -2138,9 +2271,18 @@ fn settle(
     first: Surface,
     limit: f64,
     tolerance: f64,
-    work: &mut u64,
+    (work, strip): (&mut u64, bool),
 ) -> Option<Found> {
-    settle_with(units, around, members, first, limit, tolerance, work, true)
+    settle_with(
+        units,
+        around,
+        members,
+        first,
+        limit,
+        tolerance,
+        (work, strip),
+        true,
+    )
 }
 
 /// The corners of the units of `members` that every triangle round is in a unit of it.
@@ -2269,7 +2411,7 @@ fn settle_with(
     first: Surface,
     limit: f64,
     tolerance: f64,
-    work: &mut u64,
+    (work, strip): (&mut u64, bool),
     may_tighten: bool,
 ) -> Option<Found> {
     let cx = units.cx;
@@ -2291,6 +2433,30 @@ fn settle_with(
     } else {
         first
     };
+    // A strip of tube is fitted in the numbers of the tube: `refine` slides along the flat valley between the radius of the ring
+    // and where its centre is, and leaves corners off that the strip is on to the noise.
+    let surface = if strip
+        && cx.regions.thin_tori.is_some()
+        && surface.family == Family::Torus
+        && turn_about(&surface, &patch) < MIN_TURN
+    {
+        match crate::strip_tori::refine(&patch.points, surface.p, work) {
+            Some(p)
+                if worst(&Surface {
+                    family: surface.family,
+                    p,
+                }) < worst(&surface) =>
+            {
+                Surface {
+                    family: surface.family,
+                    p,
+                }
+            }
+            _ => surface,
+        }
+    } else {
+        surface
+    };
     // The corners inside the group: every triangle round them is in it.
     let mut inside_unit = std::collections::HashSet::new();
     inside_unit.extend(members.iter().copied());
@@ -2306,9 +2472,20 @@ fn settle_with(
             units, around, &members, surface, &interior, limit, tolerance, work,
         )
     {
-        return settle_with(units, around, kept, tight, limit, tolerance, work, false);
+        return settle_with(
+            units,
+            around,
+            kept,
+            tight,
+            limit,
+            tolerance,
+            (work, strip),
+            false,
+        );
     }
-    if worst(&surface) > limit || !plausible(&surface, &patch, tolerance, limit) || corners_off {
+    let drawn = plausible(&surface, &patch, tolerance, limit)
+        || (strip && plausible_thin(&surface, &patch, tolerance, limit, cx.regions));
+    if worst(&surface) > limit || !drawn || corners_off {
         return None;
     }
     let mut own = Vec::new();
@@ -3097,8 +3274,20 @@ mod tests {
 
     /// As [`found_in`] with the families that are bits of `closed` closed to the seeds.
     fn found_closed_to(triangles: &[Tri], closed: u8) -> Vec<(crate::curved::Kind, usize, Curved)> {
+        found_by(triangles, closed, false).0
+    }
+
+    /// As [`found_closed_to`], with strips of tube allowed to be tori when `thin` (see `Regions::thin_tori`), and how many
+    /// of the surfaces found are such strips.
+    fn found_by(
+        triangles: &[Tri],
+        closed: u8,
+        thin: bool,
+    ) -> (Vec<(crate::curved::Kind, usize, Curved)>, usize) {
         let part = part(triangles);
-        let regions = grow(&part.mesh, &part.topology);
+        let mut regions = grow(&part.mesh, &part.topology);
+        let strips = crate::planar::Strips::default();
+        regions.thin_tori = thin.then(|| strips.clone());
         let cx = build_context(
             &part.mesh,
             &part.topology,
@@ -3108,7 +3297,7 @@ mod tests {
         );
         let mut taken = vec![false; regions.planes.len() + part.mesh.triangles.len()];
         let limit = regions.boundary_tolerance;
-        find(&cx, limit, &mut taken, closed)
+        let found = find(&cx, limit, &mut taken, closed)
             .into_iter()
             .map(|f| {
                 let count = f
@@ -3119,7 +3308,73 @@ mod tests {
                     + f.triangles.len();
                 (f.surface.kind(), count, f.surface)
             })
-            .collect()
+            .collect();
+        (found, strips.lock().unwrap().len())
+    }
+
+    #[test]
+    fn where_no_strip_is_found_the_search_is_what_it_is_without_strips() {
+        use crate::testutil::{polygon, prism, rounded_box};
+        // The families are looked at as they were: a ring that turns by a quarter (the plain torus finds it), a rounded box
+        // (cylinders, spheres), a cylinder, each turned and moved, and what a search with strips allowed takes is what a
+        // search without them takes, with no strip in it.
+        let sector = rounded_sector((20.0, FRAC_PI_2, 10.0), 1.0, (36, 24));
+        let shapes = [
+            sector.clone(),
+            turned(&sector, [0.4, -0.7, 1.1], [35.0, -20.0, 15.0]),
+            rounded_box((40.0, 30.0, 20.0), 4.0, 8),
+            prism(&polygon(48, 5.0, [0.0, 0.0], 0.0), 0.0, 10.0),
+        ];
+        for (n, shape) in shapes.iter().enumerate() {
+            let (without, _) = found_by(shape, 0, false);
+            let (with, strips) = found_by(shape, 0, true);
+            assert_eq!(strips, 0, "shape {n}");
+            let sizes = |f: &[(crate::curved::Kind, usize, Curved)]| {
+                f.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>()
+            };
+            assert_eq!(sizes(&with), sizes(&without), "shape {n}");
+            assert!(!without.is_empty(), "shape {n}");
+        }
+    }
+
+    #[test]
+    fn a_strip_of_tube_along_a_short_arc_is_a_torus_only_where_strips_may_be() {
+        use crate::curved::Kind;
+        // The rounded edge of a sector of 4.6 degrees: a fillet of 0.25 along a ring of 6.75, at every size, turned and moved.
+        // Powers of two: the numbers of the mesh are `f32` and scale exactly with them, so the strip is judged by the same
+        // rounding at every size, which a tenth and ten do not give.
+        for scale in [0.125, 1.0, 8.0] {
+            for angles in [[0.0; 3], [0.4, -0.7, 1.1]] {
+                let sector = turned(
+                    &rounded_sector((7.0 * scale, 0.08, 10.0 * scale), 0.25 * scale, (24, 12)),
+                    angles,
+                    [35.0 * scale, -20.0 * scale, 15.0 * scale],
+                );
+                let at = format!("x{scale}, turned {angles:?}");
+                let (without, none) = found_by(&sector, 0, false);
+                assert!(
+                    !without.iter().any(|f| f.0 == Kind::Torus),
+                    "{at}: {without:?}"
+                );
+                assert_eq!(none, 0, "{at}");
+                let (with, strips) = found_by(&sector, 0, true);
+                let tori: Vec<_> = with.iter().filter(|f| f.0 == Kind::Torus).collect();
+                assert_eq!((tori.len(), strips), (1, 1), "{at}: {with:?}");
+                // Most of the 24 columns of 12 quads: the ends of the strip, against the flat sides, are left to other pieces.
+                assert!(
+                    tori[0].1 >= 24 * 12 * 2 * 2 / 3,
+                    "{at}: {} triangles",
+                    tori[0].1
+                );
+                let Curved::Torus(t) = &tori[0].2 else {
+                    unreachable!()
+                };
+                assert!(
+                    (t.major / scale - 6.75).abs() < 2e-2 && (t.minor / scale - 0.25).abs() < 1e-3,
+                    "{at}: {t:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3971,7 +4226,7 @@ mod tests {
                 first,
                 limit,
                 tolerance,
-                &mut 0,
+                (&mut 0, false),
                 may_tighten,
             )
         };
