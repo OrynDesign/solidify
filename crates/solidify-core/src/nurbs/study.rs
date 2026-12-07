@@ -68,6 +68,9 @@ pub struct StudyOptions {
     /// Whether a survey fits the free-form patches and a writer makes faces of them; off, a writer takes only the strips
     /// that one ball radius explains (the blends), which it can say are exact (`solidify convert --blends`).
     pub fit_patches: bool,
+    /// The lightest weight of the fairness term ([`FAIRNESS`]) that a fit is made with: a writer that finds the surface of a
+    /// patch off the facets between its vertices asks for a smoother one (zero: the whole ladder, from the lightest).
+    pub min_fairness: f64,
 }
 
 impl Default for StudyOptions {
@@ -89,6 +92,7 @@ impl Default for StudyOptions {
             // and the faces of the file do not change with a sixth.
             max_cuts: 5,
             fit_patches: true,
+            min_fairness: 0.0,
         }
     }
 }
@@ -428,7 +432,11 @@ pub(crate) fn fit_local(patch: &LocalPatch, options: &StudyOptions) -> Result<Pa
     // A surface that wanders between sparse vertices is smoothed harder (and needs more control points) before
     // it is given up.
     let mut skip = Skip::Unsolvable;
-    for fairness in FAIRNESS {
+    let ladder: Vec<f64> = FAIRNESS
+        .into_iter()
+        .filter(|&weight| weight >= options.min_fairness)
+        .collect();
+    for &fairness in &ladder {
         let settings = Settings {
             fairness,
             ..settings
@@ -436,7 +444,7 @@ pub(crate) fn fit_local(patch: &LocalPatch, options: &StudyOptions) -> Result<Pa
         let fitted = fit_adaptive(&uv, &patch.positions, &settings).ok_or(Skip::Unsolvable)?;
         if !fitted.reached {
             // Smoothing harder takes more control points, not fewer: the plain fit failing is the answer.
-            if fairness == FAIRNESS[0] {
+            if fairness == ladder[0] {
                 skip = Skip::ToleranceNotReached {
                     worst: fitted.distances.iter().copied().fold(0.0, f64::max),
                     control_points: fitted.surface.nu * fitted.surface.nv,
@@ -972,6 +980,26 @@ mod tests {
             fit_local(&patch, &options),
             Err(Skip::ToleranceNotReached { .. })
         ));
+    }
+
+    #[test]
+    fn a_fit_asked_for_a_smoother_weight_is_not_made_with_a_lighter_one() {
+        let (mesh, count) = plate_top(24, 18);
+        let patch = LocalPatch::new(&mesh, &all(count));
+        // The lightest weight that reaches the tolerance is the fit, unless the options start from a heavier one.
+        assert_eq!(
+            fit_local(&patch, &StudyOptions::default())
+                .expect("fits")
+                .fairness,
+            FAIRNESS[0]
+        );
+        for &weight in &FAIRNESS[1..] {
+            let options = StudyOptions {
+                min_fairness: weight,
+                ..StudyOptions::default()
+            };
+            assert_eq!(fit_local(&patch, &options).expect("fits").fairness, weight);
+        }
     }
 
     /// A strip 20 by 6 over `height(x)` in `cells` columns, as a patch, and the run of its outline along `y = 0` that a

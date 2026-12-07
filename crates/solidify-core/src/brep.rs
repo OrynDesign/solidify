@@ -203,6 +203,8 @@ pub(crate) struct Brep {
     /// Were the surfaces found with fitting (`fit.rs`) on? The positions of such a file keep seven
     /// decimals at least (see the writer).
     pub fitted: bool,
+    /// Were the surfaces found by a search that was given more work than the others (`Regions::extended`)?
+    pub extended: bool,
     /// The face of every triangle of the mesh (a number in [`Brep::faces`]).
     pub triangle_face: Vec<u32>,
     /// The distance of every vertex of the mesh from the result (the numbers
@@ -675,7 +677,7 @@ pub(crate) fn made_exact(mesh: &Mesh, topology: &Topology, regions: Regions, pla
 
 /// What a file made of `brep` declares, before the margin of the writer: the largest distance of a vertex from the
 /// surfaces of its faces and from the curves of its edges.
-fn declared(brep: &Brep) -> f64 {
+pub(crate) fn declared(brep: &Brep) -> f64 {
     brep.deviation.max(crate::step::edge_mismatch(brep))
 }
 
@@ -4883,6 +4885,7 @@ fn attempt(cx: &Context, regions: &Regions) -> Result<Attempt, String> {
         max_distance,
         mean_distance,
         fitted: regions.fit,
+        extended: regions.extended.load(std::sync::atomic::Ordering::Relaxed),
         tolerance,
         triangle_face,
         vertex_distance,

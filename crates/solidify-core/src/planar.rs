@@ -167,6 +167,12 @@ pub(crate) struct Regions {
     /// (see [`crate::analyse_for_nurbs`]): `brep::settle` leaves out the builds that look for fewer faces there, whose
     /// count of faces (a face for every loose triangle) is not the one that matters.
     pub patch_faces: bool,
+    /// Whether the search with fitting may be given more work where it was cut off ([`crate::fit::EXTENSION`]); not for the
+    /// faces of `--nurbs`, nor in a search that is not judged against one without the extension (`Solid::brep_chords`).
+    pub extend: bool,
+    /// Whether it was, and found surfaces that the faces kept (set by the search, shared by the clones of these regions as
+    /// `floor_found` is): the file that came of it is judged against the one without (`Solid::brep_chords`).
+    pub extended: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The faces that have given units back for a chord that was off (`brep::build_with` keeps it between its rounds), and
     /// the most that a chord of such a face may be off its surface from then on: what the file declares without the chords
     /// of those faces, so that keeping part of a face does not raise it: the lowest of what it was at each round that gave
@@ -208,6 +214,8 @@ impl Regions {
             chord_units: false,
             bands: true,
             patch_faces: false,
+            extend: false,
+            extended: Default::default(),
             held: Vec::new(),
             held_to: f64::INFINITY,
             noise: 0.0,
@@ -400,6 +408,8 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
         chord_units: true,
         bands: true,
         patch_faces: false,
+        extend: false,
+        extended: Default::default(),
         held: Vec::new(),
         held_to: f64::INFINITY,
         noise: noise(mesh),

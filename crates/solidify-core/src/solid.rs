@@ -227,7 +227,7 @@ impl Solid {
             None => (&self.mesh, &self.topology),
         };
         let again = second_look(self.lattice_only, self.mesh.triangles.len());
-        let build = |thin: Option<planar::Strips>| {
+        let build = |thin: Option<planar::Strips>, extend: bool| {
             build_faces(
                 mesh,
                 topology,
@@ -235,7 +235,7 @@ impl Solid {
                 cylinders,
                 align,
                 again,
-                (chords, fit, self.fit_shares, self.patch_faces, thin),
+                (chords, fit, self.fit_shares, self.patch_faces, thin, extend),
             )
         };
         // Fitting may take strips of tube along a short arc for tori (`strip_tori`). They are faces that fitting cannot
@@ -243,18 +243,31 @@ impl Solid {
         // one of them is no face in the result, the file is built again without them, and kept only where it has fewer faces
         // for them and declares no more. Where the faces are counted by patches (`--nurbs`) a patch of loose triangles is one
         // face as a torus is, and a strip that takes a few triangles off a patch leaves the rest of it in pieces: no strips.
-        let strips = planar::Strips::default();
-        let with = build((!self.patch_faces).then(|| strips.clone()));
-        let taken = std::mem::take(&mut *strips.lock().unwrap_or_else(|e| e.into_inner()));
-        let mut brep = match with {
-            Ok(with) if lost_strips(&with, &taken) == 0 => with,
-            with if taken.is_empty() => with?,
-            with => match (with, build(None)) {
-                (Ok(with), Ok(without)) => fewer_faces(with, without, mesh, self.fit_shares),
-                (Ok(only), Err(_)) | (Err(_), Ok(only)) => only,
-                (Err(error), Err(_)) => return Err(error),
-            },
+        let with_strips = |extend: bool| {
+            let strips = planar::Strips::default();
+            let with = build((!self.patch_faces).then(|| strips.clone()), extend);
+            let taken = std::mem::take(&mut *strips.lock().unwrap_or_else(|e| e.into_inner()));
+            match with {
+                Ok(with) if lost_strips(&with, &taken) == 0 => Ok(with),
+                with if taken.is_empty() => with,
+                with => match (with, build(None, extend)) {
+                    (Ok(with), Ok(without)) => {
+                        Ok(fewer_faces(with, without, mesh, self.fit_shares))
+                    }
+                    (Ok(only), Err(_)) | (Err(_), Ok(only)) => Ok(only),
+                    (Err(error), Err(_)) => Err(error),
+                },
+            }
         };
+        let mut brep = with_strips(true)?;
+        // A search that was given more work finds the surfaces it ranks last: its file, with the strips it kept, is kept
+        // where it is clearly better than the one without.
+        if brep.extended
+            && let Ok(plain) = with_strips(false)
+            && !extension_pays(&brep, &plain, planar::size_of(mesh))
+        {
+            brep = plain;
+        }
         brep.roles.clone_from(&self.roles);
         Ok(brep)
     }
@@ -343,7 +356,14 @@ fn build_faces(
     cylinders: bool,
     align: bool,
     again: bool,
-    (chords, fit, fit_shares, patch_faces, thin): (bool, bool, f64, bool, Option<planar::Strips>),
+    (chords, fit, fit_shares, patch_faces, thin, extend): (
+        bool,
+        bool,
+        f64,
+        bool,
+        Option<planar::Strips>,
+        bool,
+    ),
 ) -> std::result::Result<Brep, String> {
     let recognise = |tolerance: f64, fit: bool| {
         let mut regions = planar::grow_at(mesh, topology, tolerance);
@@ -351,6 +371,7 @@ fn build_faces(
         regions.fit = fit;
         regions.patch_faces = patch_faces;
         regions.thin_tori.clone_from(&thin);
+        regions.extend = extend && !patch_faces;
         if cylinders {
             shapes::find(mesh, topology, &mut regions);
         }
@@ -482,6 +503,29 @@ fn build_faces(
 /// triangles.
 fn second_look(lattice_only: bool, triangles: usize) -> bool {
     !lattice_only || triangles <= LATTICE_PASS_LIMIT
+}
+
+/// The most faces that a file from a search given more work ([`crate::fit::EXTENSION`]) may have, as a share of those of the
+/// file without it, to be kept: the surfaces of the extra work are the ones that the search ranks last (the tiny cones of
+/// a fillet that a few facets make, of which one is off the mesh between its corners by more than the file declares), and
+/// a gain of 1.3%, 3.5% and 4.1% in three files was no pay for them (a gain of 2.4% in another left a plane out of the box
+/// of the mesh by 7.7e-5 mm); the least that was worth it, 19%.
+const EXTENSION_GAIN: f64 = 0.95;
+
+/// The most that a vertex of the mesh may be from the result, as a share of the size of the part: the rule of the project.
+const DEVIATION_RULE: f64 = 3e-4;
+
+/// Is the file of a search given more work (`extended`) to be kept against the one without (`plain`)? When it has clearly
+/// fewer faces ([`EXTENSION_GAIN`]), no vertex of the mesh is farther from it than the rule of the project allows (making
+/// the faces exact moved one by 5.5e-2 mm in a file whose faces were within 7e-4 before: `brep::made_exact` is judged by
+/// what the file declares, and not by that distance), and it declares no more than the other, with the rounding that
+/// `made_exact` allows ([`crate::contact::SLACK`]): fitting is kept only where it leaves no more uncertainty than the search
+/// without it, and the surfaces of the extra work through corners that no mesh holds raised it (a cone that the kernel
+/// could not mesh, in a file that declared 1.2 and 1.8 times what the other did).
+fn extension_pays(extended: &Brep, plain: &Brep, size: f64) -> bool {
+    extended.faces.len() as f64 <= EXTENSION_GAIN * plain.faces.len() as f64
+        && extended.max_distance <= DEVIATION_RULE * size
+        && brep::declared(extended) <= crate::contact::SLACK * brep::declared(plain)
 }
 
 /// Is it worth making one the pieces of a surface that fitting found apart in a mesh of this many triangles?
@@ -803,6 +847,38 @@ mod tests {
             with.1 <= 3.0 * without.1.max(1.0e-4),
             "{with:?} against {without:?}"
         );
+    }
+
+    #[test]
+    fn the_file_of_a_search_given_more_work_is_kept_only_where_it_is_clearly_better() {
+        use crate::testutil::{model_of, uv_sphere};
+        // A part with many faces, and the same file with fewer faces made up, and a vertex that moved.
+        let solid = prepare(&model_of(&uv_sphere(8, 12, 10.0))).unwrap();
+        let plain = solid.brep(true, true, true).unwrap();
+        let faces = plain.faces.len();
+        assert!(faces > 40, "{faces} faces");
+        let size = planar::size_of(&solid.mesh);
+        let with = |keep: usize, distance: f64| {
+            let mut file = plain.clone();
+            file.faces.truncate(keep);
+            file.max_distance = distance;
+            file
+        };
+        let pays = |file: &Brep| extension_pays(file, &plain, size);
+        let near = DEVIATION_RULE * size / 2.0;
+        // Clearly fewer faces within the rule of the project: kept.
+        assert!(pays(&with(faces * 9 / 10, near)));
+        // The same number of faces, or two in a hundred fewer: not worth the surfaces it adds.
+        assert!(!pays(&with(faces, near)));
+        assert!(!pays(&with(faces * 98 / 100, near)));
+        // Many fewer faces, and a vertex of the mesh farther from them than the rule of the project allows: not kept.
+        assert!(!pays(&with(faces / 2, 2.0 * DEVIATION_RULE * size)));
+        // Many fewer faces that declare a twentieth more than the other (rounding): kept; a fifth more: not kept.
+        let mut file = with(faces * 9 / 10, near);
+        file.deviation = 1.04 * plain.deviation;
+        assert!(pays(&file));
+        file.deviation = 1.2 * brep::declared(&plain) + 1e-3;
+        assert!(!pays(&file));
     }
 
     #[test]

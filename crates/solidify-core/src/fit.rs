@@ -36,6 +36,7 @@
 //! has its circles to give it exact edges.
 
 use std::collections::VecDeque;
+use std::sync::atomic::Ordering;
 
 /// Whether the surfaces are looked for by fitting unless the options say otherwise.
 pub(crate) const BY_DEFAULT: bool = true;
@@ -190,6 +191,47 @@ const MAX_STRIP_WORK: u64 = MAX_WORK / 10;
 /// the surfaces that only the second look takes (twelve units are inside one surface where twenty-four are not): they are
 /// not found in the second half of the work. Not so where the faces are counted by patches (`--nurbs`: see `seed_round`).
 const MIN_SEEDS_TRIED: f64 = 0.5;
+/// A search that is out of work while it is `sparse` (on course to be dropped at half of its work, so that the second half
+/// made one look per seed) and has nevertheless been through [`MIN_SEEDS_TRIED`] of its seeds is given `EXTENSION` times its
+/// work, once, and goes on as it was: the seeds that it did not reach are what that work is for (the six such files of the
+/// 46 parts are through all of them in at most twice the work). The file that comes of it is kept only where it is clearly
+/// better than the one without (`Solid::brep_all`). A search that was dropped is not given more: nothing tells the
+/// model E (through 0.31 of its seeds, 3.6 times the instructions for 26% fewer faces) from the fine parts that would gain.
+/// Never in `--nurbs`, which is not `sparse`.
+const EXTENSION: u64 = 4;
+/// The extra work goes on only if the part of it that is judged, its first quarter or all of it where the round runs out of
+/// seeds before that, takes into surfaces at least this share of the triangles per unit of work that the work before it took:
+/// the seeds are ordered by how much the surface turns there, so what the extension finds is what the search ranks last, and
+/// where that is already a fraction of what the search found its yield has run out. Of the seven files that were given the
+/// work four did not pay and took 0.00 to 0.47 of it, two did not pay either (they are sent back for what they declare) and
+/// took 1.45 and 1.84, and the one that pays took 4.09. What was found since the cut is then given back, and the search is
+/// what it was there.
+const EXTENSION_YIELD: f64 = 0.75;
+
+/// The slices that the extra work is made of: the first is judged by [`EXTENSION_YIELD`].
+const EXTENSION_SLICES: u64 = 4;
+
+/// The search as it was where the extra work began: what it is given back to if that does not pay.
+struct Extension {
+    work: u64,
+    absorbed: usize,
+    found: usize,
+    done: Vec<bool>,
+    taken: Vec<bool>,
+    budget: u64,
+    /// The work at which the first slice is over.
+    next: u64,
+}
+
+impl Extension {
+    /// Did the first slice, over at `work` with `absorbed` triangles in surfaces, take less than [`EXTENSION_YIELD`] of what
+    /// the work before the extension took per unit of work?
+    fn dried_up(&self, work: u64, absorbed: usize) -> bool {
+        let rate = |triangles: usize, work: u64| triangles as f64 / work as f64;
+        rate(absorbed - self.absorbed, work - self.work)
+            < EXTENSION_YIELD * rate(self.absorbed, self.work)
+    }
+}
 
 /// The kinds of surface that are fitted, in the order they are tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1135,6 +1177,10 @@ struct Search<'a> {
     refused: Vec<u8>,
     /// The work ran out in the first round before [`MIN_SEEDS_TRIED`] of the seeds had been gone through.
     cut_short: bool,
+    /// Whether `budget` may still be multiplied by [`EXTENSION`] where the first round runs out of it sparse and kept.
+    may_extend: bool,
+    /// Whether it was.
+    extended: bool,
 }
 
 /// The surfaces that the units not `taken` are made of, found by fitting, with `limit` the
@@ -1155,6 +1201,18 @@ fn find(cx: &Context, limit: f64, taken: &mut [bool], closed: u8) -> Vec<Found> 
     find_with(cx, limit, taken, closed, MAX_WORK, STALL_WORK).0
 }
 
+/// The strips of tube taken for tori from `from` on (the earlier ones are another search's) that stay: those of which more than
+/// half of the triangles are in `held`.
+fn keep_held_strips(
+    strips: &mut Vec<Vec<u32>>,
+    from: usize,
+    held: &std::collections::HashSet<u32>,
+) {
+    let mut here = strips.split_off(from.min(strips.len()));
+    here.retain(|s| s.iter().filter(|t| held.contains(t)).count() * 2 > s.len());
+    strips.append(&mut here);
+}
+
 /// [`find`] with `budget` distance evaluations to spend and not [`MAX_WORK`], and a stop after `stall` with
 /// no face found and not [`STALL_WORK`]; the work it spent comes with what it found.
 fn find_with(
@@ -1166,6 +1224,11 @@ fn find_with(
     stall: u64,
 ) -> (Vec<Found>, u64) {
     let before = taken.to_vec();
+    let strips_before = cx
+        .regions
+        .thin_tori
+        .as_ref()
+        .map_or(0, |s| s.lock().unwrap_or_else(|e| e.into_inner()).len());
     let planar = cx.regions.planes.len() as u32;
     let units = Units { cx, planar };
     let count = taken.len();
@@ -1184,6 +1247,8 @@ fn find_with(
         found: Vec::new(),
         refused: vec![closed; count],
         cut_short: false,
+        may_extend: cx.regions.extend,
+        extended: false,
     };
     let mut seeds: Option<Vec<bool>> = None;
     for round in 0..=RETRIES {
@@ -1224,9 +1289,28 @@ fn find_with(
         }
         seeds = Some(next);
     }
+    // Of the strips that this search took for tori (`Regions::thin_tori`) only those that a face of what it found still holds
+    // go on (`trim_ends` takes the ends off a face and a strip with no chord within the limit is gone), so that `brep_all`
+    // builds again only for strips that were faces; a search cut short keeps all of them: they are what makes it build again.
+    if !search.cut_short
+        && let Some(strips) = &cx.regions.thin_tori
+    {
+        let held = (search.found.iter())
+            .flat_map(|f| {
+                (f.members.iter())
+                    .flat_map(|&m| cx.tris_of(m).iter().copied())
+                    .chain(f.triangles.iter().copied())
+            })
+            .collect();
+        let mut strips = strips.lock().unwrap_or_else(|e| e.into_inner());
+        keep_held_strips(&mut strips, strips_before, &held);
+    }
     if search.cut_short {
         taken.copy_from_slice(&before);
         return (Vec::new(), search.work);
+    }
+    if search.extended && !search.found.is_empty() {
+        cx.regions.extended.store(true, Ordering::Relaxed);
     }
     (search.found, search.work)
 }
@@ -1250,7 +1334,7 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, p
     let units = search.units;
     let cx = units.cx;
     let planar = units.planar;
-    let (ok, around, limit, budget, stall) = (
+    let (ok, around, limit, mut budget, stall) = (
         search.ok,
         search.around,
         search.limit,
@@ -1337,6 +1421,10 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, p
     };
     let mut sparse = false;
     let mut half_way = !(all_seeds && triage);
+    // The triangles that the surfaces found so far hold, and the search as it was where the extra work began.
+    let mut absorbed = 0usize;
+    let mut extension: Option<Extension> = None;
+    let mut give_back: Option<Extension> = None;
     for (index, &(_, seed)) in order.iter().enumerate() {
         if done[seed as usize] || tried[seed as usize] {
             continue;
@@ -1352,21 +1440,47 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, p
             through = false;
             break;
         }
+        if let Some(start) = extension.take_if(|e| *work >= e.next)
+            && start.dried_up(*work, absorbed)
+        {
+            give_back = Some(start);
+            break;
+        }
         if !half_way && *work * 2 >= budget {
             half_way = true;
             sparse = covered(done, &tried) < MIN_SEEDS_TRIED / 2.0;
         }
         if *work > budget {
+            let mut cut = true;
             if all_seeds {
                 let reached = if triage {
                     covered(done, &tried)
                 } else {
                     index as f64 / order.len() as f64
                 };
-                *cut_short = reached < MIN_SEEDS_TRIED;
+                if search.may_extend && sparse && reached >= MIN_SEEDS_TRIED {
+                    (search.may_extend, search.extended) = (false, true);
+                    let more = budget * (EXTENSION - 1) / EXTENSION_SLICES;
+                    extension = Some(Extension {
+                        work: *work,
+                        absorbed,
+                        found: found.len(),
+                        done: done.clone(),
+                        taken: taken.to_vec(),
+                        budget,
+                        next: *work + more,
+                    });
+                    budget *= EXTENSION;
+                    search.budget = budget;
+                    cut = false;
+                } else {
+                    *cut_short = reached < MIN_SEEDS_TRIED;
+                }
             }
-            through = false;
-            break;
+            if cut {
+                through = false;
+                break;
+            }
         }
         let mut best: Option<(Surface, Vec<u32>)> = None;
         let mut gentle: Option<(Surface, Vec<u32>)> = None;
@@ -1568,6 +1682,7 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, p
                         .unwrap_or_else(|e| e.into_inner())
                         .push(triangles);
                 }
+                absorbed += weights_of(units, &group.members);
                 found.push(group);
                 if !strip {
                     last_find = *work;
@@ -1587,6 +1702,15 @@ fn seed_round(search: &mut Search, taken: &mut [bool], seeds: Option<&[bool]>, p
                 }
             }
         }
+    }
+    // A round that is out of seeds, or stalled, before the first slice is over is judged by the work that it did.
+    give_back = give_back.or_else(|| extension.take_if(|e| e.dried_up(*work, absorbed)));
+    if let Some(start) = give_back {
+        found.truncate(start.found);
+        done.copy_from_slice(&start.done);
+        taken.copy_from_slice(&start.taken);
+        (search.budget, search.extended) = (start.budget, false);
+        through = false;
     }
     through && !*cut_short
 }
@@ -3313,6 +3437,18 @@ mod tests {
     }
 
     #[test]
+    fn the_strips_of_a_search_stay_only_where_more_than_half_of_their_triangles_are_held() {
+        let held: std::collections::HashSet<u32> = [4, 5, 7].into();
+        let mut strips = vec![vec![1, 2, 3], vec![4, 5, 6], vec![7, 8, 9]];
+        // The first strip is another search's; of the others one has two triangles of three held and one has one.
+        keep_held_strips(&mut strips, 1, &held);
+        assert_eq!(strips, vec![vec![1, 2, 3], vec![4, 5, 6]]);
+        // Nothing of a search that begins after the end of the list.
+        keep_held_strips(&mut strips, 5, &held);
+        assert_eq!(strips.len(), 2);
+    }
+
+    #[test]
     fn where_no_strip_is_found_the_search_is_what_it_is_without_strips() {
         use crate::testutil::{polygon, prism, rounded_box};
         // The families are looked at as they were: a ring that turns by a quarter (the plain torus finds it), a rounded box
@@ -4081,33 +4217,38 @@ mod tests {
         assert!(taken.iter().all(|&t| !t), "units left taken");
     }
 
+    /// An oval wall of 960 facets of unequal width, which no surface fits for more than a few of them and whose seeds that
+    /// turn alike are not next to one another (as on an irregular mesh), and a rounded box, `scale` times the size.
+    fn oval_wall_and_box(scale: f32) -> Vec<Tri> {
+        let profile: Vec<[f32; 2]> = (0..960)
+            .map(|k| {
+                let t = std::f64::consts::TAU
+                    * (f64::from(k) + 0.45 * f64::from((k * 7919) % 13) / 13.0)
+                    / 960.0;
+                [
+                    scale * (30.0 * t.cos()) as f32,
+                    scale * (15.0 * t.sin()) as f32,
+                ]
+            })
+            .collect();
+        let mut triangles = crate::testutil::prism(&profile, 0.0, 12.0 * scale);
+        let boxed = crate::testutil::rounded_box((40.0, 30.0, 20.0), 4.0, 2);
+        triangles.extend(
+            turned(&boxed, [0.0; 3], [100.0, 0.0, 0.0])
+                .iter()
+                .map(|t| t.map(|v| v.map(|x| x * scale))),
+        );
+        triangles
+    }
+
     #[test]
     fn a_search_that_is_on_course_to_be_dropped_spends_the_rest_of_its_work_on_new_ground() {
-        // An oval wall of 960 facets of unequal width, which no surface fits for more than a few of them and whose seeds
-        // that turn alike are not next to one another (as on an irregular mesh), and a rounded box. A failed look shuts out
-        // its neighbourhood, so a search with many failures has been through more of its seeds than the place of the seed it
-        // has got to says: with a tenth of the work that the whole search takes the test by place leaves it under half of
-        // them (it is the test where the faces are counted by patches, `--nurbs`), the one by ground over half.
+        // A failed look shuts out its neighbourhood, so a search with many failures has been through more of its seeds
+        // than the place of the seed it has got to says: with a tenth of the work that the whole search takes the test by
+        // place leaves it under half of them (it is the test where the faces are counted by patches, `--nurbs`), the one
+        // by ground over half.
         for scale in [0.1f32, 1.0, 10.0] {
-            let profile: Vec<[f32; 2]> = (0..960)
-                .map(|k| {
-                    let t = std::f64::consts::TAU
-                        * (f64::from(k) + 0.45 * f64::from((k * 7919) % 13) / 13.0)
-                        / 960.0;
-                    [
-                        scale * (30.0 * t.cos()) as f32,
-                        scale * (15.0 * t.sin()) as f32,
-                    ]
-                })
-                .collect();
-            let mut triangles = crate::testutil::prism(&profile, 0.0, 12.0 * scale);
-            let boxed = crate::testutil::rounded_box((40.0, 30.0, 20.0), 4.0, 2);
-            triangles.extend(
-                turned(&boxed, [0.0; 3], [100.0, 0.0, 0.0])
-                    .iter()
-                    .map(|t| t.map(|v| v.map(|x| x * scale))),
-            );
-            let part = part(&triangles);
+            let part = part(&oval_wall_and_box(scale));
             let mut regions = grow(&part.mesh, &part.topology);
             let units = regions.planes.len() + part.mesh.triangles.len();
             for (by_patches, kept) in [(false, true), (true, false)] {
@@ -4135,6 +4276,77 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_search_kept_with_one_look_per_seed_is_given_more_work() {
+        for scale in [0.1f32, 1.0, 10.0] {
+            let part = part(&oval_wall_and_box(scale));
+            // What a search with `budget` finds and spends, with the extension of the work or without it, and whether the
+            // regions say that it was given.
+            let run = |extend: bool, budget: u64| {
+                let mut regions = grow(&part.mesh, &part.topology);
+                regions.extend = extend;
+                let cx = build_context(
+                    &part.mesh,
+                    &part.topology,
+                    &part.positions,
+                    &regions,
+                    regions.tolerance,
+                );
+                let mut taken = vec![false; regions.planes.len() + part.mesh.triangles.len()];
+                let limit = regions.boundary_tolerance;
+                let (found, work) = find_with(&cx, limit, &mut taken, 0, budget, STALL_WORK);
+                (found.len(), work, regions.extended.load(Ordering::Relaxed))
+            };
+            // A tenth of its work: kept (see the test above), and it has been through the half of its seeds in one look
+            // each. Given more work it spends more, finds no fewer, and says so.
+            let (without, spent, said) = run(false, 3_000_000);
+            assert!(without > 0 && !said, "x{scale}: {without} surfaces, {said}");
+            let (with, spent_more, said) = run(true, 3_000_000);
+            assert!(said, "x{scale}: not given more");
+            assert!(
+                with >= without && spent_more > spent,
+                "x{scale}: {with} surfaces in {spent_more} against {without} in {spent}"
+            );
+            // Work for all of it, or too little to be kept: nothing is given.
+            for budget in [1_000, 1 << 40] {
+                let (without, spent, _) = run(false, budget);
+                assert_eq!(
+                    run(true, budget),
+                    (without, spent, false),
+                    "x{scale}, {budget}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_extra_work_goes_on_only_where_its_first_slice_takes_three_quarters_of_what_the_work_before_it_did()
+     {
+        let start = |absorbed| Extension {
+            work: 30_000_000,
+            absorbed,
+            found: 0,
+            done: Vec::new(),
+            taken: Vec::new(),
+            budget: 30_000_000,
+            next: 52_500_000,
+        };
+        // 3,000 triangles in the first 30,000,000: 2,250 in the 22,500,000 after it is the same rate, 1,688 three quarters.
+        assert!(!start(3_000).dried_up(52_500_000, 3_000 + 2_250));
+        assert!(!start(3_000).dried_up(52_500_000, 3_000 + 1_688));
+        assert!(start(3_000).dried_up(52_500_000, 3_000 + 1_687));
+        assert!(start(3_000).dried_up(52_500_000, 3_000));
+        // A round that ran out of seeds in less than the slice is judged by its own work: 1,000,000 of it, 75 triangles.
+        assert!(!start(3_000).dried_up(31_000_000, 3_000 + 100));
+        assert!(start(3_000).dried_up(31_000_000, 3_000 + 74));
+        // Nothing before it to compare with: it goes on.
+        assert!(!start(0).dried_up(52_500_000, 0));
+        // The part-31 at the fine mesh (762 triangles before, 2,221 in 21,400,000) goes on; the part-30 at the
+        // medium mesh (4,554 before, 138 in 19,800,000) does not.
+        assert!(!start(762).dried_up(51_400_000, 762 + 2_221));
+        assert!(start(4_554).dried_up(49_800_000, 4_554 + 138));
     }
 
     #[test]

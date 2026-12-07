@@ -71,9 +71,11 @@ PARTS_E = (  # the 29 parts of the kit 8 (28 of the census of the round 7 and pa
 FIRST = ("part-27", "part-33", "part-35")  # a-: the defects of the round 8 and a part with a tube
 RISKY = ("part-45", "part-22")  # y-: fillets of 1 mm on chains of chords block Fusion (rounds 7 and 8): last but the bed
 BED = re.compile(r"(^|-)(bed|plate)s?(-|$)")  # the print beds (`part-10`, `part-07`: the maintainer's order of 3/12) and any other part named bed or plate: heavy and of no interest
-# the variants `--nurbs` and `--blends` (they do not improve the chains: round 11) are in the kit for these parts only, the four of at most 3,000 faces where both differ most from ours (faces of nurbs and
-# blends against ours at the round 11: +-2,180, +-1,350, +-1,060, +-470), 1 hour of Fusion instead of 4.9; a part that has no census (more than `MAX_EDGES` faces) has targets only through its variants: it is left out
-VARIANT_PARTS = ("part-23", "part-33", "part-20", "part-36")
+# the variants `--nurbs` and `--blends` (they do not improve the chains: round 11) are in the kit for these parts only. From the kit 17: the four parts of at most 3,000 faces under `--nurbs` where the
+# program of 7/12 (the retry of `corners`) removes most loose pieces under free faces (pieces under the free faces, before -> after: 1,537 -> 704, 1,726 -> 1,398, 470 -> 228, 453 -> 271); two of them are not
+# in `PARTS_E` and enter through their variant, and one is of more than `MAX_EDGES` faces in ours: it has no census, its places are the B-spline faces of its variant (`bs-nurbs`)
+# and `part-23`, the part of the kit 16 whose `--nurbs` changes most with the retry (414 -> 300 faces; the other three by at most 16) and that Fusion measured in the report 16: the like-for-like of the retry
+VARIANT_PARTS = ("part-38", "part-43", "part-01", "part-46", "part-23")
 # the kits whose `c-chain` places stay places whatever ours has made of them (a chain that the program writes as one edge is the success to see, not a place to lose)
 EARLIER_KITS = (R + "/scratch/kit9/final-final/kit", R + "/scratch/kit9/final-big1/kit")
 FINE = ("part-21-fine",)  # f-: the fine mesh of a part where the tubes take 63% of the faces (3,345 faces, 1,238 with `--blends`)
@@ -231,7 +233,7 @@ def part_files(conv, part):
     """{side: path} of the files of a part that the kit has: ours and original always, and for a part of `VARIANT_PARTS` nurbs where its geometry differs from ours, blends where it differs from both."""
     paths = {"ours": "%s/ours/%s.step" % (conv[0], part), "original": "%s/%s.step" % (TRUTH, part[:-5] if part.endswith("-fine") else part)}
     shas = {"ours": body_sha(paths["ours"])}
-    for side, d in (("nurbs", conv[1]), ("blends", conv[2])) if part in VARIANT_PARTS else ():
+    for side, d in (("nurbs", conv[1]),) + (() if os.environ.get("KIT9_NO_BLENDS") == "1" else (("blends", conv[2]),)) if part in VARIANT_PARTS else ():
         p = "%s/%s/%s.step" % (d, side, part)
         s = body_sha(p)
         if s not in shas.values():
@@ -244,9 +246,9 @@ def name_of(part):
 
 
 def candidate_parts(conv, only):
-    """The 29 parts of the kit 8 (without the beds), the fine mesh and every part of `VARIANT_PARTS` with a tube (its blends file differs from ours), without the ones of more than `MAX_FACES_OURS` faces."""
+    """The 29 parts of the kit 8 (without the beds), the fine mesh and every part of `VARIANT_PARTS` that has a variant file (nurbs or blends differs from ours), without the ones of more than `MAX_FACES_OURS` faces."""
     base = [p for p in PARTS_E if not BED.search(p)] + list(FINE)
-    tubes = [p for p in sorted(os.listdir(WORK)) if p not in base and not BED.search(p) and "blends" in part_files(conv, p)]
+    tubes = [p for p in sorted(os.listdir(WORK)) if p not in base and not BED.search(p) and len(part_files(conv, p)) > 2]
     out, left = [], []
     for p in base + tubes:
         n = int(subprocess.run(["grep", "-c", "ADVANCED_FACE", "%s/ours/%s.step" % (conv[0], p)], capture_output=True, text=True).stdout or 0)

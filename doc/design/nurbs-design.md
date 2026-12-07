@@ -276,6 +276,16 @@ folds, wanders after every weight or cannot reach the tolerance is written as it
 Not verified: Fusion on files with chord-following surfaces; Fusion on B-spline edge curves of the models other than the
 model F.
 
+## Why free faces stay in pieces (`--nurbs`, 46 CAD parts, medium mesh: one fix built, the ceiling measured)
+
+A patch that misses the facets by up to three times what they allow is fitted once more with the smoothest weight (`MAX_SMOOTHABLE`): faces 83,350 to 62,594, pieces under free faces 48,836 to 30,416, free
+faces in one piece 95 to 102 of 679, instructions up 8% (22% at most), the uncertainty a file declares up in three parts (a thermistor holder 2.0e-2 to 3.3e-2 mm, 5.9e-4 of its diagonal). The ceiling is
+elsewhere: 211 faces have over 20 pieces (over four fifths of the free area) and 27,142 of their 29,282 pieces are single triangles; if a surface beside took each, 217 faces would be whole and 325 would
+have five pieces or fewer (127 now). A patch inside one CAD face is fitted whole 67% of the time, one over two or more 31% (at every size, 64 to 80% against 27 to 48%): cutting along the CAD's face
+boundaries and not by `layout` cells would save about a quarter of the loose triangles, the rest fail inside one face. Tried on 12 parts, not kept: the allowance of the writer x2, x4, x6 (faces -31%, -41%,
+-44%, whole 18 to 21, 24, 30; the fidelity check is at 0.98 of its limit at x2 and fails at x4 and x6), one join over the patches of a region (CPU x1.9, no class changes), merging cells under 20 triangles
+(more faces), a layout radius of 90 for 45 (whole 10 to 6 on five parts).
+
 ## Seams between patches: why moving control points does not make them tangent (measured, nothing built)
 
 On the 46 CAD parts at the medium mesh with `--nurbs` (1,873 B-spline faces, 25,597 seams, a seam being the edges two faces share) 99% of the edges of a

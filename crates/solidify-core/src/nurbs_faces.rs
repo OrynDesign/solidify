@@ -39,9 +39,9 @@ use crate::inspect::Owner;
 use crate::mesh::Mesh;
 use crate::nurbs::{
     BSplineSurface, BYTES_PER_CONTROL_POINT, BYTES_PER_FACE, BYTES_PER_LOOP_EDGE,
-    BYTES_PER_SURFACE, Edge, EdgeShape, LocalPatch, MAX_OFFSET, MOST_POINTS, Outcome, PatchStudy,
-    Plane, Reach, Shape, Skip, StudyOptions, Survey, check_at_the_knots, claim_faces, cut_region,
-    faces_across, fit_with_edges, plane_faces, plane_of, wall_faces,
+    BYTES_PER_SURFACE, Edge, EdgeShape, FAIRNESS, LocalPatch, MAX_OFFSET, MOST_POINTS, Outcome,
+    PatchStudy, Plane, Reach, Shape, Skip, StudyOptions, Survey, check_at_the_knots, claim_faces,
+    cut_region, faces_across, fit_with_edges, plane_faces, plane_of, wall_faces,
 };
 use crate::precision::noise_bound;
 use crate::spline::BSpline;
@@ -101,6 +101,12 @@ const SPREAD_SAMPLES: usize = 8;
 /// noise of the numbers of the mesh.
 const FIT_FACTOR: f64 = 2.0;
 const SAG_FACTOR: f64 = 2.0;
+/// A surface that is farther from the facets than they allow is made again with the smoothest fit only when it misses by no
+/// more than this many times what they allow: one that wiggles between the vertices that fix it misses by a few times (the
+/// smoothest fit brought the miss to about half, at least a third of the time to under the limit), and one that misses by
+/// ten times is somewhere else, which no fit through the same vertices changes. Of the patches that missed by up to three
+/// times, nearly half were made by the second fit, where of those that missed by ten times or more one in ten was.
+const MAX_SMOOTHABLE: f64 = 3.0;
 
 /// What became of the patches of a survey.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -617,7 +623,10 @@ fn edges_between(world: &World, a: &[u32], b: &[u32]) -> usize {
 fn joined(world: &World, a: &Replacement, b: &Replacement, peeled: bool) -> Option<Replacement> {
     let mut all = [a.members.as_slice(), b.members.as_slice()].concat();
     all.sort_unstable();
-    replacement(world, &all, None, peeled)
+    // shortcut: a join is not made again with a smoother fit, as a patch is (most tries of a join fail, and the second fit
+    // raised the instructions by a fifteenth for a thousandth of the faces); upgrade if a part needs the joins that only
+    // the second fit gives.
+    replacement_from(world, &all, None, peeled, 0.0)
         .ok()
         .filter(|r| r.edge_distance <= a.edge_distance.max(b.edge_distance))
 }
@@ -657,6 +666,15 @@ fn join(world: &World, written: &mut Vec<Replacement>, peeled: bool) {
 struct Why {
     text: String,
     cut: bool,
+    /// How the fit missed the check against the facets, if a smoother fit may pass it (see [`replacement`]).
+    miss: Option<Miss>,
+}
+
+/// A surface fitted with this weight of the fairness term that is `times` what the facets allow away from them.
+#[derive(Clone, Copy)]
+struct Miss {
+    weight: f64,
+    times: f64,
 }
 
 impl Why {
@@ -665,6 +683,7 @@ impl Why {
         Why {
             text: text.into(),
             cut: false,
+            miss: None,
         }
     }
 
@@ -674,17 +693,53 @@ impl Why {
         Why {
             text: text.into(),
             cut: true,
+            miss: None,
+        }
+    }
+
+    /// The same reason, for a fit that missed as `miss` says.
+    fn missed(self, miss: Miss) -> Why {
+        Why {
+            miss: Some(miss),
+            ..self
         }
     }
 }
 
 /// The patch made of `triangles` as a face on its surface, or why it cannot be. The curves of its outline are numbered
-/// from the end of the edges of the B-rep, as if no patch were before it.
+/// from the end of the edges of the B-rep, as if no patch were before it. A surface that the survey let through and that is
+/// farther from the facets than they allow, by no more than [`MAX_SMOOTHABLE`] times, is made once more with the smoothest
+/// weight of the fairness term ([`FAIRNESS`]): it wiggles between the vertices that fix it, and a smoother one follows the
+/// facets. If that fails too the reason is that of the first fit, so that what a patch that stays does next (it is cut) is
+/// what it was.
 fn replacement(
     world: &World,
     triangles: &[u32],
     studied: Option<&PatchStudy>,
     peeled: bool,
+) -> Result<Replacement, Why> {
+    let first = replacement_from(world, triangles, studied, peeled, 0.0);
+    let Err(Why {
+        miss: Some(miss), ..
+    }) = first
+    else {
+        return first;
+    };
+    let smoothest = FAIRNESS[FAIRNESS.len() - 1];
+    if miss.weight >= smoothest || miss.times > MAX_SMOOTHABLE {
+        return first;
+    }
+    replacement_from(world, triangles, None, peeled, smoothest).or(first)
+}
+
+/// [`replacement`] with a fit of no lighter fairness weight than `lightest` (a patch the survey studied keeps its own fit
+/// when that is zero).
+fn replacement_from(
+    world: &World,
+    triangles: &[u32],
+    studied: Option<&PatchStudy>,
+    peeled: bool,
+    lightest: f64,
 ) -> Result<Replacement, Why> {
     let (brep, mesh, options) = (world.brep, world.analysis.mesh(), world.options);
     let patch = LocalPatch::new(mesh, triangles);
@@ -747,7 +802,11 @@ fn replacement(
     let (fitted, runs) = match studied.and_then(|study| study.fitted.as_deref()) {
         Some((fit, runs)) => (fit.clone(), runs.clone()),
         None => {
-            fit_with_edges(&patch, options, &across).map_err(|skip| Why::cut(skip.to_string()))?
+            let options = StudyOptions {
+                min_fairness: lightest,
+                ..*options
+            };
+            fit_with_edges(&patch, &options, &across).map_err(|skip| Why::cut(skip.to_string()))?
         }
     };
     let planes = planes_not_crossed(world, flat_faces, &runs, &patch);
@@ -860,7 +919,12 @@ fn replacement(
         )
     };
     let (mut off_mesh, mut over_allowed) = look(QUICK_SAMPLES);
-    if off_mesh > SAFE_OFF_MESH * options.max_off_mesh || over_allowed > SAFE_OFF_MESH {
+    // A point of the surface that fails is a failure whatever the dense look finds elsewhere (its points are not those of the
+    // quick look, so it can miss one), and a surface that fails the quick look is not put to the dense one: that is a
+    // twentieth of the instructions of a conversion.
+    let failed = off_mesh > options.max_off_mesh || over_allowed > 1.0;
+    if !failed && (off_mesh > SAFE_OFF_MESH * options.max_off_mesh || over_allowed > SAFE_OFF_MESH)
+    {
         (off_mesh, over_allowed) = look(DENSE_SAMPLES);
     }
     if off_mesh > options.max_off_mesh {
@@ -869,9 +933,12 @@ fn replacement(
         ));
     }
     if over_allowed > 1.0 {
-        return Err(Why::cut(
-            "its surface is farther from the facets than they allow",
-        ));
+        return Err(
+            Why::cut("its surface is farther from the facets than they allow").missed(Miss {
+                weight: fitted.fairness,
+                times: over_allowed,
+            }),
+        );
     }
     // What the file would hold of it: the surface, its curves and the loops, against the faces it takes the place of.
     let points =
@@ -2127,6 +2194,7 @@ fn rebuild(brep: &Brep, replacements: &[Replacement]) -> Brep {
         tolerance: brep.tolerance,
         exact_deviation: brep.exact_deviation,
         fitted: brep.fitted,
+        extended: brep.extended,
         max_distance: f64::from(largest),
         mean_distance: mean,
         triangle_face,
@@ -2896,11 +2964,15 @@ mod tests {
         // this mesh, seven for a finer one, five for a coarser, with three cuts at most): the pieces that one surface holds are
         // one face again, as far as that does not take its edges farther from it than they were (six, five and four faces: the
         // fourth cut of this mesh makes a sixth face of 24 triangles that three left loose, and the file has 23 faces fewer).
+        // The seventh surface is a piece of 86 triangles that stayed triangles until a surface that misses the facets by up to
+        // three times what they allow was made again with the smoothest fit: 855 of the 960 triangles of the top are on
+        // surfaces (769 before) and the file has 117 faces (197 before), a sixth of the triangles of the top at most.
         let (size, tolerance, limit) = ((40.0, 32.0), 8e-3, 100);
         let part = rippled_block(24, 20, size);
         let base = made_within(&part, tolerance, limit);
-        assert!(base.replaced <= 6, "{base:?}");
+        assert!(base.replaced <= 7, "{base:?}");
         assert!(base.triangles * 4 >= 2 * 24 * 20 * 3, "{base:?}");
+        assert!(base.faces * 6 < 2 * 24 * 20, "{base:?}");
         for (scale, turn, shift) in put_through() {
             let again = made_within(&moved(&part, scale, turn, shift), tolerance * scale, limit);
             assert_eq!(
@@ -2971,6 +3043,24 @@ mod tests {
                 patches.replaced
             );
         }
+    }
+
+    #[test]
+    fn a_top_that_wiggles_between_its_vertices_is_made_again_with_the_smoothest_fit() {
+        // The first fit of these tops goes through the vertices and leaves the facets between them by more than they allow,
+        // by a few times: the smoothest fit is farther from some vertices and within the limit, and the top is one face
+        // where it was six hundred and more, whatever the size and the place of the part (a surface that misses by ten
+        // times is somewhere else: the mesh below keeps its triangles).
+        let (size, tolerance) = ((40.0, 30.0), 2e-3);
+        let part = bumped_plate(20, 15, size, 0.3, 11);
+        let base = made(&part, tolerance);
+        assert_eq!((base.replaced, base.faces), (1, 6), "{base:?}");
+        for (scale, turn, shift) in put_through() {
+            let again = made(&moved(&part, scale, turn, shift), tolerance * scale);
+            assert_eq!(again, base, "scale {scale}, turn {turn:?}, shift {shift:?}");
+        }
+        let other = made(&bumped_plate(24, 18, size, 0.7, 1), tolerance);
+        assert_eq!((other.replaced, other.faces), (1, 6), "{other:?}");
     }
 
     #[test]
