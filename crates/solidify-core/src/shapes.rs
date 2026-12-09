@@ -47,23 +47,9 @@ pub(crate) fn find(mesh: &Mesh, topology: &Topology, regions: &mut Regions) {
     // Where fitting follows (it needs chords), the candidates are confirmed together with what it
     // finds, so that a band that ends against a fillet has it; else they are confirmed at once.
     let fit = regions.chords && regions.fit;
-    let mut pass = search(mesh, topology, regions, &positions, fit);
-    // Facets of cylinders that have slivers of another surface merged into their regions: take
-    // the slivers out and look again; if that finds more, it is what the model is (and if not,
-    // the regions stay as they were).
-    if !pass.trims.is_empty() {
-        let mut trimmed = regions.clone();
-        for trim in &pass.trims {
-            for &t in &trim.triangles {
-                trimmed.region_of[t as usize] = FREE;
-            }
-        }
-        let again = search(mesh, topology, &trimmed, &positions, fit);
-        if again.covered > pass.covered {
-            pass = again;
-            *regions = trimmed;
-        }
-    }
+    let pass = search_trimmed(regions, |regions| {
+        search(mesh, topology, regions, &positions, fit)
+    });
     let found = if fit {
         fit_and_confirm(mesh, topology, regions, &positions, pass)
     } else {
@@ -92,6 +78,40 @@ pub(crate) fn find(mesh: &Mesh, topology: &Topology, regions: &mut Regions) {
             regions.region_of[t as usize] = (planar + k) as u32;
         }
     }
+}
+
+/// The most times that the slivers a search asks to take out are taken out and the search is made again
+/// ([`search_trimmed`]).
+const TRIM_PASSES: usize = 8;
+
+/// `search` of `regions` and, while it asks to take slivers out of the facets of cylinders (flat regions that have a
+/// sliver of another surface merged into them) and that finds more, `search` of the regions without them: it is what
+/// the model is, and the regions are left without them (if it finds no more they stay as they were). A strip of facets
+/// ends at the first facet with a sliver in it, so each look shows the slivers of the next, and the slivers of a part
+/// far from the origin, which the noise of its numbers lets in, can lie in a strip more than once. The looks after the
+/// first one go on only while they lose no surface that the look before found: a sliver is a triangle of another
+/// surface, and where the noise is more than its height, taking it out leaves that surface short of facets, so each
+/// look covers more and finds fewer.
+fn search_trimmed(regions: &mut Regions, mut search: impl FnMut(&Regions) -> Pass) -> Pass {
+    let mut pass = search(regions);
+    for look in 0..TRIM_PASSES {
+        if pass.trims.is_empty() {
+            break;
+        }
+        let mut trimmed = regions.clone();
+        for trim in &pass.trims {
+            for &t in &trim.triangles {
+                trimmed.region_of[t as usize] = FREE;
+            }
+        }
+        let again = search(&trimmed);
+        if again.covered <= pass.covered || (look > 0 && again.found.len() < pass.found.len()) {
+            break;
+        }
+        pass = again;
+        *regions = trimmed;
+    }
+    pass
 }
 
 /// What one search found, before the candidates are confirmed.
@@ -647,6 +667,119 @@ mod tests {
         merge_cylinders(&cx, mesh.triangles.len(), &mut parts, regions.tolerance);
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].members.len(), whole.members.len());
+    }
+
+    /// The regions of a pin, and a search of them that finds `10 * n` triangles when `n` of the first `layers` triangles are
+    /// out of every region, and asks to take out the next. Counts its calls.
+    fn trimming(layers: u32, gains: bool) -> (Regions, impl FnMut(&Regions) -> Pass) {
+        trimming_finding(layers, gains, |_| 0)
+    }
+
+    /// [`trimming`] with `surfaces(n)` surfaces found when `n` slivers are out of the regions.
+    fn trimming_finding(
+        layers: u32,
+        gains: bool,
+        surfaces: impl Fn(usize) -> usize,
+    ) -> (Regions, impl FnMut(&Regions) -> Pass) {
+        let mut builder = MeshBuilder::new();
+        for t in prism(&polygon(32, 5.0, [0.0, 0.0], 0.0), 0.0, 10.0) {
+            builder.push_triangle(t);
+        }
+        let mesh = builder.finish();
+        let regions = grow(&mesh, &Topology::build(&mesh).unwrap());
+        let mut calls = 0;
+        let search = move |regions: &Regions| {
+            calls += 1;
+            let out = (0..layers)
+                .filter(|&t| regions.region_of[t as usize] == FREE)
+                .count() as u32;
+            let surface = || Found {
+                members: Vec::new(),
+                triangles: Vec::new(),
+                surface: Curved::Sphere(crate::curved::Sphere {
+                    centre: [0.0; 3],
+                    axis: [0.0, 0.0, 1.0],
+                    ref_dir: [1.0, 0.0, 0.0],
+                    radius: 1.0,
+                    concave: false,
+                }),
+                rings: Vec::new(),
+                sides: Vec::new(),
+                crossed: Vec::new(),
+            };
+            Pass {
+                found: (0..surfaces(out as usize)).map(|_| surface()).collect(),
+                taken: vec![false; calls], // the number of looks so far
+                trims: (out < layers || !gains)
+                    .then(|| cylinder::Trim {
+                        region: 0,
+                        triangles: vec![out.min(layers - 1)],
+                    })
+                    .into_iter()
+                    .collect(),
+                covered: if gains { 10 * out as usize } else { 7 },
+            }
+        };
+        (regions, search)
+    }
+
+    #[test]
+    fn the_slivers_are_taken_out_and_the_search_made_again_for_as_long_as_it_finds_more() {
+        let (mut regions, search) = trimming(3, true);
+        let pass = search_trimmed(&mut regions, search);
+        // Three slivers, one more at every look: three looks that find more and one after them that asks for nothing.
+        assert_eq!(
+            (pass.covered, pass.trims.len(), pass.taken.len()),
+            (30, 0, 4)
+        );
+        assert!((0..3).all(|t| regions.region_of[t] == FREE));
+        // Slivers without end: the looks stop at the cap, and the regions keep what the last of them took out.
+        let (mut regions, search) = trimming(100, true);
+        let pass = search_trimmed(&mut regions, search);
+        assert_eq!(
+            (pass.covered, pass.taken.len()),
+            (10 * TRIM_PASSES, TRIM_PASSES + 1)
+        );
+        assert_eq!(
+            (0..100).filter(|&t| regions.region_of[t] == FREE).count(),
+            TRIM_PASSES
+        );
+    }
+
+    #[test]
+    fn a_look_after_the_first_that_loses_a_surface_is_not_kept() {
+        // Surfaces found with 0, 1, 2, 3 slivers out: 4, 4, 3, 2. The first look is kept whatever it finds (it is the look of
+        // the slivers that the search asked for), the second finds as many and is kept, the third loses one and ends the looks
+        // (the call that is kept is the second one: two looks made it).
+        let (mut regions, search) = trimming_finding(6, true, |out| [4, 4, 3, 2, 1, 1, 1][out]);
+        let pass = search_trimmed(&mut regions, search);
+        assert_eq!(
+            (pass.covered, pass.found.len(), pass.taken.len()),
+            (10, 4, 2)
+        );
+        assert_eq!(
+            (0..6).filter(|&t| regions.region_of[t] == FREE).count(),
+            1,
+            "the sliver of the look that was kept is out, the next is not"
+        );
+        // The first look may find fewer: it is the one that was always made.
+        let (mut regions, search) = trimming_finding(6, true, |out| [4, 3, 3, 3, 3, 3, 3][out]);
+        let pass = search_trimmed(&mut regions, search);
+        assert_eq!(
+            (pass.found.len(), pass.taken.len()),
+            (3, 7),
+            "the looks go on while they lose none"
+        );
+    }
+
+    #[test]
+    fn a_look_without_the_slivers_that_finds_no_more_leaves_the_regions_as_they_were() {
+        let (mut regions, search) = trimming(3, false);
+        let before = regions.region_of.clone();
+        let pass = search_trimmed(&mut regions, search);
+        // The first look is what is kept.
+        assert_eq!((pass.covered, pass.taken.len()), (7, 1));
+        assert_eq!(regions.region_of, before);
     }
 
     #[test]
