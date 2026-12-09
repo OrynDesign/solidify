@@ -1122,6 +1122,66 @@ mod tests {
     }
 
     #[test]
+    fn a_patch_of_a_cylinder_with_a_hole_in_it_is_one_face_with_an_inner_loop_at_any_size_turn_and_mesh()
+     {
+        use crate::brep::Surface;
+        use crate::testutil::{Tri, pin_slab_with_window, turned};
+        // The two patches of a pin that a slab of it has left, the one with a window in it: no loop of a patch goes round the
+        // pin, so neither has a seam, and the rim of the window is a loop inside the outline. Both were given back to
+        // triangles (the faces by the hundred); now each is one face of the cylinder, the window a hole in it: eleven faces
+        // with the flat ones, two cylinders and one hole in a face, at every size and turn and at three meshes.
+        for (columns, half, cut) in [(72, 3, 10), (96, 4, 14), (192, 8, 28)] {
+            for (scale, angles, shift) in [
+                (1.0, [0.0; 3], [0.0; 3]),
+                (0.1, [0.0; 3], [0.0; 3]),
+                (10.0, [0.0; 3], [0.0; 3]),
+                (1.0, [0.4, -0.7, 1.1], [35.0, -20.0, 15.0]),
+                (0.1, [-1.2, 0.3, 2.0], [-5.0, 60.0, 15.0]),
+                (10.0, [1.3, 0.2, -2.1], [-5.0, 60.0, 15.0]),
+            ] {
+                let part = pin_slab_with_window(
+                    (6.0 * scale, 30.0 * scale),
+                    (columns, half, cut),
+                    (10.0 * scale, 20.0 * scale),
+                    4.0 * scale,
+                );
+                let part: Vec<Tri> = turned(&part, angles, shift.map(|x| x * scale));
+                let solid = prepare(&model_of(&part)).unwrap();
+                let brep = solid.brep(true, true, true).unwrap();
+                let at = format!("{columns} columns, scale {scale}, turned {angles:?}");
+                assert_eq!((brep.faces.len(), brep.cylindrical_faces), (11, 2), "{at}");
+                let loops: Vec<u32> = brep
+                    .faces
+                    .iter()
+                    .filter(|f| matches!(f.surface, Surface::Curved(_)))
+                    .map(|f| f.loop_count)
+                    .collect();
+                assert!(loops == [1, 2] || loops == [2, 1], "{at}: {loops:?}");
+                let size = planar::size_of(&solid.mesh);
+                assert!(
+                    brep.deviation.max(edge_mismatch(&brep)) <= 3e-4 * size,
+                    "{at}"
+                );
+                // Where the faces are counted by patches (`--nurbs`) the patch with the window is left as it was: loose
+                // triangles, and no face with a hole.
+                let mut by_patches = prepare(&model_of(&part)).unwrap();
+                by_patches.patch_faces = true;
+                let brep = by_patches.brep(true, true, true).unwrap();
+                assert!(
+                    brep.faces.len() > 11 && brep.cylindrical_faces == 1,
+                    "{at}: by patches"
+                );
+                assert!(
+                    brep.faces
+                        .iter()
+                        .all(|f| !matches!(f.surface, Surface::Curved(_)) || f.loop_count == 1),
+                    "{at}: by patches"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_pin_or_a_bore_with_a_cone_or_a_torus_or_another_pin_on_its_axis_comes_to_the_same_faces_at_any_size_turn_and_mesh()
      {
         use crate::testutil::{Tri, arc, revolution, turned};
@@ -1347,6 +1407,75 @@ mod tests {
                     assert!(
                         apart.min(std::f64::consts::TAU - apart) < 1e-9,
                         "{at}: the seam leans by {apart}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_wall_whose_loops_have_no_vertex_at_one_azimuth_is_one_face_with_its_seam_along_the_line_at_any_size_turn_and_mesh()
+     {
+        use crate::brep::{Oriented, Surface};
+        use crate::testutil::{Tri, pin_with_two_bites, turned};
+        // A pin with a wedge bitten out of its foot and another out of its head, a quarter turn apart or more: the wall goes all
+        // round and its two loops run round the bites, with vertices at the sides of each and none at the same azimuth, so
+        // that no turn of the start of the circles puts a vertex of both on the line, and a seam from one to the other would be a
+        // chord. It was given back whole (the triangles of the wall by the hundred); now each loop that has none gets a vertex on
+        // an arc where the line crosses it, and the seam is the straight line of the surface: nine faces, the wall one cylinder,
+        // at every size and turn and at three meshes, with its seam at one azimuth.
+        for (columns, half, apart) in [(96, 8, 24), (192, 16, 48), (96, 8, 40)] {
+            for (scale, angles, shift) in [
+                (1.0, [0.0; 3], [0.0; 3]),
+                (0.1, [0.0; 3], [0.0; 3]),
+                (10.0, [0.0; 3], [0.0; 3]),
+                (1.0, [0.4, -0.7, 1.1], [35.0, -20.0, 15.0]),
+                (0.1, [-1.2, 0.3, 2.0], [-5.0, 60.0, 15.0]),
+                (10.0, [1.3, 0.2, -2.1], [-5.0, 60.0, 15.0]),
+            ] {
+                let part = pin_with_two_bites(
+                    ((5.0 * scale, 5.0 * scale), 10.0 * scale),
+                    (columns, half, apart),
+                    3.0 * scale,
+                );
+                let part: Vec<Tri> = turned(&part, angles, shift.map(|x| x * scale));
+                let solid = prepare(&model_of(&part)).unwrap();
+                let brep = solid.brep(true, true, true).unwrap();
+                let at = format!(
+                    "{columns} columns, bites {apart} apart, scale {scale}, turned {angles:?}"
+                );
+                assert_eq!((brep.faces.len(), brep.cylindrical_faces), (9, 1), "{at}");
+                let size = planar::size_of(&solid.mesh);
+                assert!(
+                    brep.deviation.max(edge_mismatch(&brep)) <= 3e-4 * size,
+                    "{at}"
+                );
+                for face in &brep.faces {
+                    let Surface::Curved(k) = face.surface else {
+                        continue;
+                    };
+                    let used: Vec<Oriented> = brep
+                        .loops_of(face)
+                        .iter()
+                        .flat_map(|l| brep.edges_of(l))
+                        .copied()
+                        .collect();
+                    let seam = used
+                        .iter()
+                        .find(|o| {
+                            used.contains(&Oriented {
+                                edge: o.edge,
+                                forward: !o.forward,
+                            })
+                        })
+                        .expect("the wall has a seam");
+                    let surface = &brep.curved[k as usize];
+                    let [a, b] = brep.edges[seam.edge as usize]
+                        .map(|v| surface.angle(brep.points[v as usize]));
+                    let off = (a - b).rem_euclid(std::f64::consts::TAU);
+                    assert!(
+                        off.min(std::f64::consts::TAU - off) < 1e-9,
+                        "{at}: the seam leans by {off}"
                     );
                 }
             }
