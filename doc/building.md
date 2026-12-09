@@ -55,6 +55,7 @@ scripts/package-linux.sh --check-only BINARY...   only the two checks, on files 
   one that links to a library other than glibc's and `libgcc_s` (`--allow-newer-glibc` lifts the first check). Use an AlmaLinux or
   Rocky 8 host or container, or a `manylinux_2_28` image; `cargo zigbuild --target x86_64-unknown-linux-gnu.2.28` is the other way and
   has not been tried. A static musl program cannot open the libraries the window needs at run time, so the window has no static build.
+- **No folder of the build machine in the program.** Both package scripts map the folder of the sources, the cargo home and the home of the user to `.`, `~/.cargo` and `~` while they build (`--remap-path-prefix`; the `RUSTFLAGS` already set are kept), and `package-linux.sh` refuses a program that still holds the first two, in `--no-build` and `--check-only` too.
 - **What is in the tarball:** `bin/solidify`, `bin/solidify-gui`, `share/applications/solidify.desktop`, the logo as the scalable icon
   and 64, 128 and 256 pixel PNGs, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt` (written by the script from the licence files of the crates, so `cargo fetch` runs first and
   the first time needs the network; see the [roadmap](roadmap.md#before-any-release-third-party-notices)), a `README.txt` and `install.sh`, which adds the entry and the icons

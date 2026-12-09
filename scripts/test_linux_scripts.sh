@@ -45,6 +45,9 @@ if [ -n "$prog" ] && ! readelf -d "$prog" 2>/dev/null | sed -n 's/.*(NEEDED).*\[
     check "a program that needs only glibc is accepted" "$package" --max-glibc 99 --check-only "$prog"
     check "and refused when the limit is below what it needs" fails "$package" --max-glibc 1.0 --check-only "$prog"
     check "an option after --check-only is no file to accept" fails "$package" --max-glibc 99 --check-only "$prog" --max-glibc 1.0
+    # A program that holds the folder of the sources of the machine that built it is refused.
+    cp "$prog" "$tmp/prog-path" && printf '%s' "$root/crates" >> "$tmp/prog-path"
+    check "a program that holds the folder of the machine is refused" fails "$package" --max-glibc 99 --check-only "$tmp/prog-path"
 
     # The whole script without a build, on copies of that program: THIRD-PARTY-NOTICES.txt is in the
     # tarball and the README names it. A stand-in `cargo` has the answer of a project with no crates

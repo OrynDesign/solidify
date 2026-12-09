@@ -87,6 +87,16 @@ repository=$(sed -n 's/^repository = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 [ -n "$repository" ] || die "cannot read the repository from Cargo.toml"
 name="solidify-$version-macos-$arch"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+
+# Keep the folders of this machine out of the programs (rustc writes them into panic messages and debug
+# information): the sources, the cargo home and the home of the person who builds. The last mapping that
+# matches wins, so the narrowest comes last. The flags go through CARGO_ENCODED_RUSTFLAGS (separated by the
+# character 0x1f) so that a folder name with spaces stays in one piece; the RUSTFLAGS already set are kept.
+sep=$'\037'
+rf=${RUSTFLAGS:-}
+flags=${CARGO_ENCODED_RUSTFLAGS:-${rf// /$sep}}
+export CARGO_ENCODED_RUSTFLAGS="${flags:+$flags$sep}--remap-path-prefix=$HOME=~${sep}--remap-path-prefix=$cargo_home=~/.cargo${sep}--remap-path-prefix=$root=."
 
 if [ "$build" = yes ]; then
     for t in $targets; do
