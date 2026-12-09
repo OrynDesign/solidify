@@ -215,8 +215,7 @@ remain are straight, and each corner is the exact intersection of the planes tha
   surfaces that meet along a curve that is no circle or line, except where a cylinder is cut by another cylinder or a tilted plane.
 - **If a region cannot be a clean face** (its outline is not one loop with holes) it goes back to triangles and the file is still a
   valid solid.
-- `--triangles` (or **Settings > Surfaces > One face per triangle**) gives one face per triangle. The result card of the window says
-  how many faces are made of several triangles (*Flat faces*).
+- The result card of the window says how many faces are made of several triangles (*Flat faces*).
 
 ## How cylinders are found
 
@@ -238,8 +237,8 @@ tangent line, as at a fillet). The result is one **cylindrical face** bounded by
   end against zigzag fillets that are no flat face ([walls](design/walls-design.md)).
 - **Not recognised yet** (they stay as small flat faces): a cylinder that ends against facets that are no cone, torus or sphere
   either, and a cylinder cut by anything but another cylinder or a tilted plane.
-- `--planar` (or **Settings > Surfaces > Merge flat faces**) turns the search off. Recognising shapes is the default: a converter
-  should find a cylinder by itself. The search is one more pass over the model (speed: [roadmap](roadmap.md#what-is-supported)).
+- Every conversion makes this search and no option turns it off: a converter should find a cylinder by itself. The search is one
+  more pass over the model (speed: [roadmap](roadmap.md#what-is-supported)).
 
 ## How cones, tori and spheres are found
 
@@ -288,7 +287,8 @@ a thousand is not straightened). Directions are settled heaviest first, by area,
 **Not done:** angles other than a right angle and a straight one (a 45 degree chamfer plane is parallel to the others of its kind but
 not at exactly 45 degrees to its neighbours), equal distances between parallel faces. A free-form wall is left as it was fitted, as a
 sphere is (`regular.rs`): on a turned part its axis is 1e-8 to 5e-8 from parallel to the flat faces it should be parallel to, where the
-aligned faces are exact to 1e-11. `--shapes` recognises the shapes and leaves them as they were fitted.
+aligned faces are exact to 1e-11. The library's `FaceMode::Analytic` recognises the shapes and leaves them as they were fitted; the
+program no longer asks for it.
 
 ## How free-form walls are found
 

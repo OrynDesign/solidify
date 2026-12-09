@@ -15,7 +15,7 @@
 //! <details><summary>Solidify report data</summary>     the block, small and collapsed on GitHub
 //!
 //! ```solidify-report
-//! report-format: 1
+//! report-format: 2
 //! kind: problem                                          problem | request | feedback
 //! ...                                                    see `block`
 //! ```
@@ -42,12 +42,10 @@ use solidify_core::{
 
 use super::destination::MAX_TEXT_CHARS;
 use super::scrub::scrub;
-use crate::i18n::{Lang, Msg};
-use crate::settings::Surfaces;
 
 /// The version of the block (`report-format`): keys are added at the end without a new one;
 /// one that is removed or changes its meaning raises it.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 /// The longest title, prefix included, in characters.
 const MAX_TITLE_CHARS: usize = 100;
 /// The longest value of a line of the block or of the details, in characters.
@@ -318,8 +316,6 @@ pub struct Graphics {
 pub struct Technical {
     /// The code of the language of the window (`it`).
     pub language: String,
-    /// How triangles become faces.
-    pub surfaces: Option<Surfaces>,
     /// The unit of the numbers of the model.
     pub unit: Option<UnitFact>,
     /// The display scale (1.5 for 150%).
@@ -534,9 +530,6 @@ fn block(input: &ReportInput, technical: Option<&Technical>) -> String {
         if !technical.language.is_empty() {
             lines.push(("language", line_value(&technical.language)));
         }
-        if let Some(surfaces) = technical.surfaces {
-            lines.push(("surfaces", surfaces_text(surfaces).0.to_string()));
-        }
         if let Some(fact) = technical.unit {
             lines.push(("unit", fact.unit.symbol().to_string()));
         }
@@ -561,17 +554,6 @@ fn block(input: &ReportInput, technical: Option<&Technical>) -> String {
     }
     out.push_str("```\n\n</details>\n");
     out
-}
-
-/// The key of a setting in the block and its English name.
-fn surfaces_text(surfaces: Surfaces) -> (&'static str, &'static str) {
-    let english = |msg| Lang::English.t(msg);
-    match surfaces {
-        Surfaces::Aligned => ("aligned", english(Msg::SurfacesAligned)),
-        Surfaces::Shapes => ("shapes-only", english(Msg::SurfacesShapes)),
-        Surfaces::Flat => ("flat", english(Msg::SurfacesMerge)),
-        Surfaces::Triangles => ("triangles", english(Msg::SurfacesTriangles)),
-    }
 }
 
 /// The lines of *Details*: what the person confirmed.
@@ -599,10 +581,6 @@ fn details(input: &ReportInput) -> Vec<String> {
 /// [`scrub`] and is put on one line.
 fn technical_lines(technical: &Technical) -> Vec<String> {
     let mut lines = Vec::new();
-    if let Some(surfaces) = technical.surfaces {
-        let (key, name) = surfaces_text(surfaces);
-        lines.push(format!("Surfaces: {name} ({key})"));
-    }
     if let Some(fact) = technical.unit {
         let how = if fact.declared_by_file {
             "declared by the file"
@@ -734,7 +712,6 @@ mod tests {
     fn technical() -> Technical {
         Technical {
             language: "it".into(),
-            surfaces: Some(Surfaces::Aligned),
             unit: Some(UnitFact {
                 unit: LengthUnit::Millimetre,
                 declared_by_file: false,
@@ -847,7 +824,7 @@ mod tests {
     fn the_block_gives_back_what_it_was_made_from() {
         let block = parse_block(&render(&problem()).text);
         let expected: BTreeMap<String, String> = [
-            ("report-format", "1"),
+            ("report-format", "2"),
             ("kind", "problem"),
             ("input", "stl"),
             ("output", "step"),
@@ -855,7 +832,6 @@ mod tests {
             ("os", "windows"),
             ("solidify", "0.1.0 (ab12cd3)"),
             ("language", "it"),
-            ("surfaces", "aligned"),
             ("unit", "mm"),
             ("triangles", "2092"),
             ("faces", "60"),
@@ -879,14 +855,7 @@ mod tests {
         assert!(!report.text.contains("Attachments"));
         assert_eq!(report.cuts.len(), 1);
         let block = parse_block(&report.text);
-        for key in [
-            "language",
-            "surfaces",
-            "unit",
-            "triangles",
-            "faces",
-            "loose_faces",
-        ] {
+        for key in ["language", "unit", "triangles", "faces", "loose_faces"] {
             assert!(!block.contains_key(key), "{key}");
         }
         assert_eq!(block["model_attached"], "no");

@@ -3,9 +3,8 @@
 // Additional terms (GPLv3 section 7): see the file NOTICE.
 
 //! What the window remembers between runs: the look (dark, light, or the same as
-//! the computer), the language, how triangles become faces (the surfaces), the colour
-//! of the model when the person chose one, the folder the results were last sent to, and
-//! the files opened last.
+//! the computer), the language, the colour of the model when the person chose one, the
+//! folder the results were last sent to, and the files opened last.
 //!
 //! They are kept in a small plain-text file in the per-user configuration folder of
 //! the system, so nothing has to be installed and the program stays portable:
@@ -22,7 +21,6 @@
 //! ```text
 //! theme = dark
 //! language = en
-//! surfaces = shapes
 //! model_colour = #3D6CF0
 //! last_save_dir = C:\models\results
 //! recent = C:\models\bracket.stl
@@ -41,10 +39,12 @@
 //! folder. A program that does not know the key skips the line.
 //!
 //! Reading and writing never fail loudly: a missing, unreadable or half-written
-//! file just means the defaults (dark look, English, shapes recognised, the colour of
-//! the look for the model, no recent files) for what cannot be read, and a file that
-//! cannot be written is not written. Deleting the file resets everything. This module
-//! has no window code, so its tests run on every platform.
+//! file just means the defaults (dark look, English, the colour of the look for the
+//! model, no recent files) for what cannot be read, and a file that cannot be written is
+//! not written. A line with a key that is not known is skipped, so the `surfaces` line
+//! that older versions wrote (the choice of how faces are made no longer exists) is read
+//! and has no effect. Deleting the file resets everything. This module has no window
+//! code, so its tests run on every platform.
 
 use std::ffi::OsString;
 use std::fs;
@@ -88,72 +88,11 @@ impl ThemeChoice {
     }
 }
 
-/// How the triangles of a model become the faces of the CAD file.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Surfaces {
-    /// What `Shapes` does, and then the faces that the numbers cannot tell apart are
-    /// made parallel, perpendicular, coaxial and equal in radius: the converter's own
-    /// way, and the default.
-    #[default]
-    Aligned,
-    /// Flat areas become one face each, and what is a cylinder, a cone, a torus or a
-    /// sphere (a hole, a boss, a rounded edge) becomes a face of its own kind, as it
-    /// was fitted.
-    Shapes,
-    /// Neighbouring triangles in one plane become one face; cylinders stay rings
-    /// of small flat faces.
-    Flat,
-    /// Every triangle is a face of its own.
-    Triangles,
-}
-
-impl Surfaces {
-    /// The choices, in the order of the menu.
-    pub const ALL: [Surfaces; 4] = [
-        Surfaces::Aligned,
-        Surfaces::Shapes,
-        Surfaces::Flat,
-        Surfaces::Triangles,
-    ];
-
-    /// How the library makes the faces for this choice.
-    pub fn mode(self) -> solidify_core::FaceMode {
-        match self {
-            Surfaces::Aligned => solidify_core::FaceMode::Aligned,
-            Surfaces::Shapes => solidify_core::FaceMode::Analytic,
-            Surfaces::Flat => solidify_core::FaceMode::Planar,
-            Surfaces::Triangles => solidify_core::FaceMode::Triangles,
-        }
-    }
-
-    fn key(self) -> &'static str {
-        match self {
-            Surfaces::Aligned => "aligned",
-            // Not `shapes`: that is what the version before the alignment saved as its
-            // default, and it is read as the default now (see `from_key`).
-            Surfaces::Shapes => "shapes-only",
-            Surfaces::Flat => "flat",
-            Surfaces::Triangles => "triangles",
-        }
-    }
-
-    fn from_key(key: &str) -> Option<Self> {
-        // `merge` and `shapes` are what earlier versions called their only way of
-        // merging and then their default, and saved with it: whoever has them did not
-        // ask for less than the default.
-        if key == "merge" || key == "shapes" {
-            return Some(Surfaces::Aligned);
-        }
-        Self::ALL.into_iter().find(|choice| choice.key() == key)
-    }
-}
-
 /// What is remembered between runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub theme: ThemeChoice,
     pub language: Lang,
-    pub surfaces: Surfaces,
     /// The colour the person chose for the model, the same in both looks; `None` is no
     /// choice, and the model has the colour of the look (the default, written nowhere).
     pub model_colour: Option<Rgb>,
@@ -190,11 +129,6 @@ impl Settings {
                         settings.language = language;
                     }
                 }
-                "surfaces" => {
-                    if let Some(surfaces) = Surfaces::from_key(&word) {
-                        settings.surfaces = surfaces;
-                    }
-                }
                 "model_colour" => {
                     // A value that is no colour leaves what is there, as the others do.
                     if let Some(colour) = Rgb::parse(raw) {
@@ -226,13 +160,11 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let mut text = format!(
             "# Solidify settings. Delete this file to go back to the defaults \
-             (dark look, English, shapes recognised, no recent files).\n\
+             (dark look, English, no recent files).\n\
              theme = {}\n\
-             language = {}\n\
-             surfaces = {}\n",
+             language = {}\n",
             self.theme.key(),
-            self.language.code(),
-            self.surfaces.key()
+            self.language.code()
         );
         // Only a colour that was chosen: no choice leaves the file as it always was.
         if let Some(colour) = self.model_colour {
@@ -361,11 +293,10 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_are_dark_english_aligned_shapes_and_no_recent_files() {
+    fn the_defaults_are_dark_english_and_no_recent_files() {
         let settings = Settings::default();
         assert_eq!(settings.theme, ThemeChoice::Dark);
         assert_eq!(settings.language, Lang::English);
-        assert_eq!(settings.surfaces, Surfaces::Aligned);
         assert_eq!(settings.model_colour, None);
         assert_eq!(settings.last_save_dir, None);
         assert!(settings.recent.is_empty());
@@ -375,19 +306,16 @@ mod tests {
     #[test]
     fn every_choice_and_language_survives_a_round_trip() {
         for theme in [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::System] {
-            for surfaces in Surfaces::ALL {
-                for &language in Lang::ALL {
-                    for model_colour in [None, Some(BLUE)] {
-                        let settings = Settings {
-                            theme,
-                            language,
-                            surfaces,
-                            model_colour,
-                            last_save_dir: Some(PathBuf::from("out")),
-                            recent: vec![PathBuf::from("a.stl")],
-                        };
-                        assert_eq!(Settings::parse(&settings.to_text()), settings);
-                    }
+            for &language in Lang::ALL {
+                for model_colour in [None, Some(BLUE)] {
+                    let settings = Settings {
+                        theme,
+                        language,
+                        model_colour,
+                        last_save_dir: Some(PathBuf::from("out")),
+                        recent: vec![PathBuf::from("a.stl")],
+                    };
+                    assert_eq!(Settings::parse(&settings.to_text()), settings);
                 }
             }
         }
@@ -416,11 +344,11 @@ mod tests {
     /// A colour for the tests of the file.
     const BLUE: Rgb = Rgb::new(61, 108, 240);
 
-    /// The text of a file with no colour chosen, as every version of the program that has
-    /// these settings writes it, byte for byte: choosing no colour must not change the file.
+    /// The text of a file with no colour chosen, byte for byte: choosing no colour must not
+    /// change the file.
     const FILE_WITHOUT_A_COLOUR: &str = "# Solidify settings. Delete this file to go back to the \
-         defaults (dark look, English, shapes recognised, no recent files).\n\
-         theme = dark\nlanguage = en\nsurfaces = aligned\n";
+         defaults (dark look, English, no recent files).\n\
+         theme = dark\nlanguage = en\n";
 
     #[test]
     fn no_colour_chosen_leaves_the_file_as_it_always_was() {
@@ -429,12 +357,11 @@ mod tests {
         let settings = Settings {
             theme: ThemeChoice::Light,
             language: Lang::Italian,
-            surfaces: Surfaces::Flat,
             recent: vec![PathBuf::from("a.stl"), PathBuf::from("b.stl")],
             ..Settings::default()
         };
         let lines: Vec<String> = settings.to_text().lines().map(String::from).collect();
-        assert_eq!(lines.len(), 1 + 3 + 2);
+        assert_eq!(lines.len(), 1 + 2 + 2);
         assert!(lines[1..].iter().all(|line| !line.contains("colour")));
     }
 
@@ -444,7 +371,7 @@ mod tests {
             model_colour: Some(BLUE),
             ..Settings::default()
         };
-        // The line is `#RRGGBB` in capitals, after the surfaces.
+        // The line is `#RRGGBB` in capitals, after the language.
         assert_eq!(
             settings.to_text(),
             format!("{FILE_WITHOUT_A_COLOUR}model_colour = #3D6CF0\n")
@@ -549,8 +476,39 @@ mod tests {
         assert_eq!(parsed.last_save_dir, None);
         assert_eq!(parsed.theme, ThemeChoice::System);
         assert_eq!(parsed.language, Lang::Japanese);
-        assert_eq!(parsed.surfaces, Surfaces::Triangles);
         assert_eq!(parsed.recent, [PathBuf::from("x.stl")]);
+        // The choice of the surfaces is gone: its line is read and forgotten, and not written back.
+        assert!(!parsed.to_text().contains("surfaces"));
+    }
+
+    #[test]
+    fn every_value_the_surfaces_ever_had_is_read_and_has_no_effect() {
+        // The window makes the aligned faces whatever an older version saved: `aligned`, `shapes-only`,
+        // `flat`, `triangles`, and the older `shapes` and `merge`.
+        let old = [
+            "aligned",
+            "shapes-only",
+            "flat",
+            "triangles",
+            "shapes",
+            "merge",
+            "lumpy",
+        ];
+        for value in old {
+            for text in [
+                format!("surfaces = {value}\n"),
+                format!("  SURFACES={}  \r\n", value.to_uppercase()),
+            ] {
+                assert_eq!(Settings::parse(&text), Settings::default(), "{text:?}");
+            }
+            // And the rest of the file is read as before.
+            let text = format!("theme = light\nsurfaces = {value}\nlanguage = de\n");
+            let parsed = Settings::parse(&text);
+            assert_eq!(
+                (parsed.theme, parsed.language),
+                (ThemeChoice::Light, Lang::German)
+            );
+        }
     }
 
     #[test]
@@ -685,34 +643,15 @@ mod tests {
     fn what_cannot_be_understood_is_ignored() {
         let text = "# a comment\n\nthe wrong line\n\
                     theme = purple\nTHEME = Light\ncolour = red\n\
-                    language = xx\n  Language =  IT  \nsurfaces = lumpy\n";
+                    language = xx\n  Language =  IT  \n";
         let parsed = Settings::parse(text);
         assert_eq!(parsed.theme, ThemeChoice::Light);
         assert_eq!(parsed.language, Lang::Italian);
-        assert_eq!(parsed.surfaces, Surfaces::Aligned);
 
         // A wrong value leaves the other setting alone and the default for itself.
-        let parsed = Settings::parse("theme = nonsense\nlanguage = de\nsurfaces = TRIANGLES\n");
+        let parsed = Settings::parse("theme = nonsense\nlanguage = de\n");
         assert_eq!(parsed.theme, ThemeChoice::Dark);
         assert_eq!(parsed.language, Lang::German);
-        assert_eq!(parsed.surfaces, Surfaces::Triangles);
-        // `merge` and `shapes`, saved by earlier versions as their default, are the
-        // default now; recognising shapes without aligning them has a word of its own.
-        for old in ["merge", "shapes"] {
-            assert_eq!(
-                Settings::parse(&format!("surfaces = {old}\n")).surfaces,
-                Surfaces::Aligned,
-                "{old}"
-            );
-        }
-        assert_eq!(
-            Settings::parse("surfaces = shapes-only\n").surfaces,
-            Surfaces::Shapes
-        );
-        assert_eq!(
-            Settings::parse("surfaces = flat\n").surfaces,
-            Surfaces::Flat
-        );
         // Binary rubbish does not panic.
         assert_eq!(
             Settings::parse("\u{0}\u{1}=\u{2}\n=\n=="),
@@ -832,7 +771,6 @@ mod tests {
         let settings = Settings {
             theme: ThemeChoice::System,
             language: Lang::Japanese,
-            surfaces: Surfaces::Triangles,
             model_colour: Some(BLUE),
             last_save_dir: Some(PathBuf::from("results")),
             recent: vec![PathBuf::from("one.stl"), PathBuf::from("two.stl")],

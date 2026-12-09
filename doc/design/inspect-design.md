@@ -30,7 +30,7 @@ the camera). A group lists at most 200 rows (by area while the shapes are shown,
 
 **Report** (`solidify convert ... --report FILE`, `solidify info ... --report FILE`): JSON (any name that does not end in `.csv`) or CSV
 (`.csv`). A face is the exporter's face; the leftover triangles are reported as patches (`kind: "leftover"`), not one entry each. `info`
-writes it without converting (repairing the model first, as `convert` does) and takes `--unit`, `--shapes`, `--planar`, `--triangles`,
+writes it without converting (repairing the model first, as `convert` does) and takes `--unit`,
 `--no-repair` and `--overwrite` only together with `--report`. The report is never written over the model or the converted file, over
 another file only with `--overwrite`, and this is checked before any work.
 
@@ -68,12 +68,12 @@ a plane the axis columns are its normal).
 **What the numbers of a report are:**
 
 - `area` and `bounds` of a face are those of **its triangles**, not of the STEP face: the facets of a cylinder cut inside it. Per face the
-  area differs from OpenCASCADE's area of the STEP face by up to 4e-4 on the bracket (about 1% on tiny faces of a `--planar` file); added
+  area differs from OpenCASCADE's area of the STEP face by up to 4e-4 on the bracket (about 1% on tiny faces of a file made with `FaceMode::Planar`); added
   up over all the faces it is the area of the mesh (to 1e-9).
 - `model.triangles` leaves out the degenerate triangles that were dropped (the `Read` line of the command line counts them).
 - `totals.faces` counts the recognised faces **and** the triangles that no face took; `faces` lists the recognised faces only.
-  `totals.kinds.leftover.faces` counts triangles, `totals.patches` the patches. With `--triangles` nothing is recognised: `faces` is empty
-  and `totals.faces` is the number of triangles.
+  `totals.kinds.leftover.faces` counts triangles, `totals.patches` the patches. With `FaceMode::Triangles` (the library; the program has no such option) nothing
+  is recognised: `faces` is empty and `totals.faces` is the number of triangles.
 - `deviation` is the number of the *Deviation* line: measured to the surfaces as if unbounded, not to the B-spline edges; the 99th
   percentile never exceeds the maximum.
 - The STEP header holds the file name and the time, so two conversions of one model are byte for byte equal only after `DATA;`.
@@ -86,7 +86,7 @@ Module `solidify_core::inspect`, no new dependency (the report is written by han
 99th percentile), `totals()`, `export(..)`, `write_report(path, ..)` (atomically), `report_json(unit)`, `report_csv()`, `memory_bytes()`.
 
 **What is shown IS what is written.** `Analysis` owns the `Brep` that `write_brep` writes. `export` does not recognise again: the window,
-when it has an analysis of the model for the surfaces setting in use, converts from it, so the faces on screen and the faces in the file
+when it has an analysis of the model, converts from it, so the faces on screen and the faces in the file
 are the same object (and Convert is faster by the whole of the recognition); so does `convert --report`. A test checks that the counts and
 the deviation of `analyse` equal the `ExportReport` of `export_with` for eleven parts in all four modes, and that the files are the same.
 
@@ -97,8 +97,7 @@ shader and buffers), `inspect_panel.rs` (the selector and the legend), `inspect_
 hooks.
 
 - **Off the UI thread, once.** Choosing a map the first time spawns a worker that runs `analyse` and builds the colour data and the rows of
-  the list; the legend shows "Analysing the model..." and the window goes on. The result is kept until the model, or the Surfaces setting,
-  changes. A model that cannot be exported cannot be analysed: the legend says why. A frame only draws.
+  the list; the legend shows "Analysing the model..." and the window goes on. The result is kept until the model changes. A model that cannot be exported cannot be analysed: the legend says why. A frame only draws.
 - **Drawing.** The maps need a colour for each face, which the welded vertex buffer of the preview cannot hold (a vertex is shared by
   faces of different kinds). So the coloured view has buffers of its own: the triangles in the order of their face, each with its three
   corners (12 bytes of position) and a colour per corner (4 bytes). A selected face is a contiguous range: everything is drawn dimmed and the

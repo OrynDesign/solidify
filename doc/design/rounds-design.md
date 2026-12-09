@@ -228,7 +228,7 @@ Of the loose triangles beside recognised faces about 85% belong to regions that 
 Not done: absorbing the loose facets beside cones and tori at the boundary limit (4 tolerances, or any limit above the strict one) raises the tangent joints over 1e-5 degrees by 24 to 28 on the 14 parts or falls off a cliff, and the strict one (1.5 tolerances) takes 18 faces for 6 more tangent joints.
 Why the fit is discarded (`finish`: the fitted file stays only with fewer faces): of the 46 truth parts 32 are fitted and one is discarded, `part-29` (3597 against 2845); of the 34 dev models 20 are fitted and 7 discarded (4 equal, corpus-52 1208 against 251, corpus-01 2022 against 1905, corpus-13 2125 against 2083); none is the peel. `part-29`: the wide chords of the fit declare 4.5e-3 against 2.6e-3, so `too_thin` (64 declared deviations) sends back 95 of 148 curved regions, the 46 chamfer cones of 0.17 to 0.29 mm among them (planes 2758 to 3554, cones 46 to 0); with 40 deviations the fit gives 1919 faces. corpus-52: the volume budget gives up the largest mover, a free-form wall of 2018 triangles, and not the bore of 182 that fitting added (the cheapest face that is enough gives 250 against 251; not merged, one part of 80). corpus-01: a border `Unsupported` between a fitted torus and a free-form wall sends both back (+117); corpus-13: 2,410 chord units peeled against 1,930 (+42).
 
-## The search by fitting (`fit.rs`, on by default; `--no-fit` turns it off)
+## The search by fitting (`fit.rs`, in every conversion; the `--no-fit` that turned it off is gone)
 
 `crates/solidify-core/src/fit.rs` finds cylinders, cones, spheres and tori in the units that nothing took, **without a circle to
 start from**: the fillet round a tilted hole, a chamfer cut by another surface, the rim of a part square to nothing. It fits
@@ -246,7 +246,7 @@ Decisions and rules to remember:
   first (`max(deviation, edge_mismatch)`). Per face, the same numbers hold in the second search only (`Regions::budget`,
   `Regions::reach`): a face goes back to triangles when its circle, curve or chord is farther than the budget from the surfaces
   beside it, and no corner is moved farther than `reach` (the largest distance of a vertex from the result of the search without
-  fitting). `--no-fit` is byte for byte the old file. The maintainer's rule: on none of the seven models more faces, more bytes or a
+  fitting). Without the search the file was byte for byte the old one. The maintainer's rule: on none of the seven models more faces, more bytes or a
   larger declared deviation than before.
   The budget has a floor (`fit_budget` in `solid.rs`): the largest of what the search without fitting declares, the tolerance and
   one share of the size of the part (`precision::BOUNDARY_RELATIVE` of `planar::size_of`, never a sum). A clean mesh declares

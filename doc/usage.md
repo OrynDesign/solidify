@@ -56,10 +56,6 @@ Settings   Theme >         Dark mode
                            Light mode
                            PC mode           follow the computer's setting (also while running)
            Language >      English, Italiano, ... 日本語
-           Surfaces >      Recognise and align shapes  the default: shapes, then aligned
-                           Recognise shapes  flat faces, cylinders, cones, tori, spheres, as fitted
-                           Merge flat faces  cylinders stay rings of small flat faces
-                           One face per triangle
            Model colour >  [#] Choose a colour...   a swatch of the colour in use; opens a card
                            Reset to default colour  greyed while the model has the colour of the look
            ----------
@@ -117,14 +113,12 @@ It is plain text, one setting per line. **It holds the full paths of the models 
 ```text
 theme = dark
 language = en
-surfaces = aligned
 model_colour = #3D6CF0
 last_save_dir = C:\Users\you\models\results
 recent = C:\Users\you\models\bracket.stl
 ```
 
-`theme` is `dark`, `light` or `system` (PC mode); `language` is the language code (`it`, `fr`, `de`...); `surfaces` is
-`aligned`, `shapes-only`, `flat` or `triangles` (`shapes` and `merge` of earlier versions are read as `aligned`);
+`theme` is `dark`, `light` or `system` (PC mode); `language` is the language code (`it`, `fr`, `de`...);
 `model_colour` is there **only when you chose a colour** (`#RRGGBB`, one colour for both looks; a value that is no colour
 is ignored); `last_save_dir` is there **only after you chose a folder for the results** (the Save window of one model, or the
 folder of a queue) and is where the next such window starts, also in the next run: it never changes where the results go
@@ -167,15 +161,10 @@ solidify convert model.stl --unit in      unit of the numbers: um, mm, cm, m, in
                                          declares, 3MF does, else mm)
 solidify convert model.stl --overwrite    replace an existing output file
 solidify convert model.stl --no-repair    refuse a model that is not a closed solid instead of repairing it
-solidify convert model.stl --shapes       recognise the shapes but do not align them (parallel, perpendicular...)
-solidify convert model.stl --planar       merge flat areas but keep cylinders as rings of small flat faces
-solidify convert model.stl --triangles    one face per triangle, without merging flat areas
 solidify convert model.stl --nurbs[=TOL]  replace the free-form patches that a bicubic B-spline surface follows to
                                          within TOL (default 0.001, in the unit of the model) by faces on such surfaces
 solidify convert model.stl --blends       like --nurbs, but only the strips that one ball radius explains (fillets and
                                          rounds between two recognised faces), as faces on the exact surface of their tube
-solidify convert model.stl --no-fit       do not look for cylinders, cones, spheres and tori in the triangles that no
-                                         other search took
 solidify convert model.stl --no-compact   write a LINE for every straight edge and a reference direction for every plane
 solidify convert model.stl --report faces.json   also write what every face became (JSON, or CSV)
 solidify convert a.stl b.3mf models/ -r   several files and folders: a batch (see below)
@@ -192,8 +181,10 @@ solidify convert a.stl b.3mf models/ -r   several files and folders: a batch (se
   outline is no farther from it than the file already declares and only where the file gets smaller, so the declared uncertainty and
   the largest deviation are those of the plain conversion; a model with no such strip is written byte for byte as the plain
   conversion. It takes more CPU than the plain one (1.25 times at the median over 46 parts, 4.4 at most).
-- **`fit`** (the search for cylinders, cones, spheres and tori in loose triangles) is on by default: it is kept only where it
-  leaves fewer faces and no more uncertainty. A batch, `--report` and `info --report` take `--no-fit` too.
+- **The recognition** has no levels: every conversion recognises the flat faces, cylinders, cones, spheres and tori, aligns
+  them (parallel, perpendicular, coaxial, equal radii made exact) and searches the loose triangles for more (`fit`, kept only
+  where it leaves fewer faces and no more uncertainty). There is no option to ask for less, in a single conversion, a batch,
+  `--report` or `info --report`, and the window has no setting for it.
 - **`--no-compact`**: the default writes a `POLYLINE` through the two end points of a straight edge and leaves the
   direction of a plane out (about a fifth smaller, opened in Fusion); `info` refuses the option.
 
@@ -331,7 +322,7 @@ solidify models/                                  the shorthand takes folders an
 | `--summary FILE` | also write the results as a `.json` or `.csv` file |
 | `-q`, `--quiet` | no line per model while it runs; the table stays |
 | `--report-dir DIR`, `--report-csv` | also write the [face report](#inspecting-the-result) of every converted model there, named after its result (`part-stl.report.json`); `--report FILE` is for a single model |
-| `--shapes`, `--planar`, `--triangles`, `--no-repair`, `--no-fit` | as for a single conversion, for every model |
+| `--no-repair` | as for a single conversion, for every model |
 
 - **Patterns.** The program expands them when the shell did not (`cmd.exe` and PowerShell never do): `*`, `?`, `[abc]`,
   `[!abc]` and `**` (any depth), in any case; a name that exists is never taken for a pattern.
@@ -413,8 +404,8 @@ words, cut to 300 characters.
 
 **In the command line**, `--report FILE` on `convert` and on `info` writes the face report for a program to read: JSON by
 default, CSV when the name ends in `.csv`. `convert --report` writes the STEP file and the report from the same faces;
-`info --report` writes the report without converting (repairing first, as `convert` does) and takes `--unit`, `--shapes`,
-`--planar`, `--triangles`, `--no-repair` and `--overwrite` only together with it. The report is never written over the
+`info --report` writes the report without converting (repairing first, as `convert` does) and takes `--unit`,
+`--no-repair` and `--overwrite` only together with it. The report is never written over the
 model or the converted file, over another file only with `--overwrite`, checked before any work. Lengths are in the unit of
 the conversion. With a batch, `--report-dir` writes one report per model.
 
@@ -428,8 +419,7 @@ triangles no face took. The CSV has one row per face and per patch with a fixed 
 **What the numbers of a report are:** `area` and `bounds` of a face are those of **its triangles**, not of the STEP face
 (the facets of a cylinder cut inside it), and over all faces the area adds up to that of the mesh; `model.triangles` leaves
 out the degenerate triangles that were dropped, so it can be a few less than the `Read` line; `totals.faces` counts the
-recognised faces **and** the triangles that no face took, while `faces` lists the recognised faces only (with `--triangles`
-nothing is recognised and `faces` is empty); and the STEP header holds the file name and the time, so two conversions of one
+recognised faces **and** the triangles that no face took, while `faces` lists the recognised faces only; and the STEP header holds the file name and the time, so two conversions of one
 model are byte for byte equal only after `DATA;`.
 
 ## Text files with few digits

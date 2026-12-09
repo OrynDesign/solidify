@@ -7,7 +7,7 @@ or macOS.
 
 ## Where it sits
 
-`Settings > Model colour >` is a submenu after `Surfaces >`, with `Choose a colour...` and `Reset to default colour` (greyed while it is the
+`Settings > Model colour >` is a submenu after `Language >`, with `Choose a colour...` and `Reset to default colour` (greyed while it is the
 default). `menu.rs` has `Entry::swatch`: a small rounded square in the column of the check marks, the colour chosen, else the default as
 bytes (dark `#C2C9D9`, light `#808A9E`).
 

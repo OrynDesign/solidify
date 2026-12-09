@@ -13,8 +13,7 @@ found and fitted, what the writer does with them, the limits, and what is left.
   (`boundary.rs`).
 - **The writer**: `solidify convert --nurbs[=TOL]` (experimental, one model, no `--report`, no batch; the default
   tolerance is 0.001 mm) replaces the patches of the survey by faces on B-spline surfaces (`Surface::Nurbs` in
-  `brep.rs`, `nurbs_faces.rs`, `faces.rs::write_nurbs`). It takes the search of the plain conversion (`fit`, or
-  `--no-fit`). Without the option nothing changes in any file. An independent evaluator in `step/testkit.rs`
+  `brep.rs`, `nurbs_faces.rs`, `faces.rs::write_nurbs`). It takes the search of the plain conversion (`fit`). Without the option nothing changes in any file. An independent evaluator in `step/testkit.rs`
   (tests only) reads the faces back: the distance of every corner and edge point from the surface, the volume and
   the area; seven negative tests check that a corrupted file is refused for the stated reason.
 - **Cut, choose, guard.** A patch that fails for a reason that smaller pieces may not have (its surface wanders or
@@ -130,8 +129,8 @@ check takes it for a surface that wanders: those patches stay triangles.
 **`--nurbs` follows the default search.** The search by fitting finds exact cylinders, cones and tori (the
 model F's 111 cylinders, 20 cones and 20 tori), and a B-spline face is an approximation, so exact first. With the
 fitting `--nurbs` gives fewer faces on every model (model F 2,055 to 1,726; model C 2,612 to 2,201; model D 2,091
-to 1,869). `--nurbs --no-fit` remains the way to get the model F's three large B-spline faces (the two canal fillets
-and the tab rim: 3,351 mesh faces become 3 faces, with 8 edge curves).
+to 1,869). `--nurbs --no-fit` was the way to get the model F's three large B-spline faces (the two canal fillets
+and the tab rim: 3,351 mesh faces became 3 faces, with 8 edge curves); the option is gone.
 
 **The STEP entity**: `B_SPLINE_SURFACE_WITH_KNOTS`, bicubic, non-rational, knots scaled to [0, 1], as the surface of an
 `ADVANCED_FACE` whose loops are the edges already in the file, no `PCURVE`. OpenCASCADE reads it as valid.

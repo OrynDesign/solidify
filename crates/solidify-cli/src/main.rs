@@ -81,17 +81,8 @@ struct Convert {
     /// does, and millimetres if not.
     unit: Option<LengthUnit>,
     overwrite: bool,
-    /// One face per triangle instead of merging the triangles of a plane.
-    triangles: bool,
-    /// Merge the triangles of a plane but do not recognise cylinders.
-    planar: bool,
-    /// Recognise shapes but leave them as they were fitted: do not make them
-    /// parallel, perpendicular, coaxial or equal in radius.
-    shapes: bool,
     /// Do not repair a model that is not a closed solid: refuse it.
     no_repair: bool,
-    /// Do not look for fillets and chamfers by fitting the loose triangles.
-    no_fit: bool,
     /// Write every straight edge as a `LINE` and every plane with its reference direction, as the
     /// older versions did, instead of the smaller entities that are the default.
     no_compact: bool,
@@ -199,17 +190,10 @@ fn parse_info(args: Vec<OsString>) -> Result<Command, String> {
                 .into(),
         );
     }
-    let others = options.unit.is_some()
-        || options.overwrite
-        || options.triangles
-        || options.planar
-        || options.shapes
-        || options.no_repair
-        || options.no_fit;
+    let others = options.unit.is_some() || options.overwrite || options.no_repair;
     if others && options.report.is_none() {
         return Err(
-            "`info` takes `--unit`, `--overwrite`, `--shapes`, `--planar`, `--triangles`, \
-                    `--no-repair` and `--no-fit` only together with `--report`"
+            "`info` takes `--unit`, `--overwrite` and `--no-repair` only together with `--report`"
                 .into(),
         );
     }
@@ -222,11 +206,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
     let mut output = None;
     let mut unit = None;
     let mut overwrite = false;
-    let mut triangles = false;
-    let mut planar = false;
-    let mut shapes = false;
     let mut no_repair = false;
-    let mut no_fit = false;
     let mut no_compact = false;
     let mut nurbs = None;
     let mut blends = false;
@@ -253,11 +233,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
                 }
             }
             Some("--overwrite") => overwrite = true,
-            Some("--triangles") => triangles = true,
-            Some("--planar") => planar = true,
-            Some("--shapes") => shapes = true,
             Some("--no-repair") => no_repair = true,
-            Some("--no-fit") => no_fit = true,
             Some("--no-compact") => no_compact = true,
             Some(flag) if flag == "--nurbs" || flag.starts_with("--nurbs=") => {
                 let tolerance = match flag.strip_prefix("--nurbs=") {
@@ -356,11 +332,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
         output,
         unit,
         overwrite,
-        triangles,
-        planar,
-        shapes,
         no_repair,
-        no_fit,
         no_compact,
         nurbs,
         blends,
@@ -395,8 +367,7 @@ fn run_info(options: Convert) -> Result<(), String> {
     check_report_path(report, &options.inputs[0], &options, None)?;
     let model = repaired(model, &options, false);
     let (unit, _) = choose_unit(options.unit, model.declared_unit);
-    let analysis =
-        analyse_with_fit(&model, face_mode(&options), !options.no_fit).map_err(explain)?;
+    let analysis = analyse_with_fit(&model, FACES, FIT).map_err(explain)?;
     let export = ExportOptions {
         unit,
         overwrite: options.overwrite,
@@ -432,18 +403,10 @@ fn compact_of(options: &Convert) -> Compact {
     }
 }
 
-/// How the triangles become faces, from the options.
-fn face_mode(options: &Convert) -> FaceMode {
-    if options.triangles {
-        FaceMode::Triangles
-    } else if options.planar {
-        FaceMode::Planar
-    } else if options.shapes {
-        FaceMode::Analytic
-    } else {
-        FaceMode::Aligned
-    }
-}
+/// How every conversion makes faces: the shapes recognised and aligned, and the search by fitting for
+/// those that no circle leads to. It is the whole recognition, and there is no way to ask for less.
+const FACES: FaceMode = FaceMode::Aligned;
+const FIT: bool = true;
 
 /// What the unit is, and who said so: the user, the file, or nobody.
 fn choose_unit(chosen: Option<LengthUnit>, declared: Option<LengthUnit>) -> (LengthUnit, Origin) {
@@ -572,11 +535,11 @@ fn run_convert(convert: Convert) -> Result<ExitCode, Failure> {
     }
     let options = solidify_core::batch::Options {
         unit: convert.unit,
-        faces: face_mode(&convert),
+        faces: FACES,
         repair: !convert.no_repair,
         overwrite: convert.overwrite,
         compact: compact_of(&convert),
-        fit: !convert.no_fit,
+        fit: FIT,
     };
     batch::run(&convert.inputs, &convert.batch, &options).map_err(Failure::Runtime)
 }
@@ -604,13 +567,12 @@ fn run_single(convert: Convert) -> Result<(), String> {
         overwrite: convert.overwrite,
         compact: compact_of(&convert),
     };
-    let (faces, fit) = (face_mode(&convert), !convert.no_fit);
     // With a report the faces are recognised once and both the file and the report come
     // from them, so the report is about the file that was written.
     let mut patches = None;
     let (report, analysis) = match &convert.report {
         None if convert.nurbs.is_some() => {
-            let analysis = analyse_for_nurbs(&model, faces, fit).map_err(explain)?;
+            let analysis = analyse_for_nurbs(&model, FACES, FIT).map_err(explain)?;
             let study = StudyOptions {
                 tolerance: convert.nurbs.unwrap_or_default(),
                 fit_patches: !convert.blends,
@@ -623,11 +585,11 @@ fn run_single(convert: Convert) -> Result<(), String> {
             (report, None)
         }
         None => (
-            export_with_fit(&model, format, &output, &options, faces, fit).map_err(explain)?,
+            export_with_fit(&model, format, &output, &options, FACES, FIT).map_err(explain)?,
             None,
         ),
         Some(_) => {
-            let analysis = analyse_with_fit(&model, faces, fit).map_err(explain)?;
+            let analysis = analyse_with_fit(&model, FACES, FIT).map_err(explain)?;
             (
                 analysis.export(&output, &options).map_err(explain)?,
                 Some(analysis),
@@ -855,13 +817,6 @@ fn help() -> String {
          \x20                         or a PLY has no unit. The numbers are never scaled, the\n\
          \x20                         unit only tells the CAD tool how to read them\n\
          \x20       --overwrite       replace the output file if it already exists\n\
-         \x20       --shapes          recognise flat faces, cylinders, cones, tori and spheres,\n\
-         \x20                         but leave them as they were fitted: do not make them\n\
-         \x20                         parallel, perpendicular, coaxial or equal in radius\n\
-         \x20       --planar          merge the triangles that lie in one plane into a single\n\
-         \x20                         face, but do not recognise cylinders (holes, bosses,\n\
-         \x20                         fillets stay rings of small flat faces)\n\
-         \x20       --triangles       write one face per triangle, merging nothing\n\
          \x20       --no-repair       do not repair a model that is not a closed solid: refuse it\n\
          \x20       --no-compact      write every straight edge as a LINE and every plane with its\n\
          \x20                         reference direction, as older versions did\n\
@@ -873,25 +828,19 @@ fn help() -> String {
          \x20                         several times smaller, an approximation (the report says how far\n\
          \x20                         every vertex and every edge is from its surface, and the file\n\
          \x20                         declares it). One model at a time, with no --report, not for `info`;\n\
-         \x20                         the search for surfaces is that of the plain conversion (--no-fit turns\n\
-         \x20                         the fitting off). Where a flat face cuts a patch the edge is a B-spline\n\
-         \x20                         curve; elsewhere it is the straight edges of the mesh, and a patch that is\n\
-         \x20                         farther than ten times TOL from its surface stays triangles\n\
+         \x20                         the search for surfaces is that of the plain conversion. Where a flat face\n\
+         \x20                         cuts a patch the edge is a B-spline curve; elsewhere it is the straight\n\
+         \x20                         edges of the mesh, and a patch that is farther than ten times TOL from its\n\
+         \x20                         surface stays triangles\n\
          \x20       --blends          EXPERIMENTAL, off by default: with --nurbs (alone it means --nurbs)\n\
          \x20                         write only the strips between two faces that one ball radius\n\
          \x20                         explains, as faces on the exact surface of the ball's tube, and\n\
          \x20                         leave every other patch as it is in the plain conversion; the\n\
          \x20                         file declares no more uncertainty than the plain one\n\
-         \x20       --no-fit          do not look for the cylinders, cones, spheres and tori that\n\
-         \x20                         no circle leads to (a fillet round a tilted hole, a chamfer\n\
-         \x20                         cut by another surface) by fitting the loose triangles: that\n\
-         \x20                         is done by default, where it leaves fewer faces and no more\n\
-         \x20                         uncertainty, at a cost of about half a second on a few\n\
-         \x20                         thousand triangles\n\
          \x20       --report <FILE>   also write what every face became, for a program to read: JSON\n\
-         \x20                         (CSV when FILE ends in .csv). `info` takes it too, with the\n\
-         \x20                         options above that shape the faces, and writes the report\n\
-         \x20                         without converting. See FACE REPORT below\n\
+         \x20                         (CSV when FILE ends in .csv). `info` takes it too, with `--unit`,\n\
+         \x20                         `--overwrite` and `--no-repair`, and writes the report without\n\
+         \x20                         converting. See FACE REPORT below\n\
          \n\
          BATCH OPTIONS (several INPUTs, a folder, a pattern such as \"scans/*.ply\" or any of these):\n\
          \x20   -r, --recursive       go into the subfolders of the folders\n\
@@ -961,11 +910,7 @@ mod tests {
             output: None,
             unit: None,
             overwrite: false,
-            triangles: false,
-            planar: false,
-            shapes: false,
             no_repair: false,
-            no_fit: false,
             no_compact: false,
             nurbs: None,
             blends: false,
@@ -1040,22 +985,21 @@ mod tests {
     }
 
     #[test]
-    fn no_fit_turns_fitting_off_for_convert_and_for_the_report_of_info() {
-        assert_eq!(
-            parse(args(&["a.stl", "--no-fit"])),
-            Ok(Command::Convert(Convert {
-                no_fit: true,
-                ..convert("a.stl")
-            }))
-        );
-        assert!(!convert("a.stl").no_fit, "fitting is on unless said");
-        let alone = parse(args(&["info", "a.stl", "--no-fit"])).unwrap_err();
-        assert!(alone.contains("only together with `--report`"), "{alone}");
-        assert!(parse(args(&["info", "a.stl", "--report", "f.json", "--no-fit"])).is_ok());
-        assert!(
-            parse(args(&["a.stl", "--fit"])).is_err(),
-            "it is the default now"
-        );
+    fn the_options_that_asked_for_less_recognition_are_unknown_everywhere() {
+        for flag in ["--shapes", "--planar", "--triangles", "--no-fit", "--fit"] {
+            for line in [
+                &["a.stl", flag][..],
+                &["convert", "a.stl", flag],
+                &["info", "a.stl", "--report", "f.json", flag],
+                &[flag, "a.stl"],
+            ] {
+                assert_eq!(
+                    parse(args(line)),
+                    Err(format!("unknown option `{flag}`")),
+                    "{line:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1146,44 +1090,11 @@ mod tests {
     }
 
     #[test]
-    fn planar_asks_for_no_cylinders() {
-        assert_eq!(
-            parse(args(&["a.stl", "--planar"])),
-            Ok(Command::Convert(Convert {
-                planar: true,
-                ..convert("a.stl")
-            }))
-        );
-    }
-
-    #[test]
-    fn shapes_asks_for_recognition_without_alignment() {
-        assert_eq!(
-            parse(args(&["a.stl", "--shapes"])),
-            Ok(Command::Convert(Convert {
-                shapes: true,
-                ..convert("a.stl")
-            }))
-        );
-    }
-
-    #[test]
     fn no_repair_asks_to_refuse_models_that_are_not_closed() {
         assert_eq!(
             parse(args(&["a.stl", "--no-repair"])),
             Ok(Command::Convert(Convert {
                 no_repair: true,
-                ..convert("a.stl")
-            }))
-        );
-    }
-
-    #[test]
-    fn triangles_asks_for_one_face_per_triangle() {
-        assert_eq!(
-            parse(args(&["a.stl", "--triangles"])),
-            Ok(Command::Convert(Convert {
-                triangles: true,
                 ..convert("a.stl")
             }))
         );
@@ -1353,10 +1264,10 @@ mod tests {
         );
         // The shorthand takes it too.
         assert_eq!(
-            parse(args(&["a.stl", "--report", "f.csv", "--shapes"])),
+            parse(args(&["a.stl", "--report", "f.csv", "--overwrite"])),
             Ok(Command::Convert(Convert {
                 report: Some("f.csv".into()),
-                shapes: true,
+                overwrite: true,
                 ..convert("a.stl")
             }))
         );
@@ -1369,7 +1280,7 @@ mod tests {
     }
 
     #[test]
-    fn info_writes_a_report_in_the_unit_and_mode_it_is_given() {
+    fn info_writes_a_report_in_the_unit_it_is_given() {
         assert_eq!(
             parse(args(&[
                 "info",
@@ -1378,14 +1289,12 @@ mod tests {
                 "f.json",
                 "--unit",
                 "in",
-                "--triangles",
                 "--overwrite",
                 "--no-repair"
             ])),
             Ok(Command::Info(Convert {
                 report: Some("f.json".into()),
                 unit: Some(LengthUnit::Inch),
-                triangles: true,
                 overwrite: true,
                 no_repair: true,
                 ..convert("a.stl")
@@ -1395,14 +1304,7 @@ mod tests {
 
     #[test]
     fn info_refuses_options_that_only_a_report_could_use() {
-        for option in [
-            "--unit=in",
-            "--overwrite",
-            "--shapes",
-            "--planar",
-            "--triangles",
-            "--no-repair",
-        ] {
+        for option in ["--unit=in", "--overwrite", "--no-repair"] {
             let line: Vec<&str> = if option == "--unit=in" {
                 vec!["info", "a.stl", "--unit", "in"]
             } else {
