@@ -24,7 +24,7 @@ use solidify_core::{FaceKind, LengthUnit, format_distance};
 use crate::app::{App, LoadState};
 use crate::i18n::{Lang, Msg};
 use crate::icons::Icon;
-use crate::inspect::{RAMP, Ready, Status, ViewMode, kind_colour, ramp};
+use crate::inspect::{FACES, RAMP, Ready, Status, ViewMode, kind_colour, ramp};
 use crate::overlay::notice_bottom;
 use crate::theme::{Palette, STAGE_MARGIN, TEXT_BODY, TEXT_SMALL, semibold};
 use crate::widgets;
@@ -68,16 +68,15 @@ fn colour32([r, g, b]: [u8; 3]) -> Color32 {
 }
 
 impl App {
-    /// Once a frame, before drawing: gives the inspection the model, the surfaces and
-    /// whether the model can be exported, so that it starts, drops or takes in the analysis.
+    /// Once a frame, before drawing: gives the inspection the model and whether it can be
+    /// exported, so that it starts, drops or takes in the analysis.
     pub(crate) fn sync_inspection(&mut self, ctx: &egui::Context) {
         let model = match &self.load {
             LoadState::Loaded(model) => Some(Arc::clone(model)),
             _ => None,
         };
-        let faces = self.surfaces.mode();
         let exportable = self.blockers.is_empty();
-        self.inspection.sync(ctx, model.as_ref(), faces, exportable);
+        self.inspection.sync(ctx, model.as_ref(), FACES, exportable);
     }
 
     /// The selector of the view and, under it, the legend of the colours, at the top left

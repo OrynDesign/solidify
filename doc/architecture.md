@@ -24,7 +24,7 @@ crates/
     planar.rs           coplanar triangles by region growing
     curved.rs, cylinder.rs, crossing.rs, bands.rs, extrusion.rs, spline.rs   cylinders (rings, strips, saddle cuts),
                         cones, tori and spheres by marching from a circle, free-form walls, B-spline curves
-    chords.rs, fit.rs   chords where no exact edge is known; surfaces fitted to loose triangles (on by default)
+    chords.rs, fit.rs   chords where no exact edge is known; surfaces fitted to loose triangles (always on)
     shapes.rs           the order of the search, which candidates are kept or merge, the second search
     regular.rs          alignment (parallel, perpendicular, coaxial, equal radii)
     brep.rs             faces from regions: edges, loops with holes, exact corners, circles, seams, miters, saddle
@@ -79,8 +79,8 @@ file --stl, threemf, obj or ply::parse--> MeshBuilder (welds vertices while read
      --brep::build--> Brep --step::write_step--> STEP file
 ```
 
-`shapes::find` and `regular::align` are optional (`FaceMode`): the flat faces only, the shapes as they were fitted, or
-the shapes aligned (the default). `load` and `export` are separate on purpose: the window shows the report before the
+The library lets `shapes::find` and `regular::align` be left out (`FaceMode`: the flat faces only, the shapes as they were
+fitted, or the shapes aligned, the default); the command line and the window always ask for the last. `load` and `export` are separate on purpose: the window shows the report before the
 person decides to convert, and conversions run on worker threads. `load` picks the reader by the extension
 (`InputFormat::from_path`) or by the format it is told (`load_as`). `repair` runs between them, in the command line
 (`--no-repair` skips it) and in the reading thread of the window, and returns `None` for a model that needs nothing.
@@ -380,7 +380,7 @@ The maintainer's order for the output was "make the `.step` file as light as pos
 [step-size](design/step-size-design.md) (where the bytes go, and what the writer does about it),
 [step-lite](design/step-lite-design.md) (other encodings and containers: studied, not built),
 [nurbs](design/nurbs-design.md) (B-spline patches, behind the opt-in `convert --nurbs`) and
-[rounds](design/rounds-design.md) (chords and the finder of surfaces `fit.rs`, on by default).
+[rounds](design/rounds-design.md) (chords and the finder of surfaces `fit.rs`, always on).
 
 - **Where the bytes go** (`scripts/step_stats.py` reads any STEP file): a face costs about 800 bytes and 16 to 21 entities
   whatever is done to the digits, because an entity is what a face is made of (a face, a bound, a loop, an oriented edge per
@@ -444,7 +444,6 @@ the faces list and the report in [Inspecting the result](#inspecting-the-result)
   File      Import... / Open Recent > (last 8, newest first; a missing file is greyed) / Clear menu
             Export as STEP... / Show in folder / Close model / Exit
   Settings  Theme > Dark / Light / PC mode;  Language > 17 names in their own language
-            Surfaces > Recognise and align shapes / Recognise shapes / Merge flat faces / One face per triangle
             Model colour > Choose a colour... / Reset to default colour;  Reset settings...
   Help      Report a problem... / Send a request or feedback...
   ```
@@ -463,11 +462,11 @@ the faces list and the report in [Inspecting the result](#inspecting-the-result)
   computer, also while the program runs) and the native title bar follows the choice. What is remembered goes in a plain-text file
   in the per-user configuration folder (`%APPDATA%\Solidify\settings.txt`, `~/Library/Application Support/Solidify/settings.txt`,
   `$XDG_CONFIG_HOME/solidify/settings.txt` or `~/.config/solidify/settings.txt`): `theme = dark|light|system`, `language = <code>`,
-  `surfaces = aligned|shapes-only|flat|triangles`, `model_colour = #RRGGBB` (only when chosen), `last_save_dir = <folder>` (only
+  `model_colour = #RRGGBB` (only when chosen), `last_save_dir = <folder>` (only
   after a folder was chosen for the results: the start of the next Save and queue-folder dialogs, used only if it is still a folder)
   and up to eight lines `recent = <full path>`; **not the unit**. The reader is tolerant (unknown keys, bad values and lines without `=` are ignored); it
   is read at start-up and the file is written whenever a setting changes or a model is opened. Anything unreadable means the
-  defaults. The old values `merge` and `shapes` of `surfaces` read as `aligned`. The module is portable and the window tests set no
+  defaults. A `surfaces` line of an earlier version (the setting is gone: the window always makes the complete recognition) is an unknown key and is ignored. The module is portable and the window tests set no
   settings path, so they never touch the settings of whoever runs them. The file holds paths of the person's own files.
   **The settings survive an update** because they are in a per-user file and not next to the program. **A rule for the code:
   never rename a key and never change what an existing key means; only add keys.** Not tried: an older version that saves the
@@ -478,11 +477,9 @@ the faces list and the report in [Inspecting the result](#inspecting-the-result)
   **Cancel** and **Escape** close it and change nothing; the confirm button puts the defaults in effect at once
   (`App::apply_defaults`). The keyboard starts on Cancel, so that a double or held Enter cannot reset anything. The start-up
   failure box of `session.rs` stays native on Windows (it appears before any window exists). 13 tests without a display.
-- **Surfaces.** *Settings > Surfaces* picks the `FaceMode` that Convert passes to `export_with`: `Aligned` (the default: what
-  `Analytic` does, then planes and axes that the numbers cannot tell apart are made parallel, perpendicular, coaxial and equal in
-  radius), `Analytic` (flat faces with their holes, and cylinders, cones, tori and spheres, as they were fitted), `Planar`
-  (coplanar triangles become faces with holes, cylinders stay rings of small flat faces) or `Triangles` (one face per triangle).
-  Each does what the one below does and more; a converter should do the most by itself, so the first is the default. The result
+- **Faces.** Convert always passes `FaceMode::Aligned` (`inspect::FACES`) to `export_with`: flat faces with their holes, cylinders,
+  cones, tori and spheres, then planes and axes that the numbers cannot tell apart made parallel, perpendicular, coaxial and equal in
+  radius. A converter should do the most by itself, so the window has no setting for less. The result
   card adds *Flat faces: N* and *Curved faces: N* (each only if above zero), *Solids: N. Voids: M.* when there are cavities, and
   always *Deviation: up to X, mean Y* in the unit of the file (three significant digits).
 - **Input** (`drop.rs`). What is dropped on the window, or picked with the card, the file card or *Import...*, goes through
@@ -525,7 +522,7 @@ Design, privacy rules and the format of the report are in [feedback-design.md](d
   (**the one place that knows where a report goes**, and the limits: `ISSUES_URL`, `PRIVATE_EMAIL` (`None` until the maintainer gives
   an address), `URL_BUDGET` 4,500 bytes, `ATTACHMENT_LIMIT` 25 MB, `MAX_FILE` 128 MB, `MAX_TEXT_CHARS` 6,000); `scrub.rs` (replaces what
   looks like a file path by `<path>` in every string that comes from the program); `report.rs` (one pure function that makes the
-  text from plain data, with a block `solidify-report` (`report-format: 1`) first so that a cut at the end loses the least; the
+  text from plain data, with a block `solidify-report` (`report-format: 2`) first so that a cut at the end loses the least; the
   golden file is `scripts/fixtures/feedback/problem.md`, read by the Rust and the Python tests); `url.rs` (percent-encoding, a space is
   `%20`, and the address under the budget, cut between characters; only `title` and `body`: no `labels=`, which GitHub answers with a
   404 page for a person without the right, and no `template=`); `sysinfo.rs` (the operating system with the standard library only,
@@ -693,11 +690,10 @@ macOS (`macos.rs`, shared `session.rs` and `retry.rs`):
 
 Single thread, release build. On the development server (Linux), a binary STL of a sphere with 1,998,000 triangles (95 MB):
 `solidify info` (read, weld, validate) about 0.7 s and 169 MB peak; the stripped `solidify` is 0.40 MB. On a Windows 11 PC,
-conversion to STEP: a slab of 2 million triangles (one flat face on top and one underneath) takes 2.3 s and 275 MB and gives 6 faces and 5.7 KB (1.3 GB and 12 s with `--triangles`); a UV sphere of 2 million triangles (only pairs of triangles are flat) takes 11.8 s and 534 MB and gives a 1.0 GB file.
+conversion to STEP: a slab of 2 million triangles (one flat face on top and one underneath) takes 2.3 s and 275 MB and gives 6 faces and 5.7 KB; a UV sphere of 2 million triangles (only pairs of triangles are flat) takes 11.8 s and 534 MB and gives a 1.0 GB file.
 
-The search for curved surfaces is an extra pass: a sphere of 1,957,200 triangles with none takes 26 s with `--shapes`, 14 s with
-`--planar` and 28 s by default (the alignment adds a hash lookup and a check of the corners for each of its 910 thousand unrelated
-flat faces); the slab takes 3 s in every mode. Three searches were quadratic on a fine sphere and were made linear, which is worth
+The search for curved surfaces is an extra pass: a sphere of 1,957,200 triangles with none takes 28 s (the alignment adds a hash lookup and a check of the corners for each of its
+910 thousand unrelated flat faces; the library's `Analytic` and `Planar` modes take 26 s and 14 s); the slab takes 3 s in every mode. Three searches were quadratic on a fine sphere and were made linear, which is worth
 remembering when touching them: the strips of facets of each link of each region (a strip that was grown and rejected is now marked),
 the march of the bands (points are found in a grid of cells, the profile is checked against the curve and fitted again only when the
 points have doubled, and a march that failed marks what it has been over), and the alignment (directions are found through a hash of
@@ -754,8 +750,7 @@ on Mesa with no display. The tests are unit tests next to the code, with these t
   other formats and `make_batch.py` converts a mixed folder in one batch.
 - **The window without a display:** egui lays a frame out into shapes in memory (`Context::run_ui` with
   `eframe::Frame::_new_kittest`), which is enough to test that every language draws in both themes and sizes, that no text spills
-  out or overlaps another in 17 languages, that the menus open and fit at 860 x 560, that settings are saved and restored, that the
-  Surfaces choice changes the faces in the STEP file, which menu entries are enabled in each state, and the projection maths of the
+  out or overlaps another in 17 languages, that the menus open and fit at 860 x 560, that settings are saved and restored, which menu entries are enabled in each state, and the projection maths of the
   view. The OpenGL drawing itself, the native dialogs and the real launch of a file manager have no test. `preview.rs` is a small
   software renderer that writes PPM pictures to judge the layout (`SOLIDIFY_PREVIEW_DIR=dir cargo test -p solidify-gui
   render_previews -- --ignored`); the 3D view is a disc where the model would be.

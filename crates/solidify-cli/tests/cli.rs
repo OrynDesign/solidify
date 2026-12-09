@@ -658,7 +658,7 @@ fn info_says_whether_the_model_can_be_exported_and_what_the_repair_would_do() {
 }
 
 #[test]
-fn flat_triangles_become_one_face_unless_triangles_is_asked_for() {
+fn flat_triangles_become_one_face() {
     let file = write_cube("cube.stl");
     let merged = solidify(&["convert", file.to_str().unwrap()]);
     assert!(merged.status.success(), "{}", text(&merged.stderr));
@@ -667,22 +667,10 @@ fn flat_triangles_become_one_face_unless_triangles_is_asked_for() {
         "{}",
         text(&merged.stdout)
     );
-    let faceted = solidify(&[
-        "convert",
-        file.to_str().unwrap(),
-        "--overwrite",
-        "--triangles",
-    ]);
-    assert!(faceted.status.success(), "{}", text(&faceted.stderr));
-    assert!(
-        text(&faceted.stdout).contains("1 solid(s), 12 faces, 18 edges, 8 vertices"),
-        "{}",
-        text(&faceted.stdout)
-    );
 }
 
 #[test]
-fn a_round_pin_becomes_one_cylindrical_face_unless_planar_is_asked_for() {
+fn a_round_pin_becomes_one_cylindrical_face() {
     let file = write_pin("pin.stl", 48);
     let output = file.with_extension("step");
     let analytic = solidify(&["convert", file.to_str().unwrap()]);
@@ -696,29 +684,10 @@ fn a_round_pin_becomes_one_cylindrical_face_unless_planar_is_asked_for() {
     let step = std::fs::read_to_string(&output).unwrap();
     assert!(step.contains("CYLINDRICAL_SURFACE('',#"), "{step}");
     assert!(step.contains("CIRCLE('',#"), "{step}");
-
-    let planar = solidify(&["convert", file.to_str().unwrap(), "--overwrite", "--planar"]);
-    assert!(planar.status.success(), "{}", text(&planar.stderr));
-    assert!(
-        text(&planar.stdout).contains("50 faces (50 planar)"),
-        "{}",
-        text(&planar.stdout)
-    );
-    let step = std::fs::read_to_string(&output).unwrap();
-    assert!(!step.contains("CYLINDRICAL_SURFACE"), "{step}");
-
-    // `--shapes` recognises the cylinder too, and only leaves it unaligned.
-    let shapes = solidify(&["convert", file.to_str().unwrap(), "--overwrite", "--shapes"]);
-    assert!(shapes.status.success(), "{}", text(&shapes.stderr));
-    assert!(
-        text(&shapes.stdout).contains("3 faces (2 planar, 1 cylindrical)"),
-        "{}",
-        text(&shapes.stdout)
-    );
 }
 
 #[test]
-fn a_chamfered_pin_has_a_cone_and_a_cylinder_unless_planar_is_asked_for() {
+fn a_chamfered_pin_has_a_cone_and_a_cylinder() {
     // A pin of radius 5 and height 12 with a 45 degree chamfer on its rim.
     let file = write_revolved(
         "chamfer.stl",
@@ -736,16 +705,6 @@ fn a_chamfered_pin_has_a_cone_and_a_cylinder_unless_planar_is_asked_for() {
     );
     let step = std::fs::read_to_string(&output).unwrap();
     assert!(step.contains("CONICAL_SURFACE('',#"), "{step}");
-
-    let planar = solidify(&["convert", file.to_str().unwrap(), "--overwrite", "--planar"]);
-    assert!(planar.status.success(), "{}", text(&planar.stderr));
-    assert!(
-        !text(&planar.stdout).contains("conical"),
-        "{}",
-        text(&planar.stdout)
-    );
-    let step = std::fs::read_to_string(&output).unwrap();
-    assert!(!step.contains("CONICAL_SURFACE"), "{step}");
 }
 
 #[test]
@@ -1382,8 +1341,8 @@ fn convert_can_write_a_json_report_of_the_faces_it_wrote() {
 }
 
 #[test]
-fn the_report_is_in_the_unit_that_was_chosen_and_follows_the_face_mode() {
-    let file = write_cube("report_modes.stl");
+fn the_report_is_in_the_unit_that_was_chosen() {
+    let file = write_cube("report_unit.stl");
     let report = file.with_extension("json");
     let out = solidify(&[
         "convert",
@@ -1392,21 +1351,11 @@ fn the_report_is_in_the_unit_that_was_chosen_and_follows_the_face_mode() {
         report.to_str().unwrap(),
         "--unit",
         "in",
-        "--triangles",
     ]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     let json = read_report(&report);
     assert!(json.contains("\"unit\": \"in\""), "{json}");
-    assert!(json.contains("\"mode\": \"triangles\""), "{json}");
-    // Every triangle is a face of its own: one patch of the twelve, no recognised face.
-    assert!(json.contains("\"faces\": [],"), "{json}");
-    assert!(json.contains("\"patches\": 1,"), "{json}");
-    assert!(
-        text(&out.stdout)
-            .contains("0 recognised faces, 12 triangles in 1 patches were not recognised."),
-        "{}",
-        text(&out.stdout)
-    );
+    assert!(json.contains("\"mode\": \"aligned\""), "{json}");
 }
 
 #[test]
@@ -2936,57 +2885,84 @@ fn faces_said(stdout: &str) -> usize {
 }
 
 #[test]
-fn fitting_is_on_by_default_and_no_fit_turns_it_off_for_every_kind_of_run() {
+fn every_kind_of_run_makes_the_complete_recognition_with_fitting() {
+    use solidify_core::{ExportOptions, FaceMode, OutputFormat, export_with_fit};
     let model_g = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../samples/real-world/model-g.stl");
     let model_g = model_g.to_str().unwrap();
     let tmp = own_dir("fit");
-    let (fitted, plain) = (tmp.join("fit-on.step"), tmp.join("fit-off.step"));
+    let fitted = tmp.join("fit-on.step");
     let on = solidify(&["convert", model_g, "-o", fitted.to_str().unwrap()]);
     assert!(on.status.success(), "{}", text(&on.stderr));
-    let off = solidify(&["convert", model_g, "-o", plain.to_str().unwrap(), "--no-fit"]);
-    assert!(off.status.success(), "{}", text(&off.stderr));
-    // Fitting finds the fillets and chamfers that no circle leads to: fewer faces than without it.
-    let (a, b) = (
-        faces_said(&text(&off.stdout)),
-        faces_said(&text(&on.stdout)),
+    // Fitting finds the fillets and chamfers that no circle leads to: the program says the faces of the
+    // library with it, which are fewer than without it.
+    let model = solidify_core::load(std::path::Path::new(model_g)).unwrap();
+    let options = ExportOptions {
+        overwrite: true,
+        ..ExportOptions::default()
+    };
+    let library = |fit: bool| {
+        let path = tmp.join(format!("library-{fit}.step"));
+        let made = export_with_fit(
+            &model,
+            OutputFormat::Step,
+            &path,
+            &options,
+            FaceMode::Aligned,
+            fit,
+        );
+        made.unwrap().faces
+    };
+    let (with, without) = (library(true), library(false));
+    assert!(
+        with < without,
+        "{with} faces with fitting, {without} without"
     );
-    assert!(b < a, "{b} faces by default against {a} with --no-fit");
-    // `--help` says how to turn it off.
-    assert!(text(&solidify(&["--help"]).stdout).contains("--no-fit "));
-    // A batch and a conversion with a face report take the switch as a single conversion does.
-    let (many, report) = (tmp.join("fit-batch"), tmp.join("fit-report.step"));
-    for (flag, same_as) in [(Some("--no-fit"), &plain), (None, &fitted)] {
-        let _ = std::fs::remove_dir_all(&many);
-        let mut args = vec!["convert", model_g, "--out-dir", many.to_str().unwrap()];
-        args.extend(flag);
-        let batch = solidify(&args);
-        assert!(batch.status.success(), "{}", text(&batch.stderr));
-        assert_eq!(
-            step_without_time(&many.join("model-g.step")),
-            step_without_time(same_as),
-            "a batch, {flag:?}"
-        );
-        fresh(&report);
-        let json = fresh(&tmp.join("fit-report.json"));
-        let mut args = vec!["convert", model_g, "-o", report.to_str().unwrap()];
-        args.extend(["--report", json.to_str().unwrap()]);
-        args.extend(flag);
-        let with_report = solidify(&args);
-        assert!(
-            with_report.status.success(),
-            "{}",
-            text(&with_report.stderr)
-        );
-        assert_eq!(
-            step_without_time(&report),
-            step_without_time(same_as),
-            "a report, {flag:?}"
-        );
+    assert_eq!(faces_said(&text(&on.stdout)), with);
+    // A batch and a conversion with a face report make the file that a single conversion does.
+    let many = tmp.join("fit-batch");
+    let batch = solidify(&["convert", model_g, "--out-dir", many.to_str().unwrap()]);
+    assert!(batch.status.success(), "{}", text(&batch.stderr));
+    assert_eq!(
+        step_without_time(&many.join("model-g.step")),
+        step_without_time(&fitted),
+        "a batch"
+    );
+    let (report, json) = (tmp.join("fit-report.step"), tmp.join("fit-report.json"));
+    let args = ["convert", model_g, "-o", report.to_str().unwrap()];
+    let with_report = solidify(&[&args[..], &["--report", json.to_str().unwrap()]].concat());
+    assert!(
+        with_report.status.success(),
+        "{}",
+        text(&with_report.stderr)
+    );
+    assert_eq!(
+        step_without_time(&report),
+        step_without_time(&fitted),
+        "a report"
+    );
+}
+
+#[test]
+fn the_options_that_asked_for_less_recognition_are_unknown_options() {
+    let file = write_cube("less_recognition.stl");
+    let (file, step) = (file.to_str().unwrap(), file.with_extension("step"));
+    let help = text(&solidify(&["--help"]).stdout);
+    for flag in ["--shapes", "--planar", "--triangles", "--no-fit", "--fit"] {
+        assert!(!help.contains(flag), "{flag} is in the help");
+        for args in [
+            vec!["convert", file, flag],
+            vec!["info", file, "--report", "r.json", flag],
+            vec![file, flag],
+        ] {
+            let out = solidify(&args);
+            assert_eq!(out.status.code(), Some(2), "{args:?}");
+            let stderr = text(&out.stderr);
+            assert!(
+                stderr.contains(&format!("error: unknown option `{flag}`")),
+                "{args:?}: {stderr}"
+            );
+            assert!(!step.exists(), "{args:?} wrote a file");
+        }
     }
-    // `info` says nothing about faces unless it writes the report.
-    let info = solidify(&["info", model_g, "--no-fit"]);
-    assert_eq!(info.status.code(), Some(2));
-    let gone = solidify(&["convert", model_g, "--fit"]);
-    assert_eq!(gone.status.code(), Some(2), "{}", text(&gone.stderr));
 }

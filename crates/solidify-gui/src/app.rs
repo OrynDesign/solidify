@@ -45,11 +45,11 @@ use crate::drop::{DropKind, classify, dialog_extensions, dialog_filter_list, uni
 use crate::feedback::Feedback;
 use crate::fonts::{self, Cjk};
 use crate::i18n::{Lang, Msg};
-use crate::inspect::Inspection;
+use crate::inspect::{FACES, Inspection};
 use crate::model_colour::{self, PlainColours, Rgb};
 use crate::queue::Queue;
 use crate::reset_card::ResetCard;
-use crate::settings::{self, Settings, Surfaces, ThemeChoice};
+use crate::settings::{self, Settings, ThemeChoice};
 use crate::theme::{self, INSPECTOR_WIDTH, STAGE_MARGIN, TOPBAR_HEIGHT};
 use crate::viewer::{View, Viewer};
 use crate::widgets::{self, palette};
@@ -88,10 +88,9 @@ fn window_icon() -> IconData {
 /// Opens the window; `initial` pre-selects the input file, or opens the queue when
 /// there are several (the files that were dropped on the program's icon, or that the
 /// file manager opened it with). The look, the language,
-/// the surfaces, the last folder for the results and the recent files of the last run come
+/// the last folder for the results and the recent files of the last run come
 /// back from the settings file (see `settings.rs`); without one the window is dark and
-/// English, merges flat faces, shows the model in the colour of the look and has no recent
-/// files.
+/// English, shows the model in the colour of the look and has no recent files.
 pub fn run(initial: Vec<PathBuf>) -> eframe::Result {
     let settings_path = settings::path();
     let saved = settings_path
@@ -188,8 +187,6 @@ pub(crate) struct App {
     pub(crate) lang: Lang,
     /// The look: dark, light, or the same as the computer.
     pub(crate) theme: ThemeChoice,
-    /// How triangles become faces when converting.
-    pub(crate) surfaces: Surfaces,
     /// The colour the person chose for the model (Settings > Model colour), the same in both
     /// looks. `None` is no choice: the model has the colour of the look, as it always had, and
     /// nothing is remembered (see `model_colour.rs`).
@@ -259,7 +256,6 @@ impl Default for App {
         Self {
             lang: Lang::default(),
             theme: ThemeChoice::default(),
-            surfaces: Surfaces::default(),
             model_colour: None,
             recent: Vec::new(),
             existence: Existence::default(),
@@ -300,7 +296,6 @@ impl App {
         App {
             lang: saved.language,
             theme: saved.theme,
-            surfaces: saved.surfaces,
             model_colour: saved.model_colour,
             last_save_dir: saved.last_save_dir,
             recent: saved.recent,
@@ -440,12 +435,6 @@ impl App {
         self.lang = lang;
     }
 
-    /// Chooses how triangles become faces, and remembers it.
-    pub(crate) fn set_surfaces(&mut self, surfaces: Surfaces) {
-        self.surfaces = surfaces;
-        self.save_settings();
-    }
-
     /// Puts a look in effect (the colours of the window and the title bar) and
     /// remembers it.
     pub(crate) fn set_theme(&mut self, ctx: &egui::Context, choice: ThemeChoice) {
@@ -455,7 +444,7 @@ impl App {
         self.save_settings();
     }
 
-    /// Writes what the window remembers (the look, the language, the surfaces, the colour of
+    /// Writes what the window remembers (the look, the language, the colour of
     /// the model if one was chosen, the last folder for the results, the recent files) to the
     /// settings file, if there is one (silently: a settings file that cannot be written is not a
     /// reason to bother anyone).
@@ -464,7 +453,6 @@ impl App {
             Settings {
                 theme: self.theme,
                 language: self.lang,
-                surfaces: self.surfaces,
                 model_colour: self.model_colour,
                 last_save_dir: self.last_save_dir.clone(),
                 recent: self.recent.clone(),
@@ -489,8 +477,8 @@ impl App {
 
     /// Settings > Reset settings...: opens the card that asks (`reset_card.rs`: a card of the
     /// window, not a native box). After a yes it forgets everything that was remembered (the
-    /// file is deleted) and puts the defaults in effect at once: dark look, English, flat faces
-    /// merged, the model in the colour of the look, no recent files. Not while a dialog or the
+    /// file is deleted) and puts the defaults in effect at once: dark look, English, the model in
+    /// the colour of the look, no recent files. Not while a dialog or the
     /// window of the Help menu is open: one question at a time.
     pub(crate) fn reset_settings(&mut self) {
         if self.dialog.is_some() || self.feedback.open || self.about_card.open {
@@ -508,7 +496,6 @@ impl App {
         self.theme = defaults.theme;
         theme::set_look(ctx, self.theme);
         self.apply_language(ctx, defaults.language);
-        self.surfaces = defaults.surfaces;
         self.model_colour = defaults.model_colour;
         self.last_save_dir = defaults.last_save_dir;
         self.recent = defaults.recent;
@@ -645,13 +632,12 @@ impl App {
             overwrite,
             ..ExportOptions::default()
         };
-        let faces = self.surfaces.mode();
-        // The faces on screen, when there are some for these surfaces, are the faces that
-        // are written: the file is made from them and nothing is recognised twice.
-        let analysis = self.inspection.analysis_for(&model, faces);
+        // The faces on screen, when there are some, are the faces that are written: the file
+        // is made from them and nothing is recognised twice.
+        let analysis = self.inspection.analysis_for(&model, FACES);
         self.convert = ConvertState::Running(spawn(ctx, move || match analysis {
             Some(analysis) => analysis.export(&output, &options),
-            None => export_with(&model, format, &output, &options, faces),
+            None => export_with(&model, format, &output, &options, FACES),
         }));
     }
 
@@ -1856,22 +1842,6 @@ pub(crate) mod tests {
                 "menu_settings",
                 Msg::Language,
             ),
-            (
-                "menu-surfaces-light",
-                Theme::Light,
-                Lang::English,
-                big,
-                "menu_settings",
-                Msg::MenuSurfaces,
-            ),
-            (
-                "menu-surfaces-small-de-dark",
-                Theme::Dark,
-                Lang::German,
-                small,
-                "menu_settings",
-                Msg::MenuSurfaces,
-            ),
         ] {
             let mut app = with_model(lang);
             app.recent = recent.clone();
@@ -2293,7 +2263,6 @@ pub(crate) mod tests {
         assert!(!path.exists(), "nothing is written before a choice");
         app.set_theme(&ctx, ThemeChoice::System);
         app.set_language(&ctx, Lang::Italian);
-        app.set_surfaces(Surfaces::Triangles);
         app.recent = vec![PathBuf::from("/models/Bracket.stl")];
         app.save_settings();
         assert_eq!(
@@ -2301,7 +2270,6 @@ pub(crate) mod tests {
             Settings {
                 theme: ThemeChoice::System,
                 language: Lang::Italian,
-                surfaces: Surfaces::Triangles,
                 recent: vec![PathBuf::from("/models/Bracket.stl")],
                 ..Settings::default()
             }
@@ -2312,7 +2280,6 @@ pub(crate) mod tests {
         let mut nowhere = App::default();
         nowhere.set_theme(&ctx, ThemeChoice::Light);
         nowhere.set_language(&ctx, Lang::German);
-        nowhere.set_surfaces(Surfaces::Flat);
         assert_eq!(Settings::load_from(&path).language, Lang::Italian);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2328,7 +2295,6 @@ pub(crate) mod tests {
         };
         app.set_theme(&ctx, ThemeChoice::Light);
         app.set_language(&ctx, Lang::Japanese);
-        app.set_surfaces(Surfaces::Triangles);
         app.model_colour = Some(Rgb::new(61, 108, 240));
         app.last_save_dir = Some(PathBuf::from("/models/results"));
         app.recent = vec![PathBuf::from("/models/a.stl")];
@@ -2340,7 +2306,6 @@ pub(crate) mod tests {
         assert_eq!(app.theme, ThemeChoice::Dark);
         assert_eq!(ctx.theme(), Theme::Dark);
         assert_eq!(app.lang, Lang::English);
-        assert_eq!(app.surfaces, Surfaces::Aligned);
         assert_eq!(
             app.model_colour, None,
             "the model has the colour of the look again"
@@ -2383,10 +2348,10 @@ pub(crate) mod tests {
             Some(results.as_path())
         );
         // The next run starts with it, and the other settings do not lose it.
-        app.set_surfaces(Surfaces::Flat);
+        app.set_theme(&ctx, ThemeChoice::Light);
         let next = App::from_settings(Settings::load_from(&path), Some(path.clone()));
         assert_eq!(next.last_save_dir.as_deref(), Some(results.as_path()));
-        assert_eq!(next.surfaces, Surfaces::Flat);
+        assert_eq!(next.theme, ThemeChoice::Light);
         // A file with no such line (a run of the older kind): no folder, and no trouble.
         let older = App::from_settings(Settings::parse("theme = light\n"), None);
         assert_eq!(older.last_save_dir, None);
@@ -2447,16 +2412,17 @@ pub(crate) mod tests {
         // A choice is written (a changed theme or language does not lose it), and the next run
         // starts with it.
         app.model_colour = Some(blue);
-        app.set_surfaces(Surfaces::Flat);
+        app.lang = Lang::Italian;
+        app.save_settings();
         assert!(written(&path).contains("model_colour = #3D6CF0"));
         let mut next = App::from_settings(Settings::load_from(&path), Some(path.clone()));
         assert_eq!(next.model_colour, Some(blue));
-        assert_eq!(next.surfaces, Surfaces::Flat);
+        assert_eq!(next.lang, Lang::Italian);
         // Without it (reset) the file forgets the choice and the rest stays.
         next.model_colour = None;
         next.save_settings();
         assert!(!written(&path).contains("colour"));
-        assert_eq!(Settings::load_from(&path).surfaces, Surfaces::Flat);
+        assert_eq!(Settings::load_from(&path).language, Lang::Italian);
 
         // A value that is no colour, a missing key and a file of the older kind: the default.
         for text in [
@@ -3268,16 +3234,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_settings_menu_lists_the_looks_the_languages_and_the_surfaces() {
+    fn the_settings_menu_lists_the_looks_and_the_languages() {
         let mut app = App::default();
         let settings = app.menu_rows(0.0, &["Settings"]);
         let labels: Vec<_> = settings.iter().map(|r| r.label.as_str()).collect();
+        // No choice of how the faces are made: the recognition is always the whole one.
         assert_eq!(
             labels,
             [
                 "Theme",
                 "Language",
-                "Surfaces",
                 "Model colour",
                 "-",
                 "Reset settings..."
@@ -3303,20 +3269,6 @@ pub(crate) mod tests {
             "{languages:?}"
         );
         assert!(row(&languages, "English").checked);
-
-        // Surfaces: recognising the shapes and aligning them is the default.
-        let surfaces = app.menu_rows(0.0, &["Settings", "Surfaces"]);
-        assert_eq!(surfaces.len(), 4);
-        assert!(row(&surfaces, "Recognise and align shapes").checked);
-        assert!(!row(&surfaces, "Recognise shapes").checked);
-        assert!(!row(&surfaces, "Merge flat faces").checked);
-        assert!(!row(&surfaces, "One face per triangle").checked);
-        app.surfaces = Surfaces::Triangles;
-        let surfaces = app.menu_rows(0.0, &["Settings", "Surfaces"]);
-        assert!(row(&surfaces, "One face per triangle").checked);
-        assert!(!row(&surfaces, "Recognise and align shapes").checked);
-        assert!(!row(&surfaces, "Recognise shapes").checked);
-        assert!(!row(&surfaces, "Merge flat faces").checked);
     }
 
     #[test]
@@ -3455,125 +3407,98 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Converts what `app` has loaded and waits for the result card.
+    fn convert_to(ctx: &egui::Context, app: &mut App, output: PathBuf, size: Vec2) -> ExportReport {
+        app.start_convert(ctx, output, true);
+        wait_for(ctx, app, size, 0.0, |app| {
+            matches!(app.convert, ConvertState::Done(_) | ConvertState::Failed(_))
+        });
+        let ConvertState::Done(report) = &app.convert else {
+            panic!("the conversion failed");
+        };
+        report.clone()
+    }
+
     #[test]
-    fn the_surfaces_choice_decides_how_the_faces_are_made() {
+    fn the_faces_are_the_whole_recognition_and_the_card_says_how_many_are_flat() {
         let dir = scratch_dir("surfaces");
         let model_path = write_cube(&dir, "cube.stl");
         let size = Vec2::new(1100.0, 720.0);
         let ctx = context(Theme::Light, Cjk::Chinese);
-        for (surfaces, faces, flat) in [
-            (Surfaces::Aligned, 6, 6),
-            (Surfaces::Shapes, 6, 6),
-            (Surfaces::Flat, 6, 6),
-            (Surfaces::Triangles, 12, 0),
-        ] {
-            let model = solidify_core::load(&model_path).unwrap();
-            let mut app = App {
-                surfaces,
-                blockers: export_blockers(&model),
-                ..App::default()
-            };
-            assert!(app.blockers.is_empty(), "the cube can be exported");
-            app.load = LoadState::Loaded(Arc::new(model));
-            let output = dir.join(format!("cube-{surfaces:?}.step"));
-            app.start_convert(&ctx, output.clone(), true);
-            wait_for(&ctx, &mut app, size, 0.0, |app| {
-                matches!(app.convert, ConvertState::Done(_) | ConvertState::Failed(_))
-            });
-            let ConvertState::Done(report) = &app.convert else {
-                panic!("the conversion failed");
-            };
-            assert_eq!(
-                (report.faces, report.planar_faces),
-                (faces, flat),
-                "{surfaces:?}"
-            );
-            // The result card says how many flat faces there are, only if there are.
-            let out = frame(&ctx, &mut app, size, 10.0);
-            let shown = texts(&out);
-            let flat_note = shown.iter().any(|t| t.2.contains("Flat faces: 6"));
-            assert_eq!(flat_note, flat == 6, "{surfaces:?}");
-            assert_eq!(
-                shown.iter().any(|t| t.2.contains("Flat faces")),
-                flat > 0,
-                "{surfaces:?}"
-            );
-            // And how far the faces are from the vertices, whichever way they were made
-            // (a cube of whole numbers: nothing moved).
-            assert!(
-                shown
-                    .iter()
-                    .any(|t| t.2.contains("Deviation: up to 0 mm, mean 0 mm")),
-                "{surfaces:?}: {shown:?}"
-            );
-            assert!(
-                text_problems(&out).is_empty(),
-                "{surfaces:?}: {:?}",
-                text_problems(&out)
-            );
-        }
+        let model = solidify_core::load(&model_path).unwrap();
+        let mut app = App {
+            blockers: export_blockers(&model),
+            ..App::default()
+        };
+        assert!(app.blockers.is_empty(), "the cube can be exported");
+        app.load = LoadState::Loaded(Arc::new(model));
+        let report = convert_to(&ctx, &mut app, dir.join("cube.step"), size);
+        assert_eq!((report.faces, report.planar_faces), (6, 6));
+        // The result card says how many flat faces there are, and how far the faces are from the
+        // vertices (a cube of whole numbers: nothing moved).
+        let out = frame(&ctx, &mut app, size, 10.0);
+        let shown = texts(&out);
+        assert!(shown.iter().any(|t| t.2.contains("Flat faces: 6")));
+        assert!(
+            shown
+                .iter()
+                .any(|t| t.2.contains("Deviation: up to 0 mm, mean 0 mm")),
+            "{shown:?}"
+        );
+        assert!(text_problems(&out).is_empty(), "{:?}", text_problems(&out));
+
+        // A tetrahedron has four faces of one triangle: no flat face, no curved one, and the
+        // card does not say so.
+        let mut app = with_model(Lang::English);
+        let report = convert_to(&ctx, &mut app, dir.join("tetrahedron.step"), size);
+        assert_eq!(
+            (report.faces, report.planar_faces, report.curved_faces()),
+            (4, 0, 0)
+        );
+        let shown = texts(&frame(&ctx, &mut app, size, 10.0));
+        assert!(
+            !shown.iter().any(|t| t.2.contains("Flat faces")),
+            "{shown:?}"
+        );
+        assert!(
+            !shown.iter().any(|t| t.2.contains("Curved faces")),
+            "{shown:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn recognising_shapes_makes_a_round_pin_a_cylinder_and_the_card_says_so() {
+    fn a_round_pin_is_a_cylinder_and_the_card_says_so() {
         let dir = scratch_dir("shapes");
         let model_path = write_binary_stl(&dir, "pin.stl", &pin_triangles(48));
         let size = Vec2::new(1100.0, 720.0);
         let ctx = context(Theme::Light, Cjk::Chinese);
-        // (choice, faces, flat faces, cylindrical faces)
-        for (surfaces, faces, flat, round) in [
-            (Surfaces::Aligned, 3, 2, 1),
-            (Surfaces::Shapes, 3, 2, 1),
-            (Surfaces::Flat, 50, 50, 0),
-            (Surfaces::Triangles, 192, 0, 0),
-        ] {
-            let model = solidify_core::load(&model_path).unwrap();
-            let mut app = App {
-                surfaces,
-                blockers: export_blockers(&model),
-                ..App::default()
-            };
-            assert!(app.blockers.is_empty(), "the pin can be exported");
-            app.load = LoadState::Loaded(Arc::new(model));
-            let output = dir.join(format!("pin-{surfaces:?}.step"));
-            app.start_convert(&ctx, output.clone(), true);
-            wait_for(&ctx, &mut app, size, 0.0, |app| {
-                matches!(app.convert, ConvertState::Done(_) | ConvertState::Failed(_))
-            });
-            let ConvertState::Done(report) = &app.convert else {
-                panic!("the conversion failed");
-            };
-            assert_eq!(
-                (report.faces, report.planar_faces, report.curved_faces()),
-                (faces, flat, round),
-                "{surfaces:?}"
-            );
-            let text = std::fs::read_to_string(&output).unwrap();
-            assert_eq!(
-                text.contains("CYLINDRICAL_SURFACE"),
-                round > 0,
-                "{surfaces:?}"
-            );
-            // The result card names the curved faces, only if there are.
-            let out = frame(&ctx, &mut app, size, 10.0);
-            let shown = texts(&out);
-            assert_eq!(
-                shown.iter().any(|t| t.2.contains("Curved faces: 1")),
-                round > 0,
-                "{surfaces:?}"
-            );
-            assert!(
-                text_problems(&out).is_empty(),
-                "{surfaces:?}: {:?}",
-                text_problems(&out)
-            );
-        }
+        let model = solidify_core::load(&model_path).unwrap();
+        let mut app = App {
+            blockers: export_blockers(&model),
+            ..App::default()
+        };
+        assert!(app.blockers.is_empty(), "the pin can be exported");
+        app.load = LoadState::Loaded(Arc::new(model));
+        let output = dir.join("pin.step");
+        let report = convert_to(&ctx, &mut app, output.clone(), size);
+        // Two flat faces and one cylinder, aligned: not the 50 flat faces of a pin of 48 sides.
+        assert_eq!(
+            (report.faces, report.planar_faces, report.curved_faces()),
+            (3, 2, 1)
+        );
+        let text = std::fs::read_to_string(&output).unwrap();
+        assert!(text.contains("CYLINDRICAL_SURFACE"));
+        // The result card names the curved faces.
+        let out = frame(&ctx, &mut app, size, 10.0);
+        let shown = texts(&out);
+        assert!(shown.iter().any(|t| t.2.contains("Curved faces: 1")));
+        assert!(text_problems(&out).is_empty(), "{:?}", text_problems(&out));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn choosing_in_the_settings_menu_changes_and_saves_the_language_and_the_surfaces() {
+    fn choosing_in_the_settings_menu_changes_and_saves_the_language() {
         let dir = scratch_dir("choose");
         let settings_path = dir.join("settings.txt");
         let size = Vec2::new(1100.0, 720.0);
@@ -3606,12 +3531,6 @@ pub(crate) mod tests {
             t0 += 3.0;
         };
 
-        choose(&mut app, "Surfaces", "One face per triangle");
-        assert_eq!(app.surfaces, Surfaces::Triangles);
-        assert_eq!(
-            Settings::load_from(&settings_path).surfaces,
-            Surfaces::Triangles
-        );
         // A language with its own font, by its own name.
         choose(&mut app, "Language", "日本語");
         assert_eq!(app.lang, Lang::Japanese);
@@ -3619,7 +3538,7 @@ pub(crate) mod tests {
         // The menus now speak it: the title is Japanese.
         assert_eq!(
             app.menu_rows(0.0, &["設定"]).len(),
-            6,
+            5,
             "the Settings menu is titled 設定"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -3658,7 +3577,7 @@ pub(crate) mod tests {
         let size = Vec2::new(1100.0, 720.0);
         let mut app = App {
             settings_path: Some(settings_path.clone()),
-            surfaces: Surfaces::Flat,
+            theme: ThemeChoice::Light,
             ..App::default()
         };
 
@@ -3683,7 +3602,7 @@ pub(crate) mod tests {
         assert_eq!(app.model_colour, None);
         let saved = Settings::load_from(&settings_path);
         assert_eq!(saved.model_colour, None);
-        assert_eq!(saved.surfaces, Surfaces::Flat);
+        assert_eq!(saved.theme, ThemeChoice::Light);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3739,7 +3658,6 @@ pub(crate) mod tests {
                     vec![
                         t(Msg::MenuTheme),
                         t(Msg::Language),
-                        t(Msg::MenuSurfaces),
                         t(Msg::MenuModelColour),
                         t(Msg::MenuReset),
                     ],
@@ -3764,17 +3682,6 @@ pub(crate) mod tests {
                         .map(|l| l.native_name().to_string())
                         .chain([t(Msg::Language)])
                         .collect(),
-                ),
-                (
-                    "Settings > Surfaces",
-                    "menu_settings",
-                    Some(t(Msg::MenuSurfaces)),
-                    vec![
-                        t(Msg::SurfacesShapes),
-                        t(Msg::SurfacesMerge),
-                        t(Msg::SurfacesTriangles),
-                        t(Msg::MenuSurfaces),
-                    ],
                 ),
                 (
                     "Settings > Model colour",

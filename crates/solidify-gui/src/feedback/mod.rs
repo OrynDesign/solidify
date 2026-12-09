@@ -382,7 +382,6 @@ impl App {
         };
         let technical = (problem && fb.technical).then(|| Technical {
             language: self.lang.code().to_string(),
-            surfaces: Some(self.surfaces),
             unit: Some(UnitFact {
                 unit: self.unit,
                 declared_by_file: self.unit_from_file,

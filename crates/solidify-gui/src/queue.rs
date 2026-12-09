@@ -34,7 +34,7 @@ use crate::app::{App, ConvertState, LoadState, Notice, file_name};
 use crate::dialogs::{Job, Kind};
 use crate::drop::{DropKind, classify, unit_after_reading};
 use crate::i18n::Msg;
-use crate::settings::Surfaces;
+use crate::inspect::FACES;
 
 /// Why a row is not converted, from the start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,8 +157,6 @@ enum Phase {
 pub(crate) struct Settings {
     /// The unit of the models that declare none.
     pub(crate) unit: LengthUnit,
-    /// How the faces are made.
-    pub(crate) surfaces: Surfaces,
 }
 
 /// How the rows ended, in numbers.
@@ -288,7 +286,7 @@ impl Queue {
             .collect();
         let options = Options {
             unit: Some(settings.unit),
-            faces: settings.surfaces.mode(),
+            faces: FACES,
             repair: true,
             overwrite: self.overwrite,
             ..Options::default()
@@ -508,10 +506,7 @@ impl App {
 
     /// *Convert all*.
     pub(crate) fn start_queue(&mut self, ctx: &egui::Context) {
-        let settings = Settings {
-            unit: self.unit,
-            surfaces: self.surfaces,
-        };
+        let settings = Settings { unit: self.unit };
         if let Some(queue) = &mut self.queue {
             let ctx = ctx.clone();
             queue.start(settings, Arc::new(move || ctx.request_repaint()));
@@ -648,7 +643,6 @@ mod tests {
     fn settings() -> Settings {
         Settings {
             unit: LengthUnit::Millimetre,
-            surfaces: Surfaces::default(),
         }
     }
 
@@ -864,7 +858,6 @@ mod tests {
         queue.start(
             Settings {
                 unit: LengthUnit::Inch,
-                surfaces: Surfaces::Triangles,
             },
             quiet(),
         );
@@ -873,8 +866,8 @@ mod tests {
             panic!("not done");
         };
         assert_eq!(result.unit.map(|(unit, _)| unit), Some(LengthUnit::Inch));
-        // The surfaces of the window apply: one face per triangle.
-        assert_eq!(result.report.as_ref().map(|r| r.faces), Some(12));
+        // The faces of the window: the six flat faces of the cube.
+        assert_eq!(result.report.as_ref().map(|r| r.faces), Some(6));
         let step = std::fs::read_to_string(dir.at("a.step")).unwrap();
         assert!(step.contains("INCH"));
     }

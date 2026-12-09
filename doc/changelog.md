@@ -3,6 +3,12 @@
 One short entry per result, newest first: what is new for whoever uses the program. How well each part is verified is
 in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadmap).
 
+## 2026-12-09
+
+- **Every conversion makes the complete recognition: the options for less are gone.** `--shapes`, `--planar`, `--triangles` and `--no-fit` no longer exist in the
+  command line (they are unknown options, exit code 2), and the window has no *Settings > Surfaces* menu: shapes are always recognised, aligned and searched in the loose
+  triangles. The files do not change by a byte. A `surfaces` line left in the settings file by an earlier version is ignored.
+
 ## 2026-11-27
 
 - **A smooth edge between two curved faces is one B-spline, not a chain of chords.** Where a torus, cone or cylinder ends against another face along a run of

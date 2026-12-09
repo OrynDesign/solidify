@@ -30,17 +30,6 @@ pub enum Msg {
     ThemeDark,
     /// "PC mode" (the look follows the computer's setting)
     ThemeSystem,
-    /// "Surfaces"
-    MenuSurfaces,
-    /// "Recognise and align shapes" (the shapes are found, then made parallel,
-    /// perpendicular, coaxial and equal in radius where the numbers allow it)
-    SurfacesAligned,
-    /// "Recognise shapes" (flat faces and cylinders become real faces)
-    SurfacesShapes,
-    /// "Merge flat faces"
-    SurfacesMerge,
-    /// "One face per triangle"
-    SurfacesTriangles,
     /// "Reset settings..."
     MenuReset,
     /// "Reset settings" (the title of the card that asks, and the button that confirms)
@@ -536,11 +525,6 @@ impl Msg {
         Msg::ThemeLight,
         Msg::ThemeDark,
         Msg::ThemeSystem,
-        Msg::MenuSurfaces,
-        Msg::SurfacesAligned,
-        Msg::SurfacesShapes,
-        Msg::SurfacesMerge,
-        Msg::SurfacesTriangles,
         Msg::MenuReset,
         Msg::ResetTitle,
         Msg::ResetQuestion,

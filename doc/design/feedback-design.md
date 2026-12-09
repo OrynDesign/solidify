@@ -36,9 +36,9 @@ so; *Copy report* is the way to keep it private until the person decides.
 ## The report
 
 A collapsed `<details>` block comes first (an address that is too long is cut at the end), with a fenced block
-`solidify-report`, `report-format: 1`, one `key: value` per line: `kind` (`problem`, `request`, `feedback`), `input`
+`solidify-report`, `report-format: 2` (1 had also `surfaces`), one `key: value` per line: `kind` (`problem`, `request`, `feedback`), `input`
 (`stl|3mf|obj|ply|other`), `output` (`step|none|other`), `system`, `os` (`std::env::consts::OS`), `solidify` (version and
-commit), and, with the technical details, `language`, `surfaces`, `unit`, `triangles`, `faces`, `loose_faces`; then
+commit), and, with the technical details, `language`, `unit`, `triangles`, `faces`, `loose_faces`; then
 `model_attached` and `result_attached`. A key is added at the end without a new version; removing one or changing its meaning
 raises `report-format` (the same rule as the face report). The human sections follow: the story, the details, the technical
 details (the first to be cut), the attachments. The title is `[Problem] `, `[Request] ` or `[Feedback] ` and the first line of the

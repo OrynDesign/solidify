@@ -1512,7 +1512,7 @@ mod tests {
         regions
     }
 
-    /// [`regions_of`] without the search by fitting (`--no-fit`), so that what is found of the cones is found by the
+    /// [`regions_of`] without the search by fitting, so that what is found of the cones is found by the
     /// march of this module.
     fn regions_of_by_marching(triangles: &[Tri]) -> Regions {
         let mut builder = MeshBuilder::new();

@@ -62,7 +62,7 @@ class ParseTests(unittest.TestCase):
         )
         self.assertEqual(found["system"], "Windows 11 Pro 23H2 (build 22631.4460), x86_64")
         self.assertEqual(found["solidify"], "0.1.0 (ab12cd3)")
-        self.assertEqual((found["language"], found["surfaces"]), ("it", "aligned"))
+        self.assertEqual(found["language"], "it")
         self.assertEqual((found["model_attached"], found["result_attached"]), ("yes", "no"))
 
     def test_a_request_has_no_formats(self):

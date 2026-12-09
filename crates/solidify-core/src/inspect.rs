@@ -922,7 +922,7 @@ pub(crate) fn quoted(text: &str) -> String {
     out
 }
 
-/// The name a [`FaceMode`] has in the reports (the options of the command line).
+/// The name a [`FaceMode`] has in the reports.
 pub fn mode_key(mode: FaceMode) -> &'static str {
     match mode {
         FaceMode::Aligned => "aligned",

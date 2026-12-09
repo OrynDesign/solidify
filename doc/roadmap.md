@@ -11,11 +11,11 @@ Part of the [Solidify documentation](../README.md#documentation). How well each 
 | **Mesh check and repair:** holes, flipped, repeated and zero-area triangles, cracks, the caps of a T-junction, pieces that face inwards, with a note for each kind | Working (`--no-repair` refuses the model instead; `info` says what would be done). Not repaired: edges shared by more than two triangles, holes of more than 256 corners, a gap wider than the weld tolerance (two solids), an island of open triangles (refused). A hole is closed with flat triangles between its corners: a guess at the surface |
 | **Solids with voids:** a closed piece that faces inwards inside one that faces outwards becomes a void of the solid (`BREP_WITH_VOIDS`); a piece inside a cavity is one more solid | Working, in the command line (`1 solid(s) and 1 void(s)`), the window and the Help report. A cavity that touches, crosses or overlaps another shell is refused with the reason. A hollow block opens in Fusion as one body with the cavity; the model C does not (see the status). Design: [voids](design/voids-design.md) |
 | **STEP export** (AP214), units um/mm/cm/m/in/ft | Working; opened in Fusion by the maintainer. A face costs about 800 bytes before the polyline edges, which are the default |
-| **Planes, cylinders, cones, tori and spheres** (holes, bores, bosses, chamfers, countersinks, fillets, rounded corners, domes), **alignment** (parallel, perpendicular, coaxial, equal radii made exact, never further than the noise of the numbers), the **deviation report** | Working by default (`--planar` and `--triangles` ask for less). Opened in Fusion with the models the maintainer tried. A countersunk bore is 12 faces instead of 1,535; a box with every edge rounded 26 instead of 9,062 |
+| **Planes, cylinders, cones, tori and spheres** (holes, bores, bosses, chamfers, countersinks, fillets, rounded corners, domes), **alignment** (parallel, perpendicular, coaxial, equal radii made exact, never further than the noise of the numbers), the **deviation report** | Working in every conversion (there is no option for less). Opened in Fusion with the models the maintainer tried. A countersunk bore is 12 faces instead of 1,535; a box with every edge rounded 26 instead of 9,062 |
 | **Free-form walls** (a smooth outline that is no circle, as a B-spline swept along a line) and **miters as curves** (the conic where a plane cuts a cone, a B-spline edge) | Working by default; opened in Fusion with the maintainer's models. Walls whose facets lean up to a degree (a squircle, a tab, a D) are found from the outline of a flat face: checked in OpenCASCADE, not in Fusion |
 | **Saddle curves of cylinders:** a hole across a shaft, a branch on a pipe, a pin cut at an angle keep their cylinders and the curve is a closed B-spline edge | Working by default; checked in OpenCASCADE (`shaft` 749 faces to 10), not in Fusion. Only a cylinder against a non-parallel cylinder or a tilted plane; a cone, sphere or torus across a cylinder and open or overlapping cuts stay triangles |
 | **Chords:** a curved face whose boundary is no exact curve ends along straight chords inside the declared uncertainty (1.5 times the sag of the facets, at most twice 3.3e-5 of the size of the part) | On by default; checked in OpenCASCADE, not in Fusion (model F 8,716 to 5,390 faces) |
-| **`fit`:** surfaces found among loose triangles (fillet networks, canal fillets) | On by default since 2026-11-18, `--no-fit` turns it off. Verified in Fusion on the model F and model G ([rounds](design/rounds-design.md)) |
+| **`fit`:** surfaces found among loose triangles (fillet networks, canal fillets) | In every conversion since 2026-11-18, with no switch. Verified in Fusion on the model F and model G ([rounds](design/rounds-design.md)) |
 | **`convert --nurbs`:** smooth patches as B-spline faces, with B-spline edges where a flat face cuts a patch | Opt-in, one model. Opened in Fusion on the model F; most curved faces of the real models are still triangles ([nurbs](design/nurbs-design.md)) |
 | **Text files with few digits** (six significant digits or four decimals), **position** (a part far from its origin in an ASCII STL, a PLY text or a 3MF) | Working; checked in OpenCASCADE with files made by the project's scripts, none from a real program. Below six digits only axis-aligned parts come out right; text with seven digits or fewer is a toss-up far from the origin; a binary STL has no digits to read back (a turned dome and a rounded box fall apart at 1,000 mm) ([tolerance](design/tolerance-design.md)) |
 | **Command line:** `info`, `convert`, a folder, several files and patterns with `-r`, `--only`, `--out-dir`, `-j`, `--summary`, `--report-dir`, `--report` (JSON or CSV) | Working on Linux and Windows ([batch](design/batch-design.md), [inspection](design/inspect-design.md)). Patterns typed in `cmd.exe` and PowerShell and names that differ only in case were not tried |
@@ -25,8 +25,8 @@ Part of the [Solidify documentation](../README.md#documentation). How well each 
 Speed (one thread): reading and checking a binary STL of 2 million triangles (95 MB) takes about 0.7 s. Converting
 2 million triangles on a Windows 11 PC: a slab with one huge flat face 2.3 s and 275 MB, a 5.7 KB file of 6 faces; a fine
 sphere with nothing flat 11.8 s and 534 MB, a 1.0 GB file. A mesh that cannot be merged stays at about 500 bytes per
-triangle. Looking for curved surfaces is an extra pass (a sphere of 1.96 million triangles: 26 s with `--shapes`, 14 s
-with `--planar`).
+triangle. Looking for curved surfaces is an extra pass (a sphere of 1.96 million triangles: 28 s, of which the flat faces
+alone take 14 s).
 
 Known limits of the input: STL, OBJ and PLY carry **no unit** (3MF does), so sizes are reported without one; free-form
 surfaces that are no extrusion are stored as flat triangles; a mesh with noise (a scan) has no exact surface to recover; OBJ and
@@ -50,8 +50,8 @@ Gaps of the recognition: the file is still a valid solid (flat triangles where n
 3. **A noisy file can give an INVALID solid, because nothing checks the finished solid before it is written.** A text file
    with six digits that is also far from the origin can have a false free-form wall found in it (the bracket as `%g` text
    moved by (1000, -1300, 400): 226 faces, 35 free-form, instead of 17). A file of this kind was an invalid solid in
-   OpenCASCADE. It can happen in the default and `--shapes` modes; `--planar` and `--triangles` stay valid, so if a file does
-   not open, convert it again with `--planar`. There is no check of the B-rep and no fall back to flat faces.
+   OpenCASCADE. There is no check of the B-rep and no fall back to flat faces (the `--planar` and `--triangles` options, whose
+   files stayed valid, are gone).
 4. **A torus whose minor radius is larger than its major one** (a spindle: a corner of radius 6 with a top edge of 4) is
    written as a `TOROIDAL_SURFACE`, where AP214 has a `DEGENERATE_TOROIDAL_SURFACE`. OpenCASCADE accepts it; Fusion: unknown.
 5. **Two overlapping through holes lose both walls:** a plate with two holes of radius 5 whose centres are 8 mm apart is
@@ -145,7 +145,7 @@ What reviewers proposed; **nothing here is decided or started**, the maintainer 
   than 24 hours was done instead); a progress line for a terminal; `--opt=value` and shell completions;
   `SOURCE_DATE_EPOCH` for reproducible files; a no-clobber that cannot be raced; `--watch`.
 - **Conversion:** the mitre of two equal fillets (days; the most common gap); **never write an invalid file** (check the
-  finished B-rep, fall back to `--planar` or `--triangles`, try a finer tolerance); overlapping holes, keyholes and arcs that
+  finished B-rep, fall back to flat faces or to triangles, try a finer tolerance); overlapping holes, keyholes and arcs that
   end at a concave line; vertex blends, fillets of variable radius, pointed cones and poles of spheres; an honest deviation
   (the distance to the trimmed face); `DEGENERATE_TOROIDAL_SURFACE` after a test in Fusion.
 - **Help menu:** the face report of the recognition in the bundle (only as an explicit tick: it holds control points, areas
