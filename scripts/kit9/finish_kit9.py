@@ -64,7 +64,7 @@ def main():
     dropped = []
     files = counts(kit)
     while sum(v[2] for v in files.values()) > a.max_mb * 1e6:  # the variants of the biggest files go first
-        name = max((n for n in files if n.split("__")[-1][:-5] in ("nurbs", "blends")), key=lambda n: files[n][2])
+        name = max((n for n in files if n.split("__")[-1][:-5] in (bk.SIDE2, bk.SIDE3)), key=lambda n: files[n][2])
         os.rename(kit + "/" + name, out + "/dropped-" + name)
         os.rename(kit + "/targets/" + name[:-5] + ".json", out + "/dropped-" + name[:-5] + ".json")
         dropped.append(name)
@@ -113,7 +113,7 @@ def main():
         f.write(NOTES.format(left=", ".join(info["left_out"]) or "none", maxf=bk.MAX_FACES_OURS, edges=bk.MAX_EDGES))
         f.write("variants kept per part: " + "; ".join("%s: %s" % (n, "+".join(v["sides"])) for n, v in sorted(info["parts"].items())) + "\n")
     lo, hi = max(1, round(0.7 * h)), round(1.6 * h + 1.5)
-    nur, ble = by_variant["nurbs"], by_variant["blends"]
+    nur, ble = by_variant[bk.SIDE2], by_variant[bk.SIDE3]
     with open(out + "/KIT.md", "w", encoding="utf-8") as f:
         f.write(KIT_MD.format(number=a.number, date=a.date, maxf=bk.MAX_FACES_OURS, left=", ".join(info["left_out"]) or "nessuno", nfiles=nfiles, nparts=nparts, nf=nf, ne=ne, tests=tests, lo=lo, hi=hi, h="%.1f" % h, mb="%.0f" % sizes, nur=nur, ble=ble, paired=paired, nbat=len(battery), battery=", ".join(battery),
                               ga=by_group["a"]["parts"], ge=by_group["e"]["parts"], gf=by_group["f"]["parts"], gy=by_group["y"]["parts"]))

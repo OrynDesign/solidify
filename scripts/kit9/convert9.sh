@@ -9,7 +9,12 @@ set -u
 R=${KIT9_ROOT:-/tmp/solidify_work}; K=${KIT9_WORK:-$R/scratch/kit9}; W=$R/scratch/truth/work
 BD=${1:?usage: convert9.sh BIN_DEFAULT BIN_NURBS BIN_BLENDS}; BN=${2:?}; BB=${3:?}
 for b in "$BD" "$BN" "$BB"; do [ -x "$b" ] || { echo "no such program: $b" >&2; exit 1; }; done
-for spec in "ours:$BD:" "nurbs:$BN:--nurbs" "blends:$BB:--blends"; do
+# the labels and the flags of the two slots of variants: `--nurbs` and `--blends`, or ANOTHER PROGRAM under a label of its own (KIT9_SIDE2=v3x KIT9_FLAG2= : its normal conversion); KIT9_NO_SIDE2=1, KIT9_NO_SIDE3=1 (KIT9_NO_BLENDS=1) leave a slot out
+S2=${KIT9_SIDE2:-nurbs}; F2=${KIT9_FLAG2---nurbs}; S3=${KIT9_SIDE3:-blends}; F3=${KIT9_FLAG3---blends}
+specs="ours:$BD:"
+[ "${KIT9_NO_SIDE2:-0}" = 1 ] || specs="$specs $S2:$BN:$F2"
+[ "${KIT9_NO_SIDE3:-0}" = 1 ] || [ "${KIT9_NO_BLENDS:-0}" = 1 ] || specs="$specs $S3:$BB:$F3"
+for spec in $specs; do
   mode=${spec%%:*}; rest=${spec#*:}; bin=${rest%%:*}; flag=${rest#*:}
   d=$K/cache/conv/$(sha1sum "$bin" | cut -c1-12)/$mode; mkdir -p "$d"
   for p in $(ls $W) part_21-fine; do

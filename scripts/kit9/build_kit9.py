@@ -69,7 +69,7 @@ PARTS_E = (  # the 29 parts of the kit 8 (28 of the census of the round 7 and pa
     "part-34",
 )
 FIRST = ("part-27", "part-33", "part-35")  # a-: the defects of the round 8 and a part with a tube
-RISKY = ("part-45", "part-22")  # y-: fillets of 1 mm on chains of chords block Fusion (rounds 7 and 8): last but the bed
+RISKY = ("part-45", "part-22", "part-38", "part-43")  # y-: fillets of 1 mm on chains of chords block Fusion (rounds 7 and 8), and 12 of the 14 blocks of the report 17 were in the last three (files of 7 and 15 times the faces of the CAD): last but the bed, so that a block stops only the end of a run
 BED = re.compile(r"(^|-)(bed|plate)s?(-|$)")  # the print beds (`part-10`, `part-07`: the maintainer's order of 3/12) and any other part named bed or plate: heavy and of no interest
 # the variants `--nurbs` and `--blends` (they do not improve the chains: round 11) are in the kit for these parts only. From the kit 17: the four parts of at most 3,000 faces under `--nurbs` where the
 # program of 7/12 (the retry of `corners`) removes most loose pieces under free faces (pieces under the free faces, before -> after: 1,537 -> 704, 1,726 -> 1,398, 470 -> 228, 453 -> 271); two of them are not
@@ -89,10 +89,23 @@ if BIG:
     EDGE_QUOTA = {"c-chain": 100000, "d-spline": 12, "e-blend": 10, "f-other": 8, "a-line": 6, "b-arc": 6}
 # the fillet of 1 mm on these two edges of part-22 blocked Fusion in the rounds 9, 10a and 10 every time (110 to 160 s and a restart by hand each): left out of the big kit
 HANG_EDGES = {"part-22": ((22.656945911576084, 8.852751432213536, 6.008125856088958), (15.32518152586545, 3.270929940437791, 7.146249516042339))}
+# The 14 blocks of Fusion of the report 17 (every one closed by hand: a block stops a run until somebody is there): 10 were on B-spline places of the `--nurbs` variants (and on the faces of ours at the same points), which a kit
+# without that variant has no more; the other four are left out of every file of their part by the point of the CAD (edges: the middle of the edge of the original; faces: the face of ours at the point and every face
+# within HANG_NEAR_MM of it): a chamfer of 0.2 mm on a straight edge of part-21, the same on the chain of 45 chords of part-22, a pull of 1 mm on the plane of 990 mm2 of part-43 (a joint of 0.8 degrees)
+# and on a plane of 4.6 mm2 of the fine mesh of part-21 (a joint of 0.4 degrees)
+HANG_CAD_EDGES = {"part-21": ((-3.117436, 13.7, -0.4),), "part-22": ((21.382185, 8.864612, 8.971002),)}
+HANG_FACES = {"part-43": ((0.00045, -0.011187, 12.0),), "part-21-fine": ((-12.555329, 1.7, -0.65),)}
+HANG_NEAR_MM = 1.5
+# The two slots of variants of a kit: `__nurbs` (`--nurbs`) and `__blends` (`--blends`) of the parts of `VARIANT_PARTS`, or, with `KIT9_SIDE2` / `KIT9_SIDE3` (and `KIT9_FLAG2` / `KIT9_FLAG3` in convert9.sh, empty for the
+# normal mode), ANOTHER PROGRAM to compare with ours under the label that the env gives (`__v3x`): its default conversion, where it differs from ours. `KIT9_NO_SIDE2=1`, `KIT9_NO_SIDE3=1` (`KIT9_NO_BLENDS=1`) leave
+# a slot out; `KIT9_VARIANTS_ON_ALL=1` gives the variants to every part, not only to `VARIANT_PARTS`; `KIT9_NEW_PARTS=1` adds the parts of the corpus that no kit had (`n-`, run after the others).
+SIDE2, SIDE3 = os.environ.get("KIT9_SIDE2", "nurbs"), os.environ.get("KIT9_SIDE3", "blends")
+OFF = {SIDE2: os.environ.get("KIT9_NO_SIDE2") == "1", SIDE3: os.environ.get("KIT9_NO_SIDE3") == "1" or os.environ.get("KIT9_NO_BLENDS") == "1"}
+VARIANTS_ON_ALL, NEW_PARTS = os.environ.get("KIT9_VARIANTS_ON_ALL") == "1", os.environ.get("KIT9_NEW_PARTS") == "1"
 CENSUS = {"xs": 2, "s_blend": 3, "s_plain": 1, "curved": 1, "f": 4, "per_file": 40}  # faces for a part: every Xb, these of the other strata of `census --strata` (kit 7)
 FIRST_FACTOR, EDGE_PER_FILE, BS_PER_FILE, BS_MIN_AREA = 3, 100000 if BIG else 60, 20, 0.5  # the B-spline faces of the variants are strips of 1 to 2 mm2: the probe's 4 mm2 would leave out every tube
 FIXED = ("plane", "cylinder", "cone", "torus", "sphere")  # a face of another kind is declared `any`: Fusion may give a B-spline back as something else
-SIDES = ("ours", "nurbs", "blends", "original")
+SIDES = ("ours", SIDE2, SIDE3, "original")
 
 
 def body_sha(path):
@@ -233,7 +246,9 @@ def part_files(conv, part):
     """{side: path} of the files of a part that the kit has: ours and original always, and for a part of `VARIANT_PARTS` nurbs where its geometry differs from ours, blends where it differs from both."""
     paths = {"ours": "%s/ours/%s.step" % (conv[0], part), "original": "%s/%s.step" % (TRUTH, part[:-5] if part.endswith("-fine") else part)}
     shas = {"ours": body_sha(paths["ours"])}
-    for side, d in (("nurbs", conv[1]),) + (() if os.environ.get("KIT9_NO_BLENDS") == "1" else (("blends", conv[2]),)) if part in VARIANT_PARTS else ():
+    for side, d in ((SIDE2, conv[1]), (SIDE3, conv[2])) if VARIANTS_ON_ALL or part in VARIANT_PARTS else ():
+        if OFF[side]:
+            continue
         p = "%s/%s/%s.step" % (d, side, part)
         s = body_sha(p)
         if s not in shas.values():
@@ -242,18 +257,30 @@ def part_files(conv, part):
 
 
 def name_of(part):
-    return ("a" if part in FIRST else "f" if part in FINE else "y" if part in RISKY else "e") + "-" + part
+    return ("a" if part in FIRST else "f" if part in FINE else "y" if part in RISKY else "e" if part in PARTS_E or part in VARIANT_PARTS else "n") + "-" + part
 
 
 def candidate_parts(conv, only):
-    """The 29 parts of the kit 8 (without the beds), the fine mesh and every part of `VARIANT_PARTS` that has a variant file (nurbs or blends differs from ours), without the ones of more than `MAX_FACES_OURS` faces."""
+    """The 29 parts of the kit 8 (without the beds), the fine mesh and every part of `VARIANT_PARTS` that has a variant file (a slot differs from ours), without the ones of more than `MAX_FACES_OURS` faces; with
+    `KIT9_NEW_PARTS=1` every other part of the corpus too (`n-`)."""
     base = [p for p in PARTS_E if not BED.search(p)] + list(FINE)
-    tubes = [p for p in sorted(os.listdir(WORK)) if p not in base and not BED.search(p) and len(part_files(conv, p)) > 2]
+    tubes = [p for p in sorted(os.listdir(WORK)) if p not in base and not BED.search(p) and (NEW_PARTS or (p in VARIANT_PARTS and len(part_files(conv, p)) > 2))]
     out, left = [], []
     for p in base + tubes:
         n = int(subprocess.run(["grep", "-c", "ADVANCED_FACE", "%s/ours/%s.step" % (conv[0], p)], capture_output=True, text=True).stdout or 0)
         (left if n > MAX_FACES_OURS else out).append(p)
     return [p for p in out if not only or p in only], left
+
+
+def without_hang_faces(part, v):
+    """The census rows of ours of a part without the faces at the places of `HANG_FACES` (blocks of Fusion): the face of ours at the point of the CAD and every face of ours within `HANG_NEAR_MM` of it."""
+    pts = HANG_FACES.get(part, ())
+    rows = v["rows"]["ours"]["faces"]
+    if not pts or not rows:
+        return rows
+    step = fcl.Step.read(v["paths"]["ours"])
+    bad = {step.locate(p)[0] for p in pts}
+    return [r for r in rows if r["index"] not in bad and all(math.dist(r["point"], p) > HANG_NEAR_MM for p in pts)]
 
 
 def part_seed(seed, part, k=0):
@@ -280,15 +307,18 @@ def build(a):
     drawn, drawn_edges = {}, {}
     for part, v in rows.items():
         f = FIRST_FACTOR if part in FIRST else 1
-        if v["rows"]["ours"]["faces"]:
+        faces_of = without_hang_faces(part, v)
+        if faces_of:
             c = {k: n * f for k, n in CENSUS.items()}
-            drawn.update(kt.draw_strata({part: v["rows"]["ours"]["faces"]}, c["xs"], c["s_blend"], c["s_plain"], c["curved"], c["f"], c["per_file"], pseed(part)))
+            drawn.update(kt.draw_strata({part: faces_of}, c["xs"], c["s_blend"], c["s_plain"], c["curved"], c["f"], c["per_file"], pseed(part)))
         if v["rows"]["ours"]["edges"]:
             known = kt.chain_edges(v["paths"]["original"]) + [m for kit in EARLIER_KITS for m in prior_places(kit, name_of(part))[0].values()]
             for r in v["rows"].values():  # the stratum `c-chain` is the original's, in every file of the part (a variant's twin of an edge is the same place)
                 if r.get("edges"):
                     r["edges"] = [relabel(e, known) for e in r["edges"]]
-            edges_of = [e for e in v["rows"]["ours"]["edges"] if not any(max(abs(a - b) for a, b in zip(e["ours"]["mid"], m)) < 1e-3 for m in HANG_EDGES.get(part, ()))]
+            near = lambda p, q, tol: max(abs(a - b) for a, b in zip(p, q)) < tol  # noqa: E731
+            edges_of = [e for e in v["rows"]["ours"]["edges"] if not any(near(e["ours"]["mid"], m, 1e-3) for m in HANG_EDGES.get(part, ()))
+                        and not any(near(e["original"]["mid"], m, 1e-2) for m in HANG_CAD_EDGES.get(part, ()))]
             drawn_edges.update(kt.draw_edges({part: edges_of}, {k: n * f for k, n in EDGE_QUOTA.items()}, EDGE_PER_FILE, pseed(part)))
     totals = collections.Counter()
     for part, v in sorted(rows.items(), key=lambda kv: name_of(kv[0])):
@@ -296,18 +326,21 @@ def build(a):
         faces, edges = [], []
         for r in drawn.get(part, []):
             faces.append({"id": "F%d" % (len(faces) + 1), "stratum": r["stratum"], "source": ["ours", r["index"]], "point": r["point"], "detail": r["why"]})
-        for side in ("nurbs", "blends"):
+        for side in (SIDE2, SIDE3):
             pool = list(v["rows"].get(side, {}).get("bs", []))
             random.Random(pseed(part, 1)).shuffle(pool)
             for r in pool[:BS_PER_FILE]:
                 faces.append({"id": "F%d" % (len(faces) + 1), "stratum": "bs-" + side, "source": [side, r["index"]], "point": r["point"], "detail": "faccia B-spline di %s, %.1f mm2" % (side, r["area"])})
         for e in drawn_edges.get(part, []):
             variants = {}
-            for side in ("nurbs", "blends"):
+            for side in (SIDE2, SIDE3):
                 twin = [x for x in (v["rows"].get(side, {}).get("edges") or []) if x["orig"] == e["orig"]]
                 if twin:
                     variants[side] = twin[0]
             edges.append({"id": "E%d" % (len(edges) + 1), "entry": e, "variants": variants})
+        if not faces and not edges:  # no place (a part of more than MAX_EDGES faces with no B-spline face): nothing to test, and the survey alone is not worth three big files
+            info["left_out"].append(part)
+            continue
         plan = {"name": name, "out": out + "/kit/targets", "paths": v["paths"], "faces": faces, "edges": edges}
         plan_path = "%s/plan-%s.json" % (out, name)
         with open(plan_path, "w", encoding="utf-8") as f:
