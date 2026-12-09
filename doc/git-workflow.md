@@ -49,8 +49,10 @@ The server is shared: heavy jobs run at low priority, with few jobs, and not whe
 - **Clear, short subject**; longer explanations go in the body. **Files in backticks**.
 - **One topic per commit.** A follow-up fix goes into the commit it belongs to while that commit is not published.
 - **No attribution line** (`Co-Authored-By` and the like).
-- A commit or a report says **what was verified, how and by whom, and what was never tried** (a window on a desktop, a
-  Mac, a file from a real program, Fusion).
+- **A message says what was done, and nothing else**: no dates or times, no hashes of other commits, no names of
+  branches or agents, no notes on how the work was merged, rebased or checked.
+- A **report** says what was verified, how and by whom, and what was never tried (a window on a desktop, a Mac, a file
+  from a real program, Fusion).
 - If something is not clear, ask the maintainer: do not invent.
 
 ## Documentation
