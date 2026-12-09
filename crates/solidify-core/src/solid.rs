@@ -1651,7 +1651,7 @@ mod tests {
         // The sliver was held to half of the tolerance, which grows with the distance from the
         // origin: at 200 mm that is 4.9e-5, the sliver was taken into the facet beside it and a
         // pin of three faces (the base, the cylinder and the dome) came to 2,258 flat ones.
-        for x in [0.0, 100.0, 200.0] {
+        for x in [0.0, 100.0, 200.0, 300.0, 400.0] {
             let model = model_of(&turned_pin_with_slivers_at(x));
             let brep = prepare(&model).unwrap().brep(true, true, true).unwrap();
             assert_eq!(
@@ -1664,6 +1664,49 @@ mod tests {
                 (3, 1, 1, 1),
                 "at x = {x}"
             );
+        }
+    }
+
+    #[test]
+    fn a_box_with_every_edge_rounded_comes_to_the_same_faces_at_every_size_turn_and_place() {
+        use crate::testutil::{rounded_box, turned};
+        // Six flat faces, twelve strips of cylinder and eight patches of sphere, whatever the radius of the rounds, how the
+        // part is scaled and turned, and how far from the origin it sits (a few diagonals of it).
+        for (size, radius, steps) in [
+            ((30.0, 20.0, 10.0), 2.0, 6),
+            ((12.0, 12.0, 12.0), 3.0, 8),
+            ((24.0, 18.0, 12.0), 2.5, 12),
+        ] {
+            let part = rounded_box(size, radius, steps);
+            let diagonal = (size.0 * size.0 + size.1 * size.1 + size.2 * size.2).sqrt();
+            for (scale, angles, shift) in [
+                (1.0, [0.0; 3], [0.0; 3]),
+                (0.1, [0.0; 3], [0.0; 3]),
+                (10.0, [0.0; 3], [0.0; 3]),
+                (1.0, [0.5, 1.1, -0.8], [0.0; 3]),
+                (1.0, [0.0; 3], [3.0 * diagonal, -2.0 * diagonal, diagonal]),
+                (
+                    1.0,
+                    [0.3, -0.2, 0.9],
+                    [8.0 * diagonal, 0.0, -5.0 * diagonal],
+                ),
+            ] {
+                let scaled: Vec<Tri> = part
+                    .iter()
+                    .map(|t| t.map(|v| v.map(|x| (f64::from(x) * scale) as f32)))
+                    .collect();
+                let model = model_of(&turned(&scaled, angles, shift));
+                let brep = prepare(&model).unwrap().brep(true, true, true).unwrap();
+                assert_eq!(
+                    (
+                        brep.planar_faces,
+                        brep.cylindrical_faces,
+                        brep.spherical_faces
+                    ),
+                    (6, 12, 8),
+                    "{size:?} rounded by {radius} at x{scale}, turned {angles:?}, moved {shift:?}"
+                );
+            }
         }
     }
 
@@ -1715,6 +1758,74 @@ mod tests {
         let model = crate::convert::load_as(file.path(), crate::InputFormat::Stl).unwrap();
         let solid = prepare(&model).unwrap();
         assert!(!solid.lattice_only, "{}", solid.mesh.resolution);
+    }
+
+    #[test]
+    fn a_pipe_bend_is_one_torus_between_two_cylinders_wherever_it_sits() {
+        use crate::brep::Surface;
+        use crate::curved::Curved;
+        use crate::testutil::{pipe_bend, turned};
+        // A quarter of a ring with a tube of 3 round it and a straight leg of 60 at each end, closed with flat discs: one face
+        // for the cylinder of each leg, one for each disc and one for the bend, which closes round its tube, so a strip of
+        // triangles from one end to the other goes back along it (a row of two to a quad) and what is left is an outline.
+        // The legs make the part long and the chords of the strip's sides are within what the file may declare of it.
+        // At every size, turned, and far from the origin.
+        for (rows, sides) in [(30, 48), (36, 56)] {
+            let bend = pipe_bend(12.0, 3.0, std::f64::consts::FRAC_PI_2, 60.0, rows, sides);
+            for (scale, angles, shift) in [
+                (1.0, [0.0; 3], [0.0; 3]),
+                (0.1, [0.0; 3], [0.0; 3]),
+                (10.0, [0.0; 3], [0.0; 3]),
+                (1.0, [0.4, -0.7, 1.1], [30.0, -20.0, 15.0]),
+                (1.0, [0.0; 3], [200.0, 0.0, 0.0]),
+                (1.0, [0.2, 0.9, -0.5], [300.0, 100.0, -250.0]),
+            ] {
+                let part: Vec<Tri> = bend
+                    .iter()
+                    .map(|t| t.map(|v| v.map(|x| (f64::from(x) * scale) as f32)))
+                    .collect();
+                let model = model_of(&turned(&part, angles, shift));
+                let brep = prepare(&model).unwrap().brep(true, true, true).unwrap();
+                let at = format!("{rows} x {sides}, x{scale}, turned {angles:?}, moved {shift:?}");
+                assert_eq!(brep.toroidal_faces, 1, "{at}");
+                assert!(
+                    brep.faces.len() <= 5 + 2 * rows,
+                    "{at}: {} faces",
+                    brep.faces.len()
+                );
+                // The strip is one line round the tube, to within two sides: a strip that drifts shears the face it cuts, and
+                // OpenCASCADE tessellates only the part of that within one turn.
+                let torus = brep
+                    .curved
+                    .iter()
+                    .find(|c| matches!(c, Curved::Torus(_)))
+                    .unwrap();
+                let Curved::Torus(t) = torus else {
+                    unreachable!()
+                };
+                let angles: Vec<f64> = brep
+                    .faces
+                    .iter()
+                    .filter(|f| f.surface == Surface::Plane)
+                    .map(|f| brep.points[f.origin as usize])
+                    .filter(|&p| {
+                        let (h, rho) = torus.profile(p);
+                        (h.hypot(rho - t.major) - t.minor).abs() < 1e-3 * t.minor
+                    })
+                    .map(|p| crate::brep::tube_angle(torus, p))
+                    .collect();
+                let spread = angles
+                    .iter()
+                    .flat_map(|a| angles.iter().map(move |b| (a - b).abs()))
+                    .map(|d| d.min(std::f64::consts::TAU - d))
+                    .fold(0.0, f64::max);
+                assert!(!angles.is_empty(), "{at}: no flat face on the tube");
+                assert!(
+                    spread <= 2.0 * std::f64::consts::TAU / sides as f64,
+                    "{at}: the strip drifts by {spread}"
+                );
+            }
+        }
     }
 
     #[test]

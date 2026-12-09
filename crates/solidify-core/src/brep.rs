@@ -1937,6 +1937,107 @@ fn minor_pieces(topology: &Topology, of: &[u32], member: impl Fn(u32) -> bool) -
         .collect()
 }
 
+/// The Euler number of the surface that the triangles of `of` that `member` keeps make up: corners and edges taken once,
+/// minus the triangles (a disc is 1, a ring round a tube 0).
+fn euler_number(mesh: &Mesh, topology: &Topology, of: &[u32], member: impl Fn(u32) -> bool) -> i64 {
+    let inside: Vec<u32> = of.iter().copied().filter(|&t| member(t)).collect();
+    let corners: std::collections::HashSet<u32> = inside
+        .iter()
+        .flat_map(|&t| mesh.triangles[t as usize])
+        .collect();
+    let (mut sides, mut border) = (0i64, 0i64);
+    for &t in &inside {
+        for (e, _) in topology.sides[t as usize] {
+            let [a, b] = topology.edge_triangles[e as usize];
+            sides += 1;
+            border += i64::from(!member(if a == t { b } else { a }));
+        }
+    }
+    corners.len() as i64 - (sides + border) / 2 + inside.len() as i64
+}
+
+/// The fewest triangles of `of` that `member` keeps, joined by edges, from one with an edge among the vertices `ends[0]`
+/// to one with an edge among `ends[1]` (two corners: a strip that reaches an end by a corner leaves the surface pinched
+/// there), that keeps to the angle round the surface (`angle` of a corner) of the triangle it starts from, within the
+/// widest triangle: the strip that cuts a surface closed round between its two ends along a line of that angle, as
+/// straight as the mesh allows, so that what is left of the face is not sheared (a strip that drifts round the tube by
+/// a turn's share leaves a face whose outline OpenCASCADE tessellates only in part). Of the strips that start from
+/// each triangle at the first end, the one that drifts the least, then the shortest. None when none reaches the other end.
+fn cut_between(
+    mesh: &Mesh,
+    topology: &Topology,
+    of: &[u32],
+    member: impl Fn(u32) -> bool,
+    ends: [&std::collections::HashSet<u32>; 2],
+    angle: impl Fn(u32) -> f64,
+) -> Option<Vec<u32>> {
+    use std::f64::consts::{PI, TAU};
+    let touches = |t: u32, end: usize| {
+        mesh.triangles[t as usize]
+            .iter()
+            .filter(|v| ends[end].contains(v))
+            .count()
+            >= 2
+    };
+    let wrap = |x: f64| {
+        let x = x.rem_euclid(TAU);
+        if x > PI { x - TAU } else { x }
+    };
+    // The angle of a triangle (the mean of its corners', from the first) and how far its corners are from each other.
+    let corners = |t: u32| mesh.triangles[t as usize].map(&angle);
+    let mid = |t: u32| {
+        let [a, b, c] = corners(t);
+        a + (wrap(b - a) + wrap(c - a)) / 3.0
+    };
+    let width = of
+        .iter()
+        .filter(|&&t| member(t))
+        .map(|&t| {
+            let [a, b, c] = corners(t);
+            wrap(b - a)
+                .abs()
+                .max(wrap(c - a).abs())
+                .max(wrap(c - b).abs())
+        })
+        .fold(0.0, f64::max);
+    let mut best: Option<(f64, Vec<u32>)> = None;
+    for &first in of.iter().filter(|&&t| member(t) && touches(t, 0)) {
+        let at = mid(first);
+        let mut parent: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        let mut queue: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
+        parent.insert(first, first);
+        queue.push_back(first);
+        while let Some(t) = queue.pop_front() {
+            if touches(t, 1) {
+                let mut strip = vec![t];
+                while parent[&strip[strip.len() - 1]] != strip[strip.len() - 1] {
+                    strip.push(parent[&strip[strip.len() - 1]]);
+                }
+                let drift = wrap(mid(t) - at).abs();
+                let better = best
+                    .as_ref()
+                    .is_none_or(|(d, s)| drift < *d || (drift == *d && strip.len() < s.len()));
+                if better {
+                    best = Some((drift, strip));
+                }
+                break;
+            }
+            for (e, _) in topology.sides[t as usize] {
+                let [a, b] = topology.edge_triangles[e as usize];
+                let other = if a == t { b } else { a };
+                if member(other)
+                    && !parent.contains_key(&other)
+                    && wrap(mid(other) - at).abs() <= width
+                {
+                    parent.insert(other, t);
+                    queue.push_back(other);
+                }
+            }
+        }
+    }
+    best.map(|(_, strip)| strip)
+}
+
 /// The triangles whose units go back to their flat regions when those of `first` do (see [`Regions::chord_units`]): the
 /// units of curved faces that then stand beside loose triangles by an edge whose middle is off the face by more than
 /// `limit` of it (the check of the chords, on the edges of the mesh), and so on from them, to the end.
@@ -3050,6 +3151,36 @@ fn outline_and_holes(surface: &Curved, loops: &[Vec<[f64; 3]>]) -> Option<Vec<us
         .iter()
         .all(|&k| areas[k] * areas[order[0]] < 0.0)
         .then_some(order)
+}
+
+/// The angle of `p` round the tube of `surface`, a torus: at the centre of the tube, from the plane of its ring (0 for any
+/// other surface).
+pub(crate) fn tube_angle(surface: &Curved, p: [f64; 3]) -> f64 {
+    let Curved::Torus(torus) = surface else {
+        return 0.0;
+    };
+    let (h, rho) = surface.profile(p);
+    h.atan2(rho - torus.major)
+}
+
+/// How many times a closed curve goes round the tube of `surface`, a torus: the turns of its angle at the centre of the tube
+/// (none for any other surface).
+fn tube_winding(surface: &Curved, ring: &[[f64; 3]]) -> i64 {
+    if !matches!(surface, Curved::Torus(_)) {
+        return 0;
+    }
+    let mut total = 0.0;
+    for k in 0..ring.len() {
+        let mut step =
+            tube_angle(surface, ring[(k + 1) % ring.len()]) - tube_angle(surface, ring[k]);
+        if step > std::f64::consts::PI {
+            step -= std::f64::consts::TAU;
+        } else if step <= -std::f64::consts::PI {
+            step += std::f64::consts::TAU;
+        }
+        total += step;
+    }
+    (total / std::f64::consts::TAU).round() as i64
 }
 
 /// How far `p` is from the circle about `axis` through `centre`: its distance from the plane of the circle
@@ -4688,6 +4819,7 @@ fn attempt(cx: &Context, regions: &Regions, split: &[Curved]) -> Result<Attempt,
                 }
                 samples
             };
+            // How many whole turns such a loop makes round the axis.
             let turns = |i: usize| -> i64 { winding(surface, &samples_of(i)) };
             let goes_once = |i: usize| match closed(i) {
                 Some(segment) => goes_round(segment),
@@ -4867,7 +4999,53 @@ fn attempt(cx: &Context, regions: &Regions, split: &[Curved]) -> Result<Attempt,
                 });
                 let aside =
                     minor_pieces(topology, &triangles[r], |t| region[t as usize] == r as u32);
-                if aside.is_empty() {
+                // A torus closed round its tube (a sector of a ring: its two loops each go once round the tube and not
+                // round the axis) is no outline either, and its seam would run the length of the sector between two
+                // vertices: a strip of triangles goes back along it, and what is left is a disc, which is one.
+                let round_the_tube = |i: usize| {
+                    let samples = samples_of(i);
+                    tube_winding(surface, &samples).abs() == 1 && winding(surface, &samples) == 0
+                };
+                let cut = (aside.is_empty()
+                    && ids.len() == 2
+                    && ids.iter().all(|&i| round_the_tube(i)))
+                .then(|| {
+                    let ends: Vec<std::collections::HashSet<u32>> = ids
+                        .iter()
+                        .map(|&i| {
+                            ring(i)
+                                .iter()
+                                .map(|&(s, forward)| {
+                                    segments.ends[s as usize][usize::from(!forward)]
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    let member = |t: u32| region[t as usize] == r as u32;
+                    // A ring (Euler number 0) between two ends that are corners of the mesh.
+                    (ends
+                        .iter()
+                        .all(|e| e.iter().all(|&v| (v as usize) < vertices))
+                        && euler_number(mesh, topology, &triangles[r], member) == 0)
+                        .then(|| {
+                            let angle = |v: u32| {
+                                tube_angle(surface, mesh.vertices[v as usize].map(f64::from))
+                            };
+                            cut_between(
+                                mesh,
+                                topology,
+                                &triangles[r],
+                                member,
+                                [&ends[0], &ends[1]],
+                                angle,
+                            )
+                        })
+                        .flatten()
+                })
+                .flatten();
+                if let Some(cut) = cut {
+                    peeled.extend(cut);
+                } else if aside.is_empty() {
                     bad[r] = true;
                 } else {
                     peeled.extend(aside);
@@ -5908,6 +6086,92 @@ mod tests {
             assert!(goes_back(0.0), "x{scale}: under the narrow cap");
             assert!(!goes_back(1e-2), "x{scale}: under the raised cap");
         }
+    }
+
+    #[test]
+    fn a_strip_cuts_the_ring_of_a_tube_between_its_ends_and_what_is_left_is_a_disc() {
+        use crate::testutil::revolution;
+        // A tube of radius 5 and five rows of quads, thirty-two round, closed with two discs: its wall is a ring, a strip from
+        // one circle to the other is as long as the rows are many (two triangles to a row, less at the ends) and leaves a disc.
+        let profile = [
+            (0.0, 0.0),
+            (5.0, 0.0),
+            (5.0, 2.0),
+            (5.0, 4.0),
+            (5.0, 6.0),
+            (5.0, 8.0),
+            (5.0, 10.0),
+            (0.0, 10.0),
+        ];
+        let mut builder = MeshBuilder::new();
+        for t in revolution(&profile, 32) {
+            builder.push_triangle(t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let radius = |v: u32| {
+            let [x, y, _] = mesh.vertices[v as usize];
+            f64::from(x).hypot(f64::from(y))
+        };
+        let at = |v: u32, z: f32| mesh.vertices[v as usize][2] == z && radius(v) > 4.0;
+        let all: Vec<u32> = (0..mesh.triangles.len() as u32).collect();
+        let wall = |t: u32| mesh.triangles[t as usize].iter().all(|&v| radius(v) > 4.0);
+        let ends: Vec<std::collections::HashSet<u32>> = [0.0, 10.0]
+            .map(|z| {
+                (0..mesh.vertices.len() as u32)
+                    .filter(|&v| at(v, z))
+                    .collect()
+            })
+            .into();
+        assert_eq!(
+            euler_number(&mesh, &topology, &all, |_| true),
+            2,
+            "a closed tube is a sphere"
+        );
+        assert_eq!(
+            euler_number(&mesh, &topology, &all, wall),
+            0,
+            "its wall is a ring"
+        );
+        let angle = |v: u32| {
+            let [x, y, _] = mesh.vertices[v as usize];
+            f64::from(y).atan2(f64::from(x))
+        };
+        let strip = cut_between(&mesh, &topology, &all, wall, [&ends[0], &ends[1]], angle).unwrap();
+        assert!((5..=12).contains(&strip.len()), "{}", strip.len());
+        // It runs along one line round the tube, within two of the thirty-two sides: a strip may drift by a side at every
+        // row (five of them) and be as short, but a face cut along it is sheared by what it drifts.
+        let corners: Vec<f64> = strip
+            .iter()
+            .flat_map(|&t| mesh.triangles[t as usize])
+            .map(angle)
+            .collect();
+        let spread = corners
+            .iter()
+            .flat_map(|a| corners.iter().map(move |b| (a - b).abs()))
+            .map(|d| d.min(std::f64::consts::TAU - d))
+            .fold(0.0, f64::max);
+        assert!(
+            spread <= 2.0 * std::f64::consts::TAU / 32.0 + 1e-9,
+            "{spread}"
+        );
+        let left = |t: u32| wall(t) && !strip.contains(&t);
+        assert_eq!(
+            euler_number(&mesh, &topology, &all, left),
+            1,
+            "a disc is left"
+        );
+        assert!(
+            cut_between(
+                &mesh,
+                &topology,
+                &all,
+                |t| wall(t) && t % 2 == 0,
+                [&ends[0], &ends[1]],
+                angle
+            )
+            .is_none()
+        );
     }
 
     #[test]

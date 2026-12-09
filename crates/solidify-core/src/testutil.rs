@@ -259,6 +259,72 @@ pub fn revolution(profile: &[(f64, f64)], sides: usize) -> Vec<Tri> {
     triangles
 }
 
+/// A bend of a pipe: the tube of radius `minor` that follows the circle of radius `major` round the z axis for `sweep`
+/// radians (`rows` rows of `sides` quads, two triangles each, round the tube), and goes on straight for `leg` at both ends,
+/// where a flat disc (a fan of `sides` triangles) closes it: one torus sector between two cylinders.
+pub fn pipe_bend(
+    major: f64,
+    minor: f64,
+    sweep: f64,
+    leg: f64,
+    rows: usize,
+    sides: usize,
+) -> Vec<Tri> {
+    // The point `j` of the ring of the tube at `i` of `rows` along the bend, moved `along` the bend's direction there.
+    let at = |i: usize, j: usize, along: f64| -> [f32; 3] {
+        let (u, v) = (
+            sweep * i as f64 / rows as f64,
+            std::f64::consts::TAU * (j % sides) as f64 / sides as f64,
+        );
+        let ring = major + minor * v.cos();
+        [
+            (ring * u.cos() - along * u.sin()) as f32,
+            (ring * u.sin() + along * u.cos()) as f32,
+            (minor * v.sin()) as f32,
+        ]
+    };
+    let mut triangles = Vec::new();
+    // The bend and the two legs are strips between rings: (ring, move) at the start and at the end of each.
+    let strips = [((0, -leg), (0, 0.0)), ((rows, 0.0), (rows, leg))];
+    let mut quads = |(i, along): (usize, f64), (k, onward): (usize, f64)| {
+        for j in 0..sides {
+            let (a, b, c, d) = (
+                at(i, j, along),
+                at(k, j, onward),
+                at(k, j + 1, onward),
+                at(i, j + 1, along),
+            );
+            triangles.push([a, b, c]);
+            triangles.push([a, c, d]);
+        }
+    };
+    for i in 0..rows {
+        quads((i, 0.0), (i + 1, 0.0));
+    }
+    if leg > 0.0 {
+        for (from, to) in strips {
+            quads(from, to);
+        }
+    }
+    for (i, along, first) in [(0, -leg, true), (rows, leg, false)] {
+        let angle = sweep * i as f64 / rows as f64;
+        let centre = [
+            (major * angle.cos() - along * angle.sin()) as f32,
+            (major * angle.sin() + along * angle.cos()) as f32,
+            0.0,
+        ];
+        for j in 0..sides {
+            let (p, q) = (at(i, j, along), at(i, j + 1, along));
+            triangles.push(if first {
+                [centre, p, q]
+            } else {
+                [centre, q, p]
+            });
+        }
+    }
+    triangles
+}
+
 /// `steps + 1` points of an arc of a circle in the profile plane, from one angle to
 /// another (radians).
 pub fn arc(centre: (f64, f64), radius: f64, from: f64, to: f64, steps: usize) -> Vec<(f64, f64)> {
