@@ -41,6 +41,7 @@ out="$root/dist/linux"
 build=yes
 max_glibc=2.28
 strict=yes
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
 
 die() { echo "package-linux: $*" >&2; exit 1; }
 
@@ -76,6 +77,13 @@ check_binary() {
             *) echo "  links to $lib: only glibc and libgcc_s are allowed" >&2; bad=1 ;;
         esac
     done < <(readelf -d "$bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
+    # The folders of the machine that built it must not be inside (the build below maps them away).
+    for dir in "$root" "$cargo_home"; do
+        if grep -a -q -F -- "$dir" "$bin"; then
+            echo "  holds the folder $dir of the machine that built it: build with this script, without --no-build" >&2
+            bad=1
+        fi
+    done
     return $bad
 }
 
@@ -120,6 +128,15 @@ repository=$(sed -n 's/^repository = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 arch=$(uname -m)
 name="solidify-$version-linux-$arch"
 target="${CARGO_TARGET_DIR:-$root/target}/release"
+
+# Keep the folders of this machine out of the programs (rustc writes them into panic messages and debug
+# information): the sources, the cargo home and the home of the person who builds. The last mapping that
+# matches wins, so the narrowest comes last. The flags go through CARGO_ENCODED_RUSTFLAGS (separated by the
+# character 0x1f) so that a folder name with spaces stays in one piece; the RUSTFLAGS already set are kept.
+sep=$'\037'
+rf=${RUSTFLAGS:-}
+flags=${CARGO_ENCODED_RUSTFLAGS:-${rf// /$sep}}
+export CARGO_ENCODED_RUSTFLAGS="${flags:+$flags$sep}--remap-path-prefix=$HOME=~${sep}--remap-path-prefix=$cargo_home=~/.cargo${sep}--remap-path-prefix=$root=."
 
 if [ "$build" = yes ]; then
     cargo build --release --locked -p solidify-cli -p solidify-gui
