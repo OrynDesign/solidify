@@ -742,6 +742,62 @@ pub fn pin_with_bite(
     triangles
 }
 
+/// A pin that goes from `radii.0` at z = 0 to `radii.1` at `height` (a cylinder where they are one, a cone where not) with a
+/// wedge bitten out of its foot, about +x, and another out of its head, `apart` columns round from it, like that of
+/// `pin_with_bite`: `columns` quads go round it, each bite is `2 * half` of them wide and `bite` high. The wall goes all round
+/// and its two loops, a circle that runs up round one bite and one that runs down round the other, have no vertex at the same
+/// azimuth: a seam between vertices of the two is a line of the surface at no azimuth. Nine faces with the two roofs, the four
+/// sides, the top and the base.
+pub fn pin_with_two_bites(
+    (radii, height): ((f64, f64), f64),
+    (columns, half, apart): (usize, usize, usize),
+    bite: f64,
+) -> Vec<Tri> {
+    let step = std::f64::consts::TAU / columns as f64;
+    let at = |i: isize, z: f64| -> [f32; 3] {
+        let angle = i.rem_euclid(columns as isize) as f64 * step;
+        let r = radii.0 + (radii.1 - radii.0) * z / height;
+        [(r * angle.cos()) as f32, (r * angle.sin()) as f32, z as f32]
+    };
+    let axis = |z: f64| [0.0, 0.0, z as f32];
+    let (half, apart, top) = (half as isize, apart as isize, height - bite);
+    let in_bite = |i: isize, centre: isize| {
+        (-half..half).contains(&((i - centre + half).rem_euclid(columns as isize) - half))
+    };
+    let mut triangles = Vec::new();
+    for i in 0..columns as isize {
+        for (low, high, gone) in [
+            (0.0, bite, in_bite(i, 0)),
+            (bite, top, false),
+            (top, height, in_bite(i, apart)),
+        ] {
+            if gone {
+                continue;
+            }
+            let quad = [at(i, low), at(i + 1, low), at(i + 1, high), at(i, high)];
+            triangles.push([quad[0], quad[1], quad[2]]);
+            triangles.push([quad[0], quad[2], quad[3]]);
+        }
+        // the head, and in its bite the roof, face up; the base, and in its bite the roof, face down
+        let z = if in_bite(i, apart) { top } else { height };
+        triangles.push([axis(z), at(i, z), at(i + 1, z)]);
+        let z = if in_bite(i, 0) { bite } else { 0.0 };
+        triangles.push([axis(z), at(i + 1, z), at(i, z)]);
+    }
+    // the sides of each bite, which face into it: the one at the far end has the material on its far side
+    for (centre, low, high) in [(0, 0.0, bite), (apart, top, height)] {
+        for (sign, end) in [(true, centre + half), (false, centre - half)] {
+            let (p, q, r, s) = (axis(low), at(end, low), at(end, high), axis(high));
+            triangles.extend(if sign {
+                [[p, q, r], [p, r, s]]
+            } else {
+                [[p, r, q], [p, s, r]]
+            });
+        }
+    }
+    triangles
+}
+
 /// A pin of `radius` and `height` standing on z = 0 with a V notch down its wall at each of `notches` (degrees about the
 /// axis): the mouth `2 * mouth` degrees wide, the bottom `mouth` wide and four fifths of the radius from the axis, the wall
 /// `sides` flat facets between the notches: a pin that is round all but for the notches, in as many pieces as there are.
@@ -2137,6 +2193,50 @@ pub fn pin_with_cross_hole(
             t.swap(1, 2);
         }
         triangles.push(t);
+    }
+    triangles
+}
+
+/// The pin of `pin_with_window` sliced by the two planes along the axis through the column lines `cut` columns either side of
+/// the window: a slab whose wall is two patches of the cylinder, the one with the window in it as a loop of its own (and the
+/// pocket behind it) and the other whole, two flat sides and two flat ends. `cut` is more than `half`, and the planes are far
+/// enough from the axis that the flat side is no facet of the cylinder (the patches end at least 30 degrees apart).
+pub fn pin_slab_with_window(
+    (radius, height): (f64, f64),
+    (columns, half, cut): (usize, usize, usize),
+    (low, high): (f64, f64),
+    depth: f64,
+) -> Vec<Tri> {
+    let (n, step) = (columns, std::f64::consts::TAU / columns as f64);
+    assert!(cut > half && std::f64::consts::PI - 2.0 * cut as f64 * step > 0.6);
+    let on_pin = |j: usize, z: f64| -> [f32; 3] {
+        let angle = (j % n) as f64 * step;
+        [
+            (radius * angle.cos()) as f32,
+            (radius * angle.sin()) as f32,
+            z as f32,
+        ]
+    };
+    let half_width = radius * (cut as f64 * step).sin();
+    let mut triangles: Vec<Tri> = pin_with_window((radius, height), (n, half), (low, high), depth)
+        .into_iter()
+        .filter(|t| {
+            t.iter()
+                .all(|v| f64::from(v[1]).abs() <= half_width * (1.0 + 1e-4))
+        })
+        .collect();
+    let inside = [0.0, 0.0, height / 2.0];
+    // The two sides: the plane through the column lines on each side of the pin, a flat end to match them at each end.
+    for (a, b) in [(cut, n / 2 - cut), (n / 2 + cut, n - cut)] {
+        for z in [0.0, height] {
+            let centre = [0.0, 0.0, z as f32];
+            triangles.push(face_away([centre, on_pin(a, z), on_pin(b, z)], inside));
+        }
+        for (z0, z1) in [(0.0, low), (low, high), (high, height)] {
+            let [a0, b0, b1, a1] = [on_pin(a, z0), on_pin(b, z0), on_pin(b, z1), on_pin(a, z1)];
+            triangles.push(face_away([a0, b0, b1], inside));
+            triangles.push(face_away([a0, b1, a1], inside));
+        }
     }
     triangles
 }

@@ -747,6 +747,15 @@ CAD's 48 to 53 places; corners off by a micron 2.3% to 5.0%). Instructions: the 
 
 Not done: closed cylinders are still given back (14 of the 46 parts at the medium mesh, above).
 
+Next day (`align2`, 9 December). On `sw-dev` (46 parts, medium mesh) no cause of curved regions given back is a lever alone: a corner beyond the boundary limit 132 regions (4,565 triangles; 15 with the K35 package), loops
+of no valid shape 183 (4,249), `thin` 167 (3,279; 238 and 5,956 with K35), no outline 19 (1,675). Two changes: a wall that goes all round with no vertex at its seam line gets one on an arc of its circle (`seam_cuts`,
+`cut_arc`: part-13 19,888 to 19,756 faces) and a curved patch of an outline and holes is one face (`outline_and_holes`: part-11 3,008 to 2,136), not under `--nurbs`, where `settle` counts a face per loose triangle (part-26 600
+to 665 with K35, whose part-20 gain is given up). Coarse, fine and `--nurbs` files of `sw-dev` do not change, CPU 1.000; the two edges worse in part-11 are arcs cut 4 mm from where the CAD cuts them.
+
+The width limit of `thin` (64 deviations) at 48, 40, 32, 16 and 8 (a proto, not delivered) keeps 21 fewer, 2, 17, 243 and 259 more curved faces (from 16 down the bed's) and at 16 5,907 fewer faces in 13 parts, all
+valid, but no expected failure of `place_meter` moves (9.8 of 77 at 64, 32, 16 and 8; with K35 19.1 to 19.7 at 16, 6 places worse for 2 better), the file declares more from 48 (part-21 7.6e-5 to 1.2e-4 mm,
+part-29 x1.04; at 16 six of 13 parts) and the bed fails the fidelity check at 16 (surface 1.02): a narrower strip is not told from its facets within what the file declares, and 64 stays.
+
 ### The circle where a torus is tangent to a cylinder, and the slack of the made exact (`joints`, 7 December)
 
 A torus whose tube goes on as the wall of a cylinder (or lies on a flat face) touches it along a circle that the surfaces give exactly (`contact_hoops`, `tangent_ring`), but the corners of its chain wander over a band (a corner a lateral x
