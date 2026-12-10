@@ -324,6 +324,14 @@ class BatteryTests(SurveyCase):
         self.assertIn("shell0.5", md)
         self.assertClean()
 
+    def test_the_shell_takes_the_tangent_chain_with_the_face_unless_the_config_asks_for_the_face_alone(self):
+        self.battery(battery_targets=3)
+        self.assertEqual(fake.STATE["shells"], [True, True])  # the call of 1.5 as it was before `shell_chain` existed: the two planes of the sample
+        self.setUp()
+        m = self.battery(battery_targets=3, shell_chain=[True, False])
+        self.assertEqual(fake.STATE["shells"], [True, False, True, False])
+        self.assertEqual({k for k in m["sample"]["faces"][1]["tests"] if k.startswith("shell")}, {"shell0.5", "shell0.5_single"})
+
     def test_a_big_body_gets_the_battery_on_fewer_faces(self):
         m = self.battery(battery_targets=4, battery_big_faces=3, battery_targets_big=1)
         with_battery = [f["id"] for f in m["sample"]["faces"] if "shell0.5" in f["tests"] or "split_face" in f["tests"]]

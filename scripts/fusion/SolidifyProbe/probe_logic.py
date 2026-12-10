@@ -76,6 +76,7 @@ DEFAULTS = {
     "battery_big_faces": 5000,  # a body with more faces than this gets `battery_targets_big` of them: a new operation may block Fusion and the bigger the file the later
     "battery_targets_big": 2,
     "shell_mm": [0.5],  # wall of the shell that removes the face (mm)
+    "shell_chain": [True],  # the shell takes the tangent chain of the face with it (true: the call of 1.5); false is the test of the face alone, `shell0.5_single`; both: both tests
     "draft_deg": [2],  # draft angle on a face, pulled along the world axis most parallel to the face (degrees)
     "move_mm": [1, -1],  # distance that a flat face is moved along its normal (mm)
     "battery_v2": False,  # shell and draft with the calls of 1.5 (not tried in Fusion); the 1.4 ones failed on the original too and are not run; `move_face` is never run (parametric design moves bodies only)
@@ -125,6 +126,7 @@ _SPEC = {
     "battery_big_faces": ("int", 0, 10000000),
     "battery_targets_big": ("int", 0, 200),
     "shell_mm": ("list", 0.001, 100),
+    "shell_chain": ("bools",),
     "draft_deg": ("list", 0.01, 45),
     "move_mm": ("list", 0.001, 100),
     "battery_v2": ("bool",),
@@ -155,6 +157,11 @@ def _check(key, value):
         if not isinstance(value, bool):
             raise ValueError("deve essere true o false")
         return value
+    if kind == "bools":  # a list of true and false, kept in that order (true first)
+        values = value if isinstance(value, list) else [value]
+        if not values or not all(isinstance(v, bool) for v in values):
+            raise ValueError("deve essere true, false o un elenco dei due")
+        return [v for v in (True, False) if v in values]
     if kind in ("num", "int"):
         if not _is_number(value) or (kind == "int" and int(value) != value):
             raise ValueError("deve essere un numero" + (" intero" if kind == "int" else ""))
@@ -490,7 +497,7 @@ def face_ops(config):
     """The tests of one face: Press/Pull, then the battery's (`shell`, `draft`, `split_face`, `hole`, `move_face`) that the config asks for."""
     ops = [{"id": op_id("pull", d), "kind": "pull", "size_mm": d, "tangent": False} for d in config["pull_mm"]]
     on = config["battery"]
-    ops += [{"id": "shell%g" % t, "kind": "shell", "size_mm": t, "tangent": False} for t in config["shell_mm"] if "shell" in on]
+    ops += [{"id": op_id("shell", t, chain), "kind": "shell", "size_mm": t, "tangent": chain} for t in config["shell_mm"] for chain in config["shell_chain"] if "shell" in on]
     ops += [{"id": "draft%g" % a, "kind": "draft", "deg": a, "tangent": False} for a in config["draft_deg"] if "draft" in on]
     ops += [{"id": k, "kind": k, "tangent": False} for k in ("split_face", "hole") if k in on]
     return ops + [{"id": "move_face%+g" % d, "kind": "move_face", "size_mm": d, "tangent": False} for d in config["move_mm"] if "move_face" in on]

@@ -1811,8 +1811,8 @@ class Run:
                 raise RuntimeError("%s ha restituito %s" % (what, result))
             return result
 
-        if kind == "shell":  # the face is taken off and the wall grows inside; 1.5: the tangent chain goes with the face (the window's and the API's default; the API sample and 1.4 say False: 4 of 19 on the original, ASM_LOP_TWK_NO_VERT). Not tried in Fusion
-            feature_input = need(features.shellFeatures.createInput(one, True), "shellFeatures.createInput")
+        if kind == "shell":  # the face is taken off and the wall grows inside; 1.5: the tangent chain goes with the face unless the config says false (`shell_chain`; the window's and the API's default is true; the API sample and 1.4 say False: 4 of 19 on the original, ASM_LOP_TWK_NO_VERT)
+            feature_input = need(features.shellFeatures.createInput(one, op["tangent"]), "shellFeatures.createInput")
             feature_input.insideThickness = value(op["size_mm"])
             return features.shellFeatures.add(feature_input)
         if kind == "draft":  # 1.5: the pull direction is the world axis along which the face's normal has the least component, i.e. the one most parallel to the face (the API: the face must not be parallel to the pull plane; 1.4 always took z: 13 of 35 on the original). Not tried in Fusion
