@@ -130,6 +130,16 @@ class OperationTests(unittest.TestCase):
         self.assertEqual([o["id"] for o in L.edge_ops(dict(L.DEFAULTS, fillet_mm=[], chamfer_mm=[0.5]))], ["chamfer0.5", "chamfer0.5_single"])
         self.assertEqual(L.edge_ops(dict(L.DEFAULTS, fillet_mm=[], chamfer_mm=[])), [])
 
+    def test_the_shell_tests_say_the_chain_that_the_call_takes(self):
+        shell = lambda **c: [(o["id"], o["tangent"]) for o in L.face_ops(dict(L.DEFAULTS, battery=["shell"], shell_mm=[0.5, 1], **c)) if o["kind"] == "shell"]
+        self.assertEqual(shell(), [("shell0.5", True), ("shell1", True)])  # the default: the ids of 1.5 and the call it makes (the chain goes with the face)
+        self.assertEqual(shell(shell_chain=[True, False]), [("shell0.5", True), ("shell0.5_single", False), ("shell1", True), ("shell1_single", False)])
+        self.assertEqual(L._check("shell_chain", [False, True]), [True, False])
+        self.assertEqual(L._check("shell_chain", False), [False])
+        for bad in ([], ["x"], [1], None):
+            with self.assertRaises(ValueError):
+                L._check("shell_chain", bad)
+
     def test_units(self):
         self.assertEqual(L.cm_to_mm(0.1), 1.0)
         self.assertEqual(L.mm_to_cm(1.0), 0.1)

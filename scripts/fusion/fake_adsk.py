@@ -633,6 +633,8 @@ _BATTERY = {"shell": (-0.3, 1, 4, 0), "draft": (0.0, 0, 0, 0), "split_face": (0.
 
 class _BatteryFeatures(_FeatureCollection):
     def createInput(self, *args):
+        if self.x_kind == "shell":  # the tangent chain flag of each call
+            STATE.setdefault("shells", []).append(args[1])
         if self.x_kind == "draft":  # (the face's normal, the pull plane's normal): a draft whose two are parallel is refused by Fusion
             STATE.setdefault("drafts", []).append((args[0][0].x_spec["n"], (args[1].geometry.normal.x, args[1].geometry.normal.y, args[1].geometry.normal.z)))
         return _Input(self.x_kind, *args)
