@@ -4208,6 +4208,10 @@ fn attempt(cx: &Context, regions: &Regions, split: &[Curved]) -> Result<Attempt,
     // How far a corner on the boundary of a surface may lie from it (`Regions::boundary_tolerance`),
     // and never more than what fitting was allowed to add (`Regions::budget`).
     let ceiling = regions.boundary_tolerance.min(regions.budget);
+    // A face that took units in wide (`Regions::wide`) has corners as far off its surface as the limit they were taken
+    // at, wherever they are along its edge (it keeps the surface of one of the pieces that the units joined, and the
+    // units themselves may go back): the budget caps them like any other corner.
+    let wide_ceiling = regions.wide_limit.min(regions.budget).max(ceiling);
     let mut brep_id = vec![NONE; vertices];
     let mut deviation = 0.0f64;
     // The same for the planes alone, and for the corners of each curved face (what a face that keeps only some of its
@@ -4233,7 +4237,7 @@ fn attempt(cx: &Context, regions: &Regions, split: &[Curved]) -> Result<Attempt,
         touching.sort_unstable();
         touching.dedup();
         if touching.is_empty() {
-            points.push(mesh.vertices[v].map(snap));
+            points.push(*topology.snapped[v].get_or_init(|| mesh.vertices[v].map(snap)));
             moved.push(false);
         } else {
             planes.clear();
@@ -4304,8 +4308,13 @@ fn attempt(cx: &Context, regions: &Regions, split: &[Curved]) -> Result<Attempt,
                         (0..3).any(|i| at[i] > high[i] || at[i] < low[i])
                     });
                 for &r in &touching {
+                    let limit = if regions.wide.binary_search(&r).is_ok() {
+                        wide_ceiling
+                    } else {
+                        ceiling
+                    };
                     if regions.is_curved(r)
-                        && (too_far || regions.curved(r).distance(at).abs() > ceiling)
+                        && (too_far || regions.curved(r).distance(at).abs() > limit)
                     {
                         bad[r as usize] = true;
                         any_bad = true;

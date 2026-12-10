@@ -176,6 +176,7 @@ pub(crate) struct Ring {
 
 /// What was found: the regions of a curved surface (and the triangles that were in
 /// no region, for a surface whose facets are not coplanar in pairs) and the surface.
+#[derive(Clone)]
 pub(crate) struct Found {
     pub members: Vec<u32>,
     /// Triangles that were not part of any region.

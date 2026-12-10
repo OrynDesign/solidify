@@ -365,23 +365,28 @@ fn build_faces(
         bool,
     ),
 ) -> std::result::Result<Brep, String> {
-    let recognise = |tolerance: f64, fit: bool| {
-        let mut regions = planar::grow_at(mesh, topology, tolerance);
+    let recognise = |grown: &Regions, fit: bool, seen: &shapes::Seen| {
+        let mut regions = grown.clone();
+        // What the clones of regions share is what builds of them find: a search has its own.
+        (regions.floor_found, regions.extended) = Default::default();
         regions.chords = chords;
         regions.fit = fit;
         regions.patch_faces = patch_faces;
         regions.thin_tori.clone_from(&thin);
         regions.extend = extend && !patch_faces;
         if cylinders {
-            shapes::find(mesh, topology, &mut regions);
+            shapes::find_with(mesh, topology, &mut regions, seen);
         }
         regions
     };
-    // The search without fitting, and with it where there is something for it to look at.
+    // The search without fitting, and with it where there is something for it to look at: from the same flat regions, and
+    // what it finds in them is not looked for twice.
     let look = |tolerance: f64| {
-        let plain = recognise(tolerance, false);
+        let grown = planar::grow_at(mesh, topology, tolerance);
+        let seen = shapes::Seen::default();
+        let plain = recognise(&grown, false, &seen);
         let fitted = (fit && chords && cylinders && crate::fit::worth_trying(&plain))
-            .then(|| recognise(tolerance, true))
+            .then(|| recognise(&grown, true, &seen))
             .filter(|fitted| fitted.faces() < plain.faces());
         Looked { plain, fitted }
     };
@@ -416,7 +421,7 @@ fn build_faces(
         fitted.chord_base *= fit_shares;
         let base_chords: f64 = base.chord_volumes(mesh).iter().sum();
         fitted.chord_budget = base_chords.abs() + FIT_CHORD_SHARE * mesh_volume(mesh).abs();
-        match brep::build(mesh, topology, fitted.clone()) {
+        let fewer = |regions: Regions| match brep::build(mesh, topology, regions.clone()) {
             Ok(found)
                 if found.faces.len() < base.faces.len()
                     && found.deviation.max(edge_mismatch(&found)) <= budget
@@ -427,9 +432,28 @@ fn build_faces(
                         mesh_volume(mesh),
                     ) =>
             {
-                (Ok(found), fitted)
+                Some((found, regions))
             }
-            _ => (plain, kept),
+            _ => None,
+        };
+        // The units that the search took into a face wide (`Regions::wide_units`) stay where the file has fewer faces
+        // with them than without: they put the corners and the chords of the face off its surface by more, which the
+        // thin faces of the file may pay for.
+        let narrow = (!fitted.wide_units.is_empty())
+            .then(|| {
+                let mut narrow = fitted.clone();
+                let units = std::mem::take(&mut narrow.wide_units);
+                narrow.demote_units(&units);
+                narrow.wide.clear();
+                narrow
+            })
+            .and_then(fewer);
+        match (narrow, fewer(fitted)) {
+            (Some((found, _)), Some((wide, regions))) if wide.faces.len() < found.faces.len() => {
+                (Ok(wide), regions)
+            }
+            (Some((found, regions)), _) | (None, Some((found, regions))) => (Ok(found), regions),
+            (None, None) => (plain, kept),
         }
     };
     let exactly = |(made, regions): (std::result::Result<Brep, String>, Regions)| {

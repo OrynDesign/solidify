@@ -179,6 +179,15 @@ pub(crate) struct Regions {
     /// units back, since the faces that go back whole in between take their chords out of it (`f64::INFINITY` until then).
     pub held: Vec<bool>,
     pub held_to: f64,
+    /// The curved faces (regions, lowest first) that took free units in at a corner limit wider than the boundary one
+    /// (`shapes::absorb_free_units`: the facets that a fitted face leaves loose beside it), and how far a corner of
+    /// such a face may lie off it: `brep::attempt` judges its corners by that limit, not the boundary one.
+    pub wide: Vec<u32>,
+    pub wide_limit: f64,
+    /// The triangles of those units: `solid::build_faces` builds the faces again without them (`demote_units`) and keeps
+    /// the file that has fewer faces, as the faces of the search with fitting are judged against those of the search
+    /// without it.
+    pub wide_units: Vec<u32>,
     /// How far from its surface a corner can lie only because of the rounding of its numbers
     /// (see [`noise`]): what tells noise from geometry, which the tolerance, a multiple of
     /// it, does not.
@@ -218,6 +227,9 @@ impl Regions {
             extended: Default::default(),
             held: Vec::new(),
             held_to: f64::INFINITY,
+            wide: Vec::new(),
+            wide_limit: 0.0,
+            wide_units: Vec::new(),
             noise: 0.0,
             thin_tori: None,
         }
@@ -412,6 +424,9 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
         extended: Default::default(),
         held: Vec::new(),
         held_to: f64::INFINITY,
+        wide: Vec::new(),
+        wide_limit: 0.0,
+        wide_units: Vec::new(),
         noise: noise(mesh),
         thin_tori: None,
     };
