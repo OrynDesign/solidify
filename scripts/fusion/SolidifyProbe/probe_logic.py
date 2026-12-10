@@ -19,7 +19,7 @@ import zlib
 
 SCHEMA = "solidify-fusion-probe"
 SCHEMA_VERSION = 1
-SCRIPT_VERSION = "1.5"
+SCRIPT_VERSION = "1.6"
 
 # ---------------------------------------------------------------------------------------------- units
 

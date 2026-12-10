@@ -1811,7 +1811,7 @@ class Run:
                 raise RuntimeError("%s ha restituito %s" % (what, result))
             return result
 
-        if kind == "shell":  # the face is taken off and the wall grows inside; 1.5: the tangent chain goes with the face unless the config says false (`shell_chain`; the window's and the API's default is true; the API sample and 1.4 say False: 4 of 19 on the original, ASM_LOP_TWK_NO_VERT)
+        if kind == "shell":  # the face is taken off and the wall grows inside; 1.5: the tangent chain goes with the face, 1.6: unless the config says false (`shell_chain`; the window's and the API's default is true; the API sample and 1.4 say False: 4 of 19 on the original, ASM_LOP_TWK_NO_VERT)
             feature_input = need(features.shellFeatures.createInput(one, op["tangent"]), "shellFeatures.createInput")
             feature_input.insideThickness = value(op["size_mm"])
             return features.shellFeatures.add(feature_input)

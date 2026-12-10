@@ -130,7 +130,7 @@ NOTES = """notes: (1) the class S/Xs/Xb/F of a face is that of OUR normal file; 
 (6) time_limit_s and survey_limit_s are 1800 s per file; the probe 1.5 spends at most 240 s per file and operation (op_budget_s) and skips the fillet where both chamfers failed on a short sharp edge (fillet_skip_after_chamfer_fail).
 """
 
-MSG = ("chore: add the kit {number}, the big kit for the Fusion probe 1.5, to this temporary review branch: {nparts} parts with the CAD original, our file made by the program of the end of the day "
+MSG = ("chore: add the kit {number}, the big kit for the Fusion probe 1.6, to this temporary review branch: {nparts} parts with the CAD original, our file made by the program of the end of the day "
        "of the 1st of December (the recognition of the fans of facets, the ring of the cone as a circle, the fit budget) and, where they differ, the same part with `--nurbs` and `--blends`, "
        "{nfiles} STEP files in all, every one with the survey (the types that Fusion gives our faces, the tangent chains as Fusion sees them, volume, area and inertia, the fidelity measured "
        "by Fusion against the original, the round trip, sections and projection), {nf} faces tried with Press/Pull of 0.1 and 1 mm in both directions and {ne} edges with the chamfer of "
@@ -144,7 +144,7 @@ Il tuo tempo: circa 5 minuti di preparazione; poi l'attesa è senza intervento, 
 ## Cosa fare
 1. Nel tuo clone: `git fetch origin` e `git switch -C last-rev origin/last-rev`.
 2. **Prima di lanciare**: svuota la cartella `C:\\Users\\<tu>\\SolidifyProbe\\`. Se all'avvio lo script ti chiede «Riprendere la prova interrotta?» e non ti aspettavi un blocco, rispondi **No**.
-3. In Fusion: Utilità > Script e componenti aggiuntivi > Script, cartella `scripts\\fusion\\SolidifyProbe` del clone > Esegui. Quando chiede la cartella, scegli `kit`. Le impostazioni sono in `kit\\config.json` e gli elenchi di facce e spigoli da provare, uno per file, in `kit\\targets\\`. La versione dello script è la **1.5** (se la finestra dice 1.4 il clone non è aggiornato).
+3. In Fusion: Utilità > Script e componenti aggiuntivi > Script, cartella `scripts\\fusion\\SolidifyProbe` del clone > Esegui. Quando chiede la cartella, scegli `kit`. Le impostazioni sono in `kit\\config.json` e gli elenchi di facce e spigoli da provare, uno per file, in `kit\\targets\\`. La versione dello script è la **1.6** (se la finestra dice 1.5 o meno, la copia che gira non è quella del clone aggiornato).
 4. Disattiva la sospensione e il blocco dello schermo del PC; non usare Fusion finché non compare la finestra col riassunto. I file vanno in ordine alfabetico: prima il gruppo `a-`, poi `e-` e `f-`, per ultimo `y-`. Se devi fermarti prima, Annulla salva comunque il rapporto di quello che è stato fatto.
 5. **Quando sembra fermo, guarda il testo della finestra di avanzamento**: cambia ogni pochi secondi anche nelle fasi lunghe («rilievo: catene…», «batteria: guscio…», «fedeltà: distanza…», «cerco il bersaglio 3 di 8»). Se il testo cambia, anche piano, **Fusion non è bloccato: aspetta**.
 6. **Se Fusion è davvero bloccato** (il testo non cambia da 10 minuti e Fusion non risponde): chiudi Fusion (Gestione attività), riaprilo, rilancia lo script scegliendo le STESSE cartelle (kit e uscita) e rispondi **Sì** a «Riprendere la prova interrotta?». Riparte da dove era, segna come blocco la prova che non è tornata (solo per quel file e quel controllo) e non rifà quelle già fatte. Non tenere aperti `fusion_report.json` e `.md` mentre gira.
