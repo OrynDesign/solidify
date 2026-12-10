@@ -29,6 +29,9 @@ pub(crate) struct Topology {
     pub shell_of: Vec<u32>,
     /// Number of shells.
     pub shells: usize,
+    /// The coordinates of each vertex as the shortest decimals that read back as the same `f32`
+    /// ([`crate::step::format::snap`]), found when a build of the faces first needs them: every build needs the same ones.
+    pub snapped: Vec<std::sync::OnceLock<[f64; 3]>>,
 }
 
 #[derive(Clone, Copy)]
@@ -108,6 +111,9 @@ impl Topology {
             sides,
             shell_of,
             shells,
+            snapped: (0..mesh.vertices.len())
+                .map(|_| Default::default())
+                .collect(),
         })
     }
 }
