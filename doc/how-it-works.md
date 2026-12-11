@@ -276,7 +276,10 @@ Solidify gives the design back:
 - what is perpendicular to the heaviest faces is made exactly perpendicular (a hole square to its plate);
 - the axes of surfaces that lie on one line become one line (the steps of a shaft), and the point of an axis along a coordinate axis
   gets the round decimal of the design;
-- cylinders, fillets and spheres whose radii are the same number get the same radius (the mean, at a round decimal if one is near).
+- cylinders, fillets and spheres whose radii are the same number get the same radius (the mean, at a round decimal if one is near);
+- the pieces of one cylinder or cone that the search found apart, a few microns off one another and tangent along their edges, get one
+  surface, the mean of theirs weighted by their areas (`unify.rs`), since a CAD program joins two faces only where their surfaces
+  are the same; tori and spheres are not done.
 
 **A change is made only if the data cannot tell the difference.** After it every corner of the face must still lie within the
 tolerance of the mesh of its surface, so nothing moves further than the noise of the numbers, and a real slope stays a slope (2 mm in
