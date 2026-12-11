@@ -1426,7 +1426,7 @@ fn contact_curves(
 /// survey does not take two triangles for one smooth region: no smooth surface goes through it) gives nothing. A facet
 /// may be two triangles (the halves of a strip of a cylinder), so each triangle takes the largest bulge of itself and the
 /// one across its longest side (a small triangle that touches a large one by a short side is no half of it).
-fn facet_sags(mesh: &Mesh, topology: &Topology, crease: f64) -> Vec<f64> {
+pub(crate) fn facet_sags(mesh: &Mesh, topology: &Topology, crease: f64) -> Vec<f64> {
     let n = mesh.triangles.len();
     let corners = |t: usize| mesh.triangles[t].map(|v| mesh.vertices[v as usize].map(f64::from));
     let normal: Vec<[f64; 3]> = (0..n)
