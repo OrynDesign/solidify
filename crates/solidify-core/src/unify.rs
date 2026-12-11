@@ -11,8 +11,10 @@
 //! their mean weighted by their areas, written once. No face, edge, loop or vertex is added, taken away or moved. A
 //! piece that the mean would take farther from its corners than the file declares is left out of the group, and so is
 //! a group that would bend a joint with a face outside it or leave a vertex of the mesh farther from its surface than
-//! the farthest vertex of the file is now by more than a tenth of the uncertainty that the file declares.
+//! the farthest vertex of the file is now by more than a tenth of the uncertainty that the file declares, or take a
+//! point of its faces out of the box of the mesh by more than the numbers and the facets of the mesh account for.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
 use crate::Mesh;
@@ -20,7 +22,10 @@ use crate::brep::{Brep, Surface, declared};
 use crate::contact::SLACK;
 use crate::curved::{Cone, Curved, Kind};
 use crate::cylinder::{Cylinder, start_direction};
+use crate::nurbs_faces::facet_sags;
+use crate::precision::spacing;
 use crate::step::{MIN_UNCERTAINTY, UNCERTAINTY_MARGIN};
+use crate::topology::Topology;
 use crate::validate::{cross, dot, norm, sub};
 
 /// Two faces meet tangent where the cosine of the angle between their normals is at least this (three degrees) at every
@@ -42,6 +47,19 @@ const FLAT_ANGLE: f64 = 1e-3;
 /// A group is left as it is where a vertex of the mesh in its faces would end farther from its surface than the farthest
 /// vertex of the file is now by more than this share of the uncertainty that the file declares.
 const RISE_SHARE: f64 = 0.1;
+/// A group is left as it is where its new surface takes a vertex of the mesh in its faces, onto the surface, out of the
+/// box of the mesh by more than it was and by more than the noise of the numbers of the mesh at the largest coordinate of
+/// the box ([`BOX_ULPS`] units in the last place of an `f32` there, and no less than [`BOX_SHARE`] of that coordinate)
+/// and this many times the sag of the facets the vertex is a corner of (what `scripts/check_fidelity.py` allows a face
+/// that passes beyond the box: `BOX_SAG`).
+const BOX_SAG: f64 = 1.5;
+/// See [`BOX_SAG`] (`NOISE_ULPS` of `scripts/verify_step.py`).
+const BOX_ULPS: f64 = 2.0;
+/// See [`BOX_SAG`].
+const BOX_SHARE: f64 = 1.5e-7;
+/// A turn of the mesh across an edge beyond this many radians is a crease of the model and no sag (as in
+/// `scripts/check_fidelity.py`).
+const CREASE: f64 = 1.0;
 
 /// The pieces that make one surface, and that surface.
 struct Group {
@@ -76,6 +94,9 @@ impl Brep {
     /// * no vertex of the mesh in a face of the group ends farther from the mean than the largest distance of a vertex
     ///   of the mesh from the surfaces (`max_distance`) is now, plus a tenth (`RISE_SHARE`) of the uncertainty that the
     ///   file declares, and
+    /// * no vertex of the mesh in a face of the group ends, on the mean, out of the box of the mesh by more than it
+    ///   ends on the surface it has now and by more than the noise of the numbers of the mesh and `BOX_SAG` times the sag
+    ///   of the facets it is a corner of, and
     /// * no joint of a face of the group with a face outside it grows by more than half a degree, nor leaves
     ///   tangency (the group that does the most is given up, one at a time).
     ///
@@ -131,6 +152,8 @@ struct Pieces<'a> {
     /// The area of the triangles of every piece, and the sum of those areas times their centres.
     area: Vec<f64>,
     moment: Vec<[f64; 3]>,
+    /// The sag of every triangle of the mesh ([`facet_sags`]), found where a group first needs it.
+    sags: OnceCell<Vec<f64>>,
 }
 
 impl<'a> Pieces<'a> {
@@ -173,6 +196,7 @@ impl<'a> Pieces<'a> {
             corners: vec![Vec::new(); n],
             area: vec![0.0; n],
             moment: vec![[0.0; 3]; n],
+            sags: OnceCell::new(),
         };
         pieces.measure();
         Some(pieces)
@@ -227,6 +251,7 @@ impl<'a> Pieces<'a> {
         groups.sort_by_key(|g| g.pieces.iter().map(|&m| self.faces[m][0]).min());
         // (before the joints: they are measured with the groups that stay in place)
         let groups = self.within_rise(groups);
+        let groups = self.within_box(groups);
         let groups = self.without_bent_joints(groups);
         if groups.is_empty() {
             return None;
@@ -470,6 +495,70 @@ impl<'a> Pieces<'a> {
             .collect()
     }
 
+    /// `groups` without the ones whose surface takes a vertex of the mesh in one of their faces, onto the surface, out of
+    /// the box of the mesh by more than the surface it is on now does and by more than the noise of the numbers of the
+    /// mesh and `BOX_SAG` times the sag of the facet the vertex is a corner of (see `BOX_SAG`). A vertex that is farther
+    /// from the box than it is from the surface is not looked at, and the sags are found only for one that is.
+    fn within_box(&self, groups: Vec<Group>) -> Vec<Group> {
+        let (brep, mesh) = (self.brep, self.mesh);
+        let (low, high) = box_of(mesh);
+        let noise = box_noise(low, high, mesh.offset);
+        let mut owner = vec![usize::MAX; brep.curved.len()];
+        for (i, group) in groups.iter().enumerate() {
+            for &m in &group.pieces {
+                owner[m] = i;
+            }
+        }
+        let mut beyond = vec![false; groups.len()];
+        for (t, corners) in mesh.triangles.iter().enumerate() {
+            let Surface::Curved(k) = brep.faces[brep.triangle_face[t] as usize].surface else {
+                continue;
+            };
+            let i = owner[k as usize];
+            if i >= groups.len() || beyond[i] {
+                continue;
+            }
+            for &v in corners {
+                let p = mesh.vertices[v as usize].map(f64::from);
+                let Some((gradient, d)) = groups[i].surface.gradient_and_distance(p) else {
+                    continue;
+                };
+                // (the vertex is inside the box: it is `gap` from its nearest side, and the surface is `d` from it)
+                let gap = (0..3)
+                    .map(|a| (high[a] - p[a]).min(p[a] - low[a]))
+                    .fold(f64::INFINITY, f64::min);
+                if d.abs() - gap <= noise {
+                    continue;
+                }
+                let new = over(p, gradient, d, low, high);
+                let was = brep.curved[k as usize]
+                    .gradient_and_distance(p)
+                    .map_or(f64::NEG_INFINITY, |(gradient, d)| {
+                        over(p, gradient, d, low, high)
+                    });
+                if new <= noise.max(was) {
+                    continue;
+                }
+                let sag = self.sags.get_or_init(|| {
+                    Topology::build(mesh).map_or_else(
+                        |_| vec![0.0; mesh.triangles.len()],
+                        |topology| facet_sags(mesh, &topology, CREASE),
+                    )
+                })[t];
+                if new > noise + BOX_SAG * sag {
+                    beyond[i] = true;
+                    break;
+                }
+            }
+        }
+        groups
+            .into_iter()
+            .zip(beyond)
+            .filter(|&(_, beyond)| !beyond)
+            .map(|(group, _)| group)
+            .collect()
+    }
+
     /// `groups` without the ones that bend a joint of one of their faces with a face outside the group (the one that does
     /// it most first, and the joints are measured again with the others in place).
     fn without_bent_joints(&self, mut groups: Vec<Group>) -> Vec<Group> {
@@ -575,6 +664,38 @@ impl<'a> Pieces<'a> {
             mean_distance: brep.mean_distance + sum / vertices,
         }
     }
+}
+
+/// The box of the vertices of `mesh`: its lowest and highest coordinates.
+fn box_of(mesh: &Mesh) -> ([f64; 3], [f64; 3]) {
+    let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for v in &mesh.vertices {
+        for a in 0..3 {
+            low[a] = low[a].min(f64::from(v[a]));
+            high[a] = high[a].max(f64::from(v[a]));
+        }
+    }
+    (low, high)
+}
+
+/// The noise of the numbers of a mesh with this box, where its file has them (`offset` from the mesh): [`BOX_ULPS`] units
+/// in the last place of an `f32` at the largest coordinate of the box, and no less than [`BOX_SHARE`] of it.
+fn box_noise(low: [f64; 3], high: [f64; 3], offset: [f64; 3]) -> f64 {
+    let largest = (0..3)
+        .flat_map(|a| [low[a] + offset[a], high[a] + offset[a]])
+        .fold(0.0f64, |m, x| m.max(x.abs()));
+    (BOX_ULPS * spacing(largest as f32)).max(BOX_SHARE * largest)
+}
+
+/// How far the point of a surface that is nearest to `p`, `d` away from it along `gradient`, is beyond the box (negative
+/// inside it).
+fn over(p: [f64; 3], gradient: [f64; 3], d: f64, low: [f64; 3], high: [f64; 3]) -> f64 {
+    (0..3)
+        .map(|a| {
+            let x = p[a] - d * gradient[a];
+            (x - high[a]).max(low[a] - x)
+        })
+        .fold(f64::NEG_INFINITY, f64::max)
 }
 
 /// `v` as a unit vector; none where it has no length.
@@ -720,8 +841,12 @@ mod tests {
         let triangles: Vec<[u32; 3]> = (0..n as u32)
             .flat_map(|i| [[2 * i, 2 * i + 2, 2 * i + 3], [2 * i, 2 * i + 3, 2 * i + 1]])
             .collect();
+        // (two vertices that no triangle uses, far from the strip, so that the box of the mesh is not the strip itself: see
+        // `tight`)
         let mesh = Mesh {
-            vertices: points.iter().map(|p| p.map(|x| x as f32)).collect(),
+            vertices: (points.iter().map(|p| p.map(|x| x as f32)))
+                .chain([[-100.0; 3], [100.0; 3]])
+                .collect(),
             triangles,
             ..Mesh::default()
         };
@@ -729,7 +854,7 @@ mod tests {
         let brep = Brep {
             moved: vec![true; points.len()],
             node_of: (0..points.len() as u32).collect(),
-            vertex_distance: vec![0.0; points.len()],
+            vertex_distance: vec![0.0; points.len() + 2],
             points,
             curves: vec![Curve::Line; edges.len()],
             edges,
@@ -792,6 +917,12 @@ mod tests {
             panic!("a curved face")
         };
         &brep.curved[k as usize]
+    }
+
+    /// The strip of `strip` with the box of the mesh closed round it: its farthest vertices are where the box ends.
+    fn tight(brep: &mut Brep, mesh: &mut Mesh) {
+        mesh.vertices.truncate(brep.points.len());
+        brep.vertex_distance.truncate(brep.points.len());
     }
 
     /// That `brep` is left alone by `unify_pieces`.
@@ -942,6 +1073,61 @@ mod tests {
         // over it, nothing changes
         brep.max_distance = 15e-3 - 1.5 * rise;
         assert_left_alone(&mut brep, &mesh);
+    }
+
+    #[test]
+    fn a_group_that_takes_a_vertex_out_of_the_box_of_the_mesh_is_left_alone() {
+        let surfaces = [cylinder(5.0, Z), cylinder(5.003, Z)];
+        let (brep, mesh) = strip(&surfaces, &[0, 1], (0.0, 0.1), 2e-3);
+        // with room round the strip the two pieces are one surface
+        assert_eq!(brep.clone().unify_pieces(&mesh), 1);
+        // with the box of the mesh closed round it, the vertex at the end of the first face (x = 5, as far as the mesh goes)
+        // ends 1.5 microns beyond it on the mean, where it ends on the surface it has now, and the numbers of the mesh
+        // account for about one micron
+        let (mut brep, mut mesh) = (brep, mesh);
+        tight(&mut brep, &mut mesh);
+        assert_left_alone(&mut brep, &mesh);
+    }
+
+    #[test]
+    fn what_the_facets_round_a_vertex_allow_is_a_sag_and_a_half_out_of_the_box() {
+        let surfaces = [cylinder(5.0, Z), cylinder(5.003, Z)];
+        let (mut brep, mut mesh) = strip(&surfaces, &[0, 1], (0.0, 0.1), 2e-3);
+        tight(&mut brep, &mut mesh);
+        let declared = declared(&brep);
+        let groups_with = |sag: f64| {
+            let pieces = Pieces::new(&brep, &mesh, declared).expect("two pieces");
+            pieces
+                .sags
+                .set(vec![sag; mesh.triangles.len()])
+                .expect("not set before");
+            pieces.plan().map_or(0, |plan| plan.groups.len())
+        };
+        // (1.5 microns out: it takes a sag of a micron to make room for it)
+        assert_eq!(groups_with(0.9e-3), 0);
+        assert_eq!(groups_with(1.1e-3), 1);
+    }
+
+    #[test]
+    fn a_vertex_that_its_own_surface_takes_as_far_out_of_the_box_does_not_stop_a_group() {
+        // the box of the mesh ends at the first vertex, and the surface of its face is 4 microns beyond it: the mean of the
+        // two surfaces (3 microns beyond it) takes it less far out than that
+        let surfaces = [cylinder(5.0, Z), cylinder(5.003, Z)];
+        let (mut brep, mut mesh) = strip(&surfaces, &[0, 1], (0.0, 0.1), 5e-3);
+        tight(&mut brep, &mut mesh);
+        brep.curved = vec![cylinder(5.004, Z), cylinder(5.002, Z)];
+        assert_eq!(brep.unify_pieces(&mesh), 1);
+    }
+
+    #[test]
+    fn the_noise_of_the_box_is_two_units_in_the_last_place_where_the_largest_coordinate_of_the_file_lies()
+     {
+        // (a box from 100 to 130 mm: the units in the last place of an `f32` there are 1.5e-5)
+        let noise = box_noise([100.0; 3], [130.0, 124.0, 118.0], [0.0; 3]);
+        assert!((noise - 3.0517578125e-5).abs() < 1e-15, "{noise}");
+        // and where the file puts a mesh that was read about a centre, 600 mm away: the units there are 6.1e-5
+        let far = box_noise([-5.0; 3], [5.0; 3], [600.0, 0.0, 0.0]);
+        assert!((far - 2.0 * 2.0f64.powi(-14)).abs() < 1e-15, "{far}");
     }
 
     #[test]
