@@ -29,6 +29,7 @@ crates/
     regular.rs          alignment (parallel, perpendicular, coaxial, equal radii)
     brep.rs             faces from regions: edges, loops with holes, exact corners, circles, seams, miters, saddle
                         curves, the deviation, `Brep::roles` (a solid or a void)
+    unify.rs            the pieces of one cylinder or cone that were found apart get one surface, before the file is placed
     nurbs/, nurbs_faces.rs   B-spline patches fitted to free-form regions; only `convert --nurbs` writes them
     step/               the writer (`writer.rs`, one sink that numbers entities as it writes: `sink.rs`, `edges.rs`,
                         `faces.rs`, `shells.rs`), and for the tests an independent reader (`testkit.rs`), the

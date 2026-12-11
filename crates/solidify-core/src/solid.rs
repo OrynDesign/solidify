@@ -272,7 +272,8 @@ impl Solid {
         Ok(brep)
     }
 
-    /// [`Solid::brep_chords`] with the faces where the file puts them: a mesh that was read about a
+    /// [`Solid::brep_chords`] with the pieces of one cylinder or cone that were found apart given one surface
+    /// ([`Brep::unify_pieces`]) and the faces where the file puts them: a mesh that was read about a
     /// centre ([`Mesh::offset`]) has its faces moved back by it, in `f64`, once they are
     /// recognised (the cavities and the shells of the faces stay as they are). What is written,
     /// and what the analysis reports, comes from here.
@@ -285,6 +286,7 @@ impl Solid {
         fit: bool,
     ) -> std::result::Result<Brep, String> {
         let mut brep = self.brep_chords(merge_planes, cylinders, align, chords, fit)?;
+        brep.unify_pieces(&self.mesh);
         brep.translate(self.mesh.offset);
         Ok(brep)
     }

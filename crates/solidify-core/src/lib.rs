@@ -48,6 +48,7 @@ pub mod stl;
 mod strip_tori;
 pub mod threemf;
 mod topology;
+mod unify;
 pub mod unit;
 pub mod validate;
 pub mod warning;
