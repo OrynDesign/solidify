@@ -128,6 +128,17 @@ Scripts pack a tarball for Linux (`scripts/package-linux.sh`, run on glibc 2.28)
 (`scripts/package-macos.sh`, never run with the Apple tools). How to build and pack for each
 system, and a script that sets up a Windows machine: [Building from source](doc/building.md).
 
+## Roadmap
+
+Goals, not commitments, in stages and not in dates. The detail is in [the roadmap](doc/roadmap.md#roadmap).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="doc/roadmap/timeline-dark.svg">
+    <img src="doc/roadmap/timeline-light.svg" alt="Roadmap in four stages, with no dates, and three themes: the model (recognition, STEP quality), the files (formats, features), the systems (Windows, Linux, macOS). Today (0.1.0), first release. Model: Real faces. Files: STL in, STEP out. Systems: Windows, Linux, macOS. Next, refine the model. Model: More real faces; Smaller STEP files; A second CAD tried. Then, more files and systems. Files: 3MF and OBJ done right; Several objects; More formats and features. Systems: Real Macs, more Linux; Windows checks. Last, eventually. Files: Other export formats." width="860">
+  </picture>
+</p>
+
 ## Documentation
 
 - [Usage](doc/usage.md): the window, its menus and settings, the languages, reporting a problem or

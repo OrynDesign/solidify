@@ -84,8 +84,9 @@ inspection, the batch and queue, the Help menu, the model colour, the reset card
 | **M5, the rest** | Idea: a cone, a sphere or a torus across a cylinder, open and overlapping cuts, organic regions as NURBS patches |
 
 Later: the hand tests below; release builds of the Linux and macOS packages; real files from slicers, CAD programs,
-scanners and mesh programs; slice C of the B-spline patches; and, if the maintainer wants them, more input formats
-([the study of formats](design/input-formats-study.md)) and more output formats. STEP stays the only output.
+scanners and mesh programs; slice C of the B-spline patches; proper 3MF and OBJ support, files with several objects and
+more input formats ([the study of formats](design/input-formats-study.md)); and, last, eventually, export to other
+formats (STEP is the only output today). The [README](../README.md#roadmap) draws the order as a timeline.
 
 ### Still to try by hand
 
@@ -122,7 +123,8 @@ inventory in [licensing](licensing.md)); `NOTICE` and the About card point to th
 
 ## Open ideas
 
-What reviewers proposed; **nothing here is decided or started**, the maintainer chooses.
+What reviewers proposed; **no design here is decided or started**, the maintainer chooses (the goals in the roadmap
+above, such as several objects and more formats, are decided; how to reach them is not).
 
 - **Window:** progress and a cancel button for a single conversion; keyboard shortcuts (Ctrl+O, Ctrl+E, Ctrl+W, F for
   Fit); "All supported models" in the Import filter and the model name in the title bar; say when a drop cannot work

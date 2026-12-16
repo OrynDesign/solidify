@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="291" viewBox="0 0 860 291" role="img" aria-label="Roadmap: four stages, no dates" font-family="Open Sans, Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="12">
+<title>Roadmap</title>
+<desc>Roadmap in four stages, with no dates, and three themes: the model (recognition, STEP quality), the files (formats, features), the systems (Windows, Linux, macOS). Today (0.1.0), first release. Model: Real faces. Files: STL in, STEP out. Systems: Windows, Linux, macOS. Next, refine the model. Model: More real faces; Smaller STEP files; A second CAD tried. Then, more files and systems. Files: 3MF and OBJ done right; Several objects; More formats and features. Systems: Real Macs, more Linux; Windows checks. Last, eventually. Files: Other export formats.</desc>
+<rect x=".5" y=".5" width="859" height="290" rx="10" fill="#ffffff" stroke="#19bbfa" stroke-opacity="0.22"/>
+<line x1="20" y1="20" x2="832" y2="20" stroke-width="2" stroke="#565b63"/>
+<path d="M830 15L840 20L830 25z" fill="#565b63"/>
+<circle cx="26" cy="20" r="6" fill="#117ea8"/>
+<circle cx="241.8" cy="20" r="5" stroke-width="2" fill="#ffffff" stroke="#117ea8"/>
+<circle cx="425.5" cy="20" r="5" stroke-width="2" fill="#ffffff" stroke="#117ea8"/>
+<circle cx="660" cy="20" r="5" stroke-width="2" fill="#ffffff" stroke="#117ea8"/>
+<g font-size="14" font-weight="600" fill="#0a0a09"><text x="20" y="48">Today (0.1.0)</text><text x="235.8" y="48">Next</text><text x="419.5" y="48">Then</text><text x="654" y="48">Last</text></g>
+<g fill="#34373d"><text x="20" y="65">First release</text><text x="235.8" y="65">Refine the model</text><text x="419.5" y="65">More files and systems</text><text x="654" y="65">Eventually</text></g>
+<line x1="20" y1="77.5" x2="840" y2="77.5" stroke="#19bbfa" stroke-opacity="0.22"/>
+<circle cx="25" cy="92" r="4" fill="#117ea8"/><circle cx="240.8" cy="92" r="4" fill="#117ea8"/><circle cx="240.8" cy="109" r="4" fill="#117ea8"/><circle cx="240.8" cy="126" r="4" fill="#117ea8"/>
+<g fill="#0a0a09"><text x="36" y="96">Real faces</text><text x="251.8" y="96">More real faces</text><text x="251.8" y="113">Smaller STEP files</text><text x="251.8" y="130">A second CAD tried</text></g>
+<line x1="20" y1="142.5" x2="840" y2="142.5" stroke="#19bbfa" stroke-opacity="0.22"/>
+<rect x="21.5" y="153.5" width="7" height="7" rx="1.2" fill="#137a3a"/><rect x="421" y="153.5" width="7" height="7" rx="1.2" fill="#137a3a"/><rect x="421" y="170.5" width="7" height="7" rx="1.2" fill="#137a3a"/><rect x="421" y="187.5" width="7" height="7" rx="1.2" fill="#137a3a"/><rect x="655.5" y="153.5" width="7" height="7" rx="1.2" fill="#137a3a"/>
+<g fill="#0a0a09"><text x="36" y="161">STL in, STEP out</text><text x="435.5" y="161">3MF and OBJ done right</text><text x="435.5" y="178">Several objects</text><text x="435.5" y="195">More formats and features</text><text x="670" y="161">Other export formats</text></g>
+<line x1="20" y1="207.5" x2="840" y2="207.5" stroke="#19bbfa" stroke-opacity="0.22"/>
+<path d="M20 222l5 -5 5 5 -5 5z" fill="#ad5600"/><path d="M419.5 222l5 -5 5 5 -5 5z" fill="#ad5600"/><path d="M419.5 239l5 -5 5 5 -5 5z" fill="#ad5600"/>
+<g fill="#0a0a09"><text x="36" y="226">Windows, Linux, macOS</text><text x="435.5" y="226">Real Macs, more Linux</text><text x="435.5" y="243">Windows checks</text></g>
+<line x1="20" y1="255.5" x2="840" y2="255.5" stroke="#19bbfa" stroke-opacity="0.22"/>
+<circle cx="25" cy="273" r="4" fill="#117ea8"/>
+<text x="36" y="277" fill="#34373d"><tspan font-weight="600" fill="#0a0a09">The model</tspan>: recognition, STEP quality</text>
+<rect x="320.2" y="269.5" width="7" height="7" rx="1.2" fill="#137a3a"/>
+<text x="334.7" y="277" fill="#34373d"><tspan font-weight="600" fill="#0a0a09">The files</tspan>: formats, features</text>
+<path d="M547.7 273l5 -5 5 5 -5 5z" fill="#ad5600"/>
+<text x="563.7" y="277" fill="#34373d"><tspan font-weight="600" fill="#0a0a09">The systems</tspan>: Windows, Linux, macOS</text>
+</svg>
