@@ -18,6 +18,7 @@ workflow does), and how the real programs behave.
 import contextlib
 import hashlib
 import io
+import json
 import os
 import plistlib
 import shutil
@@ -97,140 +98,235 @@ def make_package(folder, system, version=VERSION, kind=None, **changes):
     return archive
 
 
-class TagInfo(unittest.TestCase):
-    def info(self, tag, notes=None, github=None):
-        """The lines for `tag` as if the version of the workspace were 0.1.0, with `notes` as the text of the notes of 0.1.0
-        (None: no file) and `github` as the files of the .github folder, {name: text} (None: it is not looked at)."""
+class ReleaseInfo(unittest.TestCase):
+    def info(self, version, notes=None, github=None):
+        """The lines for the release of `version`, with `notes` as the text of its notes (None: no file) and `github` as the
+        files of the .github folder, {name: text} (None: it is not looked at)."""
         with tempfile.TemporaryDirectory() as tmp:
             tmp, folder = Path(tmp), None
             if notes is not None:
-                (tmp / "0.1.0.md").write_text(notes, encoding="utf-8")
+                (tmp / (version + ".md")).write_text(notes, encoding="utf-8")
             if github is not None:
                 folder = tmp / ".github"
                 folder.mkdir()
                 for name, text in github.items():
                     (folder / name).parent.mkdir(parents=True, exist_ok=True)
                     (folder / name).write_text(text, encoding="utf-8")
-            return release_check.tag_info(tag, "0.1.0", tmp, folder)
+            return release_check.release_info(version, tmp, folder)
 
-    def warned(self, tag, notes, actions=False, github=None):
-        """The lines for `tag` and what was said on stderr, as inside GitHub Actions (`actions`) or on a computer."""
+    def warned(self, version, notes, actions=False, github=None):
+        """The lines for `version` and what was said on stderr, as inside GitHub Actions (`actions`) or on a computer."""
         said = io.StringIO()
         with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true" if actions else ""}), contextlib.redirect_stderr(said):
-            return self.info(tag, notes, github), said.getvalue()
+            return self.info(version, notes, github), said.getvalue()
 
-    def tree(self, tmp, notes):
-        """A copy of the script in a folder with the files it reads (the folder is its ROOT): the function that runs `tag TAG` there."""
-        tmp = Path(tmp)
-        (tmp / "scripts").mkdir()
-        shutil.copy(str(ROOT / "scripts" / "release_check.py"), str(tmp / "scripts"))
-        (tmp / "Cargo.toml").write_text('[workspace.package]\nversion = "0.1.0"\n', encoding="utf-8")
-        (tmp / "doc" / "releases").mkdir(parents=True)
-        (tmp / "doc" / "releases" / "0.1.0.md").write_text(notes, encoding="utf-8")
+    def test_a_version_without_a_suffix_is_a_release_and_its_tag_is_v_and_the_version(self):
+        self.assertEqual(
+            self.info("0.1.0", notes="notes"),
+            ["version=0.1.0", "tag=v0.1.0", "prerelease=false", "notes=doc/releases/0.1.0.md"],
+        )
 
-        def run(tag):
-            return subprocess.run(
-                [sys.executable, str(tmp / "scripts" / "release_check.py"), "tag", tag],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
-            )
+    def test_a_suffix_makes_a_prerelease_with_the_notes_of_that_version(self):
+        self.assertEqual(
+            self.info("0.2.0-rc1", notes="notes"),
+            ["version=0.2.0-rc1", "tag=v0.2.0-rc1", "prerelease=true", "notes=doc/releases/0.2.0-rc1.md"],
+        )
 
-        return run
+    def test_a_version_that_is_not_major_minor_patch_with_a_suffix_is_refused(self):
+        for version in ("0.1", "v0.1.0", "0.1.0-", "0.1.0 rc1", "0.1.0/../x", "0.1.0-rc1+build", ""):
+            with self.subTest(version=version), self.assertRaises(SystemExit):
+                self.info(version)
 
-    def test_a_tag_of_the_version_of_the_workspace_is_a_release(self):
-        self.assertEqual(self.info("v0.1.0", notes="notes"), ["version=0.1.0", "prerelease=false", "notes=doc/releases/0.1.0.md"])
-
-    def test_a_suffix_makes_a_prerelease_of_the_same_version(self):
-        self.assertEqual(self.info("v0.1.0-rc1", notes="notes")[:2], ["version=0.1.0", "prerelease=true"])
-
-    def test_a_trial_run_has_no_tag(self):
-        self.assertEqual(self.info(None, notes="notes"), ["version=0.1.0", "prerelease=false", "notes=doc/releases/0.1.0.md"])
-
-    def test_the_notes_are_the_file_of_the_version_when_it_exists(self):
-        self.assertEqual(self.info("v0.1.0-rc1", notes="notes")[2], "notes=doc/releases/0.1.0.md")
-
-    def test_another_version_or_a_name_that_is_no_tag_is_refused(self):
-        for tag in ("v0.1.1", "v0.2.0-rc1", "0.1.0", "v0.1", "v0.1.0-", "vfoo.bar.baz", "v0.1.0 rc1", "v0.1.0/../x"):
-            with self.subTest(tag=tag), self.assertRaises(SystemExit):
-                self.info(tag)
-
-    def test_the_tag_of_a_release_is_refused_while_the_notes_have_placeholders(self):
+    def test_a_release_is_refused_while_the_notes_have_placeholders(self):
         with self.assertRaises(SystemExit) as refused:
-            self.warned("v0.1.0", "# 0.1.0\n[[TODO]]\ntext\nmore [[X]] and [[Y]]\n")
+            self.warned("0.1.0", "# 0.1.0\n[[TODO]]\ntext\nmore [[X]] and [[Y]]\n")
         self.assertIn("line(s) 2, 4", str(refused.exception))
 
-    def test_a_prerelease_and_a_trial_run_only_warn_and_notes_without_placeholders_say_nothing(self):
-        for tag in ("v0.1.0-rc1", None):
-            with self.subTest(tag=tag):
-                lines, said = self.warned(tag, "[[TODO]]\n")
-                self.assertEqual(lines[2], "notes=doc/releases/0.1.0.md")  # the draft keeps its text
-                self.assertIn("line(s) 1", said)
-        done = self.warned("v0.1.0", "[a link](x) and [b] [c]\n")
-        self.assertEqual(done, (["version=0.1.0", "prerelease=false", "notes=doc/releases/0.1.0.md"], ""))
+    def test_a_prerelease_only_warns_and_notes_without_placeholders_say_nothing(self):
+        lines, said = self.warned("0.2.0-rc1", "[[TODO]]\n")
+        self.assertEqual(lines[3], "notes=doc/releases/0.2.0-rc1.md")  # the draft keeps its text
+        self.assertIn("line(s) 1", said)
+        done = self.warned("0.1.0", "[a link](x) and [b] [c]\n")
+        self.assertEqual(done[1], "")
 
-    def test_the_tag_of_a_release_is_refused_without_the_notes(self):
+    def test_a_release_is_refused_without_the_notes(self):
         with self.assertRaises(SystemExit) as refused:
-            self.warned("v0.1.0", None)
+            self.warned("0.1.0", None)
         self.assertIn("doc/releases/0.1.0.md does not exist", str(refused.exception))
 
-    def test_a_prerelease_and_a_trial_run_without_the_notes_only_warn(self):
-        for tag in ("v0.1.0-rc1", None):
-            with self.subTest(tag=tag):
-                lines, said = self.warned(tag, None)
-                self.assertEqual(lines[2], "notes=")
-                self.assertIn("does not exist", said)
+    def test_a_prerelease_without_the_notes_only_warns(self):
+        lines, said = self.warned("0.2.0-rc1", None)
+        self.assertEqual(lines[3], "notes=")
+        self.assertIn("does not exist", said)
 
     def test_the_warning_is_an_annotation_inside_github_actions(self):
-        self.assertTrue(self.warned("v0.1.0-rc1", "[[X]]\n", actions=True)[1].startswith("::warning::"))
-        self.assertTrue(self.warned("v0.1.0-rc1", "[[X]]\n")[1].startswith("warning: "))
+        self.assertTrue(self.warned("0.2.0-rc1", "[[X]]\n", actions=True)[1].startswith("::warning::"))
+        self.assertTrue(self.warned("0.2.0-rc1", "[[X]]\n")[1].startswith("warning: "))
 
-    def test_the_tag_of_a_release_is_refused_while_the_temporary_ci_log_code_is_in_the_repository(self):
+    def test_a_release_is_refused_while_the_temporary_ci_log_code_is_in_the_repository(self):
         marked = {"workflows/ci.yml": "name: ci\n# %s\n" % release_check.TEMP_MARK}
         for github, named in (({"ci-log.sh": "#!/bin/bash\n"}, ".github/ci-log.sh"), (marked, ".github/workflows/ci.yml")):
             with self.subTest(named=named):
                 with self.assertRaises(SystemExit) as refused:
-                    self.warned("v0.1.0", "notes", github=github)
+                    self.warned("0.1.0", "notes", github=github)
                 self.assertIn(named, str(refused.exception))
         clean = {"workflows/ci.yml": "name: ci\n", "ISSUE_TEMPLATE/bug.md": "text\n"}
-        self.assertEqual(self.warned("v0.1.0", "notes", github=clean)[0][1], "prerelease=false")
+        self.assertEqual(self.warned("0.1.0", "notes", github=clean)[0][2], "prerelease=false")
 
-    def test_a_prerelease_and_a_trial_run_do_not_look_at_the_temporary_code(self):
+    def test_a_prerelease_does_not_look_at_the_temporary_code(self):
         github = {"ci-log.sh": "text\n", "workflows/ci.yml": "# %s\n" % release_check.TEMP_MARK}
-        for tag in ("v0.1.0-rc1", None):
-            with self.subTest(tag=tag):
-                lines = ["version=0.1.0", "prerelease=%s" % ("true" if tag else "false"), "notes=doc/releases/0.1.0.md"]
-                self.assertEqual(self.warned(tag, "notes", github=github), (lines, ""))
-
-    def test_the_script_keeps_the_warning_out_of_the_lines_for_github_output(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            run = self.tree(tmp, "[[TODO]]\n")
-            done = run("v0.1.0-rc1")
-            self.assertEqual((done.returncode, done.stdout), (0, "version=0.1.0\nprerelease=true\nnotes=doc/releases/0.1.0.md\n"))
-            self.assertIn("line(s) 1", done.stderr)
-            done = run("v0.1.0")
-            self.assertEqual((done.returncode, done.stdout), (1, ""))
-            self.assertIn("line(s) 1", done.stderr)
-
-    def test_the_script_refuses_the_tag_of_a_release_while_the_temporary_code_is_there(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            run = self.tree(tmp, "ready\n")
-            (Path(tmp) / ".github").mkdir()
-            script = Path(tmp) / ".github" / "ci-log.sh"
-            script.write_text("#!/bin/bash\n", encoding="utf-8")
-            done = run("v0.1.0")
-            self.assertEqual((done.returncode, done.stdout), (1, ""))
-            self.assertIn("ci-log.sh", done.stderr)
-            done = run("v0.1.0-rc1")
-            self.assertEqual((done.returncode, done.stderr), (0, ""))
-            script.unlink()
-            self.assertEqual(run("v0.1.0").returncode, 0)
+        lines = ["version=0.2.0-rc1", "tag=v0.2.0-rc1", "prerelease=true", "notes=doc/releases/0.2.0-rc1.md"]
+        self.assertEqual(self.warned("0.2.0-rc1", "notes", github=github), (lines, ""))
 
 
-        done = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "release_check.py"), "tag", "v%s-rc2" % VERSION],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
+def git(*args):
+    subprocess.run(["git"] + list(args), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+class ReleaseCommand(unittest.TestCase):
+    """`release_check.py release` as the workflows run it: in a clone of a scratch repository (its `origin`, where the tags
+    are) with a stand-in for `gh` that prints what the test says GitHub holds."""
+
+    def setUp(self):
+        if os.name != "posix":
+            self.skipTest("the stand-in for gh is a shell script")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        tmp = Path(self._tmp.name)
+        self.origin, self.root, self.bin = tmp / "origin.git", tmp / "work", tmp / "bin"
+        git("init", "-q", "--bare", str(self.origin))
+        git("init", "-q", str(self.root))
+        git("-C", str(self.root), "remote", "add", "origin", str(self.origin))
+        (self.root / "scripts").mkdir()
+        shutil.copy(str(ROOT / "scripts" / "release_check.py"), str(self.root / "scripts"))
+        (self.root / "doc" / "releases").mkdir(parents=True)
+        self.version("0.1.0", "ready\n")
+        self.bin.mkdir()
+        gh = self.bin / "gh"
+        gh.write_text('#!/bin/sh\nprintf \'%s\' "$FAKE_GH_JSON"\n[ "${FAKE_GH_STATUS:-0}" = 0 ] || { echo "gh: not logged in" >&2; exit 1; }\n')
+        gh.chmod(0o755)
+
+    def version(self, version, notes=None):
+        """The version of the workspace, and its notes (None: no file)."""
+        (self.root / "Cargo.toml").write_text('[workspace.package]\nversion = "%s"\n' % version, encoding="utf-8")
+        if notes is not None:
+            (self.root / "doc" / "releases" / (version + ".md")).write_text(notes, encoding="utf-8")
+
+    def tag(self, name):
+        """A tag `name` on origin."""
+        blob = subprocess.check_output(["git", "-C", str(self.origin), "hash-object", "-w", "--stdin"], input=b"x").decode().strip()
+        git("-C", str(self.origin), "update-ref", "refs/tags/" + name, blob)
+
+    def run_release(self, *args, releases=(), gh_fails=False, actions=False):
+        env = dict(
+            os.environ,
+            PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
+            FAKE_GH_JSON=json.dumps([{"tagName": t, "isDraft": draft} for t, draft in releases]),
+            FAKE_GH_STATUS="1" if gh_fails else "0",
+            GITHUB_ACTIONS="true" if actions else "",
         )
-        self.assertEqual(done.returncode, 0, done.stdout)
-        self.assertIn("version=%s\nprerelease=true\n" % VERSION, done.stdout)
+        return subprocess.run(
+            [sys.executable, str(self.root / "scripts" / "release_check.py"), "release"] + list(args),
+            cwd=str(self.root), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+        )
+
+    NEW = "new=true\nversion=0.1.0\ntag=v0.1.0\nprerelease=false\nnotes=doc/releases/0.1.0.md\n"
+    NOTHING = "new=false\nversion=0.1.0\ntag=v0.1.0\n"
+
+    def test_a_version_that_has_nothing_on_github_is_a_new_release(self):
+        done = self.run_release()
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, self.NEW, ""))
+
+    def test_the_tags_and_releases_of_other_versions_do_not_count(self):
+        self.tag("v0.0.9")
+        done = self.run_release(releases=[("v0.0.9", False), ("v0.1.1", True)])
+        self.assertEqual((done.returncode, done.stdout), (0, self.NEW))
+
+    def nothing_to_release(self, what, **found):
+        done = self.run_release(**found)
+        self.assertEqual((done.returncode, done.stdout), (0, self.NOTHING))
+        self.assertIn("v0.1.0 has %s already" % what, done.stderr)
+
+    def test_a_tag_of_the_version_means_there_is_nothing_to_release(self):
+        self.tag("v0.1.0")
+        self.nothing_to_release("a tag")
+
+    def test_a_release_of_the_version_means_there_is_nothing_to_release(self):
+        self.nothing_to_release("a release", releases=[("v0.1.0", False)])
+
+    def test_a_draft_of_the_version_means_there_is_nothing_to_release(self):
+        self.nothing_to_release("a draft release", releases=[("v0.1.0", True)])
+
+    def test_a_tag_and_a_draft_are_both_said_and_the_notice_is_an_annotation_inside_github_actions(self):
+        self.tag("v0.1.0")
+        done = self.run_release(releases=[("v0.1.0", True)], actions=True)
+        self.assertEqual(done.stdout, self.NOTHING)
+        self.assertTrue(done.stderr.startswith("::notice::v0.1.0 has a tag and a draft release already"), done.stderr)
+
+    def test_a_version_that_is_released_is_not_judged_by_its_notes(self):
+        self.version("0.1.0", "[[TODO]]\n")
+        self.assertEqual(self.run_release(releases=[("v0.1.0", False)]).stdout, self.NOTHING)
+
+    def test_a_new_release_with_a_placeholder_in_its_notes_fails_and_prints_nothing_for_github_output(self):
+        self.version("0.1.0", "[[TODO]]\n")
+        done = self.run_release()
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("line(s) 1", done.stderr)
+
+    def test_a_new_release_without_notes_fails_and_a_prerelease_only_warns(self):
+        (self.root / "doc" / "releases" / "0.1.0.md").unlink()
+        done = self.run_release()
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("doc/releases/0.1.0.md does not exist", done.stderr)
+        self.version("0.2.0-rc1")
+        done = self.run_release()
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(done.stdout, "new=true\nversion=0.2.0-rc1\ntag=v0.2.0-rc1\nprerelease=true\nnotes=\n")
+        self.assertIn("does not exist", done.stderr)
+
+    def test_the_temporary_code_stops_a_release_and_not_a_prerelease(self):
+        (self.root / ".github").mkdir()
+        (self.root / ".github" / "ci-log.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+        done = self.run_release()
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("ci-log.sh", done.stderr)
+        self.version("0.2.0-rc1")
+        self.assertEqual(self.run_release().returncode, 0)
+
+    def test_require_new_fails_when_there_is_a_release_or_a_draft_and_passes_when_there_is_none(self):
+        done = self.run_release("--require-new", releases=[("v0.1.0", True)])
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("v0.1.0 has a draft release already: nothing to make", done.stderr)
+        done = self.run_release("--require-new")
+        self.assertEqual((done.returncode, done.stdout), (0, self.NEW))
+
+    def test_a_look_that_fails_is_never_taken_for_nothing_there(self):
+        done = self.run_release(gh_fails=True)
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("`gh release list` failed", done.stderr)
+        git("-C", str(self.root), "remote", "remove", "origin")
+        done = self.run_release()
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("`git ls-remote --tags` failed", done.stderr)
+
+    def test_the_line_of_the_workflow_fails_the_step_and_keeps_github_output_clean_when_the_release_is_not_ready(self):
+        output = Path(self._tmp.name) / "github_output"
+        line = 'python3 "%s" release | tee -a "%s"' % (self.root / "scripts" / "release_check.py", output)
+        env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"], FAKE_GH_JSON="[]")
+
+        def step():
+            return subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", line],
+                cwd=str(self.root), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+            )
+
+        self.assertEqual(step().returncode, 0)
+        self.assertEqual(output.read_text(encoding="utf-8"), self.NEW)
+        self.version("0.1.0", "[[TODO]]\n")
+        output.unlink()
+        done = step()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse(output.exists() and output.read_text(encoding="utf-8"))
 
 
 class ResourceString(unittest.TestCase):

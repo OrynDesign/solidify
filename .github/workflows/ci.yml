@@ -2,30 +2,29 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-# The checks of every change: format and the scripts of the release on Linux, then clippy and the
-# tests of the crates on Linux and Windows. macOS minutes cost ten times those of Linux (the
-# repository is private), so macOS runs only when started by hand and on the branches `ci-mac-*`,
-# and there only clippy, the command line and the window (the core and the viewer run on the other
-# two). On the branches `ci-*` the Linux and Windows packages of the release are built and checked too
-# (the jobs `package-*`). The toolchain is the one of rust-toolchain.toml. See doc/releasing.md.
+# The checks of a change that is to enter `main`: they run on a pull request into `main` and, called by release.yml,
+# on the commit that was merged (a release is made only from a commit whose checks are green). On Linux: format,
+# licence headers, the tests of the release scripts and the notes of a new version; clippy (warnings are errors) and
+# the tests on Linux and Windows; whether both write the same STEP files; the Linux and Windows packages, built and
+# checked as the release builds them. macOS is not here: its minutes cost ten times those of Linux (the repository is
+# private); release.yml builds and checks its package and `macos-check` tries it by hand. The toolchain is the one of
+# rust-toolchain.toml. See doc/releasing.md.
 name: ci
 
 on:
-  push:
-    branches: [main, sw-dev, "ci-*"]
-    paths-ignore: ["**.md", "doc/**", "samples/**", "brand/**", "LICENSE", ".github/ISSUE_TEMPLATE/**"]
   pull_request:
-    branches: [main, sw-dev]
-    paths-ignore: ["**.md", "doc/**", "samples/**", "brand/**", "LICENSE", ".github/ISSUE_TEMPLATE/**"]
-  workflow_dispatch:
+    branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
 
-# A newer push to the same branch makes the run of the older one pointless.
+# A newer push to a pull request makes the run of the older one pointless. A call from release.yml is never cancelled
+# and never waits: its group is its own run, and the group of the caller starts with `release-` (the same group in the
+# caller and in the called workflow would cancel one of them).
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -55,20 +54,28 @@ jobs:
           cd scripts
           python3 -m unittest test_package_windows test_package_macos test_release_check test_make_macos_bundle test_make_third_party_notices
           bash test_linux_scripts.sh
-      # An error for the tag of a release (release.yml), only a warning here.
-      - name: Notes of the release (a warning here)
-        if: ${{ !cancelled() && startsWith(github.ref_name, 'ci-') }}
-        run: python3 scripts/release_check.py tag
+
+  # A merge that raises the version makes a release (release.yml makes nothing for a version that has a tag, a release
+  # or a draft already), so its notes must be ready before the merge. Here a draft may go unseen (GitHub shows it only
+  # to a token that can write): the notes are then checked once more, which does no harm.
+  release-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The release that this version would make
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/release_check.py release
 
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'ci-mac-')) && '["ubuntu-24.04", "windows-2025", "macos-15"]' || '["ubuntu-24.04", "windows-2025"]') }}
+        os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    env:
-      CRATES: ${{ startsWith(matrix.os, 'macos') && '-p solidify-cli' || '-p solidify-core -p solidify-view -p solidify-cli' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain
@@ -76,23 +83,21 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets -p solidify-core -p solidify-view -p solidify-cli -p solidify-gui -- -D warnings
       # No fail-fast and no skipped step: one run shows every failure of the system, not the first.
-      - name: Test the core, the viewer and the command line (on macOS the command line only)
+      - name: Test the core, the viewer and the command line
         if: ${{ !cancelled() }}
-        run: cargo test --locked --no-fail-fast $CRATES
+        run: cargo test --locked --no-fail-fast -p solidify-core -p solidify-view -p solidify-cli
       - name: Test the window (it needs no display)
         if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast -p solidify-gui
 
   # Do the systems write the same STEP files? Each builds the command line (as it is shipped) and converts
   # a few models with scripts/crossos_check.py; `crossos-compare` then compares what they wrote, Linux
-  # first. Linux and Windows on every branch `ci-*`, macOS too on `ci-mac-*` and by hand; only if the
-  # script is there.
+  # first; only if the script is there.
   crossos:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'ci-')
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'ci-mac-')) && '["ubuntu-24.04", "windows-2025", "macos-15"]' || '["ubuntu-24.04", "windows-2025"]') }}
+        os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -132,10 +137,10 @@ jobs:
         if: hashFiles('scripts/crossos_check.py') != ''
         run: python3 scripts/crossos_check.py compare crossos/crossos-Linux $(ls -d crossos/crossos-* | grep -v crossos-Linux)
 
-  # The packages of the release, built and checked by the same steps as in release.yml (change both), on the
-  # branches `ci-*` only. macOS is not built here (its minutes cost ten times): the trial of the release does.
+  # The packages of the release, built and checked by the same steps as in release.yml (change both). macOS is not
+  # built here (its minutes cost ten times): release.yml does. The artifacts are not named as those of release.yml
+  # (`solidify-*`), which the release downloads from this same run.
   package-linux:
-    if: startsWith(github.ref_name, 'ci-')
     runs-on: ubuntu-24.04
     container: almalinux:8
     timeout-minutes: 60
@@ -166,7 +171,6 @@ jobs:
           retention-days: 1
 
   package-windows:
-    if: startsWith(github.ref_name, 'ci-')
     runs-on: windows-2025
     timeout-minutes: 90
     env:
