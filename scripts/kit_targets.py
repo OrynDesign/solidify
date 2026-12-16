@@ -35,11 +35,11 @@ a blend corner's face), `a-line` (straight, between planes), `b-arc` (an arc or 
 Fusion gives back some of our curves as another type): the k-th target of the original is the edge at the place of the k-th of ours (its
 `ours_mid_mm`), and `DIR/edges.out` is the table. A file of more than `--max-faces` faces is left out and named.
 
-    check-edges   kit_targets.py check-edges KIT [--steps DIR]
+    check-edges   kit_targets.py check-edges KIT [--steps DIR] [--role NAME]
 
 Every edge target of the JSON files of KIT (`KIT/targets/*.json` or `KIT/*.json`) must be on an edge of its STEP file (`KIT` or `--steps`), of
-the length it says and the kind it declares (or `any`), and the targets of `NAME__original.json` must pair with those of `NAME__ours.json`.
-Exit status 1 if any is bad.
+the length it says and the kind it declares (or `any`), and the targets of `NAME__original.json` must pair with those of `NAME__ROLE.json` (`--role`,
+default `ours`: the program whose files decided the places; `kit/build_kit.py` builds whole kits with these functions). Exit status 1 if any is bad.
 
     paired   kit_targets.py OLD.step NEW.step ORIGINAL.step --out DIR [--min-area 4] [--max 120 60] [--list]
 
@@ -125,7 +125,7 @@ def text(target):
 
 def tangent_joints(step, i):
     """How many joints of face i with its neighbours are tangent (under `fusion_classes.TANGENT` degrees)."""
-    return sum(1 for j in step.neighbours(i) if (a := step.joint(i, j)) is not None and a < fcl.TANGENT)  # (0.0 is an angle: not `or`)
+    return sum(1 for a in (step.joint(i, j) for j in step.neighbours(i)) if a is not None and a < fcl.TANGENT)  # (0.0 is an angle: not `or`)
 
 
 def classify_file(path, original, min_area, max_faces):
@@ -485,6 +485,13 @@ def write(path, name, faces, edges=()):
         f.write("\n")
 
 
+def face_entry(r, why=None):
+    """The target of a face row of `classify_file` (`why` replaces the row's own)."""
+    return {"point_mm": list(r["point"]), "kind": r["kind"], "area_mm2": r["area"], "why": why or r["why"], "class": r["class"], "stratum": r.get("stratum", bucket(r["class"])),
+            "tangent_joints": r["tangent"], "blend": r["blend"], "joint_deg": r["joint"], "fan_out": r["fan_out"], "facet_kind": r["facet_kind"],
+            "orig_kind": r["orig_kind"], "orig_area_mm2": r["orig_area"], **({"parent_fan_out": r["parent_fan_out"]} if "parent_fan_out" in r else {})}
+
+
 EDGE_STRATA = ("c-chain", "d-spline", "e-blend", "a-line", "b-arc", "f-other")  # in the order they are drawn: the questions that are new first
 
 
@@ -620,13 +627,21 @@ def edges(a):
             write(os.path.join(a.out, "%s__%s.json" % (stem, side)), "%s__%s.step" % (stem, side), [], edge_targets_of(rows, side))
 
 
+def found(rows, boxes, slack, t):
+    """(n, ok) for the edge target `t`: the row n of the edge nearest to its point (None if there is none within `slack`) and whether that is the
+    edge it says, of its length within `slack` and of its kind (`any` is every kind)."""
+    near = edges_at(rows, boxes, t["mid_mm"], slack)
+    n = min(near, key=near.get) if near else None
+    return n, n is not None and abs(rows[n]["length"] - t["length_mm"]) <= slack and t["kind"] in ("any", rows[n]["kind"])
+
+
 def check_edges(a):
     """Every edge target of the kit must land on an edge of its file: the point on it and the length as the target says (within `ON` of the
     diagonal, the probe's limit), the declared kind the kind found unless it is `any`; and the files of a part must pair up: as many edge
     targets in `NAME__original.json` as in `NAME__ours.json`, each of the same stratum."""
     folder = os.path.join(a.kit, "targets")
     folder = folder if os.path.isdir(folder) else a.kit
-    total = bad = 0
+    role, total, bad = getattr(a, "role", "ours"), 0, 0
     for jf in sorted(os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(".json")):
         with open(jf, encoding="utf-8") as f:
             data = json.load(f)
@@ -640,15 +655,13 @@ def check_edges(a):
             rows, slack = edge_rows(step)[0], ON * step.diagonal
             boxes = edge_boxes(rows)
         for k, t in enumerate(data.get("edges", []), 1):  # the report numbers the targets from 1
-            near = edges_at(rows, boxes, t["mid_mm"], slack)
-            n = min(near, key=near.get) if near else None
-            ok = n is not None and t["kind"] in ("any", rows[n]["kind"]) and abs(rows[n]["length"] - t["length_mm"]) <= slack
+            n, ok = found(rows, boxes, slack, t)
             total += 1
             if not ok:
                 bad += 1
                 print("  %s edge target %d: declared %s, %s" % (data["file"], k, t["kind"], "no edge there" if n is None else "found %s of %.6g mm (asked %.6g)" % (rows[n]["kind"], rows[n]["length"], t["length_mm"])))
-        twin_path = jf.replace("__ours.json", "__original.json")
-        if jf.endswith("__ours.json") and os.path.exists(twin_path):
+        twin_path = jf.replace("__%s.json" % role, "__original.json")
+        if jf.endswith("__%s.json" % role) and os.path.exists(twin_path):
             with open(twin_path, encoding="utf-8") as f:
                 strata = lambda d: [t.get("stratum") for t in d.get("edges", [])]  # noqa: E731
                 if strata(json.load(f)) != strata(data):
@@ -690,10 +703,7 @@ def census(a):
     with open(os.path.join(a.out, "census.out"), "w", encoding="utf-8") as f:
         f.write("\n".join(table) + "\n")
     for name, rows in chosen.items():
-        faces = [{"point_mm": list(r["point"]), "kind": r["kind"], "area_mm2": r["area"], "why": r["why"], "class": r["class"], "stratum": r.get("stratum", bucket(r["class"])),
-                  "tangent_joints": r["tangent"], "blend": r["blend"], "joint_deg": r["joint"], "fan_out": r["fan_out"], "facet_kind": r["facet_kind"],
-                  "orig_kind": r["orig_kind"], "orig_area_mm2": r["orig_area"], **({"parent_fan_out": r["parent_fan_out"]} if "parent_fan_out" in r else {})} for r in rows]
-        write(os.path.join(a.out, os.path.splitext(os.path.basename(name))[0] + ".json"), os.path.basename(name), faces)
+        write(os.path.join(a.out, os.path.splitext(os.path.basename(name))[0] + ".json"), os.path.basename(name), [face_entry(r) for r in rows])
 
 
 PROFILES = {  # what each profile of `config` sets over the kit's own config.json; the rest of the keys stays what the kit (or the probe) has
@@ -842,6 +852,7 @@ def main():
         ap = argparse.ArgumentParser(prog="kit_targets.py check-edges", description="every edge target of a kit lands on an edge of its file")
         ap.add_argument("kit", help="the kit folder: NAME.step files and targets/NAME.json (or the JSON files themselves, with --steps)")
         ap.add_argument("--steps", help="the folder of the STEP files if it is not the kit folder")
+        ap.add_argument("--role", default="ours", help="the program whose edge targets must pair with the original's (default ours: NAME__ours.json)")
         sys.exit(1 if check_edges(ap.parse_args(sys.argv[2:])) else 0)
     else:
         ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

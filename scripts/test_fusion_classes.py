@@ -46,7 +46,7 @@ class Rule(unittest.TestCase):
         self.assertEqual(fcl.classify(facts(curved_near=True, worst_joint=fcl.EXACT * 2)), "X")
         self.assertEqual(fcl.classify(facts(curved_near=True, worst_joint=fcl.EXACT)), "X")
         self.assertEqual(fcl.classify(facts(curved_near=True, worst_joint=fcl.EXACT / 2)), "S")
-        # planes and cylinders alone: a joint off by 0.045 degrees did no harm (496 of 496 on a part-41)
+        # planes and cylinders alone: a joint off by 0.045 degrees did no harm (496 of 496 on one part)
         self.assertEqual(fcl.classify(facts(curved_near=False, worst_joint=0.045)), "S")
 
     def test_the_facets_are_of_a_cylinder_torus_cone_or_sphere_or_free_form_or_both(self):

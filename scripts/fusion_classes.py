@@ -15,7 +15,7 @@ edges and the curved neighbours added nothing to a logistic regression):
 * `X` within two faces of it a joint that should be tangent (the normals of the two faces differ by less than `TANGENT` along
   their edge) is off by `EXACT` or more, and a cone, torus, sphere or free-form face is within two faces too (the corner of a
   chamfer and a fillet, a vertex blend): 65% worked (cylinders 38%). Without such a face a joint off by 0.045 degrees did no harm
-  (496 of 496 on a part-41);
+  (496 of 496 on one part);
 * `S` neither: 97% worked (the original files of the same parts: 83%, Fusion's own limit at fillets and tori).
 
 A face is a facet where the original, at the same place, has a face of another kind: the file `NAME__original.step` is next to

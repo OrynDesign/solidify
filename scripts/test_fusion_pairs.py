@@ -50,17 +50,26 @@ class Pairs(unittest.TestCase):
         nurbs = fp.pairs_of(data, "e-p", "nurbs", "original", "edges", "fillet1")
         self.assertEqual(sorted((i, s) for i, s, _, _ in nurbs), [("E1", "c-chain"), ("E2", "c-chain")])  # ours' stratum, not the nurbs' own `d-spline`
 
+    def test_a_program_with_any_name_is_read_against_the_original_and_against_the_first(self):
+        report = {"models": REPORT["models"][:2] + [model("e-p__old.step", [edge(1, "c-chain @E1: a", fillet1="ok"), edge(2, "c-chain @E2: b", fillet1="fail")])]}
+        data, ops, _ = fp.places(report)
+        text = fp.pairs_section(data, ops, ["e-p"], ["ours", "old"])
+        self.assertIn("old against original", text)
+        self.assertIn("old against ours", text)
+        self.assertRegex(text.split("old against original")[1], r"c-chain\s+1/2 50%")
+        self.assertIn("(no file but the original's)", fp.pairs_section(data, ops, ["e-p"], []))
+
     def test_every_operation_of_a_place_keeps_its_own_outcome(self):
         two = {"models": [model("e-p__ours.step", [edge(1, "c-chain @E1: a", **{"chamfer0.2": "ok", "fillet1": "fail"})])]}
         data, ops, _ = fp.places(two)
         self.assertEqual(ops["edges"], ["chamfer0.2", "fillet1"])
         self.assertEqual(data[("e-p", "ours")]["edges"]["E1"]["ops"], {"chamfer0.2": "ok", "fillet1": "fail"})
 
-    def test_the_table_counts_a_hang_as_a_failure_and_prints_the_reference_of_the_earlier_round(self):
+    def test_the_table_counts_a_hang_as_a_failure(self):
         data, ops, _ = fp.places(REPORT)
-        text = "\n".join(fp.tables(data, ["e-p"], "edges", "fillet1", "ours", "original", fp.REF["edges"]["fillet1"]))
-        self.assertRegex(text, r"c-chain\s+2/2 100% \[34-100\]\s+0\s+2\s+0\s+0\s+38/86 44%")
-        self.assertRegex(text, r"ALL\s+2/4 50% \[15-85\]\s+1\s+2\s+0\s+1\s+61/429 14%")
+        text = "\n".join(fp.tables(data, ["e-p"], "edges", "fillet1", "ours", "original"))
+        self.assertRegex(text, r"c-chain\s+2/2 100% \[34-100\]\s+0\s+2\s+0\s+0")
+        self.assertRegex(text, r"ALL\s+2/4 50% \[15-85\]\s+1\s+2\s+0\s+1")
         self.assertIn("e-p", text.split("per part")[1])
 
     def test_the_whole_report_prints_and_a_why_that_is_not_the_kits_stops_it(self):

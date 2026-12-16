@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""One command to read the report of the complete Fusion run (the kit 9): the tests of the edges and the faces of OURS, of the B-spline variants (`nurbs`, `blends`) and of
-the CAD ORIGINAL, paired by place, plus the survey, the battery, the blocks and the slow tests.
+"""One command to read the report of a Fusion run of a kit (`kit/build_kit.py`): the tests of the edges and the faces of each program (`NAME__PROGRAM.step`; `ours` is the
+first, the others are read against the CAD ORIGINAL and against it) paired by place, plus the survey, the battery, the blocks and the slow tests.
 
     fusion_pairs.py REPORT.json [--targets KIT/targets] [--only pairs|survey|battery|slow]
 
@@ -13,9 +13,8 @@ of a part has the target at the same place with the same `@id`, and the report k
 checks, for every target, that the `why` in the report is the kit's own at the index the report gives it (the report numbers the targets from 1), and stops with status 2
 and no tables if one is not.
 
-For each variant against the original (and against ours for the B-spline variants): pairs where both have a result (a hang counts as a failure), how many only the
-variant fails (= a defect of ours: the original works there) with the 95% Wilson interval, per stratum (that of ours at the place) and per part; and, for ours, the
-number of the rounds of before (edges: round 8, faces: round 7), the same criterion. Then the survey (`fusion_survey.py`: what Fusion calls our faces, the tangent
+For each program against the original (and the other programs against the first, `ours` or else the first by name): pairs where both have a result (a hang counts as a failure), how many only the
+program fails (= a defect of it: the original works there) with the 95% Wilson interval, per stratum (that of ours at the place) and per part. Then the survey (`fusion_survey.py`: what Fusion calls our faces, the tangent
 chains, the physical properties, the fidelity measured by Fusion, the round trip through STEP), the battery (each operation per variant: ok of tried, seconds), and the
 hangs and the slow tests per file and per operation. Exit status 0; 2 if a report cannot be read or the pairing is off."""
 import argparse
@@ -31,14 +30,6 @@ import fusion_survey as fs  # noqa: E402
 
 PLACE = re.compile(r"@([FE]\d+)")
 DONE = ("ok", "fail", "hang")  # the results that make a pair; a hang counts as a failure
-VARIANTS = ("ours", "nurbs", "blends")
-# what ours did against the original in the earlier rounds with the same criterion: stratum -> (pairs where only ours failed, pairs)
-REF = {"edges": {"chamfer0.2": {"a-line": (0, 76), "b-arc": (1, 78), "c-chain": (49, 86), "d-spline": (12, 54), "e-blend": (11, 73), "f-other": (0, 62), "ALL": (73, 429)},
-                 "chamfer0.2_single": {"a-line": (0, 76), "b-arc": (0, 78), "c-chain": (45, 75), "d-spline": (6, 54), "e-blend": (1, 72), "f-other": (0, 62), "ALL": (52, 417)},
-                 "fillet1": {"a-line": (0, 76), "b-arc": (2, 78), "c-chain": (38, 86), "d-spline": (14, 54), "e-blend": (7, 73), "f-other": (0, 62), "ALL": (61, 429)}},
-       "faces": {"pull+0.1": {"Xb": (27, 83), "Xs": (4, 37), "S-blend": (6, 78), "S-plain": (0, 9), "curved 0-4": (0, 22), "curved 5-19": (6, 24), "curved 20+": (0, 10),
-                              "plane by curved": (8, 49), "Fa": (4, 24), "near": (9, 25), "Fm": (0, 24), "ALL": (64, 385)}}}
-REF_NAME = {"edges": "round 8", "faces": "round 7"}
 
 
 def wilson(k, n, z=1.96):
@@ -110,23 +101,23 @@ def pair_class(a, b):
     return "both ok" if a == b == "ok" else "ONLY" if b == "ok" else "ref only" if a == "ok" else "both failed"
 
 
-def pairs_of(data, part, variant, other, kind, op):
-    """[(id, stratum, result of variant, result of other)] of a part: the places that both files have, the stratum that of ours at the place (the variant's own where ours has none)."""
-    mine, theirs, ours = data.get((part, variant), {}).get(kind, {}), data.get((part, other), {}).get(kind, {}), data.get((part, "ours"), {}).get(kind, {})
+def pairs_of(data, part, variant, other, kind, op, first="ours"):
+    """[(id, stratum, result of variant, result of other)] of a part: the places that both files have, the stratum that of the `first` program at the place (the variant's own where it has none)."""
+    mine, theirs, ours = data.get((part, variant), {}).get(kind, {}), data.get((part, other), {}).get(kind, {}), data.get((part, first), {}).get(kind, {})
     return [(i, (ours.get(i) or v)["stratum"], v["ops"].get(op), theirs[i]["ops"].get(op)) for i, v in mine.items() if i in theirs]
 
 
-def tables(data, parts, kind, op, variant, other, ref=None):
-    rows = [r for p in parts for r in [(p,) + x for x in pairs_of(data, p, variant, other, kind, op)] if r[3] in DONE and r[4] in DONE]
-    allv = [(p, i, s, a) for p in parts for i, s, a, _ in pairs_of(data, p, variant, other, kind, op)]
+def tables(data, parts, kind, op, variant, other, first="ours"):
+    rows = [r for p in parts for r in [(p,) + x for x in pairs_of(data, p, variant, other, kind, op, first)] if r[3] in DONE and r[4] in DONE]
+    allv = [(p, i, s, a) for p in parts for i, s, a, _ in pairs_of(data, p, variant, other, kind, op, first)]
     out = ["", "%s %s: %s against %s, at the same places (pairs where both have a result; ONLY = %s fails and %s works there)" % (kind, op, variant, other, variant, other),
-           "%-18s %-24s %5s %6s %8s %7s   %s" % ("stratum", "pairs: ONLY failed / pairs", "both", "ONLY", other[:8] + " only", "both", "%s (%s)" % ("ours against the original in " + REF_NAME[kind], "same criterion") if ref else ""),
+           "%-18s %-24s %5s %6s %8s %7s" % ("stratum", "pairs: ONLY failed / pairs", "both", "ONLY", other[:8] + " only", "both"),
            "%-18s %-24s %5s %6s %8s %7s" % ("", "", "ok", "", "", "failed")]
     for s in sorted({r[2] for r in rows}) + ["ALL"]:
         sel = [r for r in rows if s in ("ALL", r[2])]
         c = collections.Counter(pair_class(r[3], r[4]) for r in sel)
         rate = sum(1 for r in allv if s in ("ALL", r[2]) and r[3] in DONE), sum(1 for r in allv if s in ("ALL", r[2]) and r[3] == "ok")
-        out.append("%-18s %-24s %5d %6d %8d %7d   %s" % (s, fmt(c["ONLY"], len(sel)), c["both ok"], c["ONLY"], c["ref only"], c["both failed"], fmt(*ref[s]) if ref and s in ref else ("(%s works on %s of its %s)" % (variant, rate[1], rate[0]) if s == "ALL" else "")))
+        out.append("%-18s %-24s %5d %6d %8d %7d   %s" % (s, fmt(c["ONLY"], len(sel)), c["both ok"], c["ONLY"], c["ref only"], c["both failed"], "(%s works on %s of its %s)" % (variant, rate[1], rate[0]) if s == "ALL" else ""))
     by = collections.defaultdict(collections.Counter)
     for r in rows:
         by[r[0]][pair_class(r[3], r[4])] += 1
@@ -138,19 +129,18 @@ def tables(data, parts, kind, op, variant, other, ref=None):
 PRIMARY = ("chamfer", "fillet", "pull")  # the operations of edges and faces whose pairs are read in full; the battery's are in `battery_section`
 
 
-def pairs_section(data, ops, parts):
+def pairs_section(data, ops, parts, programs):
     out = ["A. PAIRS BY PLACE (the id of the place is in the `why` of the target of every file)"]
+    if not programs:
+        return out[0] + "\n(no file but the original's)"
     for kind in ("edges", "faces"):
         for op in (o for o in ops[kind] if o.startswith(PRIMARY)):
             if not any(v["ops"].get(op) in DONE for d in data.values() for v in d[kind].values()):
                 continue
-            for variant in VARIANTS:
-                if any(variant == k[1] for k in data):
-                    out += tables(data, parts, kind, op, variant, "original", REF.get(kind, {}).get(op) if variant == "ours" else None)
-            for variant in VARIANTS[1:]:
-                if any(variant == k[1] for k in data):
-                    out += tables(data, parts, kind, op, variant, "ours")
-    out.append("(round 8, chamfer0.2 by part, pairs where only ours failed: part-27 22 of 40, part-33 15 of 25, part-36 8 of 19, part-45 1 of 11)")
+            for program in programs:
+                out += tables(data, parts, kind, op, program, "original", programs[0])
+            for program in programs[1:]:
+                out += tables(data, parts, kind, op, program, programs[0], programs[0])
     return "\n".join(out)
 
 
@@ -179,6 +169,7 @@ def body_results(report):
 
 
 def battery_section(report, data, ops, parts, variants):
+    first = next((v for v in variants if v != "original"), "ours")
     cells, secs = collections.defaultdict(collections.Counter), collections.defaultdict(list)
     for f, v, kind, op, t, _ in tests_of(report):
         if not op.startswith(PRIMARY):
@@ -188,9 +179,9 @@ def battery_section(report, data, ops, parts, variants):
     out = ["C. BATTERY (ok / tried per variant; seconds p50/p95/max)", fs.table(rows, ["operation"] + variants + ["seconds"]) if rows else "(no battery in this report)"]
     body, pair_rows = body_results(report), []
     for op in [o for o in ops["faces"] if not o.startswith(PRIMARY)] + sorted({o for r in body.values() for o in r}):
-        for v in VARIANTS:
+        for v in (x for x in variants if x != "original"):
             if op in ops["faces"]:
-                c = collections.Counter(pair_class(a, b) for p in parts for _, _, a, b in pairs_of(data, p, v, "original", "faces", op) if a in DONE and b in DONE)
+                c = collections.Counter(pair_class(a, b) for p in parts for _, _, a, b in pairs_of(data, p, v, "original", "faces", op, first) if a in DONE and b in DONE)
             else:
                 c = collections.Counter(pair_class(body[p, v][op], body[p, "original"][op]) for p in parts if (p, v) in body and (p, "original") in body and body[p, v].get(op) in DONE and body[p, "original"].get(op) in DONE)
             if sum(c.values()):
@@ -272,7 +263,8 @@ def main(argv=None):
     head = "report %s, status %s, %d models of %d files, %d blocks; %d parts, variants %s%s" % (report.get("finished") or report.get("started"), report.get("status"), len(report["models"]), len(report.get("files", [])),
                                                                                               len(report.get("hangs", [])), len(parts), ", ".join(variants),
                                                                                               "; %d targets without a place id (the report is not of the kit 9)" % noid if noid else "")
-    sections = {"pairs": lambda: pairs_section(data, ops, parts), "survey": lambda: survey_section(reports, found, variants), "battery": lambda: battery_section(report, data, ops, parts, variants), "slow": lambda: slow_section(report, variants)}
+    programs = [v for v in variants if v != "original"]
+    sections = {"pairs": lambda: pairs_section(data, ops, parts, programs), "survey": lambda: survey_section(reports, found, variants), "battery": lambda: battery_section(report, data, ops, parts, variants), "slow": lambda: slow_section(report, variants)}
     print(head + "\n\n" + "\n\n".join(sections[k]() for k in sections if a.only in (None, k)))
     return 0
 
