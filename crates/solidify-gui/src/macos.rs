@@ -370,9 +370,11 @@ mod tests {
         assert_eq!(elements.len(), wanted.len(), "no other element");
     }
 
-    /// What `scripts/make_macos_bundle.py` writes into `Contents/Info.plist`.
+    /// What `scripts/make_macos_bundle.py` writes into `Contents/Info.plist`. A checkout on
+    /// Windows may end the lines with CRLF, and the tests look for `\n`.
     fn info_plist() -> &'static str {
-        include_str!("../assets/macos/Info.plist.in")
+        static PLIST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        PLIST.get_or_init(|| include_str!("../assets/macos/Info.plist.in").replace("\r\n", "\n"))
     }
 
     #[test]

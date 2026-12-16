@@ -115,10 +115,10 @@ expect it to open slowly; the point is that it opens and is one solid).
 
 ### Before any release: third-party notices
 
-The macOS zip and the Linux tarball carry `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt` and a short `README.txt` (the two
-packaging scripts write the notices with `scripts/make_third_party_notices.py`, 461 KB for 224 crates, inventory in
-[licensing](licensing.md)); the Windows `.exe` has no packaging script yet, so its release needs the same file by hand, and
-the About card and `NOTICE` do not point to it yet. No release has been made.
+The Windows zip, the macOS zip and the Linux tarball carry `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt` and a short
+`README.txt` (the three packaging scripts write the notices with `scripts/make_third_party_notices.py`, 461 KB for 224 crates,
+inventory in [licensing](licensing.md)); `NOTICE` and the About card point to the file. How a release is made:
+[Making a release](releasing.md). No release has been made.
 
 ## Open ideas
 
@@ -131,11 +131,9 @@ What reviewers proposed; **nothing here is decided or started**, the maintainer 
   measuring tool; a system font as a fallback for Chinese and
   Japanese file names; one running instance that takes the files, a Windows file association and "Send to".
 - **macOS and distribution:** a cold start from Finder that is safe (a patch for it is kept on the branch `macos-cold-start-dev`,
-  to apply only if a Finder double click fails on the first Mac test); a CI run of `package-macos.sh` on a macOS runner (the
-  maintainer declined GitHub Actions for now); GitHub Releases with one file per system, `SHA256SUMS` and the third-party
-  notices; command hints in the menus of a Mac; a Homebrew cask in the project's own tap; a signed `.dmg`. Notarisation
-  (99 USD a year) was declined by the maintainer; the universal build stays. A "portable mode" (a `settings.txt` next to
-  the program wins) is not built.
+  to apply only if a Finder double click fails on the first Mac test); command hints in the menus of a Mac; a Homebrew cask in
+  the project's own tap; a signed `.dmg`. Notarisation (99 USD a year) was declined by the maintainer; the universal build
+  stays. A "portable mode" (a `settings.txt` next to the program wins) is not built.
 - **Readers and repair:** several objects of a 3MF or OBJ (a slicer's plate is refused today; two study notes exist on the
   branch `multi-obj-dev`, which is not part of `sw-dev`: ask the maintainer); split the shells at non-manifold edges so that an assembly of
   touching bodies in one STL is not refused; the digits of the numbers of a 3MF; take out islands of open triangles and bridge

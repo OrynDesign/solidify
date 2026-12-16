@@ -21,12 +21,26 @@ The command-line tests (`crates/solidify-cli/tests/cli.rs`) each work in a folde
 parallel and again in the same target folder (`cube.stl` and `cube.obj` both give a `cube.step` next to them). A name belongs to one test: a second test that uses it fails at once.
 
 On Windows the C runtime is linked statically (`.cargo/config.toml`), so the executables are meant to run on a clean PC without the
-Visual C++ Redistributable (never tried on one). The icon and the version information of `solidify-gui.exe` are put in by the Windows
+Visual C++ Redistributable (never tried on one; `scripts/package_windows.py` checks that the programs import neither
+`vcruntime140.dll` nor `msvcp140.dll`). The icon and the version information of `solidify-gui.exe` are put in by the Windows
 SDK's resource compiler (`rc.exe`, part of the Build Tools workload) through a build script; without it the build still works and only
 the icon is missing. The same script runs `git` to say which commit is being built (`0.1.0 (<hash>)` in the version line of the Help
 report; `-dirty` when tracked files have changed; just `0.1.0` when there is no `git`, no checkout, or the folder is inside another
 project's checkout: a tarball unpacked at the root of another repository would name that repository's commit); it never fails the
 build.
+
+```text
+python scripts\package_windows.py                # build, check, pack -> dist\windows\solidify-<version>-windows-x86_64.zip (+ .sha256)
+python scripts\package_windows.py --no-build     # pack what is already built
+python scripts\package_windows.py --check-only EXE...   only the checks, on files
+```
+
+The zip holds `solidify-gui.exe`, `solidify.exe`, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt` (as for Linux, so `cargo fetch` runs
+first) and a `README.txt` that says how to open a program that SmartScreen stops (the programs are not signed). The script builds
+with the folders of the machine mapped away, as the other two do, and refuses a program that holds one or needs the Visual C++
+runtime. `python3 scripts/release_check.py package --run FILE` judges any of the three packages
+([Making a release](releasing.md)). Run on Windows only by the workflow of GitHub; its tests use stand-in programs
+(`python scripts/test_package_windows.py`).
 
 The logo is the mark of the brand, `brand/solidify-mark.svg` (a verbatim copy; `brand/README.md` says where it comes from). Every
 asset, and how to make it again (icons, lockups, status pictures, contrast table), is in
@@ -54,7 +68,8 @@ scripts/package-linux.sh --check-only BINARY...   only the two checks, on files 
   binary that needs a glibc newer than `--max-glibc` (2.28 by default: RHEL, Alma and Rocky 8, Debian 10, Ubuntu 20.04 and later) and
   one that links to a library other than glibc's and `libgcc_s` (`--allow-newer-glibc` lifts the first check). Use an AlmaLinux or
   Rocky 8 host or container, or a `manylinux_2_28` image; `cargo zigbuild --target x86_64-unknown-linux-gnu.2.28` is the other way and
-  has not been tried. A static musl program cannot open the libraries the window needs at run time, so the window has no static build.
+  has not been tried. The release is made in an `almalinux:8` container ([Making a release](releasing.md)). A static musl
+  program cannot open the libraries the window needs at run time, so the window has no static build.
 - **No folder of the build machine in the program.** Both package scripts map the folder of the sources, the cargo home and the home of the user to `.`, `~/.cargo` and `~` while they build (`--remap-path-prefix`; the `RUSTFLAGS` already set are kept), and `package-linux.sh` refuses a program that still holds the first two, in `--no-build` and `--check-only` too.
 - **What is in the tarball:** `bin/solidify`, `bin/solidify-gui`, `share/applications/solidify.desktop`, the logo as the scalable icon
   and 64, 128 and 256 pixel PNGs, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt` (written by the script from the licence files of the crates, so `cargo fetch` runs first and
@@ -109,6 +124,7 @@ launched as `venv/bin/python scripts/NAME.py`.
 | `setup-windows.cmd`, `setup-windows.ps1` | Set up a Windows machine (below) | Windows, `winget` |
 | `package-linux.sh`, `install-linux-user.sh`, `test_linux_scripts.sh` | The Linux tarball, its user-level installer and the tests of both | see Linux |
 | `package-macos.sh`, `make_macos_bundle.py`, `make_icns.py` | The macOS zip, the bundle and the icon (the tests run the script with stand-ins for Apple's tools) | see macOS |
+| `package_windows.py`, `release_check.py` | The Windows zip, and the checks of a release: the tag against the version of the workspace, and the packages of the three systems (hash, files, version everywhere, the command line started) | see Windows above; [releasing](releasing.md) |
 | `check_shaders.py` | Compiles, links and draws the two OpenGL programs of the window on Mesa with no display (80 checks: the colour of each look, six model colours, a back face, the colour maps). It says SKIPPED and exits 0 where there is no `libEGL.so.1` (2 with `--require`), and cannot say how a real GPU or driver behaves | Linux with Mesa's EGL |
 | `make_status.py`, `readme_images.py`, `make_wordmark.py` | Build the Status section of the README, `doc/status.md` and the pictures from `doc/status.json`; `--check` fails when they are out of date. `make_wordmark.py` writes `wordmark.json` (the outlines of the digits), only when a digit changes | standard library; `fonttools` for the wordmark |
 | `make_parts.py`, `verify_step.py` | CAD-like test parts (crossing holes, free-form walls, cavities: `hollow`, `hollow2`, `captive`, `thin`, `nested`, `knife`), and the check of a STEP file against its STL in OpenCASCADE: `--aligned` holds planes, cylinders, cones and tori to 1e-11 (the axes of free-form walls, left as fitted, at 1e-6); `--solids N` and `--voids N`; `--timing`. It judges about 190,000 faces (the model A: 204 s and 3.4 GB, the model E 82 s and 1.6 GB), so run it through a wrapper that limits the load on a shared machine; the comparison of how exactly the directions are parallel or perpendicular grows with the square of the number of faces and is **skipped, and says so**, above about 31,000 distinct directions | `cadquery-ocp`, `numpy` |

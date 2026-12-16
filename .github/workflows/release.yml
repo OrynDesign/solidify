@@ -1,0 +1,174 @@
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
+
+# The release: one package for each system, made by the scripts of the repository (they run on a
+# computer too), checked, and, for a tag vX.Y.Z or vX.Y.Z-rcN, a DRAFT release that holds them.
+# Nothing is published: the maintainer publishes the draft. Started by hand (Actions > release >
+# Run workflow) it only builds and keeps the files as artifacts of the run: a trial. macOS
+# minutes cost ten times those of Linux (the repository is private): `only` picks one system.
+# The artifacts are replaced when a job runs again (`overwrite`), so that Re-run all jobs works.
+# See doc/releasing.md.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "The system to build in this trial"
+        type: choice
+        options: [all, windows, linux, macos]
+        default: all
+
+permissions:
+  contents: read
+
+# Two runs on the same tag would race for the same release.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The tag must be the version of the workspace (v0.1.0-rc1 is a pre-release of 0.1.0), before any
+  # minute of Windows or macOS is spent.
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.info.outputs.version }}
+      prerelease: ${{ steps.info.outputs.prerelease }}
+      notes: ${{ steps.info.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: info
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: python3 scripts/release_check.py tag $TAG | tee -a "$GITHUB_OUTPUT"
+
+  windows:
+    needs: check
+    if: github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == 'windows'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1" # the messages of the script come in order with those of cargo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build and pack
+        run: python scripts/package_windows.py
+      - name: Check the package
+        run: python scripts/release_check.py package --run dist/windows/*.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: solidify-windows
+          path: |
+            dist/windows/*.zip
+            dist/windows/*.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  # A program needs the glibc of the machine that built it: the package is built in an AlmaLinux 8 container
+  # (glibc 2.28), so that it runs on RHEL, Alma and Rocky 8 and 9, Debian 10 and later, Ubuntu 20.04 and later
+  # and Fedora, whatever the image of the runner (GitHub retires its old ones). The same steps are in ci.yml
+  # (package-linux): change both.
+  linux:
+    needs: check
+    if: github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == 'linux'
+    runs-on: ubuntu-24.04
+    container: almalinux:8
+    timeout-minutes: 60
+    steps:
+      # git first: the checkout is then a real clone and the window holds the commit it was built from
+      - name: Packages of the container
+        run: dnf install -y git gcc python3 tar gzip xz curl file gawk
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup show active-toolchain || rustup toolchain install
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Build and pack
+        run: scripts/package-linux.sh --max-glibc 2.28
+      - name: Check the package
+        run: python3 scripts/release_check.py package --run dist/linux/*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: solidify-linux
+          path: |
+            dist/linux/*.tar.gz
+            dist/linux/*.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  # Apple silicon runner; the script builds both architectures and joins them (the universal package).
+  macos:
+    needs: check
+    if: github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == 'macos'
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build and pack
+        run: scripts/package-macos.sh
+      - name: Check the package
+        run: python3 scripts/release_check.py package --run dist/macos/*.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: solidify-macos
+          path: |
+            dist/macos/*.zip
+            dist/macos/*.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  # The draft release, for a tag only. This is the one job that may write to the repository.
+  release:
+    needs: [check, windows, linux, macos]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: solidify-*
+          merge-multiple: true
+          path: dist
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.check.outputs.prerelease }}
+          NOTES: ${{ needs.check.outputs.notes }}
+        run: |
+          cd dist
+          sha256sum -c ./*.sha256
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::there is a release for $TAG already: delete it (and its draft) to run this again"
+            exit 1
+          fi
+          flags=(--draft --verify-tag --title "Solidify ${TAG#v}")
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          if [ -n "$NOTES" ]; then flags+=(--notes-file "../$NOTES"); else flags+=(--generate-notes); fi
+          gh release create "$TAG" "${flags[@]}" ./*.zip ./*.tar.gz ./*.sha256

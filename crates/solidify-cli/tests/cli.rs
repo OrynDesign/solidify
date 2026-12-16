@@ -1622,6 +1622,12 @@ fn s(path: &std::path::Path) -> &str {
     path.to_str().unwrap()
 }
 
+/// The text with `/` in the place of the separators of the paths: the program prints the separator of
+/// the system (`rep\a.report.json` on Windows, and `rep\\a.report.json` inside a JSON file).
+fn slashes(text: &str) -> String {
+    text.replace("\\\\", "/").replace('\\', "/")
+}
+
 /// The row of the table (or the line) that mentions `name`, whole.
 fn row<'a>(stdout: &'a str, name: &str) -> &'a str {
     stdout
@@ -2327,10 +2333,14 @@ fn a_batch_writes_a_face_report_per_converted_model_that_is_the_one_made_alone()
 
     // The summary says where each report is, and that there is none where there is none.
     let json = std::fs::read_to_string(dir.join("sum.json")).unwrap();
-    assert_eq!(json.matches("\"face_report\": \"rep/").count(), 5, "{json}");
+    assert_eq!(
+        slashes(&json).matches("\"face_report\": \"rep/").count(),
+        5,
+        "{json}"
+    );
     assert_eq!(json.matches("\"face_report\": null").count(), 2, "{json}");
     assert!(
-        stdout.contains("-> models/a.step, rep/a.report.json"),
+        slashes(&stdout).contains("-> models/a.step, rep/a.report.json"),
         "{stdout}"
     );
 }
@@ -2423,7 +2433,7 @@ fn a_report_that_exists_is_not_replaced_without_overwrite() {
     );
     assert!(row(&stdout, "a.stl").contains("exists"), "{stdout}");
     assert!(
-        row(&stdout, "a.stl").contains("rep/a.report.json already exists"),
+        slashes(row(&stdout, "a.stl")).contains("rep/a.report.json already exists"),
         "{stdout}"
     );
     assert!(dir.join("models/b.step").is_file() && dir.join("rep/b.report.json").is_file());
