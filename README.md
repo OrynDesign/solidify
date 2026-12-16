@@ -144,15 +144,17 @@ Goals, not commitments, in stages and not in dates. The detail is in [the roadma
 The repository holds no model: you test a change against a **models database** of your own, a folder or a private git
 repository with STEP and STL files that you may use ([Models and checks](doc/models.md)).
 
-1. Clone the repository and build it ([Build from source](#build-from-source)). For the checks that use OpenCASCADE:
-   `python3 -m venv venv && venv/bin/pip install cadquery-ocp numpy` ([Building from source](doc/building.md)).
-2. Get a database: your own, or `venv/bin/python scripts/make_starter_db.py DIR` (parts made from nothing).
+1. Clone the repository and build it ([Build from source](#build-from-source)). The checks that use OpenCASCADE need Python 3.8
+   or later: `python3 -m venv venv && venv/bin/pip install cadquery-ocp numpy fonttools`
+   ([the scripts](doc/building.md#tools-in-scripts); the commands below use that `venv/bin/python`).
+2. Get a database: your own, or `venv/bin/python scripts/make_starter_db.py DIR` (parts made from nothing; with the program as
+   it is two of its checks fail, a known limit, see [Models and checks](doc/models.md#the-starter-database)).
 3. Name it: `export SOLIDIFY_MODELS=DIR` (a folder; the Python scripts also take `--models FOLDER_OR_GIT_URL`).
 4. `cargo test -p solidify-core -p solidify-cli` (what needs models skips without a database), then
    `venv/bin/python scripts/check_suite.py --bin target/release/solidify`: OpenCASCADE judges every result within the
    declared tolerances.
-5. Compare before and after: `scripts/check_golden.py --bin ... --out before.json` on the program as it is, then
-   `--compare before.json` once it is changed; nothing may be WORSE.
+5. Compare before and after: `venv/bin/python scripts/check_golden.py --bin target/release/solidify --out before.json` on the
+   program as it is, then `--compare before.json` once it is changed; nothing may be WORSE.
 6. Optional: build a kit for the Fusion probe from your database
    (`venv/bin/python scripts/kit/build_kit.py --models DIR --out kit --program ours=target/release/solidify`) and run it in
    Fusion on your own computer ([Kits](doc/kits.md)).

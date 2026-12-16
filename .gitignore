@@ -32,6 +32,13 @@
 *.iges
 *.igs
 
+# --- Files that the checks of doc/models.md write in the folder where they run --------------------------------
+# (the virtual environment of the scripts, a kit for the Fusion probe, and the baseline of check_golden.py, which holds names of models)
+/venv/
+/kit/
+/golden.json
+/before.json
+
 # --- Logs, profiling and coverage ------------------------------------------
 *.log
 perf.data*
