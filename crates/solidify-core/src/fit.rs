@@ -21,7 +21,7 @@
 //!   facets face the way it does, and is fitted again when it has grown by half.
 //! * **What is judged where.** The vertices inside a face are put on its surface by the
 //!   tessellator; those on an edge are put on the exporter's own approximation of the curve the
-//!   two surfaces make, and are off both by more (the model E: 1e-3 on a fillet of 0.3 mm). So
+//!   two surfaces make, and are off both by more (a part with thin fillets: 1e-3 on a fillet of 0.3 mm). So
 //!   the corners that are on the boundary of the group may be off by the limit of the boundary
 //!   ([`crate::chords::boundary_limit`]), the ones inside it by the tolerance of the model.
 //! * **Plausible only.** A thin strip of a wall is fitted by a torus of any radius, and a patch
@@ -73,7 +73,7 @@ const PRESCREEN: f64 = 0.15;
 /// A sphere or a torus is dropped as soon as it is fitted when the median corner of its patch is more than this many
 /// limits off it, and the robust fits that follow are not made. A fit is kept when [`MIN_SHARE`] of the corners end
 /// within one limit, and those fits (they leave out what is three medians off) bring a median down by a factor of five
-/// at the most: 99.9% of the fits that took a neighbourhood in the 46 truth parts had it within five limits at first. The
+/// at the most: 99.9% of the fits that took a neighbourhood in the reference CAD parts had it within five limits at first. The
 /// neighbourhoods that no family takes are most of the work of a search, and the sphere and the torus are the last two
 /// families that each of them pays for.
 const FIRST_MEDIAN_LIMITS: f64 = 5.0;
@@ -81,14 +81,14 @@ const FIRST_MEDIAN_LIMITS: f64 = 5.0;
 /// first, and in the small neighbourhood (taken across the end of a surface, with corners of the next one that pull the
 /// first fit off for ten limits and more) a cylinder is not judged at all by its first fit. A cone is never judged so: its
 /// first fit is the rough one that [`polish_cone`] finishes, and judged with the others the search went on to cones so small
-/// that the faces round them failed the fidelity check of a model of the corpus.
+/// that the faces round them failed the fidelity check of a reference model.
 const FIRST_MEDIAN_LIMITS_CYLINDER: f64 = 8.0;
 /// A surface must take at least this many triangles to be one.
 pub(crate) const MIN_TRIANGLES: usize = 8;
 /// A facet lies inside its surface by at most this fraction of the radius (the sag of a facet
 /// that spans about sixty degrees; `bands.rs` takes a fourth for its cylinders). The volume of a
 /// face is that of the true surface and not that of its facets: three tori of 24 facets each and
-/// four cylinders of the model D put its volume and area 4.2e-3 off the STL's at a fourth of
+/// four cylinders of a part with slots put its volume and area 4.2e-3 off the STL's at a fourth of
 /// the radius, and 2e-4 and 1e-4 at a twentieth (OpenCASCADE, `verify_step.py`: the limit is 1e-3).
 const MAX_SAG: f64 = 0.05;
 /// A seed surface has at least this share of the corners of its neighbourhood within the limit.
@@ -104,7 +104,7 @@ const FACING: f64 = 0.94;
 /// The smallest radius of anything, as a multiple of the boundary limit of the model
 /// ([`crate::precision::boundary_limit`]: a share of its diagonal, so the radius follows the size of the part and
 /// not a unit). Fifty of them is the twentieth of a millimetre that a designer draws, at the 33 mm of the
-/// model F where the limit is a thousandth; a radius of fewer limits is a ring of chords that the limit
+/// small part with tori where the limit is a thousandth; a radius of fewer limits is a ring of chords that the limit
 /// cannot tell from the facets of a plane.
 const MIN_RADIUS_LIMITS: f64 = 50.0;
 /// Up to this many steps of the least squares fit.
@@ -139,11 +139,11 @@ const FIT_CORNERS_PER_NUMBER: usize = 4;
 const POLISH_STEPS: usize = 200;
 const POLISH_ROUNDS: usize = 4;
 /// The median corner of a face is within this many tolerances of its surface. The corners that an
-/// exporter puts off it, on the edge it shares with another surface, are a few tolerances off (model G 1.5 to
-/// 4, model F 1.7 to 3) and are a minority of a face. A strip one facet wide has nothing but corners on
+/// exporter puts off it, on the edge it shares with another surface, are a few tolerances off (part A 1.5 to
+/// 4, part B 1.7 to 3) and are a minority of a face. A strip one facet wide has nothing but corners on
 /// its edges and none inside to judge, so the limit of the boundary alone lets it be a piece of anything
 /// smooth: a row of the facets of a sphere is a cone to within a thousandth of a millimetre, a hundred
-/// tolerances. The fits of the real models have a median of 5.4 tolerances at most, those of the rows
+/// tolerances. The fits of the reference models have a median of 5.4 tolerances at most, those of the rows
 /// of a sphere 24 at least.
 const TYPICAL: f64 = 3.0 * INTERIOR;
 /// A fillet turns by at least this angle about its axis, and a profile arc spans at least this
@@ -194,9 +194,9 @@ const MIN_SEEDS_TRIED: f64 = 0.5;
 /// A search that is out of work while it is `sparse` (on course to be dropped at half of its work, so that the second half
 /// made one look per seed) and has nevertheless been through [`MIN_SEEDS_TRIED`] of its seeds is given `EXTENSION` times its
 /// work, once, and goes on as it was: the seeds that it did not reach are what that work is for (the six such files of the
-/// 46 parts are through all of them in at most twice the work). The file that comes of it is kept only where it is clearly
+/// reference parts are through all of them in at most twice the work). The file that comes of it is kept only where it is clearly
 /// better than the one without (`Solid::brep_all`). A search that was dropped is not given more: nothing tells the
-/// model E (through 0.31 of its seeds, 3.6 times the instructions for 26% fewer faces) from the fine parts that would gain.
+/// part with thin fillets (through 0.31 of its seeds, 3.6 times the instructions for 26% fewer faces) from the fine parts that would gain.
 /// Never in `--nurbs`, which is not `sparse`.
 const EXTENSION: u64 = 4;
 /// The extra work goes on only if the part of it that is judged, its first quarter or all of it where the round runs out of
@@ -2941,7 +2941,7 @@ impl Around {
 
 /// How far from the surface of a bigger piece the corners of a smaller one may be, in boundary limits, for the two to be
 /// tried as one surface. The pieces of one fillet that were found strip by strip are fits of a few facets each, whose
-/// numbers are only as good as a short arc lets them be: across 3,004 neighbouring pairs of the 46 truth parts (medium
+/// numbers are only as good as a short arc lets them be: across 3,004 neighbouring pairs of the reference CAD parts (medium
 /// mesh) the corners of the smaller of two pieces of one true face are 5 limits from the other's surface at the median and
 /// 10 at three in four, and those of two different faces 300 at the tenth part. The fit of the two together is what judges.
 const MERGE_SCREEN: f64 = 50.0;
@@ -4343,7 +4343,7 @@ mod tests {
         assert!(start(3_000).dried_up(31_000_000, 3_000 + 74));
         // Nothing before it to compare with: it goes on.
         assert!(!start(0).dried_up(52_500_000, 0));
-        // The part-31 at the fine mesh (762 triangles before, 2,221 in 21,400,000) goes on; the part-30 at the
+        // A part at the fine mesh (762 triangles before, 2,221 in 21,400,000) goes on; another part at the
         // medium mesh (4,554 before, 138 in 19,800,000) does not.
         assert!(!start(762).dried_up(51_400_000, 762 + 2_221));
         assert!(start(4_554).dried_up(49_800_000, 4_554 + 138));

@@ -136,7 +136,7 @@ pub(crate) fn centre(a: &Field, b: &Field, v: [f64; 3], r: f64, s: f64) -> Optio
         }
         // Newton's residual falls geometrically inside its basin: one that is not under STALL_RATIO of its first value after
         // STALL_STEPS steps is going round, and the rest of its 30 steps is the cost of most of the search (it changed no tube
-        // on the 46 truth parts at the medium mesh, the seven and the corpus; at the fine mesh one part gains two)
+        // on the reference CAD parts at the medium mesh and on the reference models; at the fine mesh one part gains two)
         let size = f.iter().fold(0.0f64, |m, x| m.max(x.abs()));
         if step == 0 {
             first = size;

@@ -55,7 +55,7 @@ const EDGE_POINTS: usize = 8;
 const DENSE_SAMPLES: usize = 12;
 /// A look with this many points to a side comes first: it costs a fifth of the dense one, which was most of what a patch
 /// cost, and a surface that is no farther from the facets than [`SAFE_OFF_MESH`] of the limit at these points is not put
-/// to the dense one (on the seven models the worst growth of the distance from three points to twelve was two and a half
+/// to the dense one (on the reference models the worst growth of the distance from three points to twelve was two and a half
 /// times; here it would have to be more than three).
 const QUICK_SAMPLES: usize = 5;
 const SAFE_OFF_MESH: f64 = 0.3;

@@ -18,7 +18,7 @@ use super::param::{align, area_spread, folds, lscm, pin_pair};
 use super::surface::BSplineSurface;
 use crate::Mesh;
 
-/// What a face of the STEP file costs on average (measured on the real-world models: 800 to 880).
+/// What a face of the STEP file costs on average (measured on the reference models: 800 to 880).
 pub const BYTES_PER_FACE: u64 = 850;
 /// What a control point costs in the file (a `CARTESIAN_POINT` and its place in the grid).
 pub const BYTES_PER_CONTROL_POINT: u64 = 92;

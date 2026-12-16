@@ -60,12 +60,12 @@ const MIN_CUT_EDGES: usize = 3;
 /// (`MIN_ACROSS_TURN_COS`), as the facets of a quarter round do, and crease away from the arc by at
 /// least 50 degrees (`MITRE_CREASE_COS`) somewhere on the chain. At the corner of a block whose top
 /// edges are rounded the facets across a mitre crease by 88 to 90 degrees at the far end; across
-/// the end of a torus or a dome they crease by one facet (12 degrees on the model C). Two cases are
+/// the end of a torus or a dome they crease by one facet (12 degrees on a part with tori). Two cases are
 /// left to triangles: a strip that goes on into the next one at a tangent (the arcs of the
-/// model F: creases under 5 degrees), where taking every chain across 8 flat faces or more took
+/// a small part with tori: creases under 5 degrees), where taking every chain across 8 flat faces or more took
 /// the strips of a dome and of a torus too (four tests of the repository, 63 more cylinders and 51
-/// more faces on the model E); and the mitre at a corner that turns by 45 degrees (the slots of the
-/// model D: 44 degrees), which `brep` takes back (the edge of the mitre has no length where
+/// more faces on a part with thin fillets); and the mitre at a corner that turns by 45 degrees (the slots of the
+/// a part with slots: 44 degrees), which `brep` takes back (the edge of the mitre has no length where
 /// three surfaces meet) after the arcs have moved the corners by a micron.
 const MIN_ACROSS_TURN_COS: f64 = 0.5;
 /// The cosine of 50 degrees: see [`MIN_ACROSS_TURN_COS`].
@@ -2299,7 +2299,7 @@ mod tests {
         use crate::testutil::{arc, revolution};
         use std::f64::consts::FRAC_PI_2;
         // A pin with a dome on it, and a pin with a rounded rim, their profiles in three facets
-        // (the model C has such tori): the facets across the end of a strip crease by one facet.
+        // (a part with tori has such ones): the facets across the end of a strip crease by one facet.
         let mut dome = vec![(0.0, 0.0), (6.0, 0.0)];
         dome.extend(arc((0.0, 14.0), 6.0, 0.0, FRAC_PI_2, 3));
         let mut rim = vec![(0.0, 0.0), (5.0, 0.0)];

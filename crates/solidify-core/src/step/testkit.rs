@@ -217,7 +217,7 @@ impl StepFile {
         // receiver takes the part along the axis out of it. The writer lends a plane the direction of
         // one of its edges (a plane does not care which way its reference points), which is
         // perpendicular to the normal as far as the corners of the face lie on the plane: 2.5e-9 on
-        // the plane faces of the model B. So the reference is read the way a receiver does: not
+        // the plane faces of a figure with many parallel planes. So the reference is read the way a receiver does: not
         // parallel, perpendicular to a millionth of a radian (a tenth of a micron over a face of a
         // hundred millimetres), and made exactly perpendicular here.
         assert!(
@@ -1011,7 +1011,7 @@ pub(crate) fn verify(file: &StepFile) -> Verified {
 }
 
 /// What the reader says of the faces on B-spline surfaces alone, for a file that has faces it cannot
-/// read yet (the real model F has tori that end in chords): every edge and every corner of those faces
+/// read yet (a real small part has tori that end in chords): every edge and every corner of those faces
 /// within the declared uncertainty of their surfaces, the sense of their loops, their area. The other
 /// faces, the shells and the volume are not looked at.
 pub(crate) fn verify_nurbs_faces(file: &StepFile) -> Verified {
@@ -1981,7 +1981,7 @@ fn revolved_volume(
     uncertainty: f64,
     traced: &[Vec<[f64; 3]>],
 ) -> f64 {
-    // A circle may be cut into arcs by the faces beside it (the bore of the model C is one circle of
+    // A circle may be cut into arcs by the faces beside it (the bore of a part with tori is one circle of
     // four arcs against its flat faces, and another that is whole): every arc counts for the angle
     // it goes, and what the face has is one circle or two.
     let same = |a: f64, b: f64| (a - b).abs() <= 1e-9 * (1.0 + a.abs().max(b.abs()));
@@ -2088,7 +2088,7 @@ mod tests {
     #[test]
     fn a_reference_that_is_perpendicular_to_a_millionth_of_a_radian_is_made_so() {
         // The writer lends a plane the direction of one of its edges: 2.5e-9 off perpendicular on the
-        // model B of the real-world models, which the schema allows (it asks for not parallel).
+        // figure with parallel planes, which the schema allows (it asks for not parallel).
         let placement = placement_with("1.,0.,2.5E-9");
         assert!(dot(placement.reference, placement.axis).abs() < 1e-15);
         assert!((length(placement.reference) - 1.0).abs() < 1e-15);
@@ -2139,7 +2139,7 @@ mod tests {
         let mut whole = arcs(0.0, TAU, 1);
         whole.extend(arcs(2.0, -TAU, 1));
         assert!((wall(&whole) - expected).abs() < 1e-9, "{}", wall(&whole));
-        // The top circle in four arcs, which is how the bore of the model C has its end against four flat
+        // The top circle in four arcs, which is how the bore of that part has its end against four flat
         // faces, listed first as the loop meets them...
         let mut cut = arcs(2.0, -TAU, 4);
         cut.extend(arcs(0.0, TAU, 1));

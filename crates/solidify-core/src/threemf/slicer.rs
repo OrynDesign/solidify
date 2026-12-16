@@ -29,7 +29,7 @@
 //! megabytes, the model is read as if it were not there.
 //!
 //! Only the format of PrusaSlicer's file was checked against its documented constants, and the
-//! one real file we have (Bambu Studio, `samples/real-world`) has a single normal part: the
+//! the one real file this layout was checked on (Bambu Studio) has a single normal part: the
 //! parts of other kinds in Bambu's and Orca's file are NOT checked against a real file.
 
 use std::collections::HashMap;

@@ -6289,7 +6289,7 @@ mod tests {
     #[test]
     fn a_cylinder_ends_in_chords_against_the_quad_of_a_fillet_and_in_an_ellipse_against_a_plane() {
         // A flat region of two triangles across the end of a cylinder, not square to its axis, is a facet
-        // of a fillet (the model E of the real-world models has dozens along the foot of a bore): the
+        // of a fillet (a part with thin fillets has dozens along the foot of a bore): the
         // edge between them is a chain of chords, which the chord rule judges. A bigger flat region is
         // a plane that cuts the cylinder along an ellipse, as before.
         let mut builder = MeshBuilder::new();
@@ -6333,7 +6333,7 @@ mod tests {
     fn two_surfaces_that_graze_one_another_have_no_crossing_curve() {
         // The neighbouring pieces of one fillet that fitting found meet at a few degrees: the corners
         // of the chain put on both of them slide along them, and the B-spline through them leaves the
-        // surfaces by tens of microns (model F: an edge tolerance of 0.068 on a face 0.3 across).
+        // surfaces by tens of microns (a small part with tori: an edge tolerance of 0.068 on a face 0.3 across).
         // Two surfaces that cross, as a hole across a cylinder does, make a large angle.
         let mut builder = MeshBuilder::new();
         for t in cube([0.0; 3], 10.0, false) {
@@ -6374,7 +6374,7 @@ mod tests {
     #[test]
     fn a_straight_edge_between_a_cone_and_a_curved_face_has_no_plane_to_correct_it() {
         // The conic of a cone and a plane is looked for where `other` is a flat face. With a curved
-        // face across (the model E, with fitting on: a cone beside a free-form wall along its axis)
+        // face across (a part with thin fillets, with fitting on: a cone beside a free-form wall along its axis)
         // `other` is no index of the planes, and reading it as one was an index out of bounds.
         let mut builder = MeshBuilder::new();
         for t in cube([0.0; 3], 10.0, false) {

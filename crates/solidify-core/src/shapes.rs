@@ -175,7 +175,7 @@ const ABSORB_FACET_TRIANGLES: usize = 2;
 /// The most that a chord against a loose unit may be off the cylinder, in tolerances, for the unit
 /// that has it to be taken in. The tolerance is the least that the result without fitting declares
 /// (see `Regions::budget`), which `brep` holds the chords of the faces to; the chords of the
-/// model F wall are a fifth to a full tolerance off, those of a flat wall that cuts a pin a
+/// wall of a small part with tori are a fifth to a full tolerance off, those of a flat wall that cuts a pin a
 /// hundred.
 const ABSORB_CHORD: f64 = 4.0;
 /// The most a flat region may span of the circle of the cylinder (radians: thirty degrees, as far
@@ -194,7 +194,7 @@ const ABSORB_SPAN: f64 = std::f64::consts::FRAC_PI_6;
 /// off the surface take it out again (below), and the units behind it with it.
 ///
 /// A wall meshed in quads has the thin triangles of a zigzag where another surface runs into it
-/// (the corner of a tab, where the rim fillets of the model F begin), and facets cut into more
+/// (the corner of a tab, where the rim fillets of a small part begin), and facets cut into more
 /// triangles than a quad: their corners are on the cylinder to a fraction of a micron, but no search
 /// takes them, because no circle starts them and the strips of facets end where the quads do, and
 /// the candidates of [`crate::fit`] that are made of what lies beside them stand between them and

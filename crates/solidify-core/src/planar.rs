@@ -70,7 +70,7 @@ const SLIVER_DISTANCE: f64 = 0.5;
 /// turns and moves a mesh in `f32` leaves every vertex off by the rounding at the size of the largest
 /// numbers, also those that end near the origin. Not more than two: the position battery collapses again (a sliver of
 /// 4e-5 beside a facet at 200 mm is taken into it). What is left is that this noise steps by a factor of two where the
-/// largest coordinate of an axis passes a power of two: a turn takes corpus-48 over such a step (3,787 faces, 1,468
+/// largest coordinate of an axis passes a power of two: a turn takes a part over such a step (3,787 faces, 1,468
 /// turned), and with six bounds it is 722 in every copy: a noise estimated without the steps is not built.
 const SLIVER_NOISE: f64 = 2.0;
 /// The noise of the numbers of a text file written with few digits, as a fraction of the step
