@@ -48,7 +48,7 @@ has 26,757 `#[test]` functions and 168 MB of recorded expected outputs.
 ## Ideas that came out of it
 
 - An independent STEP geometry checker of our own (the measures of finding 5, with margins 1.5 and 3.0 and the 1.0 mm line as "a
-  strict reader may refuse"), run on the model F and model E outputs, so that OpenCASCADE is not the only judge.
+  strict reader may refuse"), run on the clamp-like part and the large filleted part outputs, so that OpenCASCADE is not the only judge.
 - The canal-fillet hypothesis: fit the spine and radius of a recognised canal chain, build the rational (2, k) surface, count control
   points and deviation against the bicubic fit (`nurbs/study.rs` has the harness). Fusion has since opened non-rational and rational
   B-spline faces with and without `PCURVE`s.

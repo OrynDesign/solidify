@@ -1,5 +1,7 @@
 # Architecture
 
+> Local names in this page: model A is a sculpted articulated figure in a slicer 3MF (4 solids and 1 void); model B is a hull-shaped organic model whose coordinates are rounded to a micrometre; model C is a hollow part (3 solids and 1 void) with a thin slit; model D is a large part with a network of thin fillets; model E is a small bracket with counterbored and countersunk holes and a notch with a fillet; model F is a clamp-like part with a stepped arched bore and filleted tab rims. The models are not part of the repository: see [models.md](models.md).
+
 ## Layout
 
 ```text
@@ -10,8 +12,6 @@ rust-toolchain.toml     pinned Rust version (1.92.0) with clippy and rustfmt
 scripts/                tools and checks, in Python or shell (see below)
 .github/ISSUE_TEMPLATE/ the issue templates that go with the Help menu
 brand/                  the logo as the brand publishes it (the mark, two lockups)
-samples/real-world/     seven models from real projects (not ours: see its README for the licences) and the table of
-                        what the program makes of them
 crates/
   solidify-core/        library; two small dependencies, both for 3MF only (miniz_oxide, quick-xml)
     format.rs, error.rs, warning.rs, unit.rs   InputFormat/OutputFormat, Error, Warning (notices as data, not text), LengthUnit
@@ -146,7 +146,7 @@ what it leaves out is `Warning::SkippedObjects`. What each format reads and does
   faces, box, volume and area of the STL. `make_3mf_slicers.py` writes 14 packages in the layouts of the slicers and
   `solidify info` is run over them against a promise for each; the same layouts are built in code in
   `threemf/slicer_tests.rs`. A 199,080-triangle OBJ reads in 0.15 s. The one real file from a slicer is
-  `model-b.3mf`.
+  model A.
 
 ## Tolerance, digits and position
 
@@ -238,7 +238,7 @@ budget on a small machine.
   finds something but the repair changes nothing.
 - **Caps are cut, never moved** (`cut_caps`): a cap is a triangle whose area is at most `DEGENERATE_RATIO` of the square of its
   longest side; a strip of caps is cut from its end (`CAP_ROUNDS` = 64), and a cap that waits for a triangle that a hole lacks is
-  cut after `fill_holes`. Caps are counted among the zero-area triangles removed. Found with the model A.
+  cut after `fill_holes`. Caps are counted among the zero-area triangles removed. Found with model B.
 - **Order.** The cap cut and `remove_duplicates` alternate at most three times; `fill_holes` used to close a hole of three corners
   with its own twin (a flat shell of no volume), so `repair_mesh` takes out the pairs that the fill made and closes the holes
   again, at most three times. `orient_shells` turns the pieces by the rule of the export, from the outside in, with the containers
@@ -274,7 +274,7 @@ The note is [voids-design.md](design/voids-design.md); how the rule reads is in
   ever wrong, the one place is `write_solids` of the writer (the flag, and which way the cavity shell faces) and two lines of the test
   reader.
 - **Not done:** a faster test than one winding number per cavity (a ray cast on a grid) if a file with hundreds of cavities turns up.
-  A hollow block opens in Fusion as one body with the cavity; the model C stays a surface body (the slit is a void 0.0105 mm thick at its
+  A hollow block opens in Fusion as one body with the cavity; model C stays a surface body (the slit is a void 0.0105 mm thick at its
   thick end and a knife edge at the other, against the 1.2e-3 mm that the file declares as its uncertainty): an open question, not blocking.
 
 ## STEP export
@@ -321,9 +321,8 @@ side of it meet.
 - **Uncertainty.** The file declares `1.E-07` in its unit, unless the measured deviation is larger: a vertex shared by four or more
   faces cannot lie exactly on all their planes with `f32` noise, so the file then declares four times the largest distance of a
   corner or an edge from the surfaces it bounds (`Brep::deviation`) **and of the end vertices of circles and free-form curves from
-  their curves** (`edge_mismatch`). A face whose edges are chords adds how far a chord is from the surfaces it bounds (the
-  model E declares 5.6e-3 mm), and a file with chords keeps seven decimals at least in its positions (`CHORD_POSITION_UNCERTAINTY`):
-  at six, three thin triangles of the model E were no valid faces for OpenCASCADE. The deviation of M4 (the move of every corner
+  their curves** (`edge_mismatch`). A face whose edges are chords adds how far a chord is from the surfaces it bounds (model D declares 5.6e-3 mm), and a file with chords keeps seven decimals at least in its positions (`CHORD_POSITION_UNCERTAINTY`):
+  at six, three thin triangles of model D were no valid faces for OpenCASCADE. The deviation of M4 (the move of every corner
   node and the distance of every other vertex from its surfaces) is **another number** and is only reported. A circle that is an
   arc of a torus whose minor radius is larger than its major one is measured along that arc only: all round it the far half made
   the file declare 16 mm for a plate of 60 mm and an invalid solid in OpenCASCADE.
@@ -365,7 +364,7 @@ hours old, that a killed run left; the temporary files of the writes in flight a
    declared uncertainty) and refuses corrupted files; it fails a void written the wrong way round, which OpenCASCADE cannot judge.
 2. `scripts/verify_step.py` reads the file with **OpenCASCADE** and compares it with the STL: valid solid, only the expected
    surface kinds, the same bounding box, volume and area in every unit, and the number of faces, solids and cavities when told
-   (`--faces`, `--solids`, `--voids`). It judges the model A (192,690 faces) in about 200 s and 3.4 GB; its one quadratic loop,
+   (`--faces`, `--solids`, `--voids`). It judges model B (192,690 faces) in about 200 s and 3.4 GB; its one quadratic loop,
    over the pairs of directions, is exact up to about 31,000 distinct directions and says "skipped" above it. With curved
    surfaces the match is looser: a true surface is rounder than the facets whose corners lie on it, by the sagitta of a facet
    (1.25e-3 of the radius for 0.1 radian).
@@ -392,16 +391,16 @@ The maintainer's order for the output was "make the `.step` file as light as pos
   thousandth of the declared uncertainty; an uncertainty that covers the end vertices of circles and curves. **`StepOptions::compact`
   is the default** (`ExportOptions::compact`, `batch::Options::compact`; `convert --no-compact` turns it off, the window has no
   setting): `polyline_edges` writes a straight edge as a `POLYLINE` and `omit_plane_reference` ends the placement of a plane with
-  `$`. The seven real models are 12% (model G) to 21.5% (the model E) smaller, 20.3% in all; OpenCASCADE reads each such edge as a
+  `$`. The seven real models are 12% (model E) to 21.5% (model D) smaller, 20.3% in all; OpenCASCADE reads each such edge as a
   B-spline of degree 1 (`verify_step.py` calls them polylines). Fusion opens such files (one solid, the right volume, chamfer and
   fillet work).
 - **Studied and not built.** The test was "lighter is worthless if Fusion cannot open the result as an editable solid": a zipped
-  STEP (`.stpZ`, 22.7% of the model A) is **closed** (Fusion does not open it); AP242 tessellated is a mesh that cannot share a
+  STEP (`.stpZ`, 22.7% of model B) is **closed** (Fusion does not open it); AP242 tessellated is a mesh that cannot share a
   shell with B-rep faces; `FACETED_BREP` is not read by OpenCASCADE; `FACE_SURFACE` with `POLY_LOOP` is heavier than the default
   wherever the recognition works.
 - **B-spline patches:** `convert --nurbs[=TOL]` (off by default, a single model) writes the smooth patches that a bicubic
   B-spline surface follows within TOL as faces on such surfaces, with a B-spline curve where a flat face cuts a patch. Fusion opens
-  B-spline faces with and without `PCURVE`s and the model F files with B-spline edge curves.
+  B-spline faces with and without `PCURVE`s and model F files with B-spline edge curves.
 
 ## Technology choices
 
@@ -700,8 +699,8 @@ the march of the bands (points are found in a grid of cells, the profile is chec
 points have doubled, and a march that failed marks what it has been over), and the alignment (directions are found through a hash of
 their cell and lines through a hash of where they cross a plane).
 
-The seven real models of `samples/real-world/` are in [its README](../samples/real-world/README.md) (faces by kind, the share of
-the triangles that are in a real face, the size of the STEP file, time and memory). Executables (release): `solidify.exe` 0.62 MB,
+`scripts/real_world_report.py` measures a models database (faces by kind, the share of the triangles that are in a real face, the
+size of the STEP file, time and memory). Executables (release): `solidify.exe` 0.62 MB,
 `solidify-gui.exe` about 7.3 MB.
 
 ## Conversion strategy
@@ -730,9 +729,12 @@ Windows 11 PC, where it installed Rust and the Build Tools.
 
 ## Testing
 
-`cargo test --workspace` runs the tests: on Linux (AlmaLinux 8, no display) 1,198 passed, 0 failed and 28 ignored (2026-11-22). The
-ignored ones are the real-model tests, run on request (`cargo test -p solidify-core --release -- --ignored real_`: the model C and the
-Model B as `BREP_WITH_VOIDS`, the real Bambu file, the survey of the free-form regions and the B-spline patches). The scripts have
+`cargo test --workspace` runs the tests, and needs no model: every test builds its own shapes, so a clone of the repository builds and tests with nothing else
+(on Linux, AlmaLinux 8, no display, 1,198 passed, 0 failed and 28 ignored on 2026-11-22, when some of them read the maintainer's models). The ignored ones that read models are run on
+request against a models database ([models](models.md)): `SOLIDIFY_MODELS=FOLDER cargo test -p solidify-core --release -- --ignored`; without the variable they print
+`skipped: SOLIDIFY_MODELS not set` and pass. They check what holds for any model: the solids and voids written and read back by the independent reader (model C and model A
+as `BREP_WITH_VOIDS` among the models they were first run on), the 3MF files of a slicer, the survey of the free-form regions and the B-spline patches
+(`-- --ignored real_ --nocapture --test-threads 1` for the diagnoses of `nurbs`). The scripts have
 their own tests (`python3 -m unittest discover -s scripts`; the `verify_step.py` ones need OpenCASCADE and are skipped without it),
 `scripts/test_linux_scripts.sh` checks the Linux scripts on dummy files and `scripts/check_shaders.py` draws both OpenGL programs
 on Mesa with no display. The tests are unit tests next to the code, with these tools:
@@ -755,5 +757,4 @@ on Mesa with no display. The tests are unit tests next to the code, with these t
   view. The OpenGL drawing itself, the native dialogs and the real launch of a file manager have no test. `preview.rs` is a small
   software renderer that writes PPM pictures to judge the layout (`SOLIDIFY_PREVIEW_DIR=dir cargo test -p solidify-gui
   render_previews -- --ignored`); the 3D view is a disc where the model would be.
-- **Regression rule:** the 88 conversions judged by OpenCASCADE (44 parts in two modes) and `tests/real_world.rs` (model G at 100 faces
-  or less) must not change; a test is written for every fix and fails without it.
+- **Regression rule:** the 88 conversions judged by OpenCASCADE (44 parts in two modes) must not change, and on a models database `scripts/check_golden.py --compare` must find nothing WORSE than the run before; a test is written for every fix and fails without it.

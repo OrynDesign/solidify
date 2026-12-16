@@ -289,7 +289,7 @@ STEP file are the same. The numbers are never scaled.
 
 **Verified** with files written by the project's own scripts (`scripts/make_3mf.py`, `make_obj.py`, `make_ply.py`,
 `make_3mf_slicers.py`: 14 packages in the layouts of the slicers), compared in OpenCASCADE. **One real file from a slicer**
-has been tried (the Bambu Studio 3MF of the maintainer, `samples/real-world/model-b.3mf`: 4 solids and a
+has been tried (the Bambu Studio 3MF of the maintainer, a sculpted figure: 4 solids and a
 void); what is said about PrusaSlicer, Cura and the other Bambu Studio and OrcaSlicer parts comes from the programs' sources
 and documentation, and the real files that would settle it are listed in [the audit](design/3mf-audit.md). No file from a
 scanner, a CAD program or a mesh program has been tried, and none has been opened in Fusion through 3MF, OBJ or PLY.
@@ -429,7 +429,7 @@ digits, `%.4f` four decimals, and every vertex then lies off the surface of the 
 more than the rounding of an `f32` for a flat face not square to the axes. Solidify counts the digits when it reads the
 file and recognises the solid with a tolerance that follows them, kept only when it builds **at most 80% of the faces** of
 the plain one and no vertex lies farther from its faces than that tolerance; a binary file whose numbers were all rounded to
-a decimal step (the model A: a micrometre) is read like one with few digits. How:
+a decimal step (the organic hull model: a micrometre) is read like one with few digits. How:
 [How it works](how-it-works.md).
 
 **Where it stops.** It works from **six significant digits (`%g`) or four decimals (`%.4f`)** (the tilted bracket of
@@ -541,8 +541,8 @@ The model must be a **closed surface**. Solidify checks it right after reading a
 Any combination of the faults is repaired. The repair was checked in OpenCASCADE on CAD-like parts damaged in every way; it
 was not opened in Fusion, and none of the maintainer's own damaged files was tried.
 
-**Hollow parts.** `model-c.stl` (3 solids and a void) and `model-b.3mf` (4 solids and a void) of
-[`samples/real-world/`](../samples/real-world/README.md) convert for this reason. The rule is the one a slicer applies: a
+**Hollow parts.** The thin-slit part (3 solids and a void) and the sculpted figure (4 solids and a void) of
+the maintainer's reference models convert for this reason. The rule is the one a slicer applies: a
 piece that faces outwards is a solid, a piece that faces inwards inside a solid is a cavity of it, and a piece inside a
 cavity is a solid of its own; where the file is ambiguous the way the pieces face decides, so three nested pieces that all
 face outwards stay three solids that overlap. A cube of 10 with a cube of 4 inside it that faces inwards:
@@ -557,7 +557,7 @@ Wrote hollow.step: 1 solid(s) and 1 void(s), 12 faces (12 planar), 24 edges, 16 
 result "Solids: 4. Voids: 1.", a row of the queue ", voids N"). A cavity that touches the wall, pokes through it or overlaps
 another cavity needs a boolean operation and is refused with the reason. A closed piece that faces inwards and lies in no
 solid is a flipped part: the repair turns it around (`warning: repair: 12 triangles turned around to face outwards`), and
-with `--no-repair` it is refused. In Fusion a hollow block opens as one body with the cavity; the model C opens as solids and a
+with `--no-repair` it is refused. In Fusion a hollow block opens as one body with the cavity; the thin-slit part opens as solids and a
 surface body (a test model, not chased).
 
 An existing output file is never replaced unless you ask (`--overwrite`, or *Replace* in the window), the input file is

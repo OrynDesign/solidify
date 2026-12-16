@@ -1,13 +1,15 @@
 # The 3MF reader against the files that slicers write, and the position of text files
 
+> Local names in this page: model A is a sculpted articulated figure in a slicer 3MF (4 solids and 1 void). The models are not part of the repository: see [models.md](../models.md).
+
 An audit of the reader against the layouts that slicers write, prompted by the maintainer's own 3MF
-(`samples/real-world/model-b.3mf`, written by Bambu Studio), and the second thing the task asked for: the position of the
+(model A, written by Bambu Studio), and the second thing the task asked for: the position of the
 files whose numbers are text. Measured with the release command line and `cargo test`; what was NOT checked against a real file is said
 in each place.
 
 ## 1. How the audit was done
 
-The only real slicer file is the model B. For the others the layouts were written down from the public sources and documentation of the
+The only real slicer file is model A. For the others the layouts were written down from the public sources and documentation of the
 programs (PrusaSlicer's and OrcaSlicer's `3mf.cpp`, Cura's writer, the production extension) and written as small packages by
 `scripts/make_3mf_slicers.py`: 14 cases, each with the files its program puts around the model (settings, pictures, relationships,
 UUIDs) and each with a promise of what a reader must do. `python scripts/make_3mf_slicers.py OUT --check path/to/solidify` runs
@@ -52,7 +54,7 @@ hints") and a few lines in `threemf/mod.rs`. The words of the slicers are matche
 
 A mesh keeps its corners as `f32`, whose steps grow with the size of the number: 7.6e-6 at 100 mm, 1.5e-5 at 150, 6e-5 at 600. The
 recognition's tolerance follows the largest coordinate (4 ulp, `planar.rs`), so a part far from the origin is recognised from coarser
-numbers with a coarser tolerance. Four of the six real STL files sit 100 to 600 mm from the origin, and the model B is moved by the build
+numbers with a coarser tolerance. Four of the six real STL files sit 100 to 600 mm from the origin, and model A is moved by the build
 item before the rounding. Synthetic parts written as text (six decimals) read the old way (every number rounded to `f32` where it stands:
 what a binary file holds) and the new way:
 
@@ -71,7 +73,7 @@ counted at the size of the ORIGINAL numbers; the coordinates of the faces are wr
 of 12.3 mm at x = 600 within 2e-6 of the file's numbers; rounded to `f32` where it stood, up to 3e-5). The numbers of ASCII STL and PLY
 text are now parsed as `f64` and rounded once, which differs by one step of an `f32` in about one number of 10^9.
 
-**On the real models:** the six STL files are binary and not touched. The model B (item at 128, 128, 20 on the plate) is 154,970 faces
+**On the real models:** the six STL files are binary and not touched. Model A (item at 128, 128, 20 on the plate) is 154,970 faces
 with 588 planes read the old way and 155,389 with 210 read the new way; with its item moved to the origin it is 155,389 and 210 with
 either reader, so the result no longer depends on where the part sits. It is a free-form figure: what changes is only how many pairs of
 triangles pass for a plane (the tolerance is 3e-5 about its own origin against 6e-5 at the plate).
@@ -89,7 +91,7 @@ OpenCASCADE judged 20 files written with seven digits at two far places valid.
 
 ## 5. Not verified, and not done on purpose
 
-- **Only the Bambu Studio model B is a real 3MF.** Everything else about the slicers (modifiers, volumes and instances of PrusaSlicer, the
+- **Only the Bambu Studio model A is a real 3MF.** Everything else about the slicers (modifiers, volumes and instances of PrusaSlicer, the
   frame of Cura, the parts of Orca and Bambu Studio, negative parts, copies, items not printable) comes from the programs' sources and
   the 14 packages; a real file may differ in an id, a name or a unit the sources do not show. In particular that the `id` of a `<part>`
   in `model_settings.config` is the id of the mesh object that the object's component points at (it is in the real file, where both are

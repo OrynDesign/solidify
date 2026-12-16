@@ -1,5 +1,7 @@
 # Changelog
 
+> Local names in this page: model A is a hull-shaped organic model whose coordinates are rounded to a micrometre; model B is a clamp-like part with a stepped arched bore and filleted tab rims; model C is a large part with a network of thin fillets; model D is a sculpted articulated figure in a slicer 3MF (4 solids and 1 void); model E is a small bracket with counterbored and countersunk holes and a notch with a fillet; model F is a hollow part (3 solids and 1 void) with a thin slit; `CAD part N` is a part of the maintainer's set of 46 CAD parts. The models are not part of the repository: see [models.md](models.md).
+
 One short entry per result, newest first: what is new for whoever uses the program. How well each part is verified is
 in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadmap).
 
@@ -27,7 +29,7 @@ in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadm
   and files with free-form faces are not done. On the 46 CAD parts of the truth bench (medium mesh) 10 files change and 36 are the same, with the same faces and the volume and area of the CAD's
   to 1e-5, and the declared uncertainty grows by 5% at most. In Fusion (report 29, 8 parts, the groups taken from the CAD): of the 737 tests compared 28 now work that failed and 10 now fail that
   worked (net +18); of the 57 tests that fail only on our file beside a group 17 work, of the 52 far from a group none changes; the groups that a reference tool builds from the file alone
-  give the same tests (report 30b: 1 of 119 different on the notch). With the file that the program writes (report 33) the part-01 has 3 tests fixed and none new, the part-46 2 and 1. See [the note](design/rounds-design.md#the-pieces-of-one-cylinder-or-cone-are-given-one-surface-unify-11-december).
+  give the same tests (report 30b: 1 of 119 different on the notch). With the file that the program writes (report 33) CAD part 1 has 3 tests fixed and none new, CAD part 2 2 and 1. See [the note](design/rounds-design.md#the-pieces-of-one-cylinder-or-cone-are-given-one-surface-unify-11-december).
 
 ## 2026-12-10
 
@@ -36,7 +38,7 @@ in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadm
   Fusion (kit 18). The file is built with and without them and the one with fewer faces is kept. On the 46 CAD parts of the truth bench (medium mesh) the faces go from 176,387 to 172,299 (-2.3%;
   25 parts change, none by more than 19 faces; -0.3% at the coarse mesh, -1.8% at the fine one) and the file declares at most 2.51e-4 of the diagonal (2.50e-4 before). In Fusion (report 18,
   17 of 37 parts, 1,982 tests that work on the CAD's own file, Fusion 2707.1.23) the tests that fail on our file and work on the CAD's go from 506 to 453 (-53: 74 fixed, 21 new). The two builds
-  cost no more CPU than the one before: the median of the 46 parts takes 0.87 of the instructions of the program without it, the model A 1.01 and the slowest part 1.15. See
+  cost no more CPU than the one before: the median of the 46 parts takes 0.87 of the instructions of the program without it, model A 1.01 and the slowest part 1.15. See
   [the note](design/rounds-design.md#facets-that-a-recognised-curved-face-leaves-loose-beside-it-enter-it-wide-absorb-9-december).
 
 ## 2026-12-09
@@ -51,7 +53,7 @@ in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadm
   straight chords that turn by 15 degrees or less, the run is now one cubic B-spline through its corners, kept only if it lies as near the surfaces as the file
   declares, is no longer than the chords by more than 5%, and leaves the outlines of both faces clear of themselves. On the 46 CAD parts of the truth bench (three
   meshes, 137 files) the faces are the same in every file, the declared uncertainty is not higher in any, and the 52 files that change are all valid in OpenCASCADE;
-  at the medium mesh the runs go from 210 to 21 and the edges fall by 0.5%. Of the seven real models only the model F changes (46 of its 123 runs, 3,087 edges to 2,976).
+  at the medium mesh the runs go from 210 to 21 and the edges fall by 0.5%. Of the seven real models only model B changes (46 of its 123 runs, 3,087 edges to 2,976).
   A chamfer in OpenCASCADE goes through only a little more often (139 chains: 2 to 3 at 1 mm, 11 to 13 at 0.2 mm); whether Fusion does better is not measured. See [the note](design/rounds-design.md).
 
 ## 2026-11-26
@@ -59,8 +61,8 @@ in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadm
 - **The conversion is faster, with the same files.** On the 88 models that were measured (the seven real ones, 35 of the dev half of the corpus and the 46 CAD
   parts of the truth bench at the medium mesh) the default conversion takes 25% fewer instructions and `--nurbs` 64% fewer, and every STEP file is the same
   byte for byte (but for the line with the name of the file and the time), with the same text on the screen and, in the default conversion, the same face report.
-  On one thread of the same machine, one after the other: the model A takes 4.5 s instead of 6.8 s, the model E 3.6 s instead of 5.8 s, and the part-30 with
-  `--nurbs` 28 s instead of 52 s (the model B with `--nurbs`: 642 G instructions instead of 2,210 G). Nothing that is computed was changed: what was
+  On one thread of the same machine, one after the other: model A takes 4.5 s instead of 6.8 s, model C 3.6 s instead of 5.8 s, and CAD part 3 with
+  `--nurbs` 28 s instead of 52 s (model D with `--nurbs`: 642 G instructions instead of 2,210 G). Nothing that is computed was changed: what was
   computed twice (the basis of a B-spline surface at the point that the search has just accepted, the axis of a surface at every point of a fit) or whose result
   nothing reads (the nearest point of the surface for the points that cannot raise the two numbers that the check reads, the plane of a seed that nothing joined, the plane fitted again to the same triangles) is
   no longer computed, and a few loops are written out. What takes the time now: the search for blends (`--nurbs`, a fifth to two thirds of a conversion on the parts with fillets)
@@ -71,20 +73,20 @@ in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadm
   of the truth bench (medium mesh) the faces beside a joint that is a hundredth of a degree off or more go from 201 to 164, the share of faces expected to work in Press/Pull
   from 56.0% to 56.9%; 14 files change, none with more faces. Not tried in Fusion. See [the note](design/rounds-design.md).
 - **A search that finds nothing stops sooner.** The search by fitting gives up after ten million evaluations with no face found and keeps what it had, where it used to spend
-  its whole limit on a model with no surface to find: the model A and the model B take 0.81 and 0.76 of the CPU, the seven real models 0.89 and the dev half of the corpus 0.85,
+  its whole limit on a model with no surface to find: model A and model D take 0.81 and 0.76 of the CPU, the seven real models 0.89 and the dev half of the corpus 0.85,
   with the same files; the 138 meshes of the truth bench are the same files at 0.97 to 1.00 of the CPU.
 - **The pieces of one cylinder or torus become one face.** When the search finds a cylinder or a torus in two pieces that touch and one surface fits the
   corners of both, the program now writes one face (after the faces are made exact, and only where that leaves fewer faces), and the arcs of a step at the
   top of a peg count as one end of the cylinder, so that a peg with a stepped top is no longer refused. On the 46 CAD parts of the truth bench (medium mesh)
-  five files change: the part-16 goes from 716 to 166 faces (all its true faces) and the part-27 mounting from 1,930 to 1,480; the other 41 are the
+  five files change: CAD part 4 goes from 716 to 166 faces (all its true faces) and CAD part 5 from 1,930 to 1,480; the other 41 are the
   same. On the `test` half of the corpus one model goes from 367 to 136 faces. A joint of two splines on one part is a little further from tangent (0.040
   to 0.045 degrees). Not tried in Fusion. See [the note](design/rounds-design.md).
 - **A curved face that is too thin goes back to triangles alone.** A file with one curved face too thin for the uncertainty it declares was built again
   as a whole with the narrow cap of the chords, and every other curved face lost the wide one. Now only the thin face goes back to triangles, where that
   leaves fewer faces and declares no more uncertainty than the file built as before; a curved face is also no longer given back for the shape of its loops in a
   round in which a flat face goes back to triangles. On the 46 parts of the truth bench the files lose 2.5% of their faces (9.4% on the six that change: the deck panel 4,215 to 2,139,
-  the cable clip 10,021 to 6,525) and 47 more curved faces are found; one model of the `test` half goes from 31,476 to 29,910 faces. The price is exactness:
-  the new faces meet their neighbours with joints that are not tangent to a hundredth of a degree (the cable clip has 22 joints over that, 3 before), which
+  CAD part 6 10,021 to 6,525) and 47 more curved faces are found; one model of the `test` half goes from 31,476 to 29,910 faces. The price is exactness:
+  the new faces meet their neighbours with joints that are not tangent to a hundredth of a degree (CAD part 6 has 22 joints over that, 3 before), which
   Press/Pull in Fusion does not forgive (see the [status](status.md)). Not tried in Fusion. See [the note](design/rounds-design.md).
 - **`--nurbs` makes fewer faces of a free-form region.** When a region cannot be one B-spline surface the program cuts it into pieces, and the pieces
   that touch are now joined again wherever one surface holds the two: the edge between two surfaces fitted apart is a crease of up to a degree
@@ -98,17 +100,17 @@ in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadm
 - **Fillets, chamfers and bores that the mesh of a CAD gives with chords are kept wherever the part lies.** A curved face that ends against faces
   nothing recognised (a free-form blend) is the exact surface with straight chords for its edge, and the program gave it back to triangles when
   the chords were off by more than a limit that follows the largest coordinate of the part and not its size, so that a part within 20 mm of its
-  origin lost them (the thermistor holder of the truth bench: 1.2e-4 mm against chords of 1.8 to 2.7e-3). The cap is now twice 3.3e-5 of the size
+  origin lost them (CAD part 7 of the truth bench: 1.2e-4 mm against chords of 1.8 to 2.7e-3). The cap is now twice 3.3e-5 of the size
   of the part, as it already was far from the origin, unless that leaves a curved face thinner than sixteen of the uncertainties the file declares:
   then the file is built as before. On the 46 CAD parts of the truth bench (medium mesh) 18 parts change and none gets worse: true faces found
   74.1% to 75.6%, faces of the files 253,126 to 234,884, the largest declared uncertainty of a changed file 2.3e-4 of the diagonal (2.6e-4 at the coarse mesh). Not tried in Fusion:
-  the uncertainty a file declares is larger on the parts that change (the thermistor holder 7.2e-3 mm). See [the note](design/rounds-design.md#the-cap-of-a-chord-follows-the-size-of-the-part-not-where-it-lies).
+  the uncertainty a file declares is larger on the parts that change (CAD part 7 7.2e-3 mm). See [the note](design/rounds-design.md#the-cap-of-a-chord-follows-the-size-of-the-part-not-where-it-lies).
 
 ## 2026-11-23
 
 - **Fillets and rounds as tubes with `--nurbs`.** Where the loose facets between two recognised faces are the fillet or round of a ball
   of one radius, `convert --nurbs` writes one face on the tube of the ball (a B-spline surface) instead of a fit to the vertices,
-  and the contact curve of the ball as the edge where it can. The model F goes from 775 to 485 faces with nine tubes (radius 0.3
+  and the contact curve of the ball as the edge where it can. Model B goes from 775 to 485 faces with nine tubes (radius 0.3
   and 0.6), valid in OpenCASCADE, the declared uncertainty as before; the other models are as they were (a tube is not taken
   where it would raise the declared uncertainty). Without `--nurbs` the files are the same. Corners where three faces meet, rings
   and strips whose other face is itself loose stay triangles. See [the design note](design/nurbs-design.md).
@@ -122,11 +124,10 @@ in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadm
   `install.sh` creates the menu entry with the icon. There is no macOS package yet.
 - **Windows 11 25H2:** the numbers of the command line match the expected ones; the queue, the Deviation and Shapes maps,
   the scale at 125% and 150% and a batch run are Ok.
-- **Fusion opens the B-spline output.** Fusion 2706.1.17 opened the model F files with B-spline faces and B-spline edge
+- **Fusion opens the B-spline output.** Fusion 2706.1.17 opened model B files with B-spline faces and B-spline edge
   curves written by `--nurbs`: one solid each, chamfer, fillet and Press/Pull work on the B-spline edges and faces, no
-  warning, the volumes as expected. The default `fit` search gives true cylinders on the model F and reproduces model G well.
-  Still open: many fillets and curved faces of the real models stay triangles, and a 1 mm chamfer on a circular edge of the
-  model F fails in Fusion.
+  warning, the volumes as expected. The default `fit` search gives true cylinders on model B and reproduces model E well.
+  Still open: many fillets and curved faces of the real models stay triangles, and a 1 mm chamfer on a circular edge of model B fails in Fusion.
 
 ## 2026-11-19
 
@@ -142,7 +143,7 @@ in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadm
 
 - **`fit` is the default.** The search for surfaces among loose triangles runs by default in the library, the command
   line, the batch and the window; `convert --no-fit` turns it off. It adds faces and no uncertainty: it is kept only where
-  it leaves fewer faces and declares no more. Model G 91 to 76 faces, model F 5,390 to 2,055; a part of 7,000 to 14,000
+  it leaves fewer faces and declares no more. Model E 91 to 76 faces, model B 5,390 to 2,055; a part of 7,000 to 14,000
   triangles takes three to four times as long, a larger model the same time ([rounds](design/rounds-design.md)).
 - **Lighter files by default.** Polyline edges and planes without a reference direction are the default (`--no-compact`
   writes the usual entities): the seven real models are 20% smaller in all.
@@ -155,16 +156,16 @@ in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadm
   licence header, the About card shows it, and a contributor licence agreement is drafted (no lawyer has reviewed the
   texts) ([licensing](licensing.md)).
 - **Better recognition on the real models.** Arcs that end against flat faces, and cylinders that end in chords against
-  loose triangles and the quads of a fillet, are found; the model E declares at most 7.0e-3 mm.
+  loose triangles and the quads of a fillet, are found; model C declares at most 7.0e-3 mm.
 
 ## 2026-11-16
 
-The seven real models of the maintainer (`samples/real-world/`) showed that recognition is the weak part, that STEP files
+The seven real models of the maintainer showed that recognition is the weak part, that STEP files
 are far too heavy and that two models were refused. What came out of it:
 
 - **Solids with voids.** A closed piece that faces inwards inside a piece that faces outwards is a cavity, written as a
   `BREP_WITH_VOIDS`; a solid inside a cavity is one more solid. A cavity that touches, crosses or overlaps another shell is
-  refused with the reason. `model-c.stl` and `model-b.3mf`, which were refused, now convert. The
+  refused with the reason. Model F and model D, which were refused, now convert. The
   command line, the window and the Help report show the number of voids ([voids](design/voids-design.md)).
 - **3MF from slicers.** Modifiers, support blockers and enforcers, and items marked not printable, are left out and
   counted; a negative volume is refused by name; copies and objects of several parts are refused with their number
@@ -173,14 +174,14 @@ are far too heavy and that two models were refused. What came out of it:
   wherever it sits (a rounded box: 26 faces, where it was 8,510). A binary STL has no digits to read back and is not
   helped; a binary file rounded to a decimal step is read like the digits of a text file ([tolerance](design/tolerance-design.md)).
 - **Walls of real meshes.** Arcs that end against planes that cut them obliquely, countersinks that cut into a
-  counterbore, and the tips of small ovals: model G 503 to 91 faces ([walls](design/walls-design.md)).
+  counterbore, and the tips of small ovals: model E 503 to 91 faces ([walls](design/walls-design.md)).
 - **Chords.** A curved face whose boundary is no exact curve ends along straight chords inside the declared uncertainty (at
-  most 2e-3 mm): model F 8,716 to 5,390 faces ([rounds](design/rounds-design.md)).
+  most 2e-3 mm): model B 8,716 to 5,390 faces ([rounds](design/rounds-design.md)).
 - **A lighter STEP writer:** dense numbering, geometry that repeats written once, uncertainty that covers the ends of
   circles and curves; files 0.9% to 7.6% smaller on the same faces ([STEP size](design/step-size-design.md)).
 - **A library for B-spline patches** (`nurbs/`), the base of `--nurbs` ([nurbs](design/nurbs-design.md)).
 - **Settings > Reset settings...** asks in a card of the window instead of a native message box.
-- **Tools.** A faster `scripts/verify_step.py` that judges the model A (204 s, 3.4 GB), `scripts/real_world_report.py`
+- **Tools.** A faster `scripts/verify_step.py` that judges model A (204 s, 3.4 GB), `scripts/real_world_report.py`
   (the table of the seven models), `scripts/step_stats.py` (where the bytes of a STEP file go), `scripts/make_3mf_slicers.py`
   (14 slicer layouts) and six hollow parts in `scripts/make_parts.py`.
 - **Studied and not built:** a zipped output (Fusion does not open a `.stpZ`) and the AP242 tessellated forms

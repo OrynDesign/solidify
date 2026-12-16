@@ -1,18 +1,20 @@
 # Solids with voids (cavities): design note
 
+> Local names in this page: model A is a sculpted articulated figure in a slicer 3MF (4 solids and 1 void); model B is a hollow part (3 solids and 1 void) with a thin slit. The models are not part of the repository: see [models.md](../models.md).
+
 ## Why
 
-Two of the seven real models of `samples/real-world/` were refused for one reason, and it is not the 3MF format:
-`model-b.3mf` and `model-c.stl` both hold a closed piece that faces **inwards** inside a piece that faces outwards,
+Two of the seven reference models were refused for one reason, and it is not the 3MF format:
+model A and model B both hold a closed piece that faces **inwards** inside a piece that faces outwards,
 and the export said "1 of N shells face inwards while the others face outwards: cavities and flipped parts are not supported yet". A
 closed shell with a negative volume inside another is how a slicer or a CAD program writes a hollow part. The goal of the project is a
 STEP file that behaves in the CAD as if the CAD had written it, with no loss of information, so a cavity must become a cavity
 (`BREP_WITH_VOIDS`), not be dropped and not be refused.
 
-What the two files contain (measured): the model C has 4 shells (the body of 8,624 triangles, two posts, and a slit of 8 triangles, -0.0239
+What the two files contain (measured): model B has 4 shells (the body of 8,624 triangles, two posts, and a slit of 8 triangles, -0.0239
 mm3: a wedge 2.9 x 0.0105 x 3.5 mm, nothing at one edge and 0.0105 mm thick at the other, a knife edge, wholly inside the body, 0.007 mm
-from a wall); the model B has 5 (four pieces of the figure and a void of 486 triangles, -1.2265 mm3, 12.5 x 1.14 x 1.43 mm, 0.059 mm from
-the surface). The body of the model C and each post share exactly one vertex (a corner contact: counting by shared vertices gives 2 pieces,
+from a wall); model A has 5 (four pieces of the figure and a void of 486 triangles, -1.2265 mm3, 12.5 x 1.14 x 1.43 mm, 0.059 mm from
+the surface). The body of model B and each post share exactly one vertex (a corner contact: counting by shared vertices gives 2 pieces,
 by shared edges 4; the core counts by edges, and a cube that touches another at a corner has always converted to two valid solids). Both
 files have depth 1 at most.
 
@@ -53,7 +55,7 @@ Touching and crossing are checked only where the surfaces can meet (a cavity is 
 that shell has a box that meets the cavity's box). There the extreme vertices of the cavity along each axis and others spread through it
 are tested (at most 64, at least 6, as many as 4,000,000 triangle tests allow for the pair), and the vertices of the wall in the box of
 the cavity are tested against the cavity; a budget of 300 million triangle tests for the whole model cuts the samples down to the 6
-extremes, and to none after twice that. Measured (`solidify info`, which classifies twice): the model B 0.79 s against 0.72 s before; a
+extremes, and to none after twice that. Measured (`solidify info`, which classifies twice): model A 0.79 s against 0.72 s before; a
 sphere of 107,400 triangles with 500 cavities 9.2 s (57 s before the culling and the budget). What is left is one winding number per
 cavity against the shell around it (about 4 ms for 100,000 triangles); a faster test (a ray cast on a grid) is the next step if a file
 with hundreds of cavities turns up.
@@ -87,16 +89,16 @@ without voids is the same two entities as ever.
   The wedge, 0 to 0.01 mm thick over 3 mm, converts valid with the volume within 0.02%; far from the origin the corner solver moves the two
   corners of the knife edge by up to 8 tolerances along the edge. A hand-made ASCII file with few digits does collapse a wedge of 0.01 mm:
   the tolerance that follows the digits is larger than it.
-- **The real files:** the model C converts to 3 solids and 1 void (OpenCASCADE: valid, the whole volume 16,817.401 against the mesh's 16,818.680,
-  8e-5); the model B to 4 solids and 1 void (valid, volume 1.6e-7 from the mesh's, the cavity -1.226463 against -1.226460; OpenCASCADE takes
-  159 s and 3.4 GB on it). The size of the model B's file is the size of its faces (organic), not of the cavity. Both are read back by the
+- **The real files:** model B converts to 3 solids and 1 void (OpenCASCADE: valid, the whole volume 16,817.401 against the mesh's 16,818.680,
+  8e-5); model A to 4 solids and 1 void (valid, volume 1.6e-7 from the mesh's, the cavity -1.226463 against -1.226460; OpenCASCADE takes
+  159 s and 3.4 GB on it). The size of model A's file is the size of its faces (organic), not of the cavity. Both are read back by the
   independent reader (ignored tests: `cargo test -p solidify-core -- --ignored real_`), which needed two of its strict checks (the loop of
   a plane against its normal, the seam of a torus) to allow for the uncertainty the file declares: real meshes are noisier than the
   synthetic parts. Models without cavities are untouched (96 conversions byte for byte, the 88 regression conversions no difference).
-- **Fusion (the maintainer):** a hollow block opens as one body with the cavity, in both orientations of the cavity shell. The model C (a void
+- **Fusion (the maintainer):** a hollow block opens as one body with the cavity, in both orientations of the cavity shell. Model B (a void
   0.0105 mm thick against the declared uncertainty of 6.3e-4 mm at the time) opens as 4 bodies (one tiny) and the largest stays a *surface
   body* (1,917 faces in the file, 1,916 in Fusion; Stitch at 0.01 and 0.1 mm changes nothing; the shell is closed in the file and valid
-  in OpenCASCADE). Not chased: the model C is the sentinel model, opened again with each newer version.
+  in OpenCASCADE). Not chased: model B is the sentinel model, opened again with each newer version.
 
 ## The repair uses the same rule
 
