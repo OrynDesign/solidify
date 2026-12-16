@@ -33,7 +33,7 @@ recognised on, whose corners lie on it: volume and area to 1e-3, the box by the 
 
 What the 1e-3 is: the CHORD ERROR. A circle meshed in N segments has less area than the circle by
 2 pi^2 / (3 N^2): 1e-3 at 80 segments, 1e-2 at 25. A model with many recognised curved faces on a
-coarse mesh is therefore near the limit (the model A is at 9.9e-4) and the true surfaces may
+coarse mesh is therefore near the limit (a boat-shaped part with many curved faces is at 9.9e-4) and the true surfaces may
 legitimately differ from the facets by more. A failure of the volume or the area on such a model must
 be looked at (how many facets round each curved face, the deviation of the vertices in the face
 report, a radius that is a little off moves the volume as well), never ignored and never loosened to
@@ -188,7 +188,7 @@ def box_tolerance(want, curved_scale=None, unit=1.0):
     """How far the box of the result may be from the box of the STL, in mm. `want` is the box of the
     STL in mm, `unit` the mm of one unit of the STL. The noise of f32 numbers at the largest coordinate
     (NOISE_ULPS units in the last place there: 1.2e-4 mm at 604 mm, where 1.5e-7 of the value, 9.1e-5,
-    was too strict for model F), and never less than 1.5e-7 of that coordinate, which is all that a
+    was too strict for a part 600 mm from the origin), and never less than 1.5e-7 of that coordinate, which is all that a
     model near the origin needs (the file holds the round decimal 25.4 where the STL holds the nearest
     f32, 25.3999996); with curved faces also the sagitta of a facet of 0.1 radian, 0.00125 of the
     largest radius (`curved_scale`, None without curved faces)."""
@@ -207,7 +207,7 @@ def size_limit(has_curved):
     the facets of the mesh it was recognised on, whose corners lie on it. A circle meshed in N segments
     has less area than the circle by 2 pi^2 / (3 N^2): 1e-3 at 80 segments, 1e-2 at 25; its perimeter, so
     the side of a prism, by a quarter of that. The more curved faces a model has, and the coarser its
-    mesh, the nearer to the limit it is (the model A: 9.9e-4); a model whose true surfaces differ from
+    mesh, the nearer to the limit it is (a boat-shaped part: 9.9e-4); a model whose true surfaces differ from
     its facets by more is not wrong for that, but a failure on a model with many recognised curved
     faces must be looked at (the number of facets round each face, the deviation of the vertices, a
     radius that is a little off moves the volume as much), never ignored and never loosened to pass."""

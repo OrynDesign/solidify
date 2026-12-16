@@ -327,7 +327,7 @@ def notices(metadata):
         "option) any later version (see LICENSE and NOTICE). The program contains code and fonts\n"
         "of other people, under the licences below. Each text is given once, with the crates\n"
         "that carry it; where a crate offers a choice of licences, the texts of all the options\n"
-        "are given. The models in samples/ are not part of the program and are not listed."
+        "are given."
     )
     out.append("")
     out.append("%d crates, from the dependency graph of %d targets: %s." % (

@@ -3,31 +3,42 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""The golden rule of the recognition. Measures the models of `samples/real-world/` with `solidify convert` (the default
+"""The golden rule of the recognition. Measures the mesh models of a database (`models_db.py`: a folder of your own, or a private
+git repository, with the models that you work with; nothing of it enters this repository) with `solidify convert` (the default
 mode, one model at a time) and says what got worse than an earlier run, by the rule of 2026-11-23 (see `--compare`).
 
 Per model: faces by kind (the face report), the triangles of the `leftover` faces (loose) and the share of the
 triangles in real faces (not loose, not a planar face of two triangles), the bytes of the STEP, the seconds of the
 conversion (noise on a shared machine, never judged), the deviation of the vertices (largest, 99th percentile), the
 uncertainty that the STEP declares (mm), and the verdict of OpenCASCADE: `verify_step.py` (a valid shape with the
-volume, area and box of the STL; the model C must be 3 solids and 1 void, the model B 4 and 1; the 3MF is turned into an
-STL here) and `check_fidelity.py` (the STEP against the mesh between the vertices too, naming the face to blame). For model G, model D and model F also the count of clean edges of `probe_edit.py --clean` (information:
-how many of the edges one would chamfer have a short chain and no triangle along it; it never makes a run worse).
+volume, area and box of the mesh, the number of solids and voids that the model has; the 3MF is turned into an
+STL here) and `check_fidelity.py` (the STEP against the mesh between the vertices too, naming the face to blame). For the models
+tagged `clean` also the count of clean edges of `probe_edit.py --clean` (information: how many of the edges one would chamfer have a
+short chain and no triangle along it; it never makes a run worse).
 
 Usage (the stdlib only, but run it with the interpreter that has `cadquery-ocp`, see `doc/building.md`; the big
 models are slow, so on a shared machine put the team's `heavy` wrapper in front):
 
-    venv/bin/python scripts/check_golden.py --bin target/release/solidify --out now.json
-    venv/bin/python scripts/check_golden.py --only model-g,model-d,model-f,model-c --compare baseline.json     # the quick loop
+    venv/bin/python scripts/check_golden.py --models FOLDER_OR_GIT_URL --bin target/release/solidify --out now.json
+    venv/bin/python scripts/check_golden.py --only name1,name2 --compare baseline.json          # the quick loop (SOLIDIFY_MODELS names the database)
     venv/bin/python scripts/check_golden.py --nurbs --out nurbs.json                              # the opt-in path
-    venv/bin/python scripts/check_golden.py FILE.stl ...                                          # other models
-    venv/bin/python scripts/check_golden.py --corpus DIR --jobs 4                                 # four models at a time
+    venv/bin/python scripts/check_golden.py FILE.stl ...                                          # other models: no database needed
+    venv/bin/python scripts/check_golden.py --set test --jobs 4                                   # the other half, four models at a time
+
+The models are the meshes (`.stl` and `.3mf`) of the database, a row each, named by their identifier (the path under the folder without
+the extension). `--set dev|test|all` (default `dev`) takes the half that `models.json` says (without it every model is `dev`): the
+people who work on the recognition measure `dev`, `test` is for the merge, to see whether a gain holds beyond the models one worked on.
+What a model needs is told by the tags of its entry in `models.json`: `solids=N` and `voids=N` (the solids and the voids that the STEP
+must hold, default 1 and 0), `clean` (the clean-edge count, all kinds of edge) or `clean=circle` (circles and arcs only, for models that
+have a curved face: it is one fork of OpenCASCADE per edge chain, a minute on a model with 500 edges to chamfer), and `nurbs` (the models
+that `--nurbs` measures when no `--only` is given: all of them when none has the tag). Without a database, and with no FILE, it
+stops with code 2 and says how to give one.
 
 `check_fidelity.py` is one more check of a row: in the default mode a failure that the earlier file did not have is WORSE (one
 it had: `known`; a file made without it has none, so it fails as new there); with `--nurbs` it only informs (the table says the
 worst ratio: it is not yet a judge of B-spline faces) and, only there, a failure of `verify_step.py` in the bounding box alone
-is excused when it passes. It costs minutes and gigabytes on a big model (model E 6 min and 5 GB, model A 15 min and 11 GB, the
-dev corpus about 25 min more): `--no-fidelity` skips it.
+is excused when it passes. It costs minutes and gigabytes on a big model (a part of 124 MB of STEP takes 15 minutes and 11 GB):
+`--no-fidelity` skips it.
 
 Every row also carries `exactness` (`check_exactness.py`, INFORMATION: the share of the corners more than a micron off the
 surfaces around them, the largest angle at a joint of tangent edges and how many faces that are tangent in the design have
@@ -37,47 +48,38 @@ makes a run worse; `--no-exactness` skips it.
 `--nurbs` measures the opt-in path (`solidify convert --nurbs`, off by default): the converter takes no `--report`
 with it, so the faces by kind, the loose triangles and the deviation are read from its output ("Wrote ...: N faces
 (...)", "Deviation: ..."); the share of recognised triangles and the planar pairs are not known then. It writes and
-compares a file of its own (a baseline of `--nurbs`, never the default one: the modes must match) and, with no
-`--only` and no model, runs model G, model D, model F and model C. A check that OpenCASCADE already failed in the file given to
-`--compare` is printed as `known` and does not make the run worse; a new failure does.
+compares a file of its own (a baseline of `--nurbs`, never the default one: the modes must match). A check that
+OpenCASCADE already failed in the file given to `--compare` is printed as `known` and does not make the run worse; a new failure does.
 
-`--corpus FOLDER` measures the real models of `scripts/corpus.json` (STL files of the public mesh data set, which
-`scripts/fetch_corpus.py` puts in a folder outside the repository; `--corpus-list FILE` reads another list) in the
-default mode or, with `--nurbs`, in that one, with a baseline of its own (a corpus file is not compared with one of
-the real-world models). Every model of the list is in one half, `dev` or `test`, and `--set dev|test|all` (default
-`dev`) takes the half: the people who work on the recognition measure `dev`, `test` is for the merge, to see whether a
-gain holds beyond the models one worked on. A baseline holds the whole corpus (`--set all`) and `--compare` looks only
-at the models of the run. One model never stops the rest: a refusal, a crash, a conversion or a check that takes more
-than `--timeout` seconds (default 600) is a row (`REFUSED`, `ERROR`, `TIMEOUT`), and the numbers are those of the other
-models. The kind of each model (mechanical, organic, prismatic, thin, defective) and its half are in its row. The
-clean-edge count is made, for the circles and arcs only, for the models that have a curved face (it is one fork of
-OpenCASCADE per edge chain: the whole count is a minute on a model with 500 edges to chamfer).
+One model never stops the rest: a refusal, a crash, a conversion or a check that takes more than `--timeout` seconds is a row
+(`REFUSED`, `ERROR`, `TIMEOUT`), and the numbers are those of the other models. The tags and the half of each model are in its row.
 
 `--jobs N` measures N models at a time (default 1: one after the other, as before): each in a folder of its own, the rows in
 the order of the models whatever the order they end in, the same numbers. The checks of a big model need a lot of memory (the peak is
-about 0.5 GB plus 120 times the size of the STEP file: 1 GB for a part of 5,000 faces, 5.5 GB for the model E, 11 GB for the model A),
-so a model waits for its checks until the ones that are running leave `--memory-gb` (16) free, and a model that alone needs more
-than that runs alone. The conversions are not held back: put the team's `heavy` wrapper in front, which decides how many cores.
+about 0.5 GB plus 120 times the size of the STEP file: 1 GB for a part of 5,000 faces), so a model waits for its checks until the ones
+that are running leave `--memory-gb` (16) free, and a model that alone needs more than that runs alone. The conversions are not held
+back: put the team's `heavy` wrapper in front, which decides how many cores.
 
 The checks of a STEP file (`verify_step.py`, `check_fidelity.py`, `check_exactness.py` and the clean-edge count of `probe_edit.py`) run
 from one process, `check_step.py`, that reads the file once (a third to a half of what the four cost together on a big one) and runs each
 as a child of its own, as the script would run alone: the same numbers, the same time limits, a crash ends one child. A script of
 another place (`--verify`, `--fidelity`, `--exactness`) is run alone, as it always was.
 
-`--only` takes parts of the file names (case does not matter). `--compare` judges a run against an earlier `--out` file and
+`--only` takes parts of the identifiers (case does not matter). `--compare` judges a run against an earlier `--out` file and
 exits 1 on a `WORSE` line; models that are not in the earlier file are not compared. The rule: (a) validity is strict:
 a check of OpenCASCADE that fails now and did not in the earlier file is WORSE (one that failed already is `known`);
 (b) the faces and the STEP bytes of a model may rise by 10% at most over the earlier file, and fall as much as they like;
-(c) over a run of 20 models or more (the corpus) the median of faces now over faces before must not be above 1.00
+(c) over a run of 20 models or more the median of faces now over faces before must not be above 1.00
 (the mean and the models that rise by more than 5% are printed too); (d) in the default mode the declared uncertainty
 and the largest deviation must stay under 3e-4 of the diagonal of the model (a ceiling that follows the size of the
-part: the model F, whose chords are the coarsest of the real models, declares 2.6e-4 of its diagonal), as a NEW failure (above it already in the earlier file: `known`); `--nurbs` has no
+part: a mesh with long chords declares 2.6e-4 of its diagonal), as a NEW failure (above it already in the earlier file: `known`); `--nurbs` has no
 ceiling (opt-in: the numbers are only reported). A conversion that fails now and did not is WORSE. `--no-clean`
-skips the clean-edge count (minutes for model D). `--keep DIR` keeps the STEP files under 20 MB. `--txt FILE`
+skips the clean-edge count. `--keep DIR` keeps the STEP files under 20 MB. `--txt FILE`
 also writes the table. The JSON (`"format": "solidify-baseline"`) is the baseline: keep it outside the repository.
 Python 3.6 or later.
 """
 import argparse
+import collections
 import concurrent.futures
 import functools
 import json
@@ -95,26 +97,23 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import models_db  # noqa: E402
 import real_world_report  # noqa: E402
-from fetch_corpus import load_list, sha256_of  # noqa: E402
 from real_world_report import KINDS, refusal_reason, repo_root, run  # noqa: E402
 
-# solids and voids that the STEP must hold (verify_step.py --solids and --voids)
-EXPECT = {"model-c.stl": (3, 1), "model-b.3mf": (4, 1)}
-CLEAN = ("model-g.stl", "model-d.stl", "model-f.stl")  # the models of the clean-edge count
-CORPUS_CLEAN_KINDS = "circle"  # corpus: the clean-edge count looks at the circles and arcs only (the whole count is minutes a model)
-CORPUS_TIMEOUT = 600  # seconds, per conversion, per check of OpenCASCADE and per clean-edge count of a corpus model
+# A model to measure: the name of its row, its file, its half (None for a file given on the command line) and its tags.
+Item = collections.namedtuple("Item", "name path set tags")
+MESH_EXT = (".stl", ".3mf")  # shortcut: verify_step.py reads STL (a 3MF is turned into one here), not OBJ or PLY; upgrade when it does
 WROTE = re.compile(r"^Wrote .*?: .*?, (\d+) faces(?: \((.*?)\))?, \d+ edges", re.M)
 READ = re.compile(r"^Read .*?: (\d+) triangles", re.M)
 DEVIATION = re.compile(r"^Deviation: (\S+) mm at most, (\S+) mm on average", re.M)
 OUTPUT_KINDS = {"planar": "plane", "cylindrical": "cylinder", "conical": "cone", "toroidal": "torus", "spherical": "sphere",
                 "free-form": "free-form", "B-spline": "bspline"}  # the words of the "Wrote" line
-NURBS_ONLY = "model-g,model-d,model-f,model-c"
 UNCERTAINTY = re.compile(rb"UNCERTAINTY_MEASURE_WITH_UNIT\(LENGTH_MEASURE\(([^)]*)\)")
 # The golden rule (`--compare`): the faces and the bytes of a model may rise by this factor over the baseline...
 RISE_BAND = 1.10
-# ...the declared uncertainty and the largest deviation may be this share of the diagonal of the model at most (the model F,
-# whose chords are the coarsest of the real models, declares 2.6e-4 of its diagonal)...
+# ...the declared uncertainty and the largest deviation may be this share of the diagonal of the model at most (a mesh with
+# long chords declares 2.6e-4 of its diagonal)...
 RELATIVE_CEILING = 3e-4
 # ...and from this many models on, the median of faces now over faces before must not be above 1.
 MEDIAN_FROM = 20
@@ -122,7 +121,7 @@ MEDIAN_FROM = 20
 
 def three_mf_to_stl(path, out):
     """Writes the mesh of a 3MF as a binary STL: one mesh object, moved by the translation of its component and
-    its build item (what the model B has). shortcut: no rotation and a single object; upgrade when another 3MF enters."""
+    its build item (what some slicers write). shortcut: no rotation and a single object; upgrade when another 3MF enters."""
     text = zipfile.ZipFile(path).read("3D/3dmodel.model").decode()
     vertices = [tuple(map(float, m)) for m in re.findall(r'<vertex x="([^"]+)" y="([^"]+)" z="([^"]+)"', text)]
     triangles = [tuple(map(int, m)) for m in re.findall(r'<triangle v1="(\d+)" v2="(\d+)" v3="(\d+)"', text)]
@@ -157,16 +156,35 @@ def model_diagonal(path):
         return None
 
 
-def select_models(folder, only):
-    """The model files of a folder, or those whose name holds one of the comma-separated parts of `only`."""
-    names = sorted(n for n in os.listdir(folder) if n.lower().endswith((".stl", ".3mf")))
-    if only:
-        wanted = [w.strip().lower() for w in only.split(",") if w.strip()]
-        for w in wanted:
-            if not any(w in n.lower() for n in names):
-                raise SystemExit("--only %s: no model of %s has that in its name (%s)" % (w, folder, ", ".join(names)))
-        names = [n for n in names if any(w in n.lower() for w in wanted)]
-    return [os.path.join(folder, n) for n in names]
+def tag_value(tags, key, default=None):
+    """The `V` of the tag `key=V` (or True for the tag `key` alone) among `tags`, else `default`."""
+    for t in tags:
+        if t == key:
+            return True
+        if t.startswith(key + "="):
+            return t[len(key) + 1:]
+    return default
+
+
+def pick(items, only, what):
+    """The items whose name holds one of the comma-separated parts of `only` (case does not matter); a part that fits none is an error."""
+    if not only:
+        return items
+    wanted = [w.strip().lower() for w in only.split(",") if w.strip()]
+    for w in wanted:
+        if not any(w in i.name.lower() for i in items):
+            raise SystemExit("--only %s: no model of %s has that in its name (%s)" % (w, what, ", ".join(i.name for i in items)))
+    return [i for i in items if any(w in i.name.lower() for w in wanted)]
+
+
+def database_items(a):
+    """The meshes of the database (`--models`, else $SOLIDIFY_MODELS) of the half `--set` as items; exit 2 when there is no database."""
+    root, entries = models_db.load(a.models, a.refresh)
+    items = [Item(e.id, str(e.path), e.set, e.tags) for e in models_db.select(entries, kind="mesh", set_=None if a.set == "all" else a.set)
+             if e.path.suffix.lower() in MESH_EXT]
+    if not items:
+        sys.exit("no %s model (.stl or .3mf) in %s for the half %s: see `python3 scripts/models_db.py list`" % ("mesh", root, a.set))
+    return items
 
 
 class SharedRead:
@@ -282,10 +300,10 @@ def exactness(a, step, shared=None):
     return {k: data[k] for k in keys if k in data}  # (a file of an older version has no tangent faces)
 
 
-def clean_edges(a, step, work, shared=None):
-    """The summary of `probe_edit.py --clean` of a STEP file (without the list of the edges); the corpus counts circles only."""
+def clean_edges(a, step, work, kinds, shared=None):
+    """The summary of `probe_edit.py --clean` of a STEP file (without the list of the edges), for the edge `kinds` ("" = all)."""
     path = os.path.join(work, "clean.json")
-    kinds = ["--kinds", CORPUS_CLEAN_KINDS] if a.corpus else []
+    kinds = ["--kinds", kinds] if kinds else []
     try:
         execute([a.python, os.path.join(HERE, "probe_edit.py"), step, "--clean", "--json", path] + kinds, a.timeout or 3600, shared)
     except subprocess.TimeoutExpired:
@@ -335,14 +353,13 @@ def read_nurbs_output(entry, text):
     entry["deviation_max"], entry["deviation_mean"] = float(deviation.group(1)), float(deviation.group(2))
 
 
-def wants_clean(a, name, entry):
-    """Whether the clean-edge count is made for this model: the three models of the real-world set, or (corpus) a model
-    with a curved face, that is, with circles and arcs among its edges."""
-    if a.no_clean:
-        return False
-    if not a.corpus:
-        return name in CLEAN
-    return any(entry[k] for k in ("cylinder", "cone", "torus", "sphere"))
+def clean_kinds(a, item, entry):
+    """None when the clean-edge count is not made for this model, else the kinds of edge it looks at ("" = all): the tag `clean`
+    asks for all of them, `clean=circle` for the circles and arcs of a model that has a curved face."""
+    want = None if a.no_clean else tag_value(item.tags, "clean")
+    if want is None or (want is not True and not any(entry[k] for k in ("cylinder", "cone", "torus", "sphere"))):
+        return None
+    return "" if want is True else want
 
 
 def check_memory(step_bytes):
@@ -370,9 +387,9 @@ class Memory:
             self.changed.notify_all()
 
 
-def measure(a, model):
-    name = os.path.basename(model)
-    entry = {"model": name, "mode": "nurbs" if a.nurbs else "default", "input_bytes": os.path.getsize(model)}
+def measure(a, item):
+    model = item.path
+    entry = {"model": item.name, "mode": "nurbs" if a.nurbs else "default", "input_bytes": os.path.getsize(model)}
     work = tempfile.mkdtemp(prefix="solidify-golden-")
     try:
         step, report = os.path.join(work, "r.step"), os.path.join(work, "r.json")
@@ -402,17 +419,18 @@ def measure(a, model):
         need, shared = check_memory(entry["step_bytes"]), SharedRead(a.python, step)
         a.memory.hold(need)
         try:
-            entry["occ"] = verify(a, stl, step, *EXPECT.get(name, (1, 0)), shared=shared)
+            entry["occ"] = verify(a, stl, step, tag_value(item.tags, "solids", 1), tag_value(item.tags, "voids", 0), shared=shared)
             entry["fidelity"] = fidelity(a, stl, step, shared)
             entry["exactness"] = exactness(a, step, shared)
-            if wants_clean(a, name, entry):
-                entry["clean_edges"] = clean_edges(a, step, work, shared)
+            kinds = clean_kinds(a, item, entry)
+            if kinds is not None:
+                entry["clean_edges"] = clean_edges(a, step, work, kinds, shared)
         finally:
             shared.close()
             a.memory.leave(need)
         if a.keep and entry["step_bytes"] < 20 << 20:
             os.makedirs(a.keep, exist_ok=True)
-            shutil.copy(step, os.path.join(a.keep, os.path.splitext(name)[0] + ".step"))
+            shutil.copy(step, os.path.join(a.keep, item.name.replace("/", "__") + ".step"))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return entry
@@ -528,39 +546,15 @@ def table(rows):
     return "\n".join(["  ".join(str(c).ljust(widths[i]) if i == 0 else str(c).rjust(widths[i]) for i, c in enumerate(l)) for l in lines] + failed)
 
 
-def corpus_models(folder, only, listing, half="all"):
-    """The (path, entry of the list) of the corpus models of a half (`dev`, `test` or `all`) in `folder`, after checking
-    that each is there with the size and the hash of the list; `only` keeps those whose id, kind, name or file holds one
-    of its comma-separated parts."""
-    models = [m for m in load_list(listing) if half in ("all", m["set"])]
-    if only:
-        wanted = [w.strip().lower() for w in only.split(",") if w.strip()]
-        text = lambda m: ("%d %s %s %s" % (m["id"], m["kind"], m["name"], m["file"])).lower()  # noqa: E731
-        for w in wanted:
-            if not any(w in text(m) for m in models):
-                raise SystemExit("--only %s: no model of the corpus has that in its id, kind, name or file" % w)
-        models = [m for m in models if any(w in text(m) for w in wanted)]
-    found = []
-    for m in models:
-        path = os.path.join(folder, "%d.stl" % m["id"])
-        if not os.path.isfile(path):
-            found.append((path, "missing"))
-        elif os.path.getsize(path) != m["bytes"] or sha256_of(path) != m["sha256"]:
-            found.append((path, "not the file of the list"))
-    if found:
-        raise SystemExit("corpus: %d of %d models are not in %s (%s: %s): run scripts/fetch_corpus.py --dir %s (it never replaces a different file: delete it first)"
-                         % (len(found), len(models), folder, found[0][1], os.path.basename(found[0][0]), folder))
-    return [(os.path.join(folder, "%d.stl" % m["id"]), m) for m in models]
-
-
-def measure_safe(a, model, listed):
-    """`measure` of a corpus model, which never raises: whatever goes wrong with it is its row (status error)."""
+def measure_safe(a, item):
+    """`measure` of a model, which never raises: whatever goes wrong with it is its row (status error)."""
     try:
-        entry = measure(a, model)
+        entry = measure(a, item)
     except (Exception, SystemExit) as e:  # SystemExit: the converter printed what read_nurbs_output cannot read
-        entry = {"model": os.path.basename(model), "mode": "nurbs" if a.nurbs else "default", "input_bytes": os.path.getsize(model),
+        entry = {"model": item.name, "mode": "nurbs" if a.nurbs else "default", "input_bytes": os.path.getsize(item.path) if os.path.exists(item.path) else None,
                  "status": "error", "reason": str(e).strip()[-300:] or type(e).__name__}
-    entry["kind"], entry["set"] = listed["kind"], listed["set"]
+    if item.set:
+        entry["set"], entry["tags"] = item.set, list(item.tags)
     return entry
 
 
@@ -580,19 +574,18 @@ def run_all(todo, jobs, said):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("models", nargs="*", help="files to measure (default: samples/real-world)")
+    ap.add_argument("files", nargs="*", help="files to measure (default: the models of the database)")
+    models_db.add_arguments(ap)
     ap.add_argument("--bin", default=os.environ.get("SOLIDIFY") or os.path.join(repo_root(), "target", "release", "solidify"))
-    ap.add_argument("--only", metavar="NAMES", help="comma-separated parts of the names of the models of samples/real-world")
+    ap.add_argument("--only", metavar="NAMES", help="comma-separated parts of the identifiers of the models")
     ap.add_argument("--out", default="golden.json", help="the JSON written (default golden.json)")
     ap.add_argument("--txt", metavar="FILE", help="also write the table here")
     ap.add_argument("--compare", metavar="JSON", help="an earlier --out file: say what got worse, exit 1 if anything did")
     ap.add_argument("--keep", metavar="DIR", help="keep the STEP files under 20 MB there")
-    ap.add_argument("--nurbs", action="store_true", help="the opt-in path (solidify convert --nurbs); its own baseline; default --only %s" % NURBS_ONLY)
+    ap.add_argument("--nurbs", action="store_true", help="the opt-in path (solidify convert --nurbs); its own baseline; by default the models with the tag nurbs, else all")
     ap.add_argument("--no-clean", action="store_true", help="skip the clean-edge count")
-    ap.add_argument("--corpus", metavar="FOLDER", help="measure the models of scripts/corpus.json that fetch_corpus.py put in FOLDER; its own baseline")
-    ap.add_argument("--set", choices=("dev", "test", "all"), default="dev", help="with --corpus: the half of the corpus to measure (default dev; test is for the merge)")
-    ap.add_argument("--corpus-list", metavar="FILE", default=os.path.join(HERE, "corpus.json"), help="the corpus list (default scripts/corpus.json)")
-    ap.add_argument("--timeout", type=int, metavar="SECONDS", help="most seconds of a conversion, of a check and of a clean-edge count (default: %d with --corpus, else 900 and 3600)" % CORPUS_TIMEOUT)
+    ap.add_argument("--set", choices=("dev", "test", "all"), default="dev", help="the half of the database to measure (default dev; test is for the merge)")
+    ap.add_argument("--timeout", type=int, metavar="SECONDS", help="most seconds of a conversion, of a check and of a clean-edge count (default 900 and 3600)")
     ap.add_argument("--python", default=sys.executable, help="the interpreter with cadquery-ocp (and numpy) for verify_step.py, check_fidelity.py and probe_edit.py")
     ap.add_argument("--verify", default=os.path.join(HERE, "verify_step.py"))
     ap.add_argument("--fidelity", default=os.path.join(HERE, "check_fidelity.py"), help="the check of the result against the mesh between the corners")
@@ -600,28 +593,24 @@ def main():
     ap.add_argument("--no-exactness", action="store_true", help="do not run check_exactness.py (a minute on a big model)")
     ap.add_argument("-j", "--jobs", type=int, default=1, metavar="N", help="models measured at a time (default 1)")
     ap.add_argument("--memory-gb", type=float, default=16, metavar="GB", help="with --jobs: the checks of the models that run together may need this much memory at most (default 16; a model that needs more runs alone)")
-    ap.add_argument("--no-fidelity", action="store_true", help="do not run check_fidelity.py (minutes and gigabytes on a big model; about 25 minutes more over the dev corpus)")
+    ap.add_argument("--no-fidelity", action="store_true", help="do not run check_fidelity.py (minutes and gigabytes on a big model; about 25 minutes more over 35 mid-size models)")
     a = ap.parse_args()
+    if a.files:
+        items = [Item(os.path.basename(f), os.path.abspath(f), None, ()) for f in a.files]
+    else:
+        items = database_items(a)
+        if a.nurbs and not a.only:
+            items = [i for i in items if tag_value(i.tags, "nurbs")] or items
+        items = pick(items, a.only, "the database")
     if not os.path.isfile(a.bin):
         sys.exit("no solidify binary at %s: build it or pass --bin" % a.bin)
-    if a.corpus and a.models:
-        sys.exit("--corpus measures the models of the list: no files besides")
-    if a.corpus and a.timeout is None:
-        a.timeout = CORPUS_TIMEOUT
     if a.timeout:
         real_world_report.TIMEOUT = a.timeout  # the limit of `run`, which the conversion goes through
-    if a.nurbs and not a.only and not a.models and not a.corpus:
-        a.only = NURBS_ONLY
     a.memory = Memory(a.memory_gb)
-    if a.corpus:
-        todo = [functools.partial(measure_safe, a, model, listed) for model, listed in corpus_models(a.corpus, a.only, a.corpus_list, a.set)]
-        rows = run_all(todo, a.jobs, lambda r: "  measured %s: %s\n" % (r["model"], r["status"]))
-    else:
-        models = [os.path.abspath(m) for m in a.models] or select_models(os.path.join(repo_root(), "samples", "real-world"), a.only)
-        rows = run_all([functools.partial(measure, a, model) for model in models], a.jobs, lambda r: "  measured %s\n" % r["model"])
+    rows = run_all([functools.partial(measure_safe, a, i) for i in items], a.jobs, lambda r: "  measured %s: %s\n" % (r["model"], r["status"]))
     with open(a.out, "w") as f:
         json.dump(dict({"format": "solidify-baseline", "version": 1, "binary": os.path.abspath(a.bin), "units": "mm; seconds are indicative (shared server)"},
-                       **({"suite": "corpus", "half": a.set} if a.corpus else {}), models=rows), f, indent=1)
+                       **({} if a.files else {"half": a.set}), models=rows), f, indent=1)
         f.write("\n")
     text = table(rows)
     print(text)
@@ -632,9 +621,6 @@ def main():
         with open(a.compare) as f:
             data = json.load(f)
         old = {r["model"]: r for r in data["models"]}
-        kind = "corpus" if a.corpus else "real-world"
-        if data.get("suite", "real-world") != kind:
-            sys.exit("%s is a baseline of the %s models, this run measures the %s models: compare a run with its own kind" % (a.compare, data.get("suite", "real-world"), kind))
         mode = "nurbs" if a.nurbs else "default"
         if {r.get("mode", "default") for r in old.values()} != {mode}:
             sys.exit("%s is not a baseline of the %s mode: compare a run with its own kind" % (a.compare, mode))

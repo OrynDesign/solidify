@@ -81,8 +81,8 @@ SKIP_BY_EXTENSION = {
     ".icns": "an image (binary)",
     ".rgba": "an image (binary)",
     ".ttf": "a font (binary, third-party: SIL OFL 1.1)",
-    ".stl": "a model (data); the models in samples/ are third-party",
-    ".3mf": "a model (data); the models in samples/ are third-party",
+    ".stl": "a model (data)",
+    ".3mf": "a model (data)",
     ".lock": "Cargo.lock, written by Cargo",
     ".in": "Info.plist.in: XML, its copyright is NSHumanReadableCopyright",
 }
@@ -97,7 +97,7 @@ SKIP_BY_PATH = {
 SKIP_BY_NAME = {
     "LICENSE": "the text of the GNU GPL v3, verbatim",
     "NOTICE": "a legal notice, not code",
-    "SHA256SUMS": "checksums of the sample models (data)",
+    "SHA256SUMS": "checksums of a set of files (data)",
     ".gitignore": "a list of patterns, no creative content",
     ".gitattributes": "a list of patterns, no creative content",
 }

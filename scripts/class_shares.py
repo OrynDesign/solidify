@@ -5,7 +5,7 @@
 
 """The class of every flat and cylindrical face of our STEP file, the way Fusion's Press/Pull sees it, WITHOUT running Fusion.
 
-For each pair `OURS.step ORIGINAL.step` (the original is the CAD's own file of the same part, as `fetch_truth.py` downloads it) it prints how
+For each pair `OURS.step ORIGINAL.step` (the original is the CAD's own file of the same part, as your models database holds it, see `models_db.py`) it prints how
 many faces of `--min-area` mm2 and over are `S` (neither of the others), `X` (a joint that should be tangent is off by 1e-5 degrees or more with
 a cone, torus or sphere near) or `F` (a facet of a curved face of the original, or next to one: `Fa` of cylinders, tori, cones, spheres, `Ff` of
 free-form faces, `Fm` of both), and the share of Press/Pull tests that the fifth round of the Fusion probe (2026-11-25/26) says each class
