@@ -7,6 +7,10 @@
 
     python3 scripts/release_check.py release [--require-new]
     python3 scripts/release_check.py package [--run] [--commit HASH] ARCHIVE...
+    python3 scripts/release_check.py no-models
+
+`no-models`: fails when a file of the repository (`git ls-files`) has the extension of a model (stl, step, stp, 3mf, obj,
+ply, iges, igs, in any case): the repository holds no model of anybody, a database of models is a folder of the user.
 
 `release`: what a merge into main does with the version of the workspace (Cargo.toml). Its release is
 the tag `v<version>`. When that tag, a release or a draft release is on GitHub already (`git ls-remote`
@@ -65,6 +69,17 @@ TRIANGLES = (
     "000 010 110", "000 110 100", "001 101 111", "001 111 011", "000 100 101", "000 101 001",
     "010 011 111", "010 111 110", "000 001 011", "000 011 010", "100 110 111", "100 111 101",
 )
+
+
+# The extensions of a file that holds a model (a mesh or a CAD file), in lower case.
+MODEL_EXTENSIONS = (".stl", ".step", ".stp", ".3mf", ".obj", ".ply", ".iges", ".igs")
+
+
+def model_files(root):
+    """The files tracked by git under `root` that have the extension of a model."""
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=str(root), stdout=subprocess.PIPE, check=True).stdout
+    names = out.decode("utf-8", "surrogateescape").split("\0")
+    return sorted(n for n in names if n and os.path.splitext(n)[1].lower() in MODEL_EXTENSIONS)
 
 
 def workspace_version():
@@ -287,7 +302,14 @@ def main(argv=None):
     package.add_argument("archives", nargs="+")
     package.add_argument("--run", action="store_true")
     package.add_argument("--commit", help="the commit the window was built from (default: HEAD)")
+    sub.add_parser("no-models")
     args = parser.parse_args(argv)
+    if args.what == "no-models":
+        found = model_files(ROOT)
+        for name in found:
+            print("%s is a model file: the repository holds none (a database of models is a folder of the user)" % name, file=sys.stderr)
+        print("no model file in the repository" if not found else "%d model file(s) in the repository" % len(found))
+        return 1 if found else 0
 
     version = workspace_version()
     if args.what == "release":

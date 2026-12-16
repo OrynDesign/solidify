@@ -17,6 +17,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -52,13 +53,9 @@ class Check(unittest.TestCase):
         self.exe = self.work / "solidify"
         self.exe.write_text(FAKE.replace("{python}", sys.executable), encoding="utf-8")
         self.exe.chmod(self.exe.stat().st_mode | stat.S_IXUSR)
-        self.samples = self.work / "samples"
-        self.samples.mkdir()
-        for name in cc.MODELS:
-            (self.samples / name).write_bytes(b"the model " + name.encode())
 
     def run_check(self, folder, **env):
-        args = mock.Mock(bin=str(self.exe), out=str(self.work / folder), samples=str(self.samples))
+        args = mock.Mock(bin=str(self.exe), out=str(self.work / folder))
         with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cc.run(args), 0)
         return self.work / folder
@@ -69,15 +66,15 @@ class Check(unittest.TestCase):
             status = cc.compare(mock.Mock(folders=[str(f) for f in folders]))
         return status, out.getvalue()
 
-    def test_a_run_writes_every_model_and_keeps_no_copy_of_the_big_one(self):
+    def test_a_run_writes_every_model_and_keeps_a_copy_of_each_result(self):
         folder = self.run_check("a")
         report = cc.json.loads((folder / "crossos.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(report["models"]), len(cc.MODELS) + 1)
-        self.assertIsNone(report["models"]["model B"]["step"])
-        self.assertFalse((folder / "model-b.step").exists())
-        self.assertTrue((folder / "model-g.step").is_file())
-        self.assertEqual(report["models"]["model G"]["faces"], 3)
-        self.assertEqual(report["models"]["model G"]["deviation"], "Deviation: 0 mm at most.")
+        self.assertEqual(sorted(report["models"]), sorted(Path(n).stem for n in cc.models()))
+        for name in cc.models():
+            self.assertTrue((folder / "inputs" / name).is_file())
+            self.assertTrue((folder / (Path(name).stem + ".step")).is_file())
+        self.assertEqual(report["models"]["turned"]["faces"], 3)
+        self.assertEqual(report["models"]["turned"]["deviation"], "Deviation: 0 mm at most.")
 
     def test_the_time_of_the_header_is_not_in_the_hash_but_a_number_is(self):
         a = self.run_check("a", FAKE_TIME="2026-12-16T08:00:00")
@@ -85,7 +82,7 @@ class Check(unittest.TestCase):
         status, text = self.compare(a, b)
         self.assertEqual(status, 0, text)
         self.assertIn("ALL IDENTICAL", text)
-        self.assertEqual(text.count("identical"), len(cc.MODELS) + 1)  # one line per model
+        self.assertEqual(text.count("identical"), len(cc.models()))  # one line per model
 
     def test_numbers_that_differ_a_little_pass_and_are_measured(self):
         a = self.run_check("a")
@@ -93,7 +90,7 @@ class Check(unittest.TestCase):
         status, text = self.compare(a, b)
         self.assertEqual(status, 0, text)
         self.assertIn("same structure, 1 of 3 numbers differ: largest difference 1e-09 (relative 2e-10)", text)
-        self.assertIn("%d models: same structure, largest difference 1e-09 (relative 2e-10), within the threshold" % (len(cc.MODELS) + 1), text)
+        self.assertIn("%d models: same structure, largest difference 1e-09 (relative 2e-10), within the threshold" % (len(cc.models())), text)
         self.assertNotIn("ALL IDENTICAL", text)
 
     def test_numbers_that_differ_a_lot_fail(self):
@@ -121,15 +118,17 @@ class Check(unittest.TestCase):
     def test_a_copy_that_is_not_in_the_folder_is_said_and_is_not_an_error(self):
         a = self.run_check("a")
         b = self.run_check("b", FAKE_X="5.000000001")
-        (b / "model-g.step").unlink()
+        (b / "turned.step").unlink()
         status, text = self.compare(a, b)
         self.assertEqual(status, 1, text)
         self.assertIn("not in the folder", text)
 
     def test_a_model_that_is_another_file_is_not_compared(self):
         a = self.run_check("a")
-        (self.samples / "model-f.stl").write_bytes(b"changed by a checkout")
         b = self.run_check("b")
+        report = cc.json.loads((b / "crossos.json").read_text(encoding="utf-8"))
+        report["models"]["prism"]["input_sha256"] = "0" * 64  # another file than the reference's
+        (b / "crossos.json").write_text(cc.json.dumps(report), encoding="utf-8")
         status, text = self.compare(a, b)
         self.assertEqual(status, 1, text)
         self.assertIn("the model itself is another file here", text)
@@ -149,6 +148,35 @@ class Check(unittest.TestCase):
         # Closed and consistently turned: every edge once in each direction.
         for (p, q), n in edges.items():
             self.assertEqual((n, edges.get((q, p))), (1, 1), (p, q))
+
+    def test_the_turned_parts_are_closed_solids_that_face_out_and_every_format_has_the_same_triangles(self):
+        for profile in (cc.TURNED, cc.ROUNDED):
+            triangles = cc.revolve(profile)
+            volume = sum((a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6 for a, b, c in triangles)
+            self.assertGreater(volume, 0)  # facing out
+            edges = {}
+            for t in triangles:
+                for k in range(3):
+                    edge = (t[k], t[(k + 1) % 3])
+                    edges[edge] = edges.get(edge, 0) + 1
+            for (p, q), n in edges.items():
+                self.assertEqual((n, edges.get((q, p))), (1, 1), (p, q))
+        vertices, faces = cc.indexed(cc.revolve(cc.TURNED))
+        self.assertIn(("v %s %s %s" % tuple(map(cc.num, vertices[5]))).encode(), cc.obj(cc.revolve(cc.TURNED)))
+        self.assertIn(b"element face %d" % len(faces), cc.ply(cc.revolve(cc.TURNED)))
+
+    def test_the_models_are_the_same_bytes_every_time_and_the_3mf_is_a_zip_with_a_unit(self):
+        self.assertEqual(cc.models(), cc.models())
+        with zipfile.ZipFile(io.BytesIO(cc.models()["turned-inch.3mf"])) as z:
+            self.assertEqual(z.namelist(), ["[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model"])
+            self.assertIn('unit="inch"', z.read("3D/3dmodel.model").decode())
+
+    def test_the_inputs_can_be_written_alone(self):
+        folder = self.work / "only"
+        with mock.patch.object(sys, "argv", ["crossos_check.py", "inputs", "--out", str(folder)]), contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(cc.main(), 0)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(cc.models()))
+        self.assertEqual(sorted(printed.getvalue().split()), sorted(cc.models()))
 
     def test_the_numbers_of_a_step_file_are_told_from_the_names_and_the_entities(self):
         skeleton, numbers = cc.split("#12=CARTESIAN_POINT('x 1.5',(5.,-0.25,1.E15));\n#13=AXIS2_PLACEMENT_3D('',#12,#4,#5);")

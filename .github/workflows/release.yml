@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-# The release: made by a push to `main` (the merge of a pull request, or a direct push) that leaves in Cargo.toml a version
-# with no tag, no release and no draft on GitHub yet. A push that does not is over at the first job, green. For a new
-# version: the checks of ci.yml on the pushed commit, one package for each system (made by the scripts of the repository,
-# which run on a computer too) checked, and a DRAFT release for the tag v<version> that holds them. Nothing is published:
-# the maintainer publishes the draft, which makes the tag at the commit that was built. macOS minutes cost ten times those
-# of Linux (the repository is private): macOS is built here only. The artifacts are replaced when a job runs again
-# (`overwrite`), so that Re-run failed jobs works. See doc/releasing.md.
+# What a push to `main` (the merge of a pull request, or a direct push) starts: the checks of ci.yml on the pushed commit,
+# every time, and, when Cargo.toml has a version with no tag, no release and no draft on GitHub yet, the release: one package
+# for each system (made by the scripts of the repository, which run on a computer too) checked, and a DRAFT release for the tag
+# v<version> that holds them. Nothing is published: the maintainer publishes the draft, which makes the tag at the commit that
+# was built. A push with no new version ends there, after the checks. Nothing runs on a pull request: the checks run after the
+# merge. macOS minutes cost ten times those of Linux (the repository is private): macOS is built here only. The artifacts are
+# replaced when a job runs again (`overwrite`), so that Re-run failed jobs works. See doc/releasing.md.
 name: release
 
 on:
@@ -28,7 +28,7 @@ defaults:
     shell: bash
 
 jobs:
-  # Is there a release to make? Asked before any minute of Windows or macOS is spent.
+  # Is there a release to make? Asked before any minute of Windows or macOS is spent (the checks do not wait for it).
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -48,10 +48,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: python3 scripts/release_check.py release | tee -a "$GITHUB_OUTPUT"
 
-  # The checks of a pull request, on the commit that is built: a release is made only from green checks.
+  # The checks, on the commit that is built, for every push to `main`: a release is made only from green checks.
   ci:
-    needs: check
-    if: needs.check.outputs.new == 'true'
     uses: ./.github/workflows/ci.yml
 
   windows:
