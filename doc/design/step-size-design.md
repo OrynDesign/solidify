@@ -1,14 +1,15 @@
 # The size of the STEP file: where the bytes go and what the writer does about it
 
+> Local names in this page: model A is a small bracket with counterbored and countersunk holes and a notch with a fillet; model B is a part with rounded corners and bores that blend into fillets; model C is a clamp-like part with a stepped arched bore and filleted tab rims; model D is a large part with a network of thin fillets; model E is a hull-shaped organic model whose coordinates are rounded to a micrometre; model F is a hollow part (3 solids and 1 void) with a thin slit; model G is a sculpted articulated figure in a slicer 3MF (4 solids and 1 void). The models are not part of the repository: see [models.md](../models.md).
+
 The maintainer's order for the output was: "make the `.step` file as light as possible without losing information". This note says where
-the bytes of a file go (measured), what the writer does about them, and what was measured and not done. Numbers are from the seven models
-of `samples/real-world/` (five converted at the time).
+the bytes of a file go (measured), what the writer does about them, and what was measured and not done. Numbers are from seven reference models (five converted at the time).
 
 ## 1. Where the bytes go
 
 `scripts/step_stats.py` reads a STEP file (memory-mapped, one statement at a time) and says how many entities and bytes each type takes,
 what the bytes are made of, how many entities repeat another one and what a few simple savings would take out. On the five models
-measured (model G, model D, model F, model E, model A) a face costs 805 to 880 bytes and 16.7 to 20.9 entities. The bytes of the DATA
+measured (model A, model B, model C, model D, model E) a face costs 805 to 880 bytes and 16.7 to 20.9 entities. The bytes of the DATA
 section are made of: **type names 21-25%, entity numbers (`#12=`) 14-18%, references (`#12`) 16-22%, brackets, commas and flags
 17-20%, empty names (`''`) 4-5%, real numbers 16-20%, line breaks and indentation about 2%.** By type, `DIRECTION` is 22.5-25.5%,
 `ORIENTED_EDGE` 17-18%, `EDGE_CURVE` about 10%, `CARTESIAN_POINT` 4.6-9.2%.
@@ -29,20 +30,20 @@ compaction of this structure.
 - **Geometry that repeats is written once** (`Sink::point`, `direction`, `vector`, `axis2`; `Sink::shared` by the text for the kinds of
   which there are few: circles, curved surfaces). Two entities are the same when the numbers they hold are equal as `f64` after the round
   trip through their text (`0.1 + 0.2` and `0.3` are two points). Topology is never shared. It saves where the directions of a part repeat
-  (Model G: 491 of 1,705 directions) and little where they do not (a free-form hull).
+  (model A: 491 of 1,705 directions) and little where they do not (a free-form hull).
 - **Computed positions to a thousandth of the uncertainty.** A corner moved onto the planes that meet there, the centre of a circle, the
   place of a surface and the control points of a curve were written with twelve decimals while the file declares an uncertainty of 2e-5
-  (Model G) to 1.2e-3 (model F). They are written with the fewest decimals that round a point by at most a thousandth of it (10 decimals for
+  (model A) to 1.2e-3 (model C). They are written with the fewest decimals that round a point by at most a thousandth of it (10 decimals for
   1e-7; 8 for 2e-5; 6 for 1.2e-3; never fewer than 3). A vertex that is an `f32` value of the mesh keeps the shortest decimal that reads
   back as it. **Everything that is not a position keeps twelve decimals:** the directions of planes, axes and reference directions (they
   carry the parallel and perpendicular relations that `verify_step.py --aligned` measures at 1e-11), radii, angles and the directions of
   lines.
 - **The declared uncertainty covers the vertices of circles and curves.** The file declares four times the largest distance of a vertex
   from the surfaces of its faces and from the curves of its edges (`edge_mismatch`: the end vertices of circles and free-form curves; a
-  line is written from vertex to vertex). Before, only the surfaces counted, and the model C had a circle with an end vertex 2.93e-4 mm off
+  line is written from vertex to vertex). Before, only the surfaces counted, and model F had a circle with an end vertex 2.93e-4 mm off
   it against a declared 2.70e-4. The reader of the tests fails a file whose declaration does not cover the largest distance of an end
   vertex from its curve.
-- **Results** (same faces): files 0.9% (model E) to 7.6% (model G) smaller; the model A converts in 2.81 s of user time against 2.43 s (+16%)
+- **Results** (same faces): files 0.9% (model D) to 7.6% (model A) smaller; model E converts in 2.81 s of user time against 2.43 s (+16%)
   and 141 MB of peak memory against 105 MB (+35%): the tables of what was written take memory, sized from the B-rep before writing.
 
 ## 3. The compact variants (the default)
@@ -50,10 +51,10 @@ compaction of this structure.
 `StepOptions::compact` (`Compact`; `Compact::OFF`, `ExportOptions::compact` and the command-line flag `--no-compact` write the usual
 entities; the window has no setting) is **on by default** since the maintainer opened files written with both variants in Fusion (one
 solid, the right volume, chamfer and fillet work). They change which entities a CAD system reads, not what they say. The seven models:
--20.3% in all (model G -12.2%, model D -18.3%, model F -20.8%, model E -21.5%, model C -16.9%, model A -19.9%, model B -20.2%).
+-20.3% in all (model A -12.2%, model B -18.3%, model C -20.8%, model D -21.5%, model F -16.9%, model E -19.9%, model G -20.2%).
 
 - `polyline_edges`: a straight edge is `POLYLINE('',(#from,#to))` instead of a `LINE` with a `VECTOR` and a `DIRECTION` of its own.
-  OpenCASCADE judges the file valid with the same faces, volume, area and box but reads each such edge as a B-spline of degree 1 (model G: 0
+  OpenCASCADE judges the file valid with the same faces, volume, area and box but reads each such edge as a B-spline of degree 1 (model A: 0
   lines and 1,028 B-splines instead of 1,028 lines): a CAD may no longer treat it as a straight line (Fusion selects and measures it as a
   straight edge).
 - `omit_plane_reference`: the placement of a plane ends with `$` (the standard makes the reference direction optional and a reader chooses
@@ -98,11 +99,11 @@ the solids are in `shells.rs`. The independent reader in `testkit.rs` has to rea
 
 ## 7. State
 
-- Fusion opened files of this writer (the model F, the model D and a plate: one solid each, chamfers and extrusions work); the model C
+- Fusion opened files of this writer (model C, model B and a plate: one solid each, chamfers and extrusions work); model F
   is the known exception (see the [status](../status.md)). Whether Fusion opens a file of 150 MB at all was not tried (the largest are
   124 MB with the variants).
 - The default file differs from the old one in numbers and order, shared directions, fewer decimals in computed positions, and a larger
-  declared uncertainty on the models whose circles have end vertices off them (model G from 1.4e-4 to 2.0e-4 mm, the model C from 2.7e-4 to 1.2e-3
+  declared uncertainty on the models whose circles have end vertices off them (model A from 1.4e-4 to 2.0e-4 mm, model F from 2.7e-4 to 1.2e-3
   mm). It is standard Part 21 and the same solid by the comparer.
 - **The zipped output (`.stpZ`) is closed** (Fusion does not open it): see [step-lite-design.md](step-lite-design.md). **B-spline
   surfaces** are written (`faces.rs::write_nurbs`, `B_SPLINE_SURFACE_WITH_KNOTS` as the surface of an `ADVANCED_FACE`, the knots over

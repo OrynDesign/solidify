@@ -1,5 +1,7 @@
 # STEP-lite study: other encodings and containers for the STEP file (studied, not built)
 
+> Local names in this page: model A is a hull-shaped organic model whose coordinates are rounded to a micrometre; model B is a clamp-like part with a stepped arched bore and filleted tab rims; model C is a large part with a network of thin fillets; model D is a small bracket with counterbored and countersunk holes and a notch with a fillet; model E is a part with rounded corners and bores that blend into fillets. The models are not part of the repository: see [models.md](../models.md).
+
 The maintainer wants the `.step` file "as light as possible without losing information". Three lines of work attack the size: fewer
 faces (the recognition), fewer bytes per entity (the writer: [step-size-design.md](step-size-design.md)), and **other ways of carrying
 the same solid**, which this note judged: a compressed container, AP242 tessellated geometry, `FACETED_BREP` and lossy modes. One
@@ -20,18 +22,18 @@ output; no code was written.
    entities (805 to 880 bytes on the five models measured). A triangle of a mesh costs 32 to 36 bytes as a tessellated face, 137 to
    152 as the plain faceted form, 336 to 395 as `FACE_SURFACE` + `POLY_LOOP`, 662 to 771 as one advanced face per triangle
    (`--triangles`). None of the encodings that keep a B-rep face per triangle gets near the cost of the mesh; fewer faces is the lever.
-2. **The faceted forms are lighter than the default only where the recognition finds little** (model F, model E, model A); on model G and
-   Model D, where planes and cylinders are found, the `FACE_SURFACE` form is 1.1 to 1.2 times *heavier* and has lost the
+2. **The faceted forms are lighter than the default only where the recognition finds little** (model B, model C, model A); on model D and
+   model E, where planes and cylinders are found, the `FACE_SURFACE` form is 1.1 to 1.2 times *heavier* and has lost the
    cylinders. The tessellated form is 16 to 22 times lighter on the big models because it is a different kind of object, not a
    different spelling of the same one.
 3. **The other two cannot be mixed with the B-rep.** A tessellated face is not a `face`, so it cannot be in a `CLOSED_SHELL`; a
    faceted face (a `POLY_LOOP`) shares no edge entity with an advanced face, so OpenCASCADE reads the two parts as two open shells.
 4. **Only the zip keeps everything,** and it needs the same DEFLATE that `zipwrite.rs` already uses (no new dependency). The default
-   file compresses to about a quarter with anything that is DEFLATE (22.7% for the model A, 24% for the small models; `xz` reaches
+   file compresses to about a quarter with anything that is DEFLATE (22.7% for model A, 24% for the small models; `xz` reaches
    14%, but the readers that the CAx-IF recommended practice names would not open it) because what the bytes are made of does not
    change (type names 25%, `#12=` numbers 14%, references 16%, real numbers 18%). The CAx-IF practice (STEP File Compression v1.3):
    extension `.stpZ`, one Part 21 file per archive with the same root name, not encrypted; media type `model/step+zip`. Deflate costs
-   5 s and 228 MB of memory on the model A (`write_zip` builds the archive in memory).
+   5 s and 228 MB of memory on model A (`write_zip` builds the archive in memory).
 
 ## Who reads a `.stpZ`
 
@@ -67,10 +69,9 @@ Each would be an opt-in, named in the window and the command line, and the resul
 
 ## Findings to remember
 
-- OpenCASCADE reads 192,690 faces from the model A file that has 192,669: 21 planar faces are split by the reader (loops that touch
-  themselves, a pinched outline). A `--faces 192669` check on the model A fails; it is the pinch fan cut of the recognition. The
-  model E matches exactly.
-- `scripts/verify_step.py` judges the model A (192,690 faces) in about 200 s and 3.4 GB; the volume is within 9.9e-4 of the STL's
+- OpenCASCADE reads 192,690 faces from the file of model A that has 192,669: 21 planar faces are split by the reader (loops that touch
+  themselves, a pinched outline). A `--faces 192669` check on model A fails; it is the pinch fan cut of the recognition. Model C matches exactly.
+- `scripts/verify_step.py` judges model A (192,690 faces) in about 200 s and 3.4 GB; the volume is within 9.9e-4 of the STL's
   against its limit of 1e-3.
 - Never run: Fusion on a faceted or tessellated file; the fallback import of `TopTools_IndexedMapOfShape` for OpenCASCADE 7 (only OCP
   8.0.1.1 was tried).

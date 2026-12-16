@@ -1,5 +1,7 @@
 # NURBS patches: free-form regions as B-spline faces
 
+> Local names in this page: model A is a clamp-like part with a stepped arched bore and filleted tab rims; model B is a part with rounded corners and bores that blend into fillets; model C is a hull-shaped organic model whose coordinates are rounded to a micrometre; model D is a sculpted articulated figure in a slicer 3MF (4 solids and 1 void); model E is a hollow part (3 solids and 1 void) with a thin slit; model F is a small bracket with counterbored and countersunk holes and a notch with a fillet; model G is a large part with a network of thin fillets; `CAD part N` is a part of the maintainer's set of 46 CAD parts; `corpus part N` is one of the 65 meshes of the maintainer's corpus. The models are not part of the repository: see [models.md](../models.md).
+
 Every triangle that no recogniser takes is a face of its own in the STEP file (about 850 bytes
 each), so a smooth region of 150,000 triangles costs 130 MB, and a heap of triangles cannot take a fillet or
 a shell. A CAD holds such a region as a few trimmed B-spline surfaces. This note records how the patches are
@@ -33,22 +35,21 @@ found and fitted, what the writer does with them, the limits, and what is left.
   faces on a dev model) and leaves a dome face that the box check of OpenCASCADE misses. 30 CAD parts 17,954 to 9,951 faces (heaps
   77 to 59), 46 truth parts 99,708 to 87,675, dev half 159,730 to 157,130; CPU 1.34 at the median, 1.42 in total (walls and cuts
   alone 1.03 and 1.54). Not done: thin ribbons that wander, outlines along free-form and analytic faces, one search for both budgets.
-- **In Fusion** (2706.1.17): the files of the model F with B-spline faces and with B-spline curves for the edges,
+- **In Fusion** (2706.1.17): the files of model A with B-spline faces and with B-spline curves for the edges,
   written by Solidify, open as one solid each; chamfer, fillet and Press/Pull work on the B-spline edges and faces;
   no warning; volumes 1,302.0 and 1,296.787 mm3, as predicted (the lower one is the file whose three large patches
   are B-splines: see "The volume"). Earlier, hand-made faces (with and without `PCURVE`, non-rational and rational)
-  and six Solidify files (plate, model F, model D, each plain and with `--nurbs`) also opened as one solid.
+  and six Solidify files (plate, model A, model B, each plain and with `--nurbs`) also opened as one solid.
 - **Not built**: `PCURVE`s (Fusion does not need them; the mitigation if another CAD complains is a 2D B-spline in
   the parameter square for each edge, which the fit already knows), rational surfaces, shared exact edges between
   the patches of a cut, corners as exact edges.
 
-Most curved faces of the real models are still triangles: see the limits below and
-[the real-world samples](../../samples/real-world/README.md).
+Most curved faces of the real models are still triangles: see the limits below.
 
 ## Decisions and why
 
 **A smooth component is not a patch.** A tensor-product surface covers a square of parameters. One
-parametrisation of a component of 150,000 triangles (the model A hull) is hopelessly distorted, and one patch for
+parametrisation of a component of 150,000 triangles (the hull of model C) is hopelessly distorted, and one patch for
 the whole skin leaves 0.65 mm of error. The component is cut into patches of a few hundred triangles **by shape**:
 farthest-point seeds and Voronoi growth in a metric where crossing a bend costs its dihedral angle in degrees on top
 of the hop. The layout by size (3,000 triangles each) gave folded maps (13 of 52 patches) and missed the tolerance
@@ -69,9 +70,9 @@ vertex at 1e-3 (a control point is about 92 bytes in the file); a sculpted mesh 
 **The nearest point is damped** (a step is halved until it does not take the point farther): an undamped
 projection sometimes failed, which showed as a distance of 1.2 mm to a surface that was within 5e-5 of the vertices.
 
-**The tolerance is the resolution of the file.** Every coordinate of `model-a.stl` is a multiple of 0.001 mm (noise
+**The tolerance is the resolution of the file.** Every coordinate of model C is a multiple of 0.001 mm (noise
 of 5e-4 per coordinate, 8.7e-4 at worst), so no honest fit goes below 1e-3 to 2e-3 on it, and the planar tolerance
-of 2e-5 can never hold on its tilted faces. The model B is clean but rough at 1e-3 to 3e-3. A tolerance matched to the
+of 2e-5 can never hold on its tilted faces. Model D is clean but rough at 1e-3 to 3e-3. A tolerance matched to the
 roughness of the mesh is the knob that matters.
 
 **Check in both directions, and densely.** The flat facets of a CAD tessellation cut inside the true surface by
@@ -106,7 +107,7 @@ not cut, only against flat faces.
 files declare 7e-5 to 9e-3. The chords against no plane are followed (the surface is fitted again to points of them) from a
 quarter of that distance (`FOLLOW_OFFSET`): waiting until one was ten tolerances off left most parts declaring four times
 that. Limiting every edge to a quarter of it (a declared 0.01) was measured too: it keeps most of the faces of the other
-models and none of the gain on the model D (1,978 faces against 1,399) and the model C (2,488 against 2,242).
+models and none of the gain on model B (1,978 faces against 1,399) and model E (2,488 against 2,242).
 
 **A surface is kept only where it follows the mesh between its vertices.** The declared uncertainty measures the vertices
 and the edges, and a surface can pass through every vertex and leave the mesh between them: the check of 0.2 of the longest
@@ -126,10 +127,9 @@ fail already in the default mode (the four others fail the volume of the coarse 
 A surface that twists (two crossing ripples) is off its facets by up to three times the sag that the turns say, and the
 check takes it for a surface that wanders: those patches stay triangles.
 
-**`--nurbs` follows the default search.** The search by fitting finds exact cylinders, cones and tori (the
-model F's 111 cylinders, 20 cones and 20 tori), and a B-spline face is an approximation, so exact first. With the
-fitting `--nurbs` gives fewer faces on every model (model F 2,055 to 1,726; model C 2,612 to 2,201; model D 2,091
-to 1,869). `--nurbs --no-fit` was the way to get the model F's three large B-spline faces (the two canal fillets
+**`--nurbs` follows the default search.** The search by fitting finds exact cylinders, cones and tori (model A's 111 cylinders, 20 cones and 20 tori), and a B-spline face is an approximation, so exact first. With the
+fitting `--nurbs` gives fewer faces on every model (model A 2,055 to 1,726; model E 2,612 to 2,201; model B 2,091
+to 1,869). `--nurbs --no-fit` was the way to get model A's three large B-spline faces (the two canal fillets
 and the tab rim: 3,351 mesh faces became 3 faces, with 8 edge curves); the option is gone.
 
 **The STEP entity**: `B_SPLINE_SURFACE_WITH_KNOTS`, bicubic, non-rational, knots scaled to [0, 1], as the surface of an
@@ -175,25 +175,25 @@ where the outline runs along a blended face.
   tubes (`blend_replacements`); nothing changes without `--nurbs`. The outline of a tube is the chain of mesh edges, as for a
   fitted patch, but a run along one of the two blended faces is one B-spline edge, the contact curve of the ball, in the loop of
   the tube and of the face across it, when the curve stays within ten tolerances of that face.
-- **Results.** The model F with `--nurbs`: 775 faces to 485 with 9 tubes (radius 0.298 once and 0.600 eight times, the arch),
-  valid in OpenCASCADE, the deviation and the declared uncertainty as before, 13% fewer bytes. The model D, the model C, model G,
-  the model E and the dev half of the corpus give the files they gave: a tube is taken only where its outline is no farther from
-  it than the file already declares (`floor` in `with_nurbs`), and theirs would have raised it (the model C's two, radius 1.0,
-  would have taken it from 3.7e-3 to 3.4e-2). A prototype (not in the repository) found that on the model F one radius
+- **Results.** Model A with `--nurbs`: 775 faces to 485 with 9 tubes (radius 0.298 once and 0.600 eight times, the arch),
+  valid in OpenCASCADE, the deviation and the declared uncertainty as before, 13% fewer bytes. Model B, model E, model F,
+  model G and the dev half of the corpus give the files they gave: a tube is taken only where its outline is no farther from
+  it than the file already declares (`floor` in `with_nurbs`), and theirs would have raised it (model E's two, radius 1.0,
+  would have taken it from 3.7e-3 to 3.4e-2). A prototype (not in the repository) found that on model A one radius
   explains 65% of the triangles of its strips at the limits of the program and 73% at twice the boundary limit, with the radius
   constant along every strip; the rest are corners where three faces meet, strips with fewer than four vertices inside, and
   strips whose faces are fragments of the same fillet.
 - **Limits.** A strip whose spine turns by half a turn or more, or closes on itself (a ring), is not built (its ends are the
-  centres farthest apart); a corner where three faces meet stays triangles. The strip of the model F of radius 1.2 (38 facets
+  centres farthest apart); a corner where three faces meet stays triangles. The strip of model A of radius 1.2 (38 facets
   on a cylinder of radius 10 and one of radius 3) is refused for one chord, 12 micrometres off the tube against a fragment of
   the same fillet: the contact curve cannot end at a corner that far from it, and letting go of the facets at that corner leaves
-  an outline that touches itself. The wall of a hole that a fillet cuts (the part-04) is not found, the other face of the
-  fillet being that wall, which is loose. The loose region of the model E is no blends: 11% of its loose triangles touch a
+  an outline that touches itself. The wall of a hole that a fillet cuts (CAD part 1) is not found, the other face of the
+  fillet being that wall, which is loose. The loose region of model G is no blends: 11% of its loose triangles touch a
   recognised face and 32% are within two facets of one, and no tube of one radius fits its windows.
 - **`--blends`: the tubes alone** (`StudyOptions::fit_patches` off: no patch is fitted; a tube is taken only where it makes
   the file smaller and raises neither the declared uncertainty nor the largest deviation; with no tube the file is the plain
-  one byte for byte). Over the 46 truth parts: medium mesh 3 change (219,744 faces to 214,667, -2.3%; part-18 -51% with 39
-  tubes of 0.5 mm; the model F -30%), fine 10 of 45 (-2.9%), coarse none. The CAD face under a tube is a blend of the
+  one byte for byte). Over the 46 truth parts: medium mesh 3 change (219,744 faces to 214,667, -2.3%; CAD part 2 -51% with 39
+  tubes of 0.5 mm; model A -30%), fine 10 of 45 (-2.9%), coarse none. The CAD face under a tube is a blend of the
   tube's own radius for 41 of 41 (medium, within 0.008 mm) and 57 of 78 (fine; 13 more are B-spline blends). Of the 201,488
   loose triangles on a blend of the CAD part (medium) 5.5% are taken, 67% lie in patches with fewer than two recognised
   faces across, 25% in mosaics that no pair of faces and one radius explains, 1.6% have fewer than four inner vertices and
@@ -203,36 +203,36 @@ where the outline runs along a blended face.
 
 ## Limits and what to remember
 
-- **Large models** (faces, seconds, against the `--nurbs` before the cuts, the chords and the guard): the model A 130,595 to
-  38,085 (55 to 82 s), the model E 43,064 to 27,149 (35 to 54 s), the model B 145,987 to 148,300 (120 to about 240 s on a loaded
-  server). The model B is rough at 1e-3 to 3e-3, and the guard keeps most of what the cuts find as triangles; the others gain
+- **Large models** (faces, seconds, against the `--nurbs` before the cuts, the chords and the guard): model C 130,595 to
+  38,085 (55 to 82 s), model G 43,064 to 27,149 (35 to 54 s), model D 145,987 to 148,300 (120 to about 240 s on a loaded
+  server). Model D is rough at 1e-3 to 3e-3, and the guard keeps most of what the cuts find as triangles; the others gain
   because the chords of the cuts between two patches are followed and the patches are laid out by face. All three are valid in
-  OpenCASCADE (the model B needs 2.8 GB) and `check_fidelity.py` passes the model E and the model B; the model A fails the box by
+  OpenCASCADE (model D needs 2.8 GB) and `check_fidelity.py` passes model G and model D; model C fails the box by
   4 micrometres (3 allowed) at one face of 0.4 mm2. What still keeps patches out: crumbs under 20 triangles, patches that fold
   under the map, patches that wander, outlines that touch themselves.
 - **The corpus** (28 models of the dev half, against the `--nurbs` before): the faces 168,435 to 153,618 (-9%) and the
-  STEP bytes -8%; the median model is unchanged, 7 models gain more than 5% (corpus-24 -58%, corpus-54 -32%, corpus-26 -30%,
-  corpus-11 -28%) and 5 lose more than 5%: the ones whose earlier B-spline faces failed `check_fidelity.py` (corpus-32 at a ratio of
-  1.04 to what is allowed, corpus-01 at 4.1) and are triangles now. Before the guard the faces were -24%; the difference is
+  STEP bytes -8%; the median model is unchanged, 7 models gain more than 5% (corpus part 1 -58%, corpus part 2 -32%, corpus part 3 -30%,
+  corpus part 4 -28%) and 5 lose more than 5%: the ones whose earlier B-spline faces failed `check_fidelity.py` (corpus part 5 at a ratio of
+  1.04 to what is allowed, corpus part 6 at 4.1) and are triangles now. Before the guard the faces were -24%; the difference is
   what the mesh does not say.
 - On the mechanical models the outlines are mostly against flat faces, which the curves serve; the patches left
-  there are few and small (model F: 17 small patches, 5 pass; a band of 1,657 triangles on a tight roundover needs a
+  there are few and small (model A: 17 small patches, 5 pass; a band of 1,657 triangles on a tight roundover needs a
   cross-section fitted along a spine, which nothing here covers).
 - **The volume is rounder than the STL's.** The surfaces pass through the vertices, which are on the true fillets,
-  and the facets are chords of them: on the model F without the fitting the file is 5.8 mm3 smaller than the STL
+  and the facets are chords of them: on model A without the fitting the file is 5.8 mm3 smaller than the STL
   (1,296.77 against 1,302.53), the volume between surfaces and facets estimated from the mesh alone is -5.84.
   That is 4.4e-3, over the 1e-3 that `verify_step.py` allows a curved face. With the fitting the volume is
   3.4e-4 from the STL's.
-- The model C file made with `--nurbs` has one degenerate edge (a single point) in a face on a B-spline surface:
+- The file of model E made with `--nurbs` has one degenerate edge (a single point) in a face on a B-spline surface:
   valid for OpenCASCADE, volume and area match; a CAD that dislikes degenerate edges may say something.
-- The independent reader cannot read the torus faces that end in chords with a seam (model F) nor a cylinder with arcs on
-  three circles (model D), with or without B-spline faces; those models are judged by OpenCASCADE.
-- The `--nurbs` files of the model D, the model F, the model C, the model E and the model B pass `check_fidelity.py`.
+- The independent reader cannot read the torus faces that end in chords with a seam (model A) nor a cylinder with arcs on
+  three circles (model B), with or without B-spline faces; those models are judged by OpenCASCADE.
+- The `--nurbs` files of model B, model A, model E, model G and model D pass `check_fidelity.py`.
 - There is a truth for ten CAD parts (`scripts/truth_bench.py`): the B-spline faces are within 0.03 mm of it at the most,
   median 0.001 (medium meshes), about as far as the input mesh is. Where a mesh is coarse (a tolerance of 5e-4 of the
   diagonal) there are few B-spline faces (75 on the ten parts, against 1,221 with the medium mesh): the mesh cannot say
   more than its facets do, and the surfaces would only round it off.
-- The model B stays 98% triangles.
+- Model D stays 98% triangles.
 
 - **What Fusion asks of a joint, and why `--nurbs` does not gain in Fusion yet.** Press/Pull of a face worked on 73% of the tests
   where the worst joint that should be tangent, within two faces of it, was under 0.01 degrees (148 of 204, fifth round of the
@@ -272,13 +272,12 @@ to write by faces per budget spent; the guard of fidelity.
 Corners (vertices where three or more patches or faces meet) would be mesh vertices that never move. A patch that
 folds, wanders after every weight or cannot reach the tolerance is written as its triangles, so nothing needs a second pass.
 
-Not verified: Fusion on files with chord-following surfaces; Fusion on B-spline edge curves of the models other than the
-model F.
+Not verified: Fusion on files with chord-following surfaces; Fusion on B-spline edge curves of the models other than model A.
 
 ## Why free faces stay in pieces (`--nurbs`, 46 CAD parts, medium mesh: one fix built, the ceiling measured)
 
 A patch that misses the facets by up to three times what they allow is fitted once more with the smoothest weight (`MAX_SMOOTHABLE`): faces 83,350 to 62,594, pieces under free faces 48,836 to 30,416, free
-faces in one piece 95 to 102 of 679, instructions up 8% (22% at most), the uncertainty a file declares up in three parts (a thermistor holder 2.0e-2 to 3.3e-2 mm, 5.9e-4 of its diagonal). The ceiling is
+faces in one piece 95 to 102 of 679, instructions up 8% (22% at most), the uncertainty a file declares up in three parts (CAD part 3 2.0e-2 to 3.3e-2 mm, 5.9e-4 of its diagonal). The ceiling is
 elsewhere: 211 faces have over 20 pieces (over four fifths of the free area) and 27,142 of their 29,282 pieces are single triangles; if a surface beside took each, 217 faces would be whole and 325 would
 have five pieces or fewer (127 now). A patch inside one CAD face is fitted whole 67% of the time, one over two or more 31% (at every size, 64 to 80% against 27 to 48%): cutting along the CAD's face
 boundaries and not by `layout` cells would save about a quarter of the loose triangles, the rest fail inside one face. Tried on 12 parts, not kept: the allowance of the writer x2, x4, x6 (faces -31%, -41%,
@@ -306,8 +305,8 @@ The numbers are those of the 29 parts of that round at the medium mesh, with an 
 16,629 triangles end as faces of their own.
 
 - **What the CAD has under them**: analytic faces 62% (cylinder 32%, cone 15%, torus 12%, sphere 2%), free-form faces that are no extrusion 19% (blends
-  and sweeps: the two B-spline faces of the part-33, 1,024 triangles, one a tube of about 1 mm radius along a curve), free-form extrusions 19%
-  (15 faces of three parts: 1,397 triangles in the part-34, 1,688 in two hotends that are one part twice). An analytic curve explains the corners of 69%
+  and sweeps: the two B-spline faces of CAD part 4, 1,024 triangles, one a tube of about 1 mm radius along a curve), free-form extrusions 19%
+  (15 faces of three parts: 1,397 triangles in CAD part 5, 1,688 in two hotends that are one part twice). An analytic curve explains the corners of 69%
   of the 395 chains of the kit and a free spline the rest, which are no conics (the study of the chains in `rounds-design.md`).
 - **Where they stop** (the last stage a triangle reaches): a face was found and lost to its own edge 27% (the chords are farther from it than the cap
   allows: two thirds of the crossings that fail are two cylinders that graze, fragments of one fillet; 26% of their triangles end against loose
@@ -317,9 +316,9 @@ The numbers are those of the 29 parts of that round at the medium mesh, with an 
   chamfer; marching the failed seeds again changes nothing, letting a cone end against loose triangles as a torus may takes 388 of 16,629 and
   raises one part's declared uncertainty fourfold); a free-form wall refused 9%. Of the 80 chains of ours in
   round 8 the nearest facets went through "no family fits" 63 times, a chord-edge loss 45, a fit not settled 15 and a refused wall end 8: a profile
-  fit reaches 10% of the chains at the most. The part-27 part is 24 faces of the CAD that are all cones (tilted axes) and cylinders.
+  fit reaches 10% of the chains at the most. CAD part 6 is 24 faces of the CAD that are all cones (tilted axes) and cylinders.
 - **What the free-form walls (`extrusion.rs`) refuse**: an end against a plane that is neither square nor parallel to the axis, against a surface of
-  another axis (the part-34: 1,391 of its loose triangles), and any chord (`classify` and `alive_of` exclude them); `crossing_segment` has two
+  another axis (CAD part 5: 1,391 of its loose triangles), and any chord (`classify` and `alive_of` exclude them); `crossing_segment` has two
   lines that leave the extrusions out. The wall of a synthetic spline plate is found for 4 of 10 meshes (3 faces) and is 375 to 746 faces for the
   others, the same at scales of 0.1 and 10; the cause is traced: a few units are 2.3 to 9.9 tolerances off the curve through its own corners (the
   limit is 1.5), they are dropped, and the slanted edges they leave make the end test refuse the whole wall. A limit of 12 gives 7 of the 10 meshes
@@ -336,7 +335,7 @@ The numbers are those of the 29 parts of that round at the medium mesh, with an 
   `EDGE_CURVE` and under a `SURFACE_OF_LINEAR_EXTRUSION`, no `TRIMMED_CURVE`) would remove only the 10 that are not. Not measured: how Fusion reads an
   extrusion over an `ELLIPSE`, and the same edge as a strip of chords, as a fitted profile and as the analytic curve in one file.
 - **Order**, if it is taken up: the end of a free-form wall against an oblique plane and against a cylinder of another axis first (about 200 lines
-  and the tests; the part-34 would fall from 2,088 faces by about 1,400, counted from its triangles, and nothing would change in Fusion because it has no
+  and the tests; CAD part 5 would fall from 2,088 faces by about 1,400, counted from its triangles, and nothing would change in Fusion because it has no
   chain among the targets), then the
   wall found by the fit (a fifth family after the torus, about 400 lines; the faces next to it would still be free-form or loose, so most of its
   edges would be chords), `ELLIPSE` last. What the chains need first is the analytic search: the fragments of one fillet that graze, the rings of a

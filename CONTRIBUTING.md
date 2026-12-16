@@ -10,8 +10,10 @@ the code is free software under the GNU General Public License, version 3 or lat
   report for you). For a large change, say what you plan before you write it.
 - **A model that does not convert:** attach it only if you may share it. Never attach a model that is
   confidential or that belongs to someone else.
-- **Models for the tests:** `samples/real-world/` holds third-party files that are not covered by
-  the GPL; do not add a model without saying who made it and under what licence.
+- **Models for the tests:** the repository holds none, and nothing in it names a model of somebody else. You test
+  with a database of your own, a folder or a private git repository ([doc/models.md](doc/models.md)). Never add a
+  model file, or the name or the source of a model, to the repository (the `.gitignore` refuses the extensions): describe
+  the shape instead.
 
 ## The Contributor Licence Agreement
 
@@ -42,6 +44,22 @@ too.
    python3 scripts/license_headers.py --check
    ```
 
+   Then check the result of the program on models, with OpenCASCADE (`python3 -m venv venv && venv/bin/pip install
+   cadquery-ocp numpy`) and a database of your own, or the starter one that the repository makes from nothing:
+
+   ```
+   venv/bin/python scripts/make_starter_db.py DIR        # once, if you have no database
+   export SOLIDIFY_MODELS=DIR                            # a folder; the scripts also take --models FOLDER_OR_GIT_URL
+   cargo test -p solidify-core -p solidify-cli           # the tests that need models skip without a database
+   venv/bin/python scripts/check_suite.py --bin target/release/solidify
+   venv/bin/python scripts/check_golden.py --bin target/release/solidify --out before.json     # on the program as it is
+   venv/bin/python scripts/check_golden.py --bin target/release/solidify --compare before.json # after your change
+   ```
+
+   `check_suite.py` judges every result within the tolerances of `scripts/tolerances.json`; `check_golden.py` says what got
+   worse than before (keep `before.json` outside the repository). A kit for the Fusion probe, built from the same database,
+   is in [doc/kits.md](doc/kits.md). All of it in [doc/models.md](doc/models.md).
+
    The window crate (`solidify-gui`) is also linted for Windows and macOS with `cargo clippy -p
    solidify-gui --all-targets --target <T> -- -D warnings` (the four targets are in
    [doc/git-workflow.md](doc/git-workflow.md)).
@@ -51,7 +69,8 @@ too.
 5. Commit messages: a tag first (`core:`, `cli:`, `gui:`, `build:`, `test:`, `doc:`, `chore:`),
    English, infinitive mood, a short subject, the detail in the body. One commit per topic.
 6. Open the pull request against `sw-dev` and describe what changed, how you checked it, and what you
-   could not check.
+   could not check. The checks of the repository (`ci.yml`) never run on a pull request: they start when a pull request
+   into `main` has been accepted and merged, so the commands above are yours to run before you open it.
 
 ## Things to know
 

@@ -15,27 +15,28 @@ The workflows are thin: they install the toolchain of `rust-toolchain.toml` and 
 a computer too ([Building from source](building.md)), then `scripts/release_check.py`. They use only the actions of
 GitHub itself (`checkout`, `upload-artifact`, `download-artifact`), each pinned to a commit, and `cargo --locked`.
 
-**A release is made by merging into `main` a version that has none yet.** Nothing runs on a push to any other branch,
-and a tag starts nothing. A merge that does not raise the version makes no release.
+**The checks run, and a release is made, only when a pull request into `main` is accepted:** the merge is a push to
+`main`, and that push starts them. Nothing runs on a pull request, on a push to any other branch, or on a tag. A merge that
+does not raise the version runs the checks and makes no release; **a release is made by merging into `main` a version
+that has none yet.**
 
 | Workflow | Starts on | What it does |
 |---|---|---|
-| `ci.yml` | a pull request into `main`, and the call of `release.yml` | the checks below |
-| `release.yml` | a push to `main` (the merge of a pull request, or a direct push) | the draft release of a new version, or nothing |
+| `ci.yml` | only the call of `release.yml` | the checks below |
+| `release.yml` | a push to `main` (the merge of a pull request, or a direct push) | the checks of `ci.yml` on the pushed commit and, for a new version, the draft release |
 | `macos-check.yml` | by hand (Actions > macos-check > Run workflow) | tries the macOS package and the app on runners of GitHub; the only workflow started by hand |
 
-- **`.github/workflows/ci.yml`** runs every job every time. `lint`: format, licence headers and the tests of the release
-  scripts. `release-check`: when the version in `Cargo.toml` is a new one its notes must be ready (below), so that a bad
-  release stops before the merge and not after it. `test`: clippy (warnings are errors) and the tests, on Linux and
+- **`.github/workflows/ci.yml`** runs every job every time it is called, that is on every push to `main`; no pull request
+  starts it. `lint`: format, licence headers, that no model file is in the repository (`release_check.py no-models`) and the
+  tests of the scripts. `test`: clippy (warnings are errors) and the tests, on Linux and
   Windows; the window's tests need no display. `crossos` and `crossos-compare`: each system builds the command line and
-  `scripts/crossos_check.py` converts a few models, then the files of Windows are compared with those of Linux.
+  `scripts/crossos_check.py` converts six small models that it writes itself (the same bytes on every system), then the files of Windows are compared with those of Linux.
   `package-linux` and `package-windows`: the packages of the release, built and checked as the release does (kept as
   artifacts for a day). macOS is not here: its minutes cost ten times those of Linux while the repository is private.
-  A newer push to a pull request cancels the run of the older one.
 - **`.github/workflows/release.yml`**, on a push to `main`: `check` takes `v<version>` of `Cargo.toml` as the tag; if that
-  tag, a release or a draft release exists, the run ends there, green (*nothing to release*), otherwise
-  it checks the notes. Then `ci` (the whole of `ci.yml` on the pushed commit: a release is made only from green checks);
-  `windows`, `linux` and `macos` build, check and keep the three packages for 14 days; and `release`, the last job and the
+  tag, a release or a draft release exists, there is *nothing to release*, otherwise it checks the notes. `ci` is the whole
+  of `ci.yml` on the pushed commit and runs for every push (a release is made only from green checks); the jobs that follow
+  run only for a version to release: `windows`, `linux` and `macos` build, check and keep the three packages for 14 days; and `release`, the last job and the
   only one that writes to the repository, checks the hashes and makes the release as a **draft** with the packages and
   the text of `doc/releases/<version>.md` (a version with a suffix such as `0.2.0-rc1` makes a pre-release). The draft
   has no tag. Nothing is published until you press *Publish release*, which makes the tag `v<version>` at the commit
@@ -47,13 +48,14 @@ and a tag starts nothing. A merge that does not raise the version makes no relea
    the version in Help > About, `solidify --version` and the header of every STEP file say it, and so do the properties
    of the `.exe` and the `Info.plist`.
 2. Write the text of the release in `doc/releases/<version>.md` (the draft takes its description from it) and the entry in
-   [the changelog](changelog.md). A release is refused, in the pull request and in the run, while the file is missing or
-   has a `[[...]]` placeholder left; a version with a suffix only warns (a draft without the file gets the text that
+   [the changelog](changelog.md). A release is refused in the run (`check`) while the file is missing or
+   has a placeholder in double square brackets left; a version with a suffix only warns (a draft without the file gets the text that
    GitHub writes from the commits).
-3. Open a pull request into `main` and wait for the checks: all of them green, `release-check` included.
+3. Run the checks of the repository on your own computer first (below): nothing runs on the pull request, so the first
+   run is the one that the merge starts. Open a pull request into `main`.
 4. Merge it with a **merge commit**, not with *Squash and merge* nor *Rebase and merge*: the commits of `sw-dev` reach
-   `main` as they are. The push to `main` starts `release.yml`. A direct push does the same, without the pull request
-   (the run has the same checks in its `ci` job).
+   `main` as they are. The push to `main` starts `release.yml`, whose `ci` job runs the checks on the merged commit. A direct
+   push does the same, without the pull request.
 5. Wait for the run (Actions > release). Then open the draft (Releases), check the three packages and the text, try
    at least the Windows zip on a Windows PC as a user would (below), and press *Publish release*. The repository is
    private until then: a release of a private repository can be downloaded only by people who can open the repository.
@@ -93,9 +95,9 @@ When a run fails or the draft is not wanted:
 
 ## What the pipeline checks
 
-- The version has no tag, release or draft yet, and for a release (no suffix) its notes are there without a `[[...]]`
-  placeholder (a version with a suffix only warns): in the pull request, and again in the run before any other minute is
-  spent.
+- The version has no tag, release or draft yet, and for a release (no suffix) its notes are there without a placeholder
+  in double square brackets (a version with a suffix only warns): in the run, before any other minute is spent.
+- No file of a model is in the repository (`release_check.py no-models`).
 - The Windows and Linux programs hold no folder of the build machine (the build maps them away and the scripts look; the
   macOS build maps them away too, but nothing looks at the result), the Windows programs link the C runtime in
   (they import neither `vcruntime140.dll` nor `msvcp140.dll`: on a PC without the Visual C++ Redistributable they run), the
@@ -113,15 +115,14 @@ When a run fails or the draft is not wanted:
 
 These are set in the repository (Settings), not by a file:
 
-- **Branches (or Rules), `main`:** require a pull request before merging, and require the status checks to pass: `lint`,
-  `test (ubuntu-24.04)`, `test (windows-2025)`, `crossos (ubuntu-24.04)`, `crossos (windows-2025)`, `crossos-compare`,
-  `package-linux`, `package-windows` and `release-check` (GitHub lists them once the checks have run on a pull request).
-- **General, Pull Requests:** allow merge commits only (untick squash and rebase merging) and allow auto-merge, so that a
-  pull request merges itself when its checks are green.
+- **Branches (or Rules), `main`:** require a pull request before merging. No status check can be required: none runs on a
+  pull request, the checks run after the merge.
+- **General, Pull Requests:** allow merge commits only (untick squash and rebase merging).
 
 GitHub's page on its plans lists protected branches and required reviews among the tools of the paid plans for private
 repositories; a public repository has them on the Free plan. On a private repository on the Free plan the workflows run
-all the same but nothing stops a merge: merge by hand, with a merge commit, after you have seen the checks green.
+all the same but nothing stops a merge: merge by hand, with a merge commit. A run that fails after the merge leaves `main`
+as it is and says which check failed: mend it with another pull request.
 
 ## When something changes
 

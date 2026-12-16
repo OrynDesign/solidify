@@ -1,5 +1,7 @@
 # How it works
 
+> Local names in this page: model A is a hull-shaped organic model whose coordinates are rounded to a micrometre; model B is a hollow part (3 solids and 1 void) with a thin slit; model C is a sculpted articulated figure in a slicer 3MF (4 solids and 1 void); model D is a clamp-like part with a stepped arched bore and filleted tab rims; model E is a small bracket with counterbored and countersunk holes and a notch with a fillet; model F is a part with rounded corners and bores that blend into fillets; model G is a large part with a network of thin fillets. The models are not part of the repository: see [models.md](models.md).
+
 Part of the [Solidify documentation](../README.md#documentation). This page says what the program does to a mesh and why; the code
 layout and its decisions are in [Architecture](architecture.md), the reasoning behind each feature in [`design/`](design/).
 
@@ -116,10 +118,10 @@ A piece that encloses (almost) no volume is still refused.
   `MANIFOLD_SOLID_BREP`. The face report turns the faces of a cavity back: a cylinder that bounds a cavity is `concave`, like a hole.
 
 **Checked:** a cube of 10 with a cube of 4 inside it facing inwards is `1 solid(s), 12 faces` with one `BREP_WITH_VOIDS`; a ball in
-the cavity is 2 solids; a cavity cut by the wall, or two cavities that overlap, exit 1 with the reasons above. The model C (3 solids and
-1 void) and the model B (4 solids and 1 void) convert; OpenCASCADE reads them as valid with the volume of the mesh (8e-5 and 1.6e-7),
+the cavity is 2 solids; a cavity cut by the wall, or two cavities that overlap, exit 1 with the reasons above. Model B (3 solids and
+1 void) and model C (4 solids and 1 void) convert; OpenCASCADE reads them as valid with the volume of the mesh (8e-5 and 1.6e-7),
 and the test reader fails a void written the wrong way round. The command line, the card of the result, a queue row and the Help
-report say the voids, only when there is a cavity. **Fusion:** a hollow block opens as one body with the cavity; the model C (a cavity
+report say the voids, only when there is a cavity. **Fusion:** a hollow block opens as one body with the cavity; model B (a cavity
 0.0105 mm thick at its thick end) opens as bodies with its largest one a surface body, which is not blocking. **Not done:** a boolean
 operation anywhere (overlapping solids stay overlapping).
 
@@ -151,19 +153,18 @@ hundreds or thousands of flat triangles instead of 17, 29, 12, 10 and 6 faces.
 
 ### Binary files rounded to a decimal step (the lattice)
 
-A binary file has no digits, but its numbers can say how they were rounded. In `model-a.stl` every `f32` coordinate is the number
+A binary file has no digits, but its numbers can say how they were rounded. In model A every `f32` coordinate is the number
 nearest to a multiple of 0.001 mm, so every vertex is off its surface by up to 5e-4 on each axis and no tolerance of a few units in
 the last place can hold on its tilted faces. `precision::lattice_step` reads it like the digits of a text file: the coarsest of 1, 2
 and 5 times the powers of ten from 0.1 to 1e-5 on which all but a thousandth of the numbers lie; it needs 64 numbers, takes no step
 finer than 8 spacings of the `f32` numbers and none coarser than a ten-thousandth of the diagonal (a grid the part was designed on is
 not a rounding). `solid::prepare` makes it the step of the mesh when the reader gave none.
 
-**The model A is not improved, on purpose.** A mesh on a lattice of more than 60,000 triangles is not searched a second time: on the
-Model A the second look costs 3.6 s against 0.3 s, builds 61,316 faces (-68%) at a deviation of 0.016 mm, which the check of the
+**Model A is not improved, on purpose.** A mesh on a lattice of more than 60,000 triangles is not searched a second time: on model A the second look costs 3.6 s against 0.3 s, builds 61,316 faces (-68%) at a deviation of 0.016 mm, which the check of the
 distances refuses (polygons are what a larger tolerance does, not a recognition of a free-form hull). A test box of 40 x 30 x 20 mm
 with every edge rounded and its numbers rounded to a micrometre is 1,302 flat faces without the lattice and 26 with it; the same part
 turned about a skew axis is not recognised; eight finely meshed parts of `make_parts.py` rounded to 1e-3 were tried and five stay
-broken, so the rule is no cure for a finely meshed part rounded to a micrometre, and only the model A is a real file of this kind.
+broken, so the rule is no cure for a finely meshed part rounded to a micrometre, and only model A is a real file of this kind.
 
 ## Where a part sits: text files are read about a centre
 
@@ -196,7 +197,7 @@ digits at two far places.
   digits the noise (half a step) is as large as the tolerance, and whether a face comes together is decided by how it falls. With nine
   digits or more the new way finds the faces at every place; with seven fewer in 4 cells and more in 2; with six most cells fail both
   ways. The old way was no better, it was differently lucky.
-- **No text file from a real program** has been through this: the model A is binary and the model B is a 3MF written by Bambu Studio.
+- **No text file from a real program** has been through this: model A is binary and model C is a 3MF written by Bambu Studio.
 
 ## How triangles become faces
 
@@ -232,7 +233,7 @@ tangent line, as at a fillet). The result is one **cylindrical face** bounded by
 - **An arc ends in a short facet.** The angle of an arc is rarely a whole number of the steps an exporter cuts it in, so it ends with
   what is left. The facets at the ends of an arc may be narrower than a third of the median width, never wider than three times it;
   inside an arc and all round a ring a facet must be within a factor of three of the median. **Known failure:** the three arcs of
-  the stepped bore of the arch in `model-f.stl` (radius 6.1, 7.1 and 6.1) are still refused in `analyse_arc_cuts`: at the four
+  the stepped bore of the arch in model D (radius 6.1, 7.1 and 6.1) are still refused in `analyse_arc_cuts`: at the four
   corners of every arc the last chord of a ring is 0.04 mm long and 2e-3 mm off the height of the ring, and along the axis the arcs
   end against zigzag fillets that are no flat face ([walls](design/walls-design.md)).
 - **Not recognised yet** (they stay as small flat faces): a cylinder that ends against facets that are no cone, torus or sphere
@@ -375,7 +376,7 @@ cylinders took them and the wall was left in pieces. Four more things make the s
   of the step of a text file with few digits or of a binary file on a lattice when that is larger). The noise is that of the whole
   mesh and not of the triangle: a program that turns and moves a mesh in `f32` leaves every vertex off by the rounding at the size of
   its largest numbers, also those that end near the origin, and a limit from each triangle's own numbers rejected jittered flat faces
-  and added 24 to 160 faces to model G, model D and the model E. On the real models the faces went up by 0.4% at most (small
+  and added 24 to 160 faces to model E, model F and model G. On the real models the faces went up by 0.4% at most (small
   triangles that were merged and are faces now). The constant 2 was chosen over 1 by the position battery ([tolerance](design/tolerance-design.md)).
 - **A facet with a sliver stays in its strip.** A facet whose region took in a small triangle of another surface has corners off the
   cylinder. When they are off by more than the strict limit (1.5 tolerances) and less than the rough one (3, the limit while a group
@@ -433,7 +434,7 @@ the evidence and what is left):
   obliquely, or triangles that are no flat face. An end whose neighbours are several flat regions is refused on purpose (a first version
   without that rule found 241 bogus arcs on a dome that supported each other). An open chain is written as a thinned B-spline through
   the corners projected onto both surfaces (`open_crossing_segment`).
-- **A countersink that cuts into the wall of a counterbore** (the largest class of model G). The vertices on the curve where the cone meets
+- **A countersink that cuts into the wall of a counterbore** (the largest class of model E). The vertices on the curve where the cone meets
   the wall are 1.3e-4 to 6e-4 off both surfaces (the tolerance there is 8.4e-5): `bands::march_pass` judges a corner on an edge that
   the group shares with another unit against `Regions::boundary_tolerance` and keeps the strict limit for the corners inside. Tiny free
   triangles beside the group that lie on its surface within that limit and face the way it does are taken in (not for spheres); a cone
@@ -445,9 +446,9 @@ the evidence and what is left):
   far from the origin the tip of a small ellipse was cut and its two facets stayed flat. A loop with no corner whose flat-looking
   stretches are short (no longer than four times the edges beside them) is read whole when every corner of a stretch turns at half the
   rate, at least, of the weaker of the two corners either side of it; a flat does not bend at all and fails the test. A first version
-  used the length alone and took the straight sides of the letters on the base of the model A for parts of their curves.
+  used the length alone and took the straight sides of the letters on the base of model A for parts of their curves.
 
-A test (`crates/solidify-core/tests/real_world.rs`) keeps model G at 100 faces or less, with at least 12 cylinders and 4 cones. Model G's largest
+A test kept model E at 100 faces or less, with at least 12 cylinders and 4 cones; the repository does not hold that model any more, and `scripts/check_golden.py --compare` keeps the faces of every model of a database of yours from rising ([models](models.md)). Model E's largest
 deviation is 5.0e-4 mm (a corner of an arc against its tangent flat is that far off, under the 1e-3 allowed for a corner on a boundary).
 
 ## Chords: where a curved face ends and no exact edge is known
@@ -461,19 +462,19 @@ surfaces (as for the miters of two chamfers), and `chords.rs` does the same for 
   against the surfaces it bounds, and the face goes back to its triangles when it is farther than `chords::chord_limit`: **1.5 times the
   sag of the facets of the faces it bounds** (a chord is a mesh edge, as faithful as the mesh itself), **at most twice a share of the size of the
   part (3.3e-5)** and never below the boundary limit. So does a corner that cannot be put on its surface within `Regions::boundary_tolerance`.
-- **The file says how far the chords are:** it goes into the declared uncertainty (the model E 5.6e-3 mm, model F 8.6e-3, the model A
+- **The file says how far the chords are:** it goes into the declared uncertainty (model G 5.6e-3 mm, model D 8.6e-3, model A
   4.2e-3; the `Deviation:` line, which measures the vertices of the STL, says 2.0e-4, 2.3e-3 and 1.8e-4), and a file with chords keeps
-  seven decimals in its positions: at six, three thin triangles of the model E (3 to 14 mm long, 0.03 to 0.5 mm wide) are no valid faces
+  seven decimals in its positions: at six, three thin triangles of model G (3 to 14 mm long, 0.03 to 0.5 mm wide) are no valid faces
   for OpenCASCADE (only OpenCASCADE sees it; the reader of the tests judges by the declared uncertainty, which covers it).
 - **What was freed in the search:** `shapes::resolve` no longer kills a band that is only a part of a ring for a neighbour that is no
   surface found; a torus that is part of a ring may end against a flat face along any straight edge; a profile circle whose centre is
-  within twice the limit of the axis is a sphere and no torus (the model E had a spindle with a major radius of 9e-5 and a minor of
+  within twice the limit of the axis is a sphere and no torus (model G had a spindle with a major radius of 9e-5 and a minor of
   0.3 that gave two faces OpenCASCADE finds invalid).
 - `Regions.chords` and `StepOptions.chords` are **on by default**; off, the code is exactly the old one.
 
-model F 8,716 to 5,390 faces, the model E 76,694 to 75,456 and the model A 192,669 to 192,646 (12 tori, 6 cones and 6 cylinders found
-on the model F); OpenCASCADE judged the three valid. Not opened in Fusion. A long arc that ends against loose triangles was tried and
-reverted: it found the arch of the model F but made the model E invalid in OpenCASCADE.
+Model D 8,716 to 5,390 faces, model G 76,694 to 75,456 and model A 192,669 to 192,646 (12 tori, 6 cones and 6 cylinders found
+on model D); OpenCASCADE judged the three valid. Not opened in Fusion. A long arc that ends against loose triangles was tried and
+reverted: it found the arch of model D but made model G invalid in OpenCASCADE.
 
 ## Design decisions worth remembering
 
@@ -535,15 +536,15 @@ the construction is repeated (up to six rounds), so the file is always a valid s
 The searches find the surfaces of a part that is meshed regularly and sits near the origin. The gaps found by the review of 2026-11-13
 (the mitre of two equal fillets, the distance from the origin, no check of the finished solid, spindle tori, overlapping holes) are in
 [Not recognised yet, and what can go wrong](roadmap.md#not-recognised-yet-and-what-can-go-wrong). Organic surfaces that are no
-extrusion stay single triangles (99% of the faces of the model A, the model E and the model B, about 800 bytes each) unless `--nurbs`
-fits them (model F 2,055 faces to 1,726, the model E 74,508 to 43,050, the model A 192,646 to 141,096). On the seven models
-([the table](../samples/real-world/README.md); evidence in [walls-design.md](design/walls-design.md)): the networks of rolling-ball
-fillets of the model E (30,776 triangles) and the fillets at the ends of the arch of the model F are canal surfaces (tori of equal
+extrusion stay single triangles (99% of the faces of model A, model G and model C, about 800 bytes each) unless `--nurbs`
+fits them (model D 2,055 faces to 1,726, model G 74,508 to 43,050, model A 192,646 to 141,096). On the seven models
+(evidence in [walls-design.md](design/walls-design.md)): the networks of rolling-ball
+fillets of model G (30,776 triangles) and the fillets at the ends of the arch of model D are canal surfaces (tori of equal
 minor radius whose axes wander by up to 90 degrees), which no analytic surface is: they need B-spline patches; the C-shaped rings round
-the bores of the model E, the flanks of the arch and the blobs of the model D, where bores, fillet tori and corner walls join by
+the bores of model G, the flanks of the arch and the blobs of model F, where bores, fillet tori and corner walls join by
 tangent junctions, need the finder of surfaces from loose triangles (`fit.rs`: [rounds-design.md](design/rounds-design.md)); the three
-arcs of the stepped bore of the model F are refused for their ends; the right fillet of the notch of model G (12 zigzag triangles beside
-four pairs) is a case of the same finder. The model A hull is organic and its numbers are rounded to a micrometre, and the model B is
+arcs of the stepped bore of model D are refused for their ends; the right fillet of the notch of model E (12 zigzag triangles beside
+four pairs) is a case of the same finder. Model A hull is organic and its numbers are rounded to a micrometre, and model C is
 sculpted.
 
 **Out of scope:** reconstructing the original feature tree. STEP carries geometry, not history, even when it comes from the original CAD.

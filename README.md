@@ -36,8 +36,8 @@ Design goals:
 > faces: planes, cylinders, cones, tori and spheres, free-form walls and the curves where a hole crosses a cylinder as
 > B-splines, and a hollow part as a solid with a void. It reports the deviation it caused
 > ([Usage](doc/usage.md#command-line)).
-> Organic surfaces and most faces of the big real models stay flat triangles unless `convert --nurbs` writes them as B-spline surfaces (opted in; opened in Fusion on the model F) (5.5% of the triangles of the model A and
-> 11.0% of the model E's are in a real face: [the seven models](samples/real-world/README.md)); the known gaps, such as
+> Organic surfaces and most faces of the big real models stay flat triangles unless `convert --nurbs` writes them as B-spline surfaces (opted in; opened in Fusion on a clamp-like reference part) (5.5% of the triangles of an organic hull model and
+> 11.0% of a large filleted part's are in a real face); the known gaps, such as
 > parts far from the origin, noisy files and the mitre of two equal fillets, are in
 > [the list](doc/roadmap.md#not-recognised-yet-and-what-can-go-wrong) and the [roadmap](doc/roadmap.md#roadmap).
 > The window speaks [17 languages](doc/usage.md#languages) and has been run on Windows 11 and on Linux (Ubuntu 24.04,
@@ -52,7 +52,7 @@ Design goals:
 
 | Format | Support |
 |---|---|
-| **STL** (binary and ASCII) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STL input: 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: Holes, turned or repeated triangles, cracks and the caps of T-junctions are repaired after reading, in any combination (checked in OpenCASCADE, not yet tried in Fusion); holes of more than 256 corners, edges shared by more than two triangles and a cavity that touches, crosses or overlaps another shell refuse the export. A hollow part converts as a solid with a void (OpenCASCADE and an independent reader; a hollow block opened in Fusion on 2026-11-17 as one body with the cavity, the model C as two solids and a surface body; the real `model-c.stl`, refused for this on 2026-11-14, converts now). A binary STL far from the origin falls apart into flat faces, a noisy mesh (a scan) is out of scope, and you say the unit. |
+| **STL** (binary and ASCII) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STL input: 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: Holes, turned or repeated triangles, cracks and the caps of T-junctions are repaired after reading, in any combination (checked in OpenCASCADE, not yet tried in Fusion); holes of more than 256 corners, edges shared by more than two triangles and a cavity that touches, crosses or overlaps another shell refuse the export. A hollow part converts as a solid with a void (OpenCASCADE and an independent reader; a hollow block opened in Fusion on 2026-11-17 as one body with the cavity, the thin-slit part as two solids and a surface body; the real the thin-slit part, refused for this on 2026-11-14, converts now). A binary STL far from the origin falls apart into flat faces, a noisy mesh (a scan) is out of scope, and you say the unit. |
 | **3MF** (one object per file) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="3MF input: 60%" width="190" height="24"></picture><br><b>checked in OpenCASCADE</b>: Reads one object (several are refused, with their number); the declared unit preselects the unit; modifiers, supports and items not printable are left out and counted. Checked in OpenCASCADE with files made by the project's scripts (14 slicer layouts). The one real 3MF tried (Bambu Studio, by the maintainer on 2026-11-14) was refused for a small closed void and converts now (not tried in Fusion). |
 | **OBJ** (polygons cut into triangles; on hold, never tried with a real file) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="OBJ input: 60%" width="190" height="24"></picture><br><b>checked in OpenCASCADE</b>: On hold since 2026-11-16 (the maintainer's decision): nobody works on it and nobody has tried a real OBJ file. One object per file, polygons cut into triangles, free-form surfaces refused, you say the unit. Checked in OpenCASCADE only with files made by the project's scripts, none from a slicer or CAD program. |
 | **PLY** (ASCII and binary) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="PLY input: 60%" width="190" height="24"></picture><br><b>checked in OpenCASCADE</b>: ASCII and binary, either byte order; no objects and no unit (two unconnected pieces are two shells, you say the unit); a point cloud and triangle strips are refused by name. Checked in OpenCASCADE only with files made by the project's scripts, none from a scanner or mesh program. |
@@ -61,14 +61,14 @@ Design goals:
 
 | Format | Support |
 |---|---|
-| **STEP** (AP214) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STEP output: 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: A solid with real faces, as the rows below say. A closed cavity is a void of the solid (`BREP_WITH_VOIDS`): checked in OpenCASCADE and by an independent reader; in Fusion a hollow block opens as one body with the cavity, the model C with its largest body as a surface body (a test model, not chased). Organic surfaces and the curves not listed below stay flat triangles; a part far from the origin can fall apart into flat faces (a binary STL at 1,000 mm), and a noisy file can give an invalid solid, because nothing checks the finished solid before it is written ([the list](doc/roadmap.md#not-recognised-yet-and-what-can-go-wrong)). The writer was reorganised on 2026-11-16 (the same solid by the comparer of the tests); its files were opened in Fusion on 2026-11-18. |
+| **STEP** (AP214) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STEP output: 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: A solid with real faces, as the rows below say. A closed cavity is a void of the solid (`BREP_WITH_VOIDS`): checked in OpenCASCADE and by an independent reader; in Fusion a hollow block opens as one body with the cavity, the thin-slit part with its largest body as a surface body (a test model, not chased). Organic surfaces and the curves not listed below stay flat triangles; a part far from the origin can fall apart into flat faces (a binary STL at 1,000 mm), and a noisy file can give an invalid solid, because nothing checks the finished solid before it is written ([the list](doc/roadmap.md#not-recognised-yet-and-what-can-go-wrong)). The writer was reorganised on 2026-11-16 (the same solid by the comparer of the tests); its files were opened in Fusion on 2026-11-18. |
 | &emsp;Planes | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STEP output, Planes: 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: Single faces with their holes, aligned as designed. Opened in Fusion with the models the maintainer tried. |
 | &emsp;Cylinders | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STEP output, Cylinders: 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: Holes, bores, bosses and fillets, with round radii and axes. Opened in Fusion with the models the maintainer tried. |
 | &emsp;Cones, tori and spheres | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STEP output, Cones, tori and spheres: 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: Chamfers, countersinks, fillets, rounded corners and domes. Opened in Fusion with the models the maintainer tried. Not recognised: the mitre of two equal fillets (178 flat faces instead of 10 on a block with rounded top edges); a torus whose minor radius exceeds its major one is a `TOROIDAL_SURFACE` where AP214 has a degenerate one (OpenCASCADE accepts it, Fusion unknown). |
 | &emsp;Free-form walls (B-spline) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STEP output, Free-form walls (B-spline): 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: A smooth outline that is no circle, as a B-spline swept along a line, and the miter of two chamfers as a B-spline edge: opened in Fusion with the models the maintainer tried. Walls whose facets lean up to a degree (a squircle, a tab, a D) are found from the outline of a flat face (M5 step 2): checked in OpenCASCADE, not yet in Fusion. An oval plate with an oval hole is 4 faces since M5 step 3 (14 in the file opened in Fusion); no wall that goes all round has been opened there yet. |
 | &emsp;Curves where surfaces cross | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="STEP output, Curves where surfaces cross: 60%" width="190" height="24"></picture><br><b>checked in OpenCASCADE</b>: A hole across a shaft, a branch on a pipe, a pin cut at an angle: the cylinder keeps its faces and the curve is a B-spline edge. Checked in OpenCASCADE, not yet opened in Fusion, none of the maintainer's own files tried. Only a cylinder against a non-parallel cylinder or a tilted plane (plus an arc against an oblique plane and a countersink in a counterbore); a cone, sphere or torus across a cylinder and overlapping cases stay flat triangles unless they end along chords. |
-| &emsp;Chords where no exact edge is known | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="STEP output, Chords where no exact edge is known: 60%" width="190" height="24"></picture><br><b>checked in OpenCASCADE</b>: A curved face whose boundary is no exact curve (a fillet that runs into a cutting plane, loose triangles) keeps its surface and ends along straight chords inside the declared uncertainty (at most 2e-3 mm, the model E's files declare 5.6e-3 mm): model F 8,716 to 5,390 faces. Checked in OpenCASCADE on the model F, the model E and the model A; not opened in Fusion. |
-| &emsp;Organic surfaces (NURBS) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STEP output, Organic surfaces (NURBS): 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: Flat triangles unless you ask: `solidify convert --nurbs` (opt-in, one model) writes the smooth patches that a bicubic B-spline surface follows as faces, with a B-spline curve where a flat face cuts a patch (the declared uncertainty is up to 0.04 mm for such a face). Checked in OpenCASCADE and by an independent reader on a synthetic plate, the model D, the model F and the model C, not on the model E, the model B and the model A (memory). Fusion 2706.1.17 opened the model F files with B-spline faces and B-spline edge curves written by Solidify: one solid each, chamfer, fillet and Press/Pull work on the B-spline edges and faces, no warning, volumes 1,302.0 and 1,296.787 mm3 as expected. Left: most curved faces of the real models are still triangles; the model B stays 98% triangles (slice C). |
+| &emsp;Chords where no exact edge is known | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-60-dark.svg"><img src="doc/status/bar-60-light.svg" alt="STEP output, Chords where no exact edge is known: 60%" width="190" height="24"></picture><br><b>checked in OpenCASCADE</b>: A curved face whose boundary is no exact curve (a fillet that runs into a cutting plane, loose triangles) keeps its surface and ends along straight chords inside the declared uncertainty (at most 2e-3 mm, the large filleted part's files declare 5.6e-3 mm): the clamp-like part 8,716 to 5,390 faces. Checked in OpenCASCADE on the clamp-like part, the large filleted part and the organic hull model; not opened in Fusion. |
+| &emsp;Organic surfaces (NURBS) | <picture><source media="(prefers-color-scheme: dark)" srcset="doc/status/bar-80-dark.svg"><img src="doc/status/bar-80-light.svg" alt="STEP output, Organic surfaces (NURBS): 80%" width="190" height="24"></picture><br><b>verified in Fusion</b>: Flat triangles unless you ask: `solidify convert --nurbs` (opt-in, one model) writes the smooth patches that a bicubic B-spline surface follows as faces, with a B-spline curve where a flat face cuts a patch (the declared uncertainty is up to 0.04 mm for such a face). Checked in OpenCASCADE and by an independent reader on a synthetic plate, the rounded-corner part, the clamp-like part and the thin-slit part, not on the large filleted part, the sculpted figure and the organic hull model (memory). Fusion 2706.1.17 opened the clamp-like part files with B-spline faces and B-spline edge curves written by Solidify: one solid each, chamfer, fillet and Press/Pull work on the B-spline edges and faces, no warning, volumes 1,302.0 and 1,296.787 mm3 as expected. Left: most curved faces of the real models are still triangles; the sculpted figure stays 98% triangles (slice C). |
 
 ### OS
 
@@ -139,6 +139,26 @@ Goals, not commitments, in stages and not in dates. The detail is in [the roadma
   </picture>
 </p>
 
+## Contribute
+
+The repository holds no model: you test a change against a **models database** of your own, a folder or a private git
+repository with STEP and STL files that you may use ([Models and checks](doc/models.md)).
+
+1. Clone the repository and build it ([Build from source](#build-from-source)). For the checks that use OpenCASCADE:
+   `python3 -m venv venv && venv/bin/pip install cadquery-ocp numpy` ([Building from source](doc/building.md)).
+2. Get a database: your own, or `venv/bin/python scripts/make_starter_db.py DIR` (parts made from nothing).
+3. Name it: `export SOLIDIFY_MODELS=DIR` (a folder; the Python scripts also take `--models FOLDER_OR_GIT_URL`).
+4. `cargo test -p solidify-core -p solidify-cli` (what needs models skips without a database), then
+   `venv/bin/python scripts/check_suite.py --bin target/release/solidify`: OpenCASCADE judges every result within the
+   declared tolerances.
+5. Compare before and after: `scripts/check_golden.py --bin ... --out before.json` on the program as it is, then
+   `--compare before.json` once it is changed; nothing may be WORSE.
+6. Optional: build a kit for the Fusion probe from your database
+   (`venv/bin/python scripts/kit/build_kit.py --models DIR --out kit --program ours=target/release/solidify`) and run it in
+   Fusion on your own computer ([Kits](doc/kits.md)).
+7. Open the pull request ([Contributing](CONTRIBUTING.md)). The checks of the repository (CI) never run on the pull
+   request: they start when a pull request into `main` has been accepted and merged, so run the steps above first.
+
 ## Documentation
 
 - [Usage](doc/usage.md): the window, its menus and settings, the languages, reporting a problem or
@@ -160,8 +180,8 @@ Goals, not commitments, in stages and not in dates. The detail is in [the roadma
 - Design notes in [`doc/design/`](doc/design/): the decisions and the limits behind each feature (input formats,
   inspection, batch, Linux and macOS ports, the Help menu, model colour, voids, tolerance, STEP size and encodings,
   B-spline patches, walls, rounded faces, the 3MF audit)
-- [The real-world samples](samples/real-world/README.md): seven models from real projects, and the table of what the
-  program makes of them
+- [Models and checks](doc/models.md): the models database, the automatic check with OpenCASCADE, before and after, and
+  [the kits for the Fusion probe](doc/kits.md)
 
 ## License
 
@@ -169,7 +189,7 @@ Solidify is free software: you can redistribute it and modify it under the terms
 GNU General Public License, version 3 or (at your option) any later version
 (`GPL-3.0-or-later`), see [LICENSE](LICENSE). Copyright (c) 2026 Edoardo Guerra. The few
 additional terms that the licence allows are in [NOTICE](NOTICE); what the licence covers and
-what it does not (the sample models and the fonts belong to other people) is in
+what it does not (the fonts belong to other people) is in
 [Licensing](doc/licensing.md). There is no warranty.
 
 ### Fonts in the window
