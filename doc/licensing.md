@@ -24,7 +24,6 @@ every language.
 | The scripts: build, packaging, checks, test-part makers | GPL-3.0-or-later, with the header in every file | `scripts/` |
 | The configuration of the build (`Cargo.toml`, `rust-toolchain.toml`, `.cargo/config.toml`) and of the issue forms | GPL-3.0-or-later, with the header | the root, `.github/` |
 | The documents (`README.md`, `doc/`) and the logo and icon artwork | no header and no licence of their own: they are the maintainer's own work, distributed with the program | `README.md`, `doc/`, `brand/`, `crates/solidify-gui/assets/icons/` |
-| The seven sample models | **third-party, not covered by the GPL**: each one stays under the licence of its authors, which were not checked individually except where [the samples' README](../samples/real-world/README.md#sources-and-licences) says so | `samples/real-world/` |
 | The embedded fonts: Open Sans, Noto Sans SC and Noto Sans JP (subsets) | SIL Open Font License 1.1; the texts are `OFL-OpenSans.txt` and `OFL.txt` next to the fonts | `crates/solidify-gui/assets/fonts/` |
 | The fonts of the egui toolkit (crate `epaint_default_fonts`) | their own licences (the README lists them) | the Cargo registry |
 | The Rust crates that Solidify is built with | their own licences | the Cargo registry; see [Dependencies](#dependencies) |
@@ -53,7 +52,7 @@ python3 scripts/license_headers.py --apply     # add the header where it is miss
 Run `--check` before a merge (it is cheap), and `--apply` after adding a file. A file type that
 the script does not know yet fails the check until somebody decides, in the tables at the top of
 the script, whether it takes the header or is left alone and why. The files left alone are: the
-documents, JSON, images, fonts, the sample models, `Cargo.lock`, `LICENSE`, `NOTICE`, the
+documents, JSON, images, fonts, `Cargo.lock`, `LICENSE`, `NOTICE`, the
 `.gitignore` and `.gitattributes` files, the macOS `Info.plist.in` (its copyright is the value
 `NSHumanReadableCopyright`, and the Windows version resource says the same) and the Linux desktop
 entry (it is embedded in the program and installed on the user's machine, and the format has no

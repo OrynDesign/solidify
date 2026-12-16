@@ -45,10 +45,6 @@ gives you, and nothing depends on it.
 
 Third-party material
 
-  - The models in `samples/` (the files in `samples/real-world/`) were made by other people
-    and come from public sites. They are kept only as test inputs, each one stays under the
-    licence of its author, and they are NOT covered by the GNU General Public License. See
-    `samples/real-world/README.md`.
   - The fonts embedded in the window (Open Sans, Noto Sans SC and Noto Sans JP, and the
     fonts of the egui toolkit) keep their own licences; the licence texts of the first
     three are in `crates/solidify-gui/assets/fonts/`.

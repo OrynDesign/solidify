@@ -22,13 +22,15 @@
 /out/
 /output/
 /tmp/
+
+# --- Models: the repository holds none; they live in a database of your own (doc/models.md; *.obj is above) ---
 *.stl
+*.3mf
+*.ply
 *.step
 *.stp
 *.iges
 *.igs
-# ...except the real-world models kept as samples for the recognition work
-!samples/real-world/*.stl
 
 # --- Logs, profiling and coverage ------------------------------------------
 *.log
