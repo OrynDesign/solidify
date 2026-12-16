@@ -2910,34 +2910,26 @@ mod tests {
         );
     }
 
-    /// The models named by `SOLIDIFY_MODELS` (paths separated by `:`): the uncertainty each declares,
-    /// what it was before the vertices of circles and curves counted, and what the B-rep says.
+    /// The models of the database (the folder `SOLIDIFY_MODELS`, `SOLIDIFY_MODEL` picks some): the uncertainty each
+    /// declares, what it was before the vertices of circles and curves counted, and what the B-rep says.
     ///
-    /// `SOLIDIFY_MODELS=a.stl:b.3mf cargo test --release -p solidify-core declared_uncertainty_of_models
+    /// `SOLIDIFY_MODELS=FOLDER cargo test --release -p solidify-core declared_uncertainty_of_models
     /// -- --ignored --nocapture`
     #[test]
-    #[ignore = "converts the models named by SOLIDIFY_MODELS"]
+    #[ignore = "converts the models of the database"]
     fn declared_uncertainty_of_models() {
-        let models = std::env::var("SOLIDIFY_MODELS").expect("set SOLIDIFY_MODELS");
         println!(
             "{:<28} {:>12} {:>12} {:>12} {:>12}",
             "model", "deviation", "mismatch", "declared was", "declared now"
         );
-        for path in models.split(':').filter(|p| !p.is_empty()) {
-            let model = crate::load(std::path::Path::new(path)).expect("a model");
-            let model = match crate::repair(&model) {
-                Some(done) => done.model,
-                None => model,
-            };
+        for path in crate::testutil::solids() {
+            let model = crate::testutil::database_model(&path);
             let solid = prepare(&model).expect("a solid");
             let brep = solid.brep(true, true, true).expect("a B-rep");
             let (deviation, mismatch) = (brep.deviation, edge_mismatch(&brep));
             let was = MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * deviation);
             let now = MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * deviation.max(mismatch));
-            let name = std::path::Path::new(path)
-                .file_name()
-                .unwrap()
-                .to_string_lossy();
+            let name = path.file_name().unwrap().to_string_lossy();
             println!("{name:<28} {deviation:>12.3e} {mismatch:>12.3e} {was:>12.3e} {now:>12.3e}");
         }
     }

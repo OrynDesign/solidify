@@ -1799,7 +1799,7 @@ pub(crate) mod tests {
         // at frame 9; the parent entry is found from a first run).
         let recent_dir = dir.join("recent-files");
         std::fs::create_dir_all(&recent_dir).unwrap();
-        let recent: Vec<PathBuf> = ["bracket.stl", "gear-housing-v3.stl", "gone.stl"]
+        let recent: Vec<PathBuf> = ["bracket.stl", "gear-case-v3.stl", "gone.stl"]
             .iter()
             .map(|name| {
                 let path = recent_dir.join(name);

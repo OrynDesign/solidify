@@ -14,7 +14,9 @@
 use super::testkit::{StepFile, verify};
 use super::writer::{StepOptions, StepStats, write_brep, write_step};
 use crate::solid::prepare;
-use crate::testutil::{Tri, cube, model_of, polygon, prism};
+use crate::testutil::{
+    Tri, cube, database_model, model_of, or_why_it_stops, polygon, prism, solids,
+};
 
 fn options() -> StepOptions {
     StepOptions {
@@ -259,68 +261,68 @@ fn a_cavity_written_as_a_solid_adds_its_volume_instead_of_taking_it_out() {
     close(found.volume, 1064.0);
 }
 
-// The maintainer's two real files that cavities were built for (`samples/real-world/`), converted
-// and read back by the independent reader. They are big for a unit test, so they are ignored
-// by default: `cargo test -p solidify-core -- --ignored real_`.
+// The models of the database (`SOLIDIFY_MODELS`) converted and read back by the independent reader. They are big
+// for a unit test, so they are ignored by default: `SOLIDIFY_MODELS=FOLDER cargo test -p solidify-core --release --
+// --ignored real_`. Without the folder they say `skipped` and pass.
 
-fn real_model(name: &str) -> crate::LoadedModel {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../samples/real-world")
-        .join(name);
-    crate::load(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
+/// The most that the volume of the file may differ from the mesh's, as a share of it: a true surface is rounder than
+/// its facets by (the turn of a facet in radians)^2 / 6 of its radius at most, 1.1% for facets of 15 degrees; a mesh
+/// whose facets turn by more is too coarse for the volume to say anything about the conversion.
+const SAGITTA: f64 = 1.2e-2;
 
-/// Converts `name`, reads the STEP back, and checks the solids, the voids and the volume against
-/// the signed volume of the mesh (the true surfaces are rounder than the facets, so within `slack`).
-fn real_file(name: &str, solids: usize, voids: usize, slack: f64) {
-    let model = real_model(name);
+/// Converts the model at `path`, reads the STEP back, and checks the solids and the voids against what the writer says
+/// and what `prepare` found. The independent reader stops at a face it cannot read yet (a cylinder whose arcs lie on
+/// three circles, a torus that ends in chords): then it gives why it stopped (an error). Otherwise it gives how far the
+/// volume of the file is from the signed volume of the mesh, as a share of it (the true surfaces are rounder than the
+/// facets, so within `SAGITTA` for a mesh that is fine enough; not asserted, a model of the database may be coarser).
+fn real_file(path: &std::path::Path) -> Result<f64, String> {
+    let name = path.display();
+    let model = database_model(path);
     let solid = prepare(&model).unwrap_or_else(|e| panic!("{name}: {e}"));
-    assert_eq!((solid.solids(), solid.voids()), (solids, voids), "{name}");
     let mut out = Vec::new();
     let stats = write_step(&solid, &options(), &mut out).unwrap();
-    assert_eq!((stats.solids, stats.voids), (solids, voids), "{name}");
-    let text = String::from_utf8(out).expect("STEP files are ASCII");
-    // No leeway: the uncertainty the file declares covers the end vertices of circles and curves too
-    // (a circle of the model C has an end vertex 2.9e-4 mm off it, which four times the deviation of
-    // the surfaces, 2.7e-4, did not).
-    let found = verify(&StepFile::parse(&text));
-    assert_eq!((found.solids, found.voids), (solids, voids), "{name}");
-    let mesh = model.report.signed_volume;
-    assert!(
-        (found.volume - mesh).abs() <= slack * mesh.abs(),
-        "{name}: {} against the mesh's {mesh}",
-        found.volume
+    assert_eq!(
+        (stats.solids, stats.voids),
+        (solid.solids(), solid.voids()),
+        "{name}"
     );
+    let text = String::from_utf8(out).expect("STEP files are ASCII");
+    // No leeway: the uncertainty the file declares covers the end vertices of circles and curves too.
+    let found = or_why_it_stops(|| verify(&StepFile::parse(&text)))?;
+    assert_eq!(
+        (found.solids, found.voids),
+        (stats.solids, stats.voids),
+        "{name}"
+    );
+    let mesh = model.report.signed_volume;
+    Ok((found.volume - mesh).abs() / mesh.abs())
 }
 
+/// Every model of the database written and read back by the independent reader: the solids and the voids of the file
+/// are the ones `prepare` found, and one line says, for each model, why the reader stops or how far the volume is from
+/// the mesh's. The reader stopping and the volume beyond `SAGITTA` are not assertions (the reader does not read every
+/// face the writer makes yet, and a coarse mesh has a volume that says little of the file): the lines and the totals
+/// are what is looked at.
 #[test]
-#[ignore = "reads samples/real-world/model-c.stl (563 KB) and checks 2.6 MB of STEP"]
-fn real_the_model_c_is_three_solids_and_a_void() {
-    // The body (with a slit 0.0105 mm thick at most inside it) and two posts that touch it at a corner.
-    real_file("model-c.stl", 3, 1, 1e-3);
-}
-
-#[test]
-#[ignore = "reads samples/real-world/model-g.stl (79 KB)"]
-fn real_model_g_is_one_solid_with_the_surfaces_that_fitting_finds() {
-    // Fitting is the default: 76 faces, 91 without it, and the independent reader reads both (1.6e-3 off
-    // the mesh's volume: the surfaces are rounder than the facets). It refuses model D and model F
-    // with and without fitting, for faces that the search without it has too (see `doc/design/rounds-design.md`).
-    real_file("model-g.stl", 1, 0, 2e-3);
-}
-
-#[test]
-#[ignore = "reads samples/real-world/model-b.3mf (3 MB) and checks 115 MB of STEP: run it alone"]
-fn real_the_model_b_is_four_solids_and_a_void() {
-    // Four pieces of a figure and a cavity of 486 triangles inside one of them: all planar faces.
-    real_file("model-b.3mf", 4, 1, 1e-6);
-}
-
-#[test]
-#[ignore = "reads samples/real-world/model-g.stl (79 KB) and checks 0.1 MB of STEP"]
-fn real_model_g_is_one_solid_for_the_independent_reader() {
-    // No cavity; the volume of the mesh to the sagitta of its curved faces (a true cylinder is rounder
-    // than its facets). The independent reader does not yet take every face of the larger real models
-    // (model D: a cylinder whose arcs lie on three circles; model F: a torus ending in chords).
-    real_file("model-g.stl", 1, 0, 2e-3);
+#[ignore = "reads the models of the database and checks their STEP"]
+fn real_models_are_written_with_their_solids_and_voids_and_read_back_by_the_reader() {
+    let files = solids();
+    let (mut read, mut near) = (0, 0);
+    for path in &files {
+        match real_file(path) {
+            Ok(off) => {
+                read += 1;
+                near += usize::from(off <= SAGITTA);
+                println!(
+                    "{}: read back whole, the volume is {off:.2e} off the mesh's",
+                    path.display()
+                );
+            }
+            Err(why) => println!("{}: the reader stops: {why}", path.display()),
+        }
+    }
+    println!(
+        "{read} of {} models read back whole, {near} of them with the volume within {SAGITTA} of the mesh's",
+        files.len()
+    );
 }

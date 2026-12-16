@@ -1857,14 +1857,14 @@ mod tests {
     #[test]
     fn a_big_mesh_on_a_lattice_is_not_searched_twice_but_a_text_file_always_is() {
         assert!(second_look(false, 10_000_000));
-        assert!(second_look(true, 60_000));
-        assert!(!second_look(true, 225_154)); // the model A
+        assert!(second_look(true, LATTICE_PASS_LIMIT));
+        assert!(!second_look(true, LATTICE_PASS_LIMIT + 1));
     }
 
     #[test]
     fn the_pieces_of_a_surface_are_not_made_one_in_a_big_mesh() {
-        assert!(merge_pass(60_000));
-        assert!(!merge_pass(92_898)); // the model E
+        assert!(merge_pass(MERGE_PASS_LIMIT));
+        assert!(!merge_pass(MERGE_PASS_LIMIT + 1));
     }
 
     fn reasons(model: &LoadedModel) -> String {

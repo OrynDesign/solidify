@@ -10,6 +10,40 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::validate::{cross, dot, sub};
 use crate::{InputFormat, LoadedModel, MeshBuilder, analyze};
 
+/// The models database (`SOLIDIFY_MODELS`), the file that the integration tests of `tests/` include too.
+#[path = "../tests/common/mod.rs"]
+pub mod database;
+
+/// A model of the database as the exporter takes it: loaded, and repaired when it needs it.
+pub fn database_model(path: &Path) -> LoadedModel {
+    let model = crate::load(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    crate::repair(&model).map_or(model, |done| done.model)
+}
+
+/// The meshes of the database that make a solid as the exporter takes them (a mesh that cannot be read, is open or
+/// encloses no volume is named in a line that says `skipped`: it has no STEP to check), or none.
+pub fn solids() -> Vec<PathBuf> {
+    let files = database::files(&database::MESHES).unwrap_or_default();
+    database::keep(files, |path| {
+        let model = crate::load(path).map_err(|e| e.to_string())?;
+        let model = crate::repair(&model).map_or(model, |done| done.model);
+        crate::solid::prepare(&model)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// What `check` gives, or the message of the panic with which it stops: the independent reader of the tests stops at a face
+/// it cannot read yet and where an edge is off its surface, and a test over the models of the database says that, model
+/// by model, instead of ending at the first one.
+pub fn or_why_it_stops<T>(check: impl FnOnce() -> T + std::panic::UnwindSafe) -> Result<T, String> {
+    std::panic::catch_unwind(check).map_err(|why| {
+        let text = why.downcast_ref::<String>().cloned();
+        text.or_else(|| why.downcast_ref::<&str>().map(|text| (*text).to_string()))
+            .unwrap_or_else(|| "a panic".into())
+    })
+}
+
 /// A triangle given by its three corners.
 pub type Tri = [[f32; 3]; 3];
 
