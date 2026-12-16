@@ -67,6 +67,22 @@ class Discover(Base):
         self.assertIsNone(by["p/a", "mesh"].mesh)
         self.assertEqual((by["lone", "mesh"].unit, by["lone", "mesh"].set, by["lone", "mesh"].sha256), ("mm", "dev", None))
 
+    def test_a_mesh_tagged_of_a_part_is_a_mesh_of_the_part(self):
+        self.touch("a.step", "a.coarse.stl", "a.medium.stl", "a.fine.stl", "b.step", "b.stl", "b.fine.stl", "c.step", "c.x.stl", "c.y.stl", "d.step", "d.fine.stl", "d.own.stl")
+        self.models_json([{"file": "a.coarse.stl", "tags": ["of:a", "coarse"], "set": "test"}, {"file": "a.fine.stl", "tags": ["of:a", "fine"]},
+                          {"file": "a.medium.stl", "tags": ["of:a", "medium"]}, {"file": "b.fine.stl", "tags": ["of:b", "fine"]},
+                          {"file": "c.y.stl", "tags": ["of:c"]}, {"file": "c.x.stl", "tags": ["of:c"]},
+                          {"file": "d.fine.stl", "tags": ["of:d"]}, {"file": "d.step", "mesh": "d.own.stl"}])
+        by = {(e.id, e.kind): e for e in md.discover(self.root)}
+        self.assertEqual(by["a", "cad"].mesh, self.root / "a.medium.stl")  # the one tagged medium
+        self.assertEqual(by["b", "cad"].mesh, self.root / "b.stl")  # the mesh of its own name comes first
+        self.assertEqual(by["c", "cad"].mesh, self.root / "c.x.stl")  # none medium: the first by identifier
+        self.assertEqual(by["d", "cad"].mesh, self.root / "d.own.stl")  # the mesh named in models.json comes first of all
+        self.assertEqual(by["a.coarse", "mesh"].set, "test")  # a mesh of the part keeps its own half
+        code, out, _ = self.run_main("--models", str(self.root), "check")
+        self.assertIn("4 CAD parts, 9 meshes, 4 CAD parts with a mesh", out)
+        self.assertNotIn("NOTE", out)
+
     def test_links_are_followed_and_loops_stop(self):
         self.touch("real/a.step")
         outside = self.tmp / "outside"
@@ -177,6 +193,8 @@ class Resolve(Base):
             self.assertEqual([e.id for e in md.discover(md.resolve(url))], ["a"])  # no refresh: the clone is kept as it is
             self.assertEqual([e.id for e in md.discover(md.resolve(url, refresh=True))], ["a", "b"])
             self.assertEqual(md.require(url), root)
+            self.assertEqual(self.run_main("list", "--models", url, "--refresh")[1].count("\n"), 2)  # the URL after the command, as before it
+            self.assertEqual(self.run_main("--models", url, "check")[0], 0)
             with self.assertRaises(md.ModelsError):
                 md.resolve((self.tmp / "none").as_uri())
 
@@ -211,6 +229,23 @@ class Commands(Base):
         self.models_json([{"file": "a.step", "sha256": hashlib.sha256(b"abc").hexdigest()}])
         code, out, _ = self.run_main("--models", str(self.root), "check")
         self.assertEqual((code, out), (0, "1 CAD parts, 1 meshes, 1 CAD parts with a mesh, 0 problems\n"))
+
+    def test_the_database_may_be_given_after_the_command_too(self):
+        self.touch("a.step", "b.stl")
+        other = self.tmp / "other"
+        (other / "x").mkdir(parents=True)
+        (other / "x" / "z.stl").write_bytes(b"")
+        first = self.run_main("--models", str(self.root), "list")[1]
+        self.assertEqual(self.run_main("list", "--models", str(self.root))[1], first)
+        self.assertEqual(self.run_main("list", "--models", str(self.root), "--kind", "mesh")[1].split("\t")[0], "b")
+        self.assertEqual(self.run_main("check", "--models", str(self.root))[0], 0)
+        self.assertEqual(self.run_main("list", "--refresh", "--models", str(self.root))[1], first)
+        self.assertEqual(self.run_main("--models", str(self.root), "list", "--models", str(other))[1].split("\t")[0], "x/z")  # the last one is taken
+        with mock.patch.dict(os.environ, {"SOLIDIFY_MODELS": str(other)}):
+            self.assertEqual(self.run_main("list")[1].split("\t")[0], "x/z")  # none given: the variable
+            self.assertEqual(self.run_main("list", "--models", str(self.root))[1], first)
+        code, _, err = self.run_main("list")
+        self.assertEqual(code, 2)
 
     def test_command_line_start(self):
         self.touch("a.step")

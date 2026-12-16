@@ -475,10 +475,10 @@ class Database(unittest.TestCase):
         self.verify = script(self.dir, "verify_step.py", FAKE_VERIFY)
         self.common = ["--models", self.folder, "--set", "all", "--bin", self.solidify, "--verify", self.verify, "--no-clean"]
 
-    def run_gate(self, *args, **env):
+    def run_gate(self, *args, cwd=None, **env):
         args = list(args) if "--fidelity" in args else ["--no-fidelity"] + list(args)  # the fake files are no STEP: only the tests of fidelity run it
         args = args if "--exactness" in args else ["--no-exactness"] + args  # ...and of exactness
-        p = subprocess.run([sys.executable, os.path.join(HERE, "check_golden.py")] + args, stdout=subprocess.PIPE,
+        p = subprocess.run([sys.executable, os.path.join(HERE, "check_golden.py")] + args, stdout=subprocess.PIPE, cwd=cwd,
                            stderr=subprocess.STDOUT, universal_newlines=True, env=dict({k: v for k, v in os.environ.items() if k != "SOLIDIFY_MODELS"}, **env))
         return p.returncode, p.stdout
 
@@ -600,6 +600,15 @@ class Database(unittest.TestCase):
         self.assertEqual(code, 0, out)
         with open(log) as f:
             self.assertEqual(sorted(f.read().splitlines()), ["--solids 1 --voids 0", "--solids 3 --voids 1"])
+
+    def test_without_out_nothing_is_written_and_the_run_says_so(self):
+        base, here = os.path.join(self.dir, "base.json"), os.path.join(self.dir, "cwd")
+        os.mkdir(here)
+        self.assertEqual(self.run_gate("--out", base, *self.common)[0], 0)
+        code, out = self.run_gate("--compare", base, *self.common, cwd=here)
+        self.assertEqual(code, 0, out)
+        self.assertIn("no --out: the rows are not kept", out)
+        self.assertEqual(os.listdir(here), [])  # no golden.json beside the user
 
     def test_without_a_database_it_stops_with_code_2_and_says_how_to_give_one(self):
         code, out = self.run_gate("--out", os.path.join(self.dir, "now.json"), "--bin", self.solidify)
