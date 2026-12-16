@@ -413,5 +413,40 @@ class Packages(unittest.TestCase):
         self.assertIn("README.txt does not say", done.stderr)
 
 
+class NoModels(unittest.TestCase):
+    """`no-models` looks at the files that git tracks, whatever the case of their extension."""
+
+    def repository(self, names):
+        folder = Path(tempfile.mkdtemp(prefix="no-models-test-"))
+        self.addCleanup(shutil.rmtree, str(folder), True)
+        subprocess.run(["git", "init", "-q", str(folder)], check=True)
+        for name in names:
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_bytes(b"x")
+        subprocess.run(["git", "add", "-A"], cwd=str(folder), check=True)
+        return folder
+
+    def test_a_repository_without_models_passes(self):
+        folder = self.repository(["README.md", "scripts/make.py", "docs/model.txt", "stl", "a.stl.txt"])
+        self.assertEqual(release_check.model_files(folder), [])
+
+    def test_every_extension_of_a_model_is_found_in_any_case(self):
+        names = ["a.stl", "b.STEP", "c.stp", "d.3MF", "x/y.Obj", "z.ply", "e.iges", "f.IGS"]
+        self.assertEqual(release_check.model_files(self.repository(names + ["keep.md"])), sorted(names))
+
+    def test_a_model_that_git_does_not_track_is_not_a_problem(self):
+        folder = self.repository(["README.md"])
+        (folder / "local.stl").write_bytes(b"x")  # not added: a user's file in the working folder
+        self.assertEqual(release_check.model_files(folder), [])
+
+    def test_the_command_fails_and_names_the_file(self):
+        with mock.patch.object(release_check, "model_files", return_value=["a/b.stl"]), contextlib.redirect_stderr(io.StringIO()) as said:
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(release_check.main(["no-models"]), 1)
+        self.assertIn("a/b.stl is a model file", said.getvalue())
+        with mock.patch.object(release_check, "model_files", return_value=[]), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(release_check.main(["no-models"]), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
