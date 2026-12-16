@@ -54,6 +54,9 @@ Third-party material
     three are in `crates/solidify-gui/assets/fonts/`.
   - The Rust crates that Solidify is built with keep their own licences (see
     `doc/licensing.md`).
+  - The file `THIRD-PARTY-NOTICES.txt`, which comes with every package of the program next to
+    this file, holds the licence texts and the copyright lines of the fonts and of the Rust
+    crates that are inside the program (`scripts/make_third_party_notices.py` writes it).
   - The STEP files that Solidify writes carry no copyright and no owner.
 
 
