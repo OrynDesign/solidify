@@ -1174,9 +1174,11 @@ fn the_default_number_of_workers_is_modest() {
 
 // --- The summary -------------------------------------------------------------------------
 
-/// The results of a small run with a name that is hard to write.
+/// The results of a small run with a name that is hard to write. The name is put on the
+/// first result after the run and not on the file: Windows cannot make a file with a quote
+/// in its name.
 fn summary_results(dir: &Dir) -> Vec<FileResult> {
-    let model = dir.file("we,ird \"name\".stl", &stl_cube());
+    let model = dir.file("weird.stl", &stl_cube());
     let two = dir.file("two.obj", obj_cubes(2).as_bytes());
     let mut results = run(
         &pairs(&[model, two]),
@@ -1188,6 +1190,7 @@ fn summary_results(dir: &Dir) -> Vec<FileResult> {
         &AtomicBool::new(false),
         &no_events(),
     );
+    results[0].input = dir.at("we,ird \"name\".stl");
     results.push(FileResult::from_problem(&Problem {
         argument: PathBuf::from("back\\slash.dxf"),
         kind: ProblemKind::Unsupported,

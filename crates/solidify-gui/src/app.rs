@@ -2606,7 +2606,8 @@ pub(crate) mod tests {
         // The model's file disappeared: nothing to show (after the cache expires).
         std::fs::remove_file(&model_path).unwrap();
         assert!(!app.menu_rows(10.0, &["File"]).is_empty());
-        assert!(!row(&app.menu_rows(10.0, &["File"]), "Show in folder").enabled);
+        let reveal = english(crate::reveal::menu_label(crate::settings::Os::current()));
+        assert!(!row(&app.menu_rows(10.0, &["File"]), reveal).enabled);
 
         // The label follows the output format.
         let rows = app.menu_rows(10.0, &["File"]);
