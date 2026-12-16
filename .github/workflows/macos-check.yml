@@ -36,7 +36,6 @@ defaults:
 env:
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
-  MODEL: samples/real-world/model-g.stl
 
 jobs:
   # Apple silicon, macOS 15: builds, packs, checks.
@@ -105,7 +104,8 @@ jobs:
         timeout-minutes: 20
         run: |
           dir=$(echo "$RUNNER_TEMP"/user/solidify-*)
-          python3 scripts/macos_app_check.py --app "$dir/Solidify.app" --model "$MODEL" --out "$RUNNER_TEMP/out" --label app --repeat 3 --quarantine
+          python3 scripts/crossos_check.py inputs --out "$RUNNER_TEMP/inputs" # a model that the script writes: the repository holds none
+          python3 scripts/macos_app_check.py --app "$dir/Solidify.app" --model "$RUNNER_TEMP/inputs/turned.stl" --out "$RUNNER_TEMP/out" --label app --repeat 3 --quarantine
 
       - name: Summary
         if: always()
@@ -156,7 +156,8 @@ jobs:
           mkdir "$RUNNER_TEMP/user"
           ditto -x -k "$RUNNER_TEMP"/zips/solidify-*-macos-arm64.zip "$RUNNER_TEMP/user"
           dir=$(echo "$RUNNER_TEMP"/user/solidify-*)
-          python3 scripts/macos_app_check.py --app "$dir/Solidify.app" --model "$MODEL" --out "$RUNNER_TEMP/out" --label app --repeat 3 --quarantine
+          python3 scripts/crossos_check.py inputs --out "$RUNNER_TEMP/inputs" # a model that the script writes: the repository holds none
+          python3 scripts/macos_app_check.py --app "$dir/Solidify.app" --model "$RUNNER_TEMP/inputs/turned.stl" --out "$RUNNER_TEMP/out" --label app --repeat 3 --quarantine
 
       - name: Summary
         if: always()

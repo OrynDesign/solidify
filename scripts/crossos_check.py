@@ -5,22 +5,27 @@
 
 """Do Windows, macOS and Linux write the same STEP file for the same model?
 
-    python3 scripts/crossos_check.py run --bin PATH/solidify --out DIR [--samples DIR]
+    python3 scripts/crossos_check.py run --bin PATH/solidify --out DIR
+    python3 scripts/crossos_check.py inputs --out DIR
     python3 scripts/crossos_check.py compare DIR_REFERENCE DIR [DIR ...]
 
-`run` converts a few small models (four real ones of `samples/real-world/`, the 3MF of the
-model B, and a prism that this script writes) with the command line and writes into DIR the STEP
-files and `crossos.json`: for each model the size and the SHA-256 of the file as the program
-wrote it, but for the time of `FILE_NAME` (the only thing in the file that changes from one run to
-the next), the counts of faces, edges and vertices, and the line the program prints about the
-deviation. The STEP file of the model B is 92 MB: only its numbers are kept.
+`run` converts a few small models that this script writes itself (no model of anybody is in the repository): a 24-sided
+prism, a part turned about an axis (cylinders, a cone, flat rings), the same with a rounded edge (a torus), and the turned
+part again as a 3MF in inches, an OBJ and a PLY, with the command line and writes into DIR the STEP files and
+`crossos.json`: for each model the size and the SHA-256 of the file as the program wrote it, but for the time of
+`FILE_NAME` (the only thing in the file that changes from one run to the next), the counts of faces, edges and vertices,
+and the line the program prints about the deviation. `inputs` only writes the models (into DIR/inputs).
+
+The models are the same bytes on every system: every sine and cosine is a decimal constant, the rest is a product or an
+exact negation, the numbers are written as the shortest text of their f32, and the 3MF is a zip with the date and the
+compression fixed. `compare` says so too (the SHA-256 of each input must be the same).
 
 `compare` reads the `crossos.json` of two or more folders (made on different systems: the
 first is the reference) and says, per model, `identical`, or, where the files differ, how: the same
 structure (the same entities, so the same faces) with some other numbers, how many and the largest
-difference of a number, absolute and relative, or other entities (the counts of faces, edges and
-vertices). A file passes if it is identical, or has the same structure and every number is within
-the larger of ABS_TOL and REL_TOL times the bigger number; the exit status is 1 when a file fails.
+difference of a number, absolute and relative, or other entities (the counts of faces, edges and vertices). A file passes
+if it is identical, or has the same structure and every number is within the larger of ABS_TOL and REL_TOL times the bigger
+number; the exit status is 1 when a file fails.
 
 The question is whether the validation that was done on Linux (the probe in Fusion) holds for the
 other systems: the program does its arithmetic with the same IEEE operations everywhere, but
@@ -31,6 +36,7 @@ Standard library only; Python 3.6 or later.
 
 import argparse
 import hashlib
+import io
 import json
 import platform
 import re
@@ -38,21 +44,8 @@ import struct
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent
-SAMPLES = ROOT / "samples" / "real-world"
-# Small and quick (a second each): cylinders, cones, a torus, free-form walls, voids, a 3MF.
-MODELS = [
-    "model-g.stl",
-    "model-d.stl",
-    "model-c.stl",
-    "model-f.stl",
-    "model-b.3mf",
-]
-# The STEP file of these is too big to keep: the hash and the counts say enough.
-BIG = {"model-b.3mf"}
-PRISM = "synthetic-prism.stl"
 
 # `FILE_NAME('name.step','2026-12-16T08:13:06',` is the only line that depends on the time.
 TIMESTAMP = re.compile(rb"(FILE_NAME\('(?:[^']|'')*',')\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(')")
@@ -99,6 +92,125 @@ def prism():
     return bytes(data)
 
 
+# The sine and cosine of 0, 15, ..., 90 degrees as decimal constants: no C library is asked for a sine, so the models are the
+# same bytes on every system. The other quadrants are exact negations and swaps (`point`).
+CIRCLE = [
+    (1.0, 0.0),
+    (0.9659258262890683, 0.25881904510252074),
+    (0.8660254037844387, 0.5),
+    (0.7071067811865476, 0.7071067811865476),
+    (0.5, 0.8660254037844387),
+    (0.25881904510252074, 0.9659258262890683),
+    (0.0, 1.0),
+]
+SEGMENTS = 24  # sides of a turned part: 15 degrees each
+
+
+def point(radius, k):
+    """The point of radius `radius` at the angle of 15 degrees times k, in the plane z = 0 (the multiplications are IEEE)."""
+    c, s = CIRCLE[k % 6]
+    c, s = [(c, s), (-s, c), (-c, -s), (s, -c)][k // 6 % 4]
+    return radius * c, radius * s
+
+
+def revolve(profile):
+    """The triangles of the closed solid that the polygon `profile` ((radius, z), counter-clockwise, radius > 0) makes when it is
+    turned about the z axis, outward normals."""
+    triangles = []
+    for (r0, z0), (r1, z1) in zip(profile, profile[1:] + profile[:1]):
+        for k in range(SEGMENTS):
+            (x0, y0), (x1, y1) = point(r0, k), point(r0, k + 1)
+            (u0, v0), (u1, v1) = point(r1, k), point(r1, k + 1)
+            a, b, c, d = (x0, y0, z0), (u0, v0, z1), (u1, v1, z1), (x1, y1, z0)
+            triangles += [(a, c, b), (a, d, c)]
+    return triangles
+
+
+# A bushing: a cylinder, a cone, a cylinder, flat rings and a bore.
+TURNED = [(3.0, 0.0), (8.0, 0.0), (8.0, 6.0), (5.0, 10.0), (5.0, 12.0), (3.0, 12.0)]
+# A bushing with its top edge rounded by 3: a quarter of a torus.
+ROUNDED = [(3.0, 0.0), (8.0, 0.0), (8.0, 5.0)] + [(5.0 + 3.0 * c, 5.0 + 3.0 * s) for c, s in CIRCLE[1:]] + [(3.0, 8.0)]
+
+
+def f32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+def indexed(triangles):
+    """(vertices, faces): the corners as f32 in the order they first appear, and the triangles as three indices."""
+    vertices, faces, at = [], [], {}
+    for t in triangles:
+        face = []
+        for p in t:
+            q = tuple(f32(c) for c in p)
+            if q not in at:
+                at[q] = len(vertices)
+                vertices.append(q)
+            face.append(at[q])
+        faces.append(face)
+    return vertices, faces
+
+
+def num(x):
+    return "%.9g" % x
+
+
+def stl(triangles):
+    data = bytearray(80) + struct.pack("<I", len(triangles))
+    for t in triangles:
+        data += struct.pack("<3f", 0.0, 0.0, 0.0) + b"".join(struct.pack("<3f", *p) for p in t) + b"\0\0"
+    return bytes(data)
+
+
+def obj(triangles):
+    vertices, faces = indexed(triangles)
+    lines = ["v %s %s %s" % tuple(map(num, v)) for v in vertices] + ["f %d %d %d" % tuple(i + 1 for i in f) for f in faces]
+    return ("\n".join(lines) + "\n").encode("ascii")
+
+
+def ply(triangles):
+    vertices, faces = indexed(triangles)
+    head = "ply\nformat ascii 1.0\nelement vertex %d\nproperty float x\nproperty float y\nproperty float z\n" % len(vertices)
+    head += "element face %d\nproperty list uchar int vertex_indices\nend_header\n" % len(faces)
+    lines = ["%s %s %s" % tuple(map(num, v)) for v in vertices] + ["3 %d %d %d" % tuple(f) for f in faces]
+    return (head + "\n".join(lines) + "\n").encode("ascii")
+
+
+def three_mf(triangles, unit):
+    """A 3MF package of one object in `unit`; stored, with the date of the entries fixed, so the bytes do not depend on the system."""
+    vertices, faces = indexed(triangles)
+    core = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
+    model = '<?xml version="1.0" encoding="UTF-8"?>\n<model unit="%s" xml:lang="en-US" xmlns="%s"><resources><object id="1" type="model"><mesh><vertices>' % (unit, core)
+    model += "".join('<vertex x="%s" y="%s" z="%s"/>' % tuple(map(num, v)) for v in vertices) + "</vertices><triangles>"
+    model += "".join('<triangle v1="%d" v2="%d" v3="%d"/>' % tuple(f) for f in faces)
+    model += '</triangles></mesh></object></resources><build><item objectid="1"/></build></model>\n'
+    types = ('<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+             '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>')
+    rels = ('<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as z:
+        for name, text in (("[Content_Types].xml", types), ("_rels/.rels", rels), ("3D/3dmodel.model", model)):
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type, info.external_attr = zipfile.ZIP_STORED, 0o644 << 16
+            z.writestr(info, text.encode("utf-8"))
+    return buffer.getvalue()
+
+
+def models():
+    """{file name: bytes}: the models that `run` converts. No file of anybody: all of them are made here."""
+    turned, rounded = revolve(TURNED), revolve(ROUNDED)
+    return {
+        "prism.stl": prism(),
+        "turned.stl": stl(turned),
+        "rounded.stl": stl(rounded),
+        "turned-inch.3mf": three_mf(turned, "inch"),
+        "turned-obj.obj": obj(turned),
+        "rounded-ply.ply": ply(rounded),
+    }
+
+
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -136,7 +248,7 @@ def run_one(exe, source, step):
     return done.stdout, time.time() - started
 
 
-def summarise(name, source, exe, out, keep):
+def summarise(name, source, exe, out):
     """The entry of `crossos.json` for one model."""
     step = out / (Path(name).stem + ".step")
     printed, seconds = run_one(exe, source, step)
@@ -150,37 +262,41 @@ def summarise(name, source, exe, out, keep):
         "wrote": wrote.group(1) if wrote else "",
         "deviation": deviation.group(0) if deviation else "",
         "seconds": round(seconds, 2),
-        "step": step.name if keep else None,
+        "step": step.name,
     }
     entry.update(counts(data.decode("ascii", "replace")))
-    if not keep:
-        step.unlink()
     return entry
+
+
+def write_inputs(folder):
+    """Writes the models into `folder` (made if it is not there); their names."""
+    folder.mkdir(parents=True, exist_ok=True)
+    made = models()
+    for name, data in made.items():
+        (folder / name).write_bytes(data)
+    return list(made)
 
 
 def run(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    samples = Path(args.samples)
     args.bin = str(Path(args.bin).resolve())  # a relative path with slashes is not found by every system
-    (out / PRISM).write_bytes(prism())
-    models = {}
+    done = {}
     failed = 0
-    for name in [PRISM] + MODELS:
-        source = out / name if name == PRISM else samples / name
+    for name in write_inputs(out / "inputs"):
         try:
-            models[Path(name).stem] = summarise(name, source, args.bin, out, name not in BIG)
+            done[Path(name).stem] = summarise(name, out / "inputs" / name, args.bin, out)
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-            models[Path(name).stem] = {"error": str(error)}
+            done[Path(name).stem] = {"error": str(error)}
             failed += 1
-        print("%-28s %s" % (Path(name).stem, describe(models[Path(name).stem])))
+        print("%-28s %s" % (Path(name).stem, describe(done[Path(name).stem])))
     version = subprocess.run(
         [str(args.bin), "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace"
     ).stdout.strip()
     report = {
         "platform": "%s-%s" % (platform.system().lower(), platform.machine().lower()),
         "version": version,
-        "models": models,
+        "models": done,
     }
     (out / "crossos.json").write_text(json.dumps(report, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print("%s, %s: %s" % (report["platform"], version, "%d failed" % failed if failed else "all converted"))
@@ -293,7 +409,7 @@ def main():
     one = commands.add_parser("run", help="convert the models and write crossos.json")
     one.add_argument("--bin", required=True, help="the solidify command line")
     one.add_argument("--out", required=True, help="the folder for the results")
-    one.add_argument("--samples", default=str(SAMPLES), help="the folder of the real models")
+    commands.add_parser("inputs", help="write the models only").add_argument("--out", required=True, help="the folder for the models")
     two = commands.add_parser(
         "compare",
         help="compare folders made by `run` on different systems",
@@ -306,6 +422,9 @@ def main():
     args = parser.parse_args()
     if args.command == "run":
         return run(args)
+    if args.command == "inputs":
+        print("\n".join(write_inputs(Path(args.out))))
+        return 0
     if args.command == "compare":
         return compare(args)
     parser.error("run or compare")

@@ -2,29 +2,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-# The checks of a change that is to enter `main`: they run on a pull request into `main` and, called by release.yml,
-# on the commit that was merged (a release is made only from a commit whose checks are green). On Linux: format,
-# licence headers, the tests of the release scripts and the notes of a new version; clippy (warnings are errors) and
-# the tests on Linux and Windows; whether both write the same STEP files; the Linux and Windows packages, built and
-# checked as the release builds them. macOS is not here: its minutes cost ten times those of Linux (the repository is
-# private); release.yml builds and checks its package and `macos-check` tries it by hand. The toolchain is the one of
-# rust-toolchain.toml. See doc/releasing.md.
+# The checks of the repository, run on the commit that a merge (or a push) put on `main`: release.yml calls this workflow
+# on every push to `main`, and nothing else starts it, so no pull request ever pays for a run. On Linux: format, licence
+# headers, no model file in the repository, the tests of the scripts; clippy (warnings are errors) and the tests on Linux
+# and Windows; whether both write the same STEP files (from models that a script writes, no model is in the repository);
+# the Linux and Windows packages, built and checked as the release builds them. macOS is not here: its minutes cost ten
+# times those of Linux (the repository is private); release.yml builds and checks its package and `macos-check` tries it
+# by hand. The toolchain is the one of rust-toolchain.toml. See doc/releasing.md.
 name: ci
 
 on:
-  pull_request:
-    branches: [main]
   workflow_call:
 
 permissions:
   contents: read
-
-# A newer push to a pull request makes the run of the older one pointless. A call from release.yml is never cancelled
-# and never waits: its group is its own run, and the group of the caller starts with `release-` (the same group in the
-# caller and in the called workflow would cancel one of them).
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -48,26 +39,16 @@ jobs:
       - name: Licence headers
         if: ${{ !cancelled() }}
         run: python3 scripts/license_headers.py --check
-      - name: Tests of the scripts of the release
+      # The repository holds no model of anybody: a database of models is a folder of the user (doc/models.md).
+      - name: No model file in the repository
+        if: ${{ !cancelled() }}
+        run: python3 scripts/release_check.py no-models
+      - name: Tests of the scripts of the release and of the checks
         if: ${{ !cancelled() }}
         run: |
           cd scripts
-          python3 -m unittest test_package_windows test_package_macos test_release_check test_make_macos_bundle test_make_third_party_notices
+          python3 -m unittest test_package_windows test_package_macos test_release_check test_make_macos_bundle test_make_third_party_notices test_crossos_check test_check_suite
           bash test_linux_scripts.sh
-
-  # A merge that raises the version makes a release (release.yml makes nothing for a version that has a tag, a release
-  # or a draft already), so its notes must be ready before the merge. Here a draft may go unseen (GitHub shows it only
-  # to a token that can write): the notes are then checked once more, which does no harm.
-  release-check:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: The release that this version would make
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: python3 scripts/release_check.py release
 
   test:
     strategy:
@@ -91,8 +72,8 @@ jobs:
         run: cargo test --locked --no-fail-fast -p solidify-gui
 
   # Do the systems write the same STEP files? Each builds the command line (as it is shipped) and converts
-  # a few models with scripts/crossos_check.py; `crossos-compare` then compares what they wrote, Linux
-  # first; only if the script is there.
+  # a few models that scripts/crossos_check.py writes (the same bytes on every system); `crossos-compare` then compares what
+  # they wrote, Linux first; only if the script is there.
   crossos:
     strategy:
       fail-fast: false
