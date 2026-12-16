@@ -71,7 +71,7 @@ case "$1" in
       fi ;;
   -l) n=1; [ $fat = yes ] && n=2
       for i in $(seq $n); do
-        printf 'Load command 9\\n      cmd LC_BUILD_VERSION\\n  cmdsize 32\\n platform 1\\n    minos 11.0\\n      sdk 14.2\\n'
+        printf 'Load command 9\\n      cmd LC_BUILD_VERSION\\n  cmdsize 32\\n platform 1\\n    minos %s\\n      sdk 14.2\\n' "${STAND_IN_MINOS:-11.0}"
       done ;;
 esac
 """,
@@ -116,13 +116,14 @@ class PackageScript(unittest.TestCase):
                 (release / program).write_text(f"#!/bin/sh\necho {program} {target}\n", encoding="utf-8")
                 (release / program).chmod(0o755)
 
-    def package(self, arch, extra_library="", no_metadata=""):
+    def package(self, arch, extra_library="", no_metadata="", minos=""):
         env = dict(os.environ)
         env["PATH"] = f"{self.work / 'stubs'}{os.pathsep}{env['PATH']}"
         env["CARGO_TARGET_DIR"] = str(self.target_dir)
         env["STAND_IN_PYTHON"] = os.environ.get("PYTHON", "python3")
         env["STAND_IN_EXTRA_LIBRARY"] = extra_library
         env["STAND_IN_NO_METADATA"] = no_metadata
+        env["STAND_IN_MINOS"] = minos
         out = self.work / f"out-{arch}"
         done = subprocess.run(
             ["bash", str(SCRIPT), "--no-build", "--arch", arch, "--out", str(out)],
@@ -228,6 +229,16 @@ class PackageScript(unittest.TestCase):
                     done.stdout,
                 )
                 self.assertFalse(list(out.glob("*.zip")), "a package was made of a program that links to a Homebrew library")
+
+    def test_a_slice_built_for_another_macos_than_the_asked_one_is_refused(self):
+        # Both architectures must say 11.0 (the variable of the script), or the file would run on
+        # fewer Macs than Info.plist promises (the Intel default of rustc is 10.12).
+        for arch in ("arm64", "universal"):
+            with self.subTest(arch=arch):
+                done, out = self.package(arch, minos="10.12")
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertIn("built for macOS 10.12, not 11.0", done.stdout)
+                self.assertFalse(list(out.glob("*.zip")), "a package was made of a program built for another macOS")
 
     def test_a_run_that_fails_leaves_nothing_in_the_way_of_the_next_one(self):
         # The first run on a real Mac is the one most likely to stop half way (a tool that

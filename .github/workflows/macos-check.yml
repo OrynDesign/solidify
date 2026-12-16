@@ -1,0 +1,166 @@
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
+
+# What a Mac does with Solidify.app, tried on a runner of GitHub because nobody of the project has a Mac:
+# the package is built as the release builds it, its bundle is checked, the program is started with `open`,
+# a model is opened with the program closed (what a double click in Finder does) and with it open, and the
+# app is marked as downloaded. The STEP files that the packed command line writes are kept for the comparison
+# with Linux and Windows. The zip is then tried again on the newest macOS, without building.
+# scripts/macos_app_check.py says what is looked at and what cannot be.
+# Run it by hand (Actions, macos-check, Run workflow): macOS minutes cost ten times those of Linux (the
+# repository is private), so one run at a time, and only when someone asks for it. Every step that measures
+# goes on whatever the others did.
+name: macos-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      shipped:
+        description: Build with the profile of the release (LTO), as it ships; much slower
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# A newer run makes the older one pointless, and two macOS jobs at once cost twice.
+concurrency:
+  group: macos-check
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  MODEL: samples/real-world/model-g.stl
+
+jobs:
+  # Apple silicon, macOS 15: builds, packs, checks.
+  app:
+    runs-on: macos-15
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: The runner (and a screenshot of the desktop, to see whether the system lets a program take one)
+        continue-on-error: true
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/out"
+          sw_vers; uname -m; sysctl -n machdep.cpu.brand_string hw.ncpu
+          xcodebuild -version; xcrun --show-sdk-version
+          /bin/bash --version | head -n 1; python3 --version; spctl --status; launchctl managername
+          pgrep -lx 'WindowServer|Finder|Dock'
+          system_profiler SPDisplaysDataType | head -n 30
+          screencapture -x "$RUNNER_TEMP/out/desktop.png"; ls -l "$RUNNER_TEMP/out/desktop.png"
+          exit 0
+
+      # The profile of the release (fat LTO, one unit of code generation) takes the longest to build: a check of
+      # what the program does does not need it, so it is the default only to build faster.
+      - name: Pack the program (Apple silicon), with the script of the release and the bash of the system
+        continue-on-error: true
+        timeout-minutes: 35
+        run: |
+          if [ "${{ inputs.shipped }}" != true ]; then export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16; fi
+          /bin/bash scripts/package-macos.sh --arch arm64 --out "$RUNNER_TEMP/pack"
+      # The second job tries this zip again on the newest macOS.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        continue-on-error: true
+        with:
+          name: macos-zip
+          path: ${{ runner.temp }}/pack/*.zip
+          if-no-files-found: warn
+          retention-days: 2
+
+      - name: Unpack the zip as a person does, check the bundle and the command line
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          (cd "$RUNNER_TEMP/pack" && shasum -a 256 -c solidify-*-macos-arm64.zip.sha256)
+          mkdir "$RUNNER_TEMP/user"
+          ditto -x -k "$RUNNER_TEMP"/pack/solidify-*-macos-arm64.zip "$RUNNER_TEMP/user"
+          dir=$(echo "$RUNNER_TEMP"/user/solidify-*)
+          find "$dir" -maxdepth 2 | sort
+          mkdir -p "$RUNNER_TEMP/out"
+          /bin/bash scripts/package-macos.sh --check-bundle "$dir/Solidify.app"
+          "$dir/bin/solidify" --help > "$RUNNER_TEMP/out/cli-help.txt"
+          head -n 5 "$RUNNER_TEMP/out/cli-help.txt"
+
+      - name: Convert the models with the command line of the package (compared with Linux and Windows)
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          dir=$(echo "$RUNNER_TEMP"/user/solidify-*)
+          python3 scripts/crossos_check.py run --bin "$dir/bin/solidify" --out "$RUNNER_TEMP/out/crossos"
+
+      - name: Start the app and open a model with it closed, with it open, and as downloaded
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          dir=$(echo "$RUNNER_TEMP"/user/solidify-*)
+          python3 scripts/macos_app_check.py --app "$dir/Solidify.app" --model "$MODEL" --out "$RUNNER_TEMP/out" --label app --repeat 3 --quarantine
+
+      - name: Summary
+        if: always()
+        continue-on-error: true
+        run: |
+          if [ -f "$RUNNER_TEMP/out/report-app.md" ]; then awk '/^## /{exit} {print}' "$RUNNER_TEMP/out/report-app.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          exit 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        continue-on-error: true
+        with:
+          name: macos-check
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
+          retention-days: 14
+
+  # The same zip on the newest macOS (Apple silicon), without building again: only the checks of the app.
+  # It may fail on its own (the label, the zip) and takes nothing from the job above.
+  app26:
+    needs: app
+    if: ${{ !cancelled() }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: macos-zip
+          path: ${{ runner.temp }}/zips
+
+      - name: The runner (and a screenshot of the desktop)
+        continue-on-error: true
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/out"
+          sw_vers; uname -m; sysctl -n machdep.cpu.brand_string hw.ncpu
+          python3 --version; spctl --status; launchctl managername
+          pgrep -lx 'WindowServer|Finder|Dock'
+          system_profiler SPDisplaysDataType | head -n 30
+          screencapture -x "$RUNNER_TEMP/out/desktop.png"; ls -l "$RUNNER_TEMP/out/desktop.png"
+          exit 0
+
+      - name: Start the app and open a model with it closed, with it open, and as downloaded
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          mkdir "$RUNNER_TEMP/user"
+          ditto -x -k "$RUNNER_TEMP"/zips/solidify-*-macos-arm64.zip "$RUNNER_TEMP/user"
+          dir=$(echo "$RUNNER_TEMP"/user/solidify-*)
+          python3 scripts/macos_app_check.py --app "$dir/Solidify.app" --model "$MODEL" --out "$RUNNER_TEMP/out" --label app --repeat 3 --quarantine
+
+      - name: Summary
+        if: always()
+        continue-on-error: true
+        run: |
+          if [ -f "$RUNNER_TEMP/out/report-app.md" ]; then awk '/^## /{exit} {print}' "$RUNNER_TEMP/out/report-app.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          exit 0

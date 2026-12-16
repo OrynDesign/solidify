@@ -142,8 +142,11 @@ check_program() {
     # "file:" for a program of one architecture, and one "file (architecture arm64):"
     # for each architecture of a universal one.
     done < <(otool -L "$file" | awk '/^[ \t]/ {print $1}')
-    # The deployment target of every slice (LC_BUILD_VERSION: minos).
-    otool -l "$file" | awk '/LC_BUILD_VERSION/ {f=1} f && /minos/ {print "  minos", $2; f=0}'
+    # The deployment target of every slice (LC_BUILD_VERSION: minos): the one that was asked for, in both.
+    while read -r minos; do
+        echo "  minos $minos"
+        [ "$minos" = "$MACOSX_DEPLOYMENT_TARGET" ] || { echo "  built for macOS $minos, not $MACOSX_DEPLOYMENT_TARGET" >&2; bad=1; }
+    done < <(otool -l "$file" | awk '/LC_BUILD_VERSION/ {f=1} f && /minos/ {print $2; f=0}')
     return $bad
 }
 echo "Checking the programs:"
@@ -173,9 +176,10 @@ has only the ad hoc signature that Apple silicon requires), so a copy that you d
 (or got by AirDrop or Mail) is stopped once by macOS, which says it cannot check the
 app for malicious software. That is expected. To allow it:
 
-  1. Open Solidify.app once and close the message.
+  1. Open Solidify.app once and close the message (Done or OK).
   2. Open System Settings > Privacy & Security and scroll down to the message that
-     says "Solidify" was blocked. Press "Open Anyway", enter your password, press Open.
+     says "Solidify" was blocked. Press "Open Anyway" and enter your password (or use
+     Touch ID); if macOS asks once more, press "Open".
      (On macOS 14 and earlier you can instead Control-click Solidify.app and choose Open.)
 
 Or do it in Terminal, for the app and for the command line, once:
