@@ -4,7 +4,7 @@
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
 """Tests of check_fidelity.py: with numpy, the nearest-triangle search against brute force, the sag of a mesh and the
-helpers; with OpenCASCADE as well, the verdict on small solids made here (never a model of the corpus): a block with a
+helpers; with OpenCASCADE as well, the verdict on small solids made here (never a real model): a block with a
 hole and a boss against its own tessellation passes, whatever its size, turn, place and the fineness of the mesh; a
 face moved by a few tolerances, a surface that bulges between corners that lie on the mesh, a sphere in the place of a
 torus and a torus whose tube is wider than its ring fail, each with the face to blame.
@@ -353,7 +353,7 @@ class Verdict(unittest.TestCase):
         self.assertFalse(cf.judge(m)["flags"]["family"].any())
         m["torus"][0] = (2.0, 3.0, 2.0 - 3.0)  # a ring of 2 with a tube of 3 whose face goes through the axis...
         self.assertTrue(cf.judge(m)["flags"]["family"].all())
-        m["torus"][0] = (1.4, 2.6, 1.35)  # ...but a face on the outer side of such a torus, which the corpus has, never touches it
+        m["torus"][0] = (1.4, 2.6, 1.35)  # ...but a face on the outer side of such a torus, which real parts have, never touches it
         self.assertFalse(cf.judge(m)["flags"]["family"].any())
         m["face_area"][0] = -0.28  # the kernel's area of a face that is turned inside out or folded
         self.assertTrue(cf.judge(m)["flags"]["family"].all())

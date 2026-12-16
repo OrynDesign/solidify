@@ -105,13 +105,46 @@ class Arguments(unittest.TestCase):
                                stderr=subprocess.STDOUT, universal_newlines=True)
             self.assertEqual(p.returncode, 2, p.stdout)
             return p.stdout
-        self.assertIn("required: --bin, --files, --work", refused("run"))
+        self.assertIn("required: --bin, --work", refused("run"))
         self.assertIn("required: --work", refused("report"))
-        self.assertIn("required: --files", refused("features"))
+        self.assertIn("No models database: give --models", refused("features"))  # no database: code 2, as every script of the suite
+        self.assertIn("No models database: give --models", refused("run", "--bin", "x", "--work", "y"))
         with open(os.path.join(HERE, "truth_bench.py")) as f:
             self.assertNotIn("/tmp/", f.read())  # no path of a machine in the script
 
 
+class DatabaseParts(unittest.TestCase):
+    """What the benchmark takes from the database and from the head of a STEP file (no kernel)."""
+
+    def test_the_parts_are_the_cad_entries_with_their_mesh_and_the_selection_is_by_identifier_pattern_and_half(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("a/one.step", "a/one.stl", "a/two.stp", "b/three.step", "b/loose.stl"):
+                os.makedirs(os.path.join(folder, os.path.dirname(name)), exist_ok=True)
+                open(os.path.join(folder, name), "wb").close()
+            with open(os.path.join(folder, "models.json"), "w") as f:
+                json.dump({"format": "solidify-models", "version": 1, "models": [{"file": "b/three.step", "set": "test"}]}, f)
+            ns = lambda **k: argparse.Namespace(models=folder, refresh=False, set=None, parts=None, **k)  # noqa: E731
+            parts = tb.database_parts(ns())
+            self.assertEqual([p["id"] for p in parts], ["a/one", "a/two", "b/three"])  # CAD parts only: a mesh alone is not a part
+            self.assertEqual([bool(p["mesh"]) for p in parts], [True, False, False])
+            self.assertEqual([p["id"] for p in tb.database_parts(argparse.Namespace(models=folder, refresh=False, set=None, parts=["a/*"]))], ["a/one", "a/two"])
+            self.assertEqual([p["id"] for p in tb.database_parts(argparse.Namespace(models=folder, refresh=False, set="test", parts=None))], ["b/three"])
+            with self.assertRaises(SystemExit):
+                tb.database_parts(argparse.Namespace(models=folder, refresh=False, set=None, parts=["nothing"]))
+
+    def test_the_program_that_wrote_a_step_file_is_read_from_its_head(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def head(text):
+                path = os.path.join(folder, "x.step")
+                with open(path, "w") as f:
+                    f.write("ISO-10303-21;\nHEADER;\nFILE_NAME('x','',(''),(''),%s,'');\nENDSEC;\nDATA;\n" % text)
+                return tb.cad_program(path)
+            self.assertEqual(head("'ST-DEVELOPER v19.2','Autodesk Translation Framework v11.17'"), "Autodesk Fusion")
+            self.assertEqual(head("'','SolidWorks 2020'"), "SolidWorks")
+            self.assertEqual(head("'',''"), "unknown")
+
+
+@unittest.skipUnless(tb.HAVE_OCC, "needs numpy")
 class FreeFormTable(unittest.TestCase):
     def test_the_table_of_free_form_faces(self):
         face = lambda to_true, mesh, to_mesh, raw="BSplineSurface": {"face": 1, "raw": raw, "area": 10.0, "n": 64, "n_mesh": 90, "to_true": to_true,  # noqa: E731
@@ -293,7 +326,7 @@ class WithKernel(unittest.TestCase):
         nothing = tb.compare_case(truth, result, tb.LEN_TOL * truth["diag"], tb.edges_to_try(truth), [], {}, {}, argparse.Namespace(attempt_timeout=30))
         self.assertNotIn("freeform", nothing)  # without the STL there is no comparison
 
-    def test_the_stl_of_a_repository_is_put_on_the_part_and_compared_in_its_own_frame(self):
+    def test_the_mesh_of_the_database_is_put_on_the_part_and_compared_in_its_own_frame(self):
         from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
         from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
         from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
@@ -301,31 +334,33 @@ class WithKernel(unittest.TestCase):
         files = os.path.join(folder, "files")
         os.makedirs(files)
         shutil.copy(self.truth_step, os.path.join(files, "p2.step"))
+        part = {"id": "a/p2", "path": os.path.join(files, "p2.step"), "mesh": os.path.join(files, "p2.stl")}  # the id has a folder: the work folder must stay flat
         turn, shift = gp_Trsf(), gp_Trsf()
-        turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0.3, 0.5, 1.0)), 2.0)  # the part as the repository's STL has it: turned about a skew axis and moved
+        turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0.3, 0.5, 1.0)), 2.0)  # the part as the mesh of the database has it: turned about a skew axis and moved
         shift.SetTranslation(gp_Vec(120.0, -40.0, 15.0))
         moved = BRepBuilderAPI_Transform(self.part(), shift.Multiplied(turn), True).Shape()
         tb.mesh_shape(moved, 1e-3, 0.3)
-        tb.write_stl(moved, os.path.join(files, "p2.repo.stl"))
+        tb.write_stl(moved, part["mesh"])
         moved_step = self.write("moved", moved)
         fake = os.path.join(folder, "solidify")
         with open(fake, "w") as f:  # `solidify convert IN -o OUT --overwrite`: hands back the STEP file of the part where the STL has it
             f.write('#!/bin/sh\ncp "%s" "$4"\necho "Wrote $4: 1 solid(s), 9 faces (6 planar)"\n' % moved_step)
         os.chmod(fake, os.stat(fake).st_mode | stat.S_IXUSR)
-        args = argparse.Namespace(files=files, work=os.path.join(folder, "work"), bin=fake, qualities=["repo"], modes=["default"], chamfer=0,
+        args = argparse.Namespace(work=os.path.join(folder, "work"), bin=fake, qualities=["repo"], modes=["default"], chamfer=0,
                                   timeout=60, attempt_timeout=30, force=False, max_triangles=10 ** 6)
-        tb.run_part({"id": "p2"}, args, say=lambda text: None)
-        case = read_json(os.path.join(args.work, "p2", "repo-default.json"))
+        tb.run_part(part, args, say=lambda text: None)
+        case = read_json(os.path.join(args.work, "a__p2", "repo-default.json"))
+        self.assertEqual((case["part"], case["cad"]), ("a/p2", "unknown"))
         self.assertLess(case["registration"]["rms_over_diagonal"], tb.FIT)
         self.assertEqual(self.counts(case["faces"]), {"recovered": 9})
         self.assertTrue(all(f["tri"] is None for f in case["faces"]))  # the triangles of the mesh on a face are not known for an STL we did not make
         tb.mesh_shape(self.part(), 1e-3, 0.3)  # an STL that is another part is refused, and the case says so
         other = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 55, 20, 6).Shape()
         tb.mesh_shape(other, 1e-3, 0.3)
-        tb.write_stl(other, os.path.join(files, "p2.repo.stl"))
+        tb.write_stl(other, part["mesh"])
         args.force = True
-        tb.run_part({"id": "p2"}, args, say=lambda text: None)
-        self.assertIn("the STL is not on the part", read_json(os.path.join(args.work, "p2", "repo-default.json"))["error"])
+        tb.run_part(part, args, say=lambda text: None)
+        self.assertIn("the mesh is not on the part", read_json(os.path.join(args.work, "a__p2", "repo-default.json"))["error"])
 
     def test_a_whole_run_with_a_stand_in_for_the_converter(self):
         folder = tempfile.mkdtemp(dir=self.dir.name)
@@ -333,25 +368,23 @@ class WithKernel(unittest.TestCase):
         os.makedirs(files)
         with open(self.truth_step, "rb") as a, open(os.path.join(files, "p1.step"), "wb") as b:
             b.write(a.read())
-        listing = os.path.join(folder, "list.json")
-        with open(listing, "w") as f:
-            json.dump({"format": "solidify-truth", "version": 1, "parts": [{"id": "p1"}]}, f)
+        part = {"id": "p1", "path": os.path.join(files, "p1.step"), "mesh": None}
         fake = os.path.join(folder, "solidify")
         with open(fake, "w") as f:  # `solidify convert IN -o OUT --overwrite`: hands back the true STEP file
             f.write('#!/bin/sh\ncp "%s" "$4"\necho "Wrote $4: 1 solid(s), 9 faces (6 planar)"\n' % self.truth_step)
         os.chmod(fake, os.stat(fake).st_mode | stat.S_IXUSR)
         work = os.path.join(folder, "work")
-        args = argparse.Namespace(files=files, work=work, bin=fake, qualities=["coarse", "fine"], modes=["default"], chamfer=1, timeout=60,
+        args = argparse.Namespace(work=work, bin=fake, qualities=["coarse", "fine"], modes=["default"], chamfer=1, timeout=60,
                                   attempt_timeout=30, force=False, max_triangles=10 ** 6)
         said = []
-        tb.run_part({"id": "p1"}, args, say=said.append)
+        tb.run_part(part, args, say=said.append)
         self.assertEqual(sorted(n for n in os.listdir(os.path.join(work, "p1")) if n.endswith(".json")), ["coarse-default.json", "fine-default.json", "true.json"])
         coarse, fine = (read_json(os.path.join(work, "p1", "%s-default.json" % q)) for q in ("coarse", "fine"))
         self.assertEqual(coarse["convert"]["faces"], 9)
         self.assertEqual(self.counts(fine["faces"]), {"recovered": 9})
         self.assertGreater(fine["stl_triangles"], coarse["stl_triangles"])  # a finer mesh has more triangles
         again = []
-        tb.run_part({"id": "p1"}, args, say=again.append)  # what is there is not made again
+        tb.run_part(part, args, say=again.append)  # what is there is not made again
         self.assertEqual(again, [])
         out = []
         tb.report(work, os.path.join(folder, "baseline.json"), 3, say=out.append)
@@ -365,18 +398,18 @@ class WithKernel(unittest.TestCase):
             f.write('#!/bin/sh\ncp "%s" "$4"\necho "$@" > "$4.arguments"\necho "Wrote $4: 1 solid(s), 9 faces (6 planar)"\n' % self.truth_step)
         os.chmod(other, os.stat(other).st_mode | stat.S_IXUSR)
         args.max_triangles, args.force, args.qualities, args.modes, args.mode_bin = 10 ** 6, False, ["coarse"], ["nurbs-x"], {"nurbs-x": other}
-        tb.run_part({"id": "p1"}, args, say=lambda text: None)
+        tb.run_part(part, args, say=lambda text: None)
         made = read_json(os.path.join(work, "p1", "coarse-nurbs-x.json"))
         self.assertEqual(made["binary"], other)
         with open(os.path.join(work, "p1", "coarse-nurbs-x.step.arguments")) as f:
             self.assertIn("--nurbs", f.read())
         args.modes, args.mode_bin = ["blends"], {"blends": other}
-        tb.run_part({"id": "p1"}, args, say=lambda text: None)
+        tb.run_part(part, args, say=lambda text: None)
         with open(os.path.join(work, "p1", "coarse-blends.step.arguments")) as f:
             self.assertIn("--blends", f.read())
         args.max_triangles, args.force, args.qualities, args.modes, args.mode_bin = 10, True, ["coarse", "fine"], ["default"], {}
         # a mesh of more triangles than the limit is not converted: the case says so
-        tb.run_part({"id": "p1"}, args, say=lambda text: None)
+        tb.run_part(part, args, say=lambda text: None)
         self.assertIn("not run: ", read_json(os.path.join(work, "p1", "coarse-default.json"))["error"])
 
 
