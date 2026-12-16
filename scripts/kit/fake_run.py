@@ -3,12 +3,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""Runs the probe 1.4 on a KIT folder against the stand-in for Fusion (`scripts/fusion/fake_adsk.py`): a rehearsal that validates `config.json` and the targets files
-(every one is read, found or not), counts the tests per file, and writes a synthetic `fusion_report.json` to read with an9.py.
+"""Runs the probe on a KIT folder against the stand-in for Fusion (`scripts/fusion/fake_adsk.py`): a rehearsal that validates `config.json` and the targets files
+(every one is read, found or not), counts the tests per file, and writes a synthetic `fusion_report.json` to read with fusion_pairs.py.
 It is NOT Fusion: the files are empty placeholders and every target is moved onto a face or an edge of the stand-in's block (20 x 20 x 10 mm, 7 faces, 14 edges,
 cycling), keeping its `why`, kind and size, so that the tests of the real kit are planned as they will be; the outcomes come from scenarios by variant
 (original: only the fillets of the hole fail; ours: the circle fails and the 1 mm Press/Pull; nurbs: the fillet of the circle fails; blends: as ours).
-usage: fake_run.py KIT OUT_DIR [--only SUBSTRING]   (OUT_DIR is new: STEP placeholders, targets and the report)"""
+usage: fake_run.py KIT OUT_DIR [--only SUBSTRING[,SUBSTRING...]]   (OUT_DIR is new: STEP placeholders, targets and the report)"""
 import argparse
 import importlib.util
 import json
@@ -47,13 +47,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("kit")
     ap.add_argument("out")
-    ap.add_argument("--only", default="")
+    ap.add_argument("--only", default="", help="only the files whose name has one of these texts (comma separated): the probe rewrites its report after every file, so a big kit is slow")
     a = ap.parse_args()
     if os.path.exists(a.out):
         sys.exit("%s exists: a new folder" % a.out)
     steps, out = os.path.join(a.out, "steps"), os.path.join(a.out, "report")
     os.makedirs(os.path.join(steps, "targets"))
-    names = sorted(n for n in os.listdir(a.kit) if n.endswith(".step") and a.only in n)
+    names = sorted(n for n in os.listdir(a.kit) if n.endswith(".step") and any(t in n for t in a.only.split(",")))
     for n in names:
         with open(os.path.join(steps, n), "wb") as f:
             f.write(b"ISO-10303-21;")

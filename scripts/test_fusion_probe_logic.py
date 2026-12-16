@@ -245,7 +245,7 @@ class StatisticsTests(unittest.TestCase):
         self.assertIsNone(L.pull_ratio(1.0, 0.0, 0.1))
 
 
-def test_model(file="model-g.step", ok=True):
+def test_model(file="a.step", ok=True):
     def test(ok_, err=None, **extra):
         t = {"ok": ok_, "seconds": 0.2}
         if err:
@@ -361,7 +361,7 @@ class AtomicWriteTests(unittest.TestCase):
 class ReportTests(unittest.TestCase):
     def make(self):
         config, warnings = L.load_config(None)
-        report = L.new_report(config, warnings + ["una nota"], "2706.1.17", "Windows-11", "3.12.0", "C:/step", "C:/out", ["C:/step/model-g.step", "C:/step/b.step"], "2026-11-23T10:00:00+01:00")
+        report = L.new_report(config, warnings + ["una nota"], "2706.1.17", "Windows-11", "3.12.0", "C:/step", "C:/out", ["C:/step/a.step", "C:/step/b.step"], "2026-11-23T10:00:00+01:00")
         report["models"] = [test_model(), test_model("b.step", ok=False)]
         report["control"] = {"ok": True, "note": "smusso e foro ok"}
         report["status"], report["status_note"] = L.report_status(report)
@@ -375,12 +375,12 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(data["fusion_version"], "2706.1.17")
         self.assertEqual(data["os"], "Windows-11")
         self.assertEqual(data["started"], "2026-11-23T10:00:00+01:00")
-        self.assertEqual(data["files"], ["model-g.step", "b.step"])
+        self.assertEqual(data["files"], ["a.step", "b.step"])
 
     def test_markdown_has_a_table_per_model_and_the_errors(self):
         text = L.render_markdown(self.make())
         self.assertIn("**Stato: parziale**", text)
-        self.assertIn("## model-g.step - ok", text)
+        self.assertIn("## a.step - ok", text)
         self.assertIn("| cerchio intero | 0/2 | 2/2 |", text)  # chamfer1 and fillet1 of the circles
         self.assertIn("| faccia cilindrica | 1/1 | 1/1 |", text)
         self.assertIn("1. (2 volte) `3 : Cannot create at size 1`", text)
@@ -649,9 +649,9 @@ class BlockReportTests(unittest.TestCase):
 
     def test_markdown_says_the_blocks_at_the_top_and_the_targets_of_a_model(self):
         report = ReportTests.make(ReportTests())
-        report["hangs"] = [{"model": "model-g.step", "where": "op_start", "op": "pull+0.1", "target": "cilindro#2", "seconds": 1081.0, "by": "watchdog"}, {"model": "b.step", "where": "scan_start", "op": None, "target": None, "seconds": None, "by": "manuale"}]
+        report["hangs"] = [{"model": "a.step", "where": "op_start", "op": "pull+0.1", "target": "cilindro#2", "seconds": 1081.0, "by": "watchdog"}, {"model": "b.step", "where": "scan_start", "op": None, "target": None, "seconds": None, "by": "manuale"}]
         m = report["models"][0]
-        m["targets"] = {"source": "convenzione", "path": "targets/model-g.json", "only": True, "total": 3, "found": 2, "not_found": 1, "notes": []}
+        m["targets"] = {"source": "convenzione", "path": "targets/a.json", "only": True, "total": 3, "found": 2, "not_found": 1, "notes": []}
         m["sample"]["faces"][0]["target"] = {"found": True}
         m["sample"]["faces"][0]["tests"]["pull+0.1"] = {"ok": False, "hang": True, "error": L.HANG_TEXT, "seconds": 1081.0}
         m["sample"]["faces"][0]["tests"]["pull-0.1"] = {"skipped": "lenta"}
@@ -659,10 +659,10 @@ class BlockReportTests(unittest.TestCase):
         text = L.render_markdown(report)
         top, rest = text.split("## Riepilogo")[0], text.split("## Riepilogo")[1]
         self.assertIn("**BLOCCHI DI FUSION: 2.**", top)  # before the table of the models: it must be seen
-        self.assertIn("- `model-g.step`: prova pull+0.1 su cilindro#2, 1081 s, watchdog", top)
+        self.assertIn("- `a.step`: prova pull+0.1 su cilindro#2, 1081 s, watchdog", top)
         self.assertIn("fermo fuori da una prova (ultimo evento: scan_start)", top)
         self.assertIn("bersagli trovati/totali |", rest)
-        self.assertIn("Bersagli (da convenzione, `targets/model-g.json`, solo i bersagli): trovati 2 su 3", rest)
+        self.assertIn("Bersagli (da convenzione, `targets/a.json`, solo i bersagli): trovati 2 su 3", rest)
         self.assertIn("Prove senza risposta di Fusion (blocco): 1.", rest)
         self.assertIn("Prove saltate (`skipped`: lente", rest)
         self.assertNotIn("BLOCCHI", L.render_markdown(ReportTests.make(ReportTests())))  # a run without blocks reads as before
