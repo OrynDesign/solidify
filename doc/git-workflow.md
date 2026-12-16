@@ -19,8 +19,9 @@
   nothing is cherry-picked.
 - When the work is done the coordinator frees everything the agent occupied: processes, worktree, build folders,
   temporary files and branches.
-- `sw-dev` goes into `main` only when the maintainer says so, by a pull request merged with a merge commit: the checks run on
-  the pull request, and the merge makes a release when it raises the version ([Making a release](releasing.md)).
+- `sw-dev` goes into `main` only when the maintainer says so, by a pull request merged with a merge commit: no check runs on
+  the pull request; the checks run after the merge, on `main` (`release.yml` calls `ci.yml`), and the merge makes a release when
+  it raises the version ([Making a release](releasing.md)).
 
 ## Pushes
 
@@ -37,7 +38,13 @@ cargo clippy -p solidify-gui --all-targets --target <T> -- -D warnings   # T: x8
                                                                          #    aarch64-apple-darwin, x86_64-apple-darwin
 cargo test --workspace
 python scripts/make_status.py --check                                    # for the documents
+python scripts/check_suite.py --models DIR --bin target/release/solidify # a change to the conversion, on your own database
+python scripts/check_golden.py --models DIR --bin target/release/solidify --compare before.json   # nothing WORSE than before
 ```
+
+The repository holds no model: `DIR` is a models database of yours (a folder or a private git repository, [models](models.md)).
+No check runs on a pull request, and the checks of the repository run only after a pull request into `main` is accepted, so
+this list is run before it.
 
 The server is shared: heavy jobs run at low priority, with few jobs, and not when the load is high.
 
