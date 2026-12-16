@@ -123,6 +123,7 @@ python scripts/make_icons.py --renderer rsvg       # drawings, solidify.ico, win
 python scripts/make_icns.py --rsvg rsvg-convert    # solidify.icns
 python scripts/make_lockups.py UP/solidify-lockup-light.svg UP/solidify-lockup-dark.svg   # UP: the upstream files (brand/README.md)
 python scripts/make_status.py                      # doc/status/*.svg and the status block of README.md
+python scripts/make_roadmap.py                     # doc/roadmap/*.svg, the timeline of the Roadmap section (--check: fails when out of date)
 python scripts/make_wordmark.py                    # scripts/wordmark.json, only when a digit or the font changes (fonttools)
 python scripts/contrast_table.py --write doc/visual-identity.md
 ```
