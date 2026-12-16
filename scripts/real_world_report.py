@@ -3,9 +3,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""Measure how well Solidify recognises the faces of the real-world sample models.
+"""Measure how well Solidify recognises the faces of the mesh models of a database (`models_db.py`: a folder of your own, or a
+private git repository, never part of this repository).
 
-The models in `samples/real-world/` come from real projects. For each one this script runs
+For each model this script runs
 `solidify info --report` (the same recognition as the export, without writing the STEP file) and,
 with `--step`, `solidify convert` as well to learn the size of the STEP file, then prints one
 table: faces by kind, the triangles that no surface took, the planar faces that have only two
@@ -23,11 +24,12 @@ leftover triangles (faces of a single triangle) the pairs are what is left to re
 Usage (run from the repository, build the release CLI first; Python 3.6 or later, standard
 library only):
 
-    python scripts/real_world_report.py                       # every model in samples/real-world
+    python scripts/real_world_report.py --models FOLDER_OR_GIT_URL   # every mesh of the database ($SOLIDIFY_MODELS does as well)
     python scripts/real_world_report.py --step                # also convert, to measure the STEP size
     python scripts/real_world_report.py --json now.json       # keep the numbers
     python scripts/real_world_report.py --compare base.json   # show what changed since base.json
-    python scripts/real_world_report.py a.stl b.3mf           # only these files
+    python scripts/real_world_report.py a.stl b.3mf           # only these files (no database needed)
+    python scripts/real_world_report.py --set test            # the half `test` of models.json (default: every model)
 
 The binary is `--bin FILE`, else the environment variable SOLIDIFY, else `target/release/solidify`
 (the cargo wrapper of the team uses another target folder: pass `--bin`). A model that cannot be
@@ -44,8 +46,11 @@ import sys
 import tempfile
 import time
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import models_db  # noqa: E402
+
 KINDS = ("plane", "cylinder", "cone", "torus", "sphere", "free-form", "leftover")
-EXTENSIONS = (".stl", ".3mf", ".obj", ".ply")
 TIMEOUT = 900  # seconds, per run
 
 
@@ -54,12 +59,12 @@ def repo_root():
     return os.path.dirname(here)
 
 
-def find_models(paths):
-    if paths:
-        return [os.path.abspath(p) for p in paths]
-    folder = os.path.join(repo_root(), "samples", "real-world")
-    names = sorted(n for n in os.listdir(folder) if n.lower().endswith(EXTENSIONS))
-    return [os.path.join(folder, n) for n in names]
+def find_models(args):
+    """The (name, path) of the models to measure: the files given, else the meshes of the database (exit 2 when there is none)."""
+    if args.models_files:
+        return [(os.path.basename(p), os.path.abspath(p)) for p in args.models_files]
+    _, entries = models_db.load(args.models, args.refresh)
+    return [(e.id, str(e.path)) for e in models_db.select(entries, kind="mesh", set_=args.set)]
 
 
 def run(cmd, workdir):
@@ -110,8 +115,8 @@ def refusal_reason(text):
     return (lines[-1] if lines else "no output")[:300]
 
 
-def measure(binary, model, step):
-    entry = {"model": os.path.basename(model), "bytes": os.path.getsize(model)}
+def measure(binary, name, model, step):
+    entry = {"model": name, "bytes": os.path.getsize(model)}
     work = tempfile.mkdtemp(prefix="solidify-rwr-")
     try:
         report = os.path.join(work, "report.json")
@@ -195,8 +200,10 @@ def table(rows, base):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Measure the recognition of faces on the real-world sample models.")
-    parser.add_argument("models", nargs="*", help="files to measure (default: samples/real-world)")
+    parser = argparse.ArgumentParser(description="Measure the recognition of faces on the mesh models of a database.")
+    parser.add_argument("models_files", nargs="*", metavar="FILE", help="files to measure (default: the meshes of the database)")
+    models_db.add_arguments(parser)
+    parser.add_argument("--set", choices=("dev", "test"), help="only the models of this half of models.json (default: all)")
     parser.add_argument("--bin", help="the solidify binary (default: $SOLIDIFY or target/release/solidify)")
     parser.add_argument("--step", action="store_true", help="also convert, to measure the size of the STEP file")
     parser.add_argument("--json", metavar="FILE", help="write the numbers as JSON")
@@ -206,16 +213,17 @@ def main():
     binary = args.bin or os.environ.get("SOLIDIFY") or os.path.join(repo_root(), "target", "release", "solidify")
     if not os.path.isfile(binary):
         sys.exit("no solidify binary at %s: build it (cargo build --release -p solidify-cli) or pass --bin" % binary)
+    models = find_models(args)
     base = {}
     if args.compare:
         with open(args.compare, "r") as f:
             base = {r["model"]: r for r in json.load(f)["models"]}
 
     rows = []
-    for model in find_models(args.models):
+    for name, model in models:
         if not os.path.isfile(model):
             sys.exit("not a file: %s" % model)
-        rows.append(measure(binary, model, args.step))
+        rows.append(measure(binary, name, model, args.step))
         sys.stderr.write("  measured %s\n" % rows[-1]["model"])
         sys.stderr.flush()
 

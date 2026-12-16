@@ -114,7 +114,7 @@ class Thresholds(unittest.TestCase):
         self.assertEqual(vs.f32_spacing(0.5), 2.0**-24)
         self.assertEqual(vs.f32_spacing(1.999), 2.0**-23)
         self.assertEqual(vs.f32_spacing(2.0), 2.0**-22)
-        self.assertEqual(vs.f32_spacing(604.0), 2.0**-14)  # model F: 574 to 604 mm from the origin
+        self.assertEqual(vs.f32_spacing(604.0), 2.0**-14)  # a part 574 to 604 mm from the origin
         self.assertEqual(vs.f32_spacing(1023.99), 2.0**-14)
         self.assertEqual(vs.f32_spacing(1024.0), 2.0**-13)
         self.assertEqual(vs.f32_spacing(-604.0), vs.f32_spacing(604.0))
@@ -135,7 +135,7 @@ class Thresholds(unittest.TestCase):
         self.assertGreater(1e-9 + 1.5e-7 * 30.0, 2 * vs.f32_spacing(30.0))
 
     def test_far_from_the_origin_it_follows_the_spacing_of_the_f32_numbers(self):
-        far = [573.9, -248.1, 11.6, 603.9, -239.0, 23.4]  # model F
+        far = [573.9, -248.1, 11.6, 603.9, -239.0, 23.4]  # a part far from the origin
         self.assertEqual(vs.box_tolerance(far), 2 * 2.0**-14)  # 1.2e-4 mm
         self.assertGreater(vs.box_tolerance(far), 9.24e-5)  # what it was off by: 1.5 units in the last place
         self.assertLess(9.1e-5, vs.box_tolerance(far))  # and what it was allowed: 1.5e-7 of 604
@@ -562,7 +562,7 @@ class OneSolidEndToEnd(unittest.TestCase):
         self.assertIn("FAIL", out + err)
 
     def test_a_part_far_from_the_origin_is_judged_by_the_f32_spacing_there(self):
-        """model F in miniature: 700 mm from the origin the numbers of the STL are 6.1e-5 apart, so a
+        """A part far from the origin in miniature: 700 mm from the origin the numbers of the STL are 6.1e-5 apart, so a
         face that the file puts 1.8 of those (1.1e-4 mm) from where the STL has it is within the noise
         (the limit was 1.5e-7 of 700 mm, 1.05e-4) and one that is 2.3 of them (1.4e-4 mm) away is not."""
         stl = os.path.join(self.dir, "far.stl")

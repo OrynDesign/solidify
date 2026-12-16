@@ -7,7 +7,7 @@
 
 `check_golden.py` runs four scripts on every STEP file (`verify_step.py`, `check_fidelity.py`, `check_exactness.py` and
 `probe_edit.py --clean`), and each of them began by reading the file into a shape: the transfer of its entities, a third to a half
-of what a check of a big file costs (17 of the 28 seconds of `verify_step.py` on a part of 20,000 faces, 87 of 130 for the model E).
+of what a check of a big file costs (17 of the 28 seconds of `verify_step.py` on a part of 20,000 faces, 87 of 130 on one of 100,000).
 This process reads the file ONCE and then, for each request, forks a child that runs the script as if it were started alone: with
 its arguments, its standard output in a file, its own time limit (the child and whatever it forks are killed when it is over) and the
 shape as it was read, which the child cannot change in the copy of the parent. What a check measures is what it would measure on

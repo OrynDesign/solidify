@@ -5,12 +5,13 @@
 
 """A test bench WITH the right answer: real CAD parts (their STEP files are the truth), meshed, converted, compared.
 
-For each part of `scripts/truth.json` (fetched by `fetch_truth.py`): the STEP file is read with OpenCASCADE and its faces that
+For each CAD part (`.step`) of the database (`models_db.py`: a folder of your own, or a private git repository; nothing of it enters this
+repository): the STEP file is read with OpenCASCADE and its faces that
 lie on one surface are merged (what a clean native STEP holds); the part is meshed (`BRepMesh_IncrementalMesh`) at three qualities
 and written as a binary STL; `solidify convert` makes a STEP of each (default mode, and `--nurbs` for the cases asked for); the
 STEP of the result is read back and compared with the TRUE faces and edges. The comparison reads only the STEP of the result: it
-does not depend on how the converter works inside. The fourth quality, `repo`, is the STL that the repository itself holds for a
-part (a real exporter's mesh, in its own frame): it is put on the STEP part first (principal axes and iterative closest points,
+does not depend on how the converter works inside. The fourth quality, `repo`, is the mesh that the database holds for a
+part (the mesh next to it with the same name: a real exporter's mesh, in its own frame): it is put on the STEP part first (principal axes and iterative closest points,
 refused when it does not fit to 1e-3 of the diagonal) and converted as it is.
 
 For every true face the verdict is one of: `recovered` (one face of the result, of the same kind, on the same surface to the
@@ -31,12 +32,13 @@ the comparison is 1e-3 of the diagonal and 1 degree, and what a face is (hole wa
 surface and its neighbours. No rule or threshold belongs to a part.
 
 Setup (once):   python3 -m venv venv && venv/bin/pip install cadquery-ocp numpy      (OpenCASCADE and VTK; VTK is a requirement of cadquery-ocp)
-Usage:          venv/bin/python scripts/truth_bench.py run --bin SOLIDIFY --files FOLDER --work FOLDER [--first N | --parts ID ...]
+Usage:          venv/bin/python scripts/truth_bench.py run --bin SOLIDIFY --work FOLDER [--models FOLDER_OR_GIT_URL] [--first N | --parts ID ...]
                     [--qualities coarse,medium,fine,repo] [--modes default,nurbs,blends] [--mode-bin MODE=SOLIDIFY] [--chamfer 6] [--max-triangles 400000] [--force]
                 venv/bin/python scripts/truth_bench.py report --work FOLDER [--json FILE] [--worst 12] [--brief]
-                venv/bin/python scripts/truth_bench.py features --files FOLDER [--write]     (counts the faces of each part into truth.json)
-No path is built in: `--bin` is the converter (a built `solidify`), `--files` the folder that `fetch_truth.py --dir` filled,
-`--work` a folder of your own (created by `run`); a missing one stops the program with a message that names it.
+                venv/bin/python scripts/truth_bench.py features [--models FOLDER_OR_GIT_URL]     (counts what each part is made of)
+No path is built in: `--bin` is the converter (a built `solidify`), the database is `--models` or $SOLIDIFY_MODELS (no database: the
+program stops with code 2 and says how to give one), `--work` a folder of your own (created by `run`); a missing one stops the
+program with a message that names it. `--parts` takes identifiers or glob patterns (`a/*`), `--set dev|test` the half of models.json.
 `run` keeps what it made in `--work` (the STL files, the results, one JSON per case) and skips what is there; a whole run on a
 shared machine goes through that machine's rules for heavy jobs. `report` reads the cases of the work folder, prints the tables
 (`--brief`: the short one) and, with `--json`, writes them with the worst cases and what is needed to redo each (part, quality,
@@ -56,6 +58,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import models_db  # noqa: E402
 import probe_edit as pe  # noqa: E402  (importable without OpenCASCADE)
 
 try:
@@ -89,8 +92,6 @@ else:
     HAVE_OCC = pe.HAVE_OCC
     vtkSMPTools.Initialize(1)  # the machine is shared: one thread
 
-LIST = os.path.join(HERE, "truth.json")
-
 # Mesh quality: (linear deflection as a fraction of the diagonal of the box of the part, angular deflection in radians).
 # A CAD export or a slicer gives 0.01 to 0.1 mm on a part of 100 mm, that is 1e-4 to 1e-3 of its diagonal, and 0.1 to 0.5 rad.
 QUALITIES = {"coarse": (5e-4, 0.5), "medium": (1e-4, 0.2), "fine": (2e-5, 0.1)}
@@ -103,7 +104,7 @@ MIN_LENGTH = 2.0  # mm: an edge shorter than twice the largest chamfer (1 mm) is
 SIZES = (1.0, 0.2)  # chamfers tried, mm (as probe_edit.py)
 HALF_TURN = math.radians(150)  # a cylinder that goes round at least this far is a hole or a peg; less is a part of a blend or of a slot
 STRIP = 0.05  # a plane narrower than this fraction of the diagonal, with both long edges bent by 10 to 80 degrees, is a chamfer
-FIT = 1e-3  # the STL of a repository is on its STEP part when the points of the STL are, on average, within this fraction of the diagonal of it
+FIT = 1e-3  # the mesh of a database is on its STEP part when the points of the STL are, on average, within this fraction of the diagonal of it
 SAMPLES = 60000  # points on the true faces (at least 48 each) and on the faces of the result (at least 1 each), by area
 KIND_OF = {"plane": "plane", "cylinder": "cylinder", "cone": "cone", "sphere": "sphere", "torus": "torus"}
 VERDICTS = ("recovered", "params", "wrong_type", "split_same", "split_other", "triangles", "merged", "missing")
@@ -762,7 +763,7 @@ def retention(true_tests, result_tests):
     return "failed" if t else "gained" if r else "neither"
 
 
-# ---------------------------------------------------------------- the STL of a repository on its STEP part
+# ---------------------------------------------------------------- the mesh of the database on its STEP part
 
 def read_binary_stl(path):
     """The triangles of a binary STL as an array (n, 3, 3). An ASCII file, or one whose size is not that of its count, is refused."""
@@ -915,7 +916,7 @@ def make_case(part, quality, mode, truth, stl, work, args, tri, say, extra=None)
     big = triangles > args.max_triangles  # a result of millions of faces would need gigabytes on a shared machine
     binary = getattr(args, "mode_bin", {}).get(mode, args.bin)  # a mode may be made by another build of the converter
     conv = {"exit": 0, "skipped": True} if big else convert(binary, stl, step, mode, args.timeout) if args.force or not os.path.exists(step) else {"reused": True, "exit": 0}
-    case = dict({"format": "solidify-truth-case", "version": 1, "part": part["id"], "quality": quality, "mode": mode, "binary": binary, "diagonal": round(diag, 3),
+    case = dict({"format": "solidify-truth-case", "version": 1, "part": part["id"], "cad": part.get("cad", "unknown"), "quality": quality, "mode": mode, "binary": binary, "diagonal": round(diag, 3),
                  "tolerance_mm": round(tol, 5), "deflection": QUALITIES.get(quality), "stl_triangles": triangles, "convert": conv}, **(extra or {}))
     if big:
         case["error"] = "not run: %d triangles, over the %d of --max-triangles" % (triangles, args.max_triangles)
@@ -932,16 +933,18 @@ def make_case(part, quality, mode, truth, stl, work, args, tri, say, extra=None)
 
 
 def run_part(part, args, say=print):
-    """Makes every case (quality, mode) of a part that has no JSON in the work folder yet. The quality `repo` is the STL that
-    the repository itself holds for the part (when the list names one), put on the part first."""
-    work = os.path.join(args.work, part["id"])
+    """Makes every case (quality, mode) of a part (`id`, the STEP file `path`, the mesh `mesh` that goes with it or None) that has no
+    JSON in the work folder yet. The quality `repo` is the mesh that the database holds for the part, put on the part first."""
+    work = os.path.join(args.work, part["id"].replace("/", "__"))
     os.makedirs(work, exist_ok=True)
-    path, repo_stl = os.path.join(args.files, part["id"] + ".step"), os.path.join(args.files, part["id"] + ".repo.stl")
-    todo = {(q, m) for q in args.qualities for m in args.modes if (q != "repo" or os.path.exists(repo_stl))
+    path, repo_stl = part["path"], part.get("mesh")
+    has_mesh = bool(repo_stl) and repo_stl.lower().endswith(".stl") and os.path.exists(repo_stl)  # shortcut: only a binary STL is read, no 3MF, OBJ or PLY yet
+    todo = {(q, m) for q in args.qualities for m in args.modes if (q != "repo" or has_mesh)
             and (args.force or not os.path.exists(os.path.join(work, "%s-%s.json" % (q, m))))}
     if not todo:
         return
     truth = load_truth(path)
+    part = dict(part, cad=cad_program(path))
     say("%s: %d faces, diagonal %.1f" % (part["id"], len(truth["faces"]), truth["diag"]))
     for q in args.qualities:
         modes = [m for m in args.modes if (q, m) in todo]
@@ -954,8 +957,8 @@ def run_part(part, args, say=print):
                 for mode in modes:
                     with open(os.path.join(work, "repo-%s.json" % mode), "w") as f:
                         json.dump(dict(extra, format="solidify-truth-case", version=1, part=part["id"], quality=q, mode=mode,
-                                       error="the STL is not on the part: RMS %.4g mm is %.1e of the diagonal" % (rms, rms / truth["diag"])), f)
-                    say("  repo %s: the STL does not fit the part (RMS %.1e of the diagonal)" % (mode, rms / truth["diag"]))
+                                       error="the mesh is not on the part: RMS %.4g mm is %.1e of the diagonal" % (rms, rms / truth["diag"])), f)
+                    say("  repo %s: the mesh does not fit the part (RMS %.1e of the diagonal)" % (mode, rms / truth["diag"]))
                 continue
             moved = load_truth(path, trsf_of(rotation.T, -rotation.T @ shift))  # the part in the frame of the STL
             for mode in modes:
@@ -976,7 +979,7 @@ def compare_case(truth, step, tol, wanted, chosen, cache, tri, args, stl=None):
     result = (shape, edge_map, face_map, faces_of)
     faces, info, freeform = compare_faces(truth, result, tol, stl)
     for rec in faces:
-        rec["tri"] = tri.get(rec["index"])  # the triangles of the mesh on the face: none known for the STL of a repository
+        rec["tri"] = tri.get(rec["index"])  # the triangles of the mesh on the face: none known for a mesh that is not ours
     verdicts = compare_edges(truth, result, tol, sorted(wanted))
     edges = [dict(wanted[i], edge=i, **verdicts[i]) for i in sorted(wanted)]
     out = {"result": dict(info, valid=bool(BRepCheck_Analyzer(shape).IsValid()), volume_ratio=round(volume_of(shape) / truth["volume"], 6)),
@@ -1010,7 +1013,7 @@ def summary_line(case):
 # ---------------------------------------------------------------- the report
 
 ORDER = list(QUALITIES)
-COLUMNS = ORDER + ["repo"]  # the qualities, then the STL that the repository holds
+COLUMNS = ORDER + ["repo"]  # the qualities, then the mesh that the database holds
 BINS = (("<=2", 0, 2), ("3-8", 3, 8), ("9-24", 9, 24), ("25-80", 25, 80), (">80", 81, 10 ** 12))  # triangles of the mesh on one face
 
 
@@ -1293,21 +1296,24 @@ def render_brief(cases, modes):
     return lines
 
 
-def cad_family(name):
-    """The program that wrote a STEP file, without the version: the `cad` of the list."""
-    for key in ("SolidWorks", "Autodesk Inventor", "Autodesk Fusion", "ST-DEVELOPER", "Pro/ENGINEER", "CATIA", "Solid Edge"):
-        if key in name:
-            return key
+def cad_program(path):
+    """The program that wrote a STEP file, without the version, from the head of the file ("unknown" when the header names none)."""
+    with open(path, "rb") as f:
+        head = f.read(8192).decode("latin-1")
+    for key, family in (("Autodesk Translation Framework", "Autodesk Fusion"), ("SolidWorks", "SolidWorks"), ("Autodesk Inventor", "Autodesk Inventor"),
+                        ("Autodesk Fusion", "Autodesk Fusion"), ("ST-DEVELOPER", "ST-DEVELOPER"), ("Pro/ENGINEER", "Pro/ENGINEER"),
+                        ("CATIA", "CATIA"), ("Solid Edge", "Solid Edge")):
+        if key in head:
+            return family
     return "unknown"
 
 
-def report(work, json_path, worst, say=print, brief=False, listing=LIST):
+def report(work, json_path, worst, say=print, brief=False):
     cases = load_cases(work)
     modes = sorted({c["mode"] for c in cases})
-    cad = {p["id"]: cad_family(p["cad"]) for p in load_parts(listing)} if os.path.exists(listing) else {}
     for c in cases:  # the program that wrote the STEP of the part is a property of each of its faces, for the table by program
         for f in c.get("faces", ()):
-            f["cad"] = cad.get(c["part"], "unknown")
+            f["cad"] = c.get("cad", "unknown")
     if brief:
         for line in render_brief(cases, modes):
             say(line)
@@ -1353,9 +1359,14 @@ def report(work, json_path, worst, say=print, brief=False, listing=LIST):
 
 # ---------------------------------------------------------------- the list
 
-def load_parts(path=LIST):
-    with open(path) as f:
-        return json.load(f)["parts"]
+def database_parts(a):
+    """The CAD parts of the database as dicts (`id`, `path`, `mesh`), those `--parts` names (identifiers or glob patterns, all when it is
+    not given) and of the half `--set` (all when it is not given); exit 2 when there is no database."""
+    _, entries = models_db.load(a.models, a.refresh)
+    parts = models_db.select(entries, getattr(a, "parts", None), "cad", a.set)
+    if not parts:
+        sys.exit("no CAD part (.step) of the database fits: see `python3 scripts/models_db.py list --kind cad`")
+    return [{"id": e.id, "path": str(e.path), "mesh": str(e.mesh) if e.mesh else None} for e in parts]
 
 
 def features(shape_path):
@@ -1381,15 +1392,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="make the cases of some parts")
-    run.add_argument("--first", type=int, help="the first N parts of the list")
-    run.add_argument("--parts", nargs="+", help="these parts")
+    run.add_argument("--first", type=int, help="the first N parts of the database")
+    run.add_argument("--parts", nargs="+", metavar="ID", help="these parts (identifiers or glob patterns)")
     run.add_argument("--qualities", default=",".join(QUALITIES))
     run.add_argument("--modes", default="default", help="default, nurbs, blends (comma-separated)")
     run.add_argument("--bin", required=True, metavar="SOLIDIFY", help="the converter: a built `solidify` binary")
     run.add_argument("--mode-bin", action="append", default=[], metavar="MODE=PATH", help="the converter of one mode, to measure two builds side by side (a mode `nurbs-x` is `--nurbs` too)")
-    run.add_argument("--files", required=True, metavar="FOLDER", help="the STEP files of the parts (what `fetch_truth.py --dir` fetched)")
     run.add_argument("--work", required=True, metavar="FOLDER", help="where the cases are made and kept (created if it is not there)")
-    run.add_argument("--list", default=LIST)
+    models_db.add_arguments(run)
+    run.add_argument("--set", choices=("dev", "test"), help="only the parts of this half of models.json")
     run.add_argument("--chamfer", type=int, default=6, help="edges of each kind chamfered, 0 = none (default 6)")
     run.add_argument("--max-triangles", type=int, default=400000, help="a mesh of more triangles than this is written but not converted (default 400000)")
     run.add_argument("--timeout", type=float, default=1800, help="seconds for one conversion (default 1800)")
@@ -1401,27 +1412,22 @@ def main():
     rep.add_argument("--worst", type=int, default=12, help="the worst faces listed per mode (default 12)")
     rep.add_argument("--brief", action="store_true", help="only the short table: faces by kind, edges, chamfers")
     fea = sub.add_parser("features", help="count what each part is made of")
-    fea.add_argument("--files", required=True, metavar="FOLDER", help="the STEP files of the parts (what `fetch_truth.py --dir` fetched)")
-    fea.add_argument("--list", default=LIST)
-    fea.add_argument("--write", action="store_true", help="write the counts into the list")
+    models_db.add_arguments(fea)
+    fea.add_argument("--set", choices=("dev", "test"), help="only the parts of this half of models.json")
+    fea.add_argument("--parts", nargs="+", metavar="ID", help="these parts (identifiers or glob patterns)")
     a = ap.parse_args()
     if a.command == "report":
         report(a.work, a.json, a.worst, brief=a.brief)
         return
+    parts = database_parts(a)
     if not HAVE_OCC:
         sys.exit("OpenCASCADE, numpy or VTK is not installed here (python3 -m venv venv && venv/bin/pip install cadquery-ocp numpy)")
-    with open(a.list) as f:
-        data = json.load(f)
     if a.command == "features":
-        for part in data["parts"]:
-            part["features"] = features(os.path.join(a.files, part["id"] + ".step"))
-            print("%s: %s" % (part["id"], json.dumps(part["features"])), flush=True)
-        if a.write:
-            with open(a.list, "w") as f:
-                json.dump(data, f, indent=1)
-                f.write("\n")
+        for part in parts:
+            print("%s: %s" % (part["id"], json.dumps(features(part["path"]))), flush=True)
         return
-    parts = data["parts"][:a.first] if a.first else [p for p in data["parts"] if not a.parts or p["id"] in a.parts]
+    if a.first:
+        parts = parts[:a.first]
     a.qualities, a.modes = a.qualities.split(","), a.modes.split(",")
     a.mode_bin = dict(item.split("=", 1) for item in a.mode_bin)
     for part in parts:

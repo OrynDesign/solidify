@@ -10,7 +10,7 @@ the DATA section, how many entities and bytes each entity type takes, what the b
 (entity numbers, type names, references, real numbers, text, line breaks and spaces), how many
 entities repeat another one, and what a few simple ways of writing the same file smaller would
 save. It is a measuring tool for the work on the size of the files that `solidify convert` writes
-(a face costs about 800 bytes: see `samples/real-world/README.md`), and it reads any STEP file.
+(a face costs about 800 bytes), and it reads any STEP file.
 
 Usage (Python 3.6 or later, standard library only):
 
