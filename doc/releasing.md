@@ -15,64 +15,87 @@ The workflows are thin: they install the toolchain of `rust-toolchain.toml` and 
 a computer too ([Building from source](building.md)), then `scripts/release_check.py`. They use only the actions of
 GitHub itself (`checkout`, `upload-artifact`, `download-artifact`), each pinned to a commit, and `cargo --locked`.
 
-- **`.github/workflows/ci.yml`**, on every push and pull request to `main` and `sw-dev` (not for changes that touch only
-  documents, samples or the brand folder) and when started by hand: format, licence headers and the tests of the release
-  scripts on Linux, then clippy (warnings are errors) and the tests on Linux and Windows. **macOS runs only when the
-  workflow is started by hand and on branches named `ci-mac-*`**, and there only clippy, the command line and the window
-  (the core and the viewer run on the other two): its minutes cost ten times those of Linux while the repository is
-  private. On branches named `ci-*` two more jobs ask whether the systems write the same STEP files: each builds the
-  command line and `scripts/crossos_check.py` converts a few models; then the files of Windows (and of macOS, where it
-  runs) are compared with those of Linux. Two more build and check the Linux and the Windows package as the release does
-  (kept as artifacts for a day), and a warning says when the notes of the release are missing or have placeholders. A
-  newer push to a branch cancels the run of the older one.
-- **`.github/workflows/release.yml`**, on a tag `vX.Y.Z` or `vX.Y.Z-suffix`, or started by hand. It builds the three
-  packages, checks them and, **for a tag only**, makes the release as a **draft** (a suffix such as `-rc1` makes it a
-  pre-release). Nothing is published until you press *Publish release*. Started by hand it only keeps the files as
-  artifacts of the run (a trial); its `only` choice builds a single system, which is what to use while mending one of them.
+**A release is made by merging into `main` a version that has none yet.** Nothing runs on a push to any other branch,
+and a tag starts nothing. A merge that does not raise the version makes no release.
+
+| Workflow | Starts on | What it does |
+|---|---|---|
+| `ci.yml` | a pull request into `main`, and the call of `release.yml` | the checks below |
+| `release.yml` | a push to `main` (the merge of a pull request, or a direct push) | the draft release of a new version, or nothing |
+| `macos-check.yml` | by hand (Actions > macos-check > Run workflow) | tries the macOS package and the app on runners of GitHub; the only workflow started by hand |
+
+- **`.github/workflows/ci.yml`** runs every job every time. `lint`: format, licence headers and the tests of the release
+  scripts. `release-check`: when the version in `Cargo.toml` is a new one its notes must be ready (below), so that a bad
+  release stops before the merge and not after it. `test`: clippy (warnings are errors) and the tests, on Linux and
+  Windows; the window's tests need no display. `crossos` and `crossos-compare`: each system builds the command line and
+  `scripts/crossos_check.py` converts a few models, then the files of Windows are compared with those of Linux.
+  `package-linux` and `package-windows`: the packages of the release, built and checked as the release does (kept as
+  artifacts for a day). macOS is not here: its minutes cost ten times those of Linux while the repository is private.
+  A newer push to a pull request cancels the run of the older one.
+- **`.github/workflows/release.yml`**, on a push to `main`: `check` takes `v<version>` of `Cargo.toml` as the tag; if that
+  tag, a release or a draft release exists, the run ends there, green (*nothing to release*), otherwise
+  it checks the notes. Then `ci` (the whole of `ci.yml` on the pushed commit: a release is made only from green checks);
+  `windows`, `linux` and `macos` build, check and keep the three packages for 14 days; and `release`, the last job and the
+  only one that writes to the repository, checks the hashes and makes the release as a **draft** with the packages and
+  the text of `doc/releases/<version>.md` (a version with a suffix such as `0.2.0-rc1` makes a pre-release). The draft
+  has no tag. Nothing is published until you press *Publish release*, which makes the tag `v<version>` at the commit
+  that was built. (`check` holds the right to write only to see a draft: GitHub shows drafts to a token that can write.)
 
 ## Making a release
 
-1. The version is the one of `Cargo.toml` (`[workspace.package]`): the window says it in Help > About, `solidify --version`
-   and the header of every STEP file say it, and so do the properties of the `.exe` and the `Info.plist`. Change it only
-   for a new release, together with `Cargo.lock` (`cargo check`), and commit both.
+1. Raise `version` in `Cargo.toml` (`[workspace.package]`) and commit it with `Cargo.lock` (`cargo check`). The window says
+   the version in Help > About, `solidify --version` and the header of every STEP file say it, and so do the properties
+   of the `.exe` and the `Info.plist`.
 2. Write the text of the release in `doc/releases/<version>.md` (the draft takes its description from it) and the entry in
-   [the changelog](changelog.md). The tag of a release is refused while the file is missing or has a `[[...]]` placeholder
-   left; a tag with a suffix, a trial run and the checks of a `ci-*` branch only warn (a draft without the file gets the
-   text that GitHub writes from the commits).
-3. The last run of `ci.yml` on the code must be green (it skips a commit that touches only documents: look at the one
-   before). On the commit to release, make the tag and push it: `git tag -a v0.1.0 -m "Solidify 0.1.0"`,
-   `git push origin v0.1.0`. The tag must be the version of `Cargo.toml` (`v0.1.0-rc1` is a pre-release of 0.1.0): the first
-   job refuses any other.
-4. Wait for the run (Actions > release). Then open the draft (Releases), check the three packages and the text, try
+   [the changelog](changelog.md). A release is refused, in the pull request and in the run, while the file is missing or
+   has a `[[...]]` placeholder left; a version with a suffix only warns (a draft without the file gets the text that
+   GitHub writes from the commits).
+3. Open a pull request into `main` and wait for the checks: all of them green, `release-check` included.
+4. Merge it with a **merge commit**, not with *Squash and merge* nor *Rebase and merge*: the commits of `sw-dev` reach
+   `main` as they are. The push to `main` starts `release.yml`. A direct push does the same, without the pull request
+   (the run has the same checks in its `ci` job).
+5. Wait for the run (Actions > release). Then open the draft (Releases), check the three packages and the text, try
    at least the Windows zip on a Windows PC as a user would (below), and press *Publish release*. The repository is
    private until then: a release of a private repository can be downloaded only by people who can open the repository.
-5. A published version is never replaced: a mistake in it means a new version (`v0.1.1`). Before publishing, to run
-   again: delete the draft (Releases) and the tag (`git push origin :refs/tags/v0.1.0`), mend, tag again. If only the job
-   `release` failed (the packages are good), delete the draft and press *Re-run failed jobs* on the run: the packages stay
-   14 days and nothing is built again.
+6. A published version is never replaced: a mistake in it means a new version.
+
+When a run fails or the draft is not wanted:
+
+- **A job failed before the draft** (a build, a check, `ci`): Actions > the run > *Re-run failed jobs*; the jobs that
+  passed are not run again and their packages stay 14 days. If the cause is in the code, mend it with another pull request:
+  while the version has no tag, release or draft, that merge makes the release.
+- **Only `release` failed:** if it left a draft, delete it (Releases), then *Re-run failed jobs*. The draft is made by that
+  job alone, from the packages of the run.
+- **A merge after the draft was made**, whatever it changes, ends with *nothing to release* and leaves the draft as it is.
+  To have the draft from a newer commit: delete the draft, then *Re-run all jobs* on the run of that commit.
+
+## Pre-releases and rehearsals
+
+- **A release candidate** is a version with a suffix in `Cargo.toml` (`0.2.0-rc1`): its draft is a pre-release and missing
+  notes are only a warning. It is made like any release, by a merge into `main`; the final version needs another merge
+  that takes the suffix off, with its own notes. The packaging scripts have not been run with a suffixed version.
+- **The dress rehearsal on a throwaway tag is gone** with the tag trigger. A rehearsal of the whole run now needs a merge
+  into `main`; its draft can be deleted, and the tag exists only once a draft is published.
 
 ## Trying it first
 
-- **A trial run, no tag:** Actions > release > Run workflow, on any branch (GitHub shows the button only when `release.yml`
-  is on the default branch, `main`; its `only` choice builds one system: macOS minutes cost ten times those of Linux).
-  The packages are in the *Artifacts* of the run, for 14 days.
-- **The dress rehearsal:** a tag with a suffix, `v0.1.0-rc1`, does everything the real tag does, draft included, with the
-  text of 0.1.0. Download the files from the draft, try them, then delete the draft and the tag. Use a new suffix for
-  each attempt. Make the last one on the very commit that will be the release: when its run and its draft are good,
-  delete them and tag the same commit `v0.1.0`, so that the real run builds what was tried.
 - **On a computer:** `python scripts\package_windows.py` (Windows), `scripts/package-linux.sh`, `scripts/package-macos.sh`;
   the package is in `dist/<system>/`. The Linux script refuses a machine with a glibc newer than 2.28 (use AlmaLinux or
   Rocky 8, or a container of one, as the workflow does). Then
   `python3 scripts/release_check.py package --run dist/linux/solidify-<version>-linux-x86_64.tar.gz`, which also checks a
   package downloaded from the draft.
+- **The notes before the pull request:** `python3 scripts/release_check.py release` says whether the version is new and
+  what is wrong with its notes (it asks GitHub through `git` and `gh`, which must be logged in).
+- **On a Mac you do not have:** Actions > `macos-check` > Run workflow ([macOS](building.md#macos)).
 - **On a clean Windows PC**, as a user: download the zip (the browser marks it as coming from the internet), compare
   `certutil -hashfile solidify-<version>-windows-x86_64.zip SHA256` with the `.sha256` file, unzip, start
   `solidify-gui.exe`: SmartScreen stops it once (`README.txt` in the zip says how to go on).
 
 ## What the pipeline checks
 
-- The tag is the version of the workspace, and for a release (no suffix) the notes are there without a `[[...]]` placeholder
-  (a tag with a suffix only warns), before any other minute is spent.
+- The version has no tag, release or draft yet, and for a release (no suffix) its notes are there without a `[[...]]`
+  placeholder (a version with a suffix only warns): in the pull request, and again in the run before any other minute is
+  spent.
 - The Windows and Linux programs hold no folder of the build machine (the build maps them away and the scripts look; the
   macOS build maps them away too, but nothing looks at the result), the Windows programs link the C runtime in
   (they import neither `vcruntime140.dll` nor `msvcp140.dll`: on a PC without the Visual C++ Redistributable they run), the
@@ -84,7 +107,21 @@ GitHub itself (`checkout`, `upload-artifact`, `download-artifact`), each pinned 
   window holds the commit it was built from and not `-dirty` (`build.rs`: `unknown` means no git, a commit with `-dirty`
   means changes that are not committed); and the command line of the package, started on the runner of its own system,
   answers `solidify <version>` and writes a STEP file whose header says `Solidify <version>`.
-- The release job checks the hashes again before it makes the draft.
+- The release job checks the hashes again, and that there is still nothing for the version, before it makes the draft.
+
+## Settings on GitHub that the workflows cannot set
+
+These are set in the repository (Settings), not by a file:
+
+- **Branches (or Rules), `main`:** require a pull request before merging, and require the status checks to pass: `lint`,
+  `test (ubuntu-24.04)`, `test (windows-2025)`, `crossos (ubuntu-24.04)`, `crossos (windows-2025)`, `crossos-compare`,
+  `package-linux`, `package-windows` and `release-check` (GitHub lists them once the checks have run on a pull request).
+- **General, Pull Requests:** allow merge commits only (untick squash and rebase merging) and allow auto-merge, so that a
+  pull request merges itself when its checks are green.
+
+GitHub's page on its plans lists protected branches and required reviews among the tools of the paid plans for private
+repositories; a public repository has them on the Free plan. On a private repository on the Free plan the workflows run
+all the same but nothing stops a merge: merge by hand, with a merge commit, after you have seen the checks green.
 
 ## When something changes
 
@@ -104,7 +141,13 @@ GitHub itself (`checkout`, `upload-artifact`, `download-artifact`), each pinned 
   stop the first start, and each README says how to go on. Notarisation was declined.
 - The macOS package has been built and run only on the runner of GitHub, never on a Mac of the developer's; its Intel half
   is built, joined to the other and checked for the minimum system version, but never started (the runner is Apple silicon).
+- macOS is built only after the merge, in the run of the release: a failure there does not stop the merge and leaves `main`
+  without a release (mend it with a pull request, or *Re-run failed jobs* when the cause was the runner). Run `macos-check`
+  by hand before a release that touches what the Mac needs.
 - The Linux package asks for glibc 2.28 or newer (RHEL, Alma and Rocky 8 and 9, Debian 10 and later, Ubuntu 20.04 and later,
   Fedora): an older system builds it from the source.
-- Minutes of a private repository: Windows counts double and macOS ten times. The universal macOS build compiles twice with
-  LTO; its time on the runner is not measured yet.
+- `release.yml` has never run on GitHub: the packages and the checks ran in an earlier form, started by a branch, and the
+  draft was never made. The first release is its first run.
+- Minutes of a private repository: Windows counts double and macOS ten times. A run of `ci.yml` bills about 73 minutes
+  (measured on one run of its jobs); a release run does it again and adds the three packages (the universal macOS build
+  compiles twice with LTO; its time on the runner is not measured yet).

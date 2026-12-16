@@ -19,7 +19,8 @@
   nothing is cherry-picked.
 - When the work is done the coordinator frees everything the agent occupied: processes, worktree, build folders,
   temporary files and branches.
-- `sw-dev` goes into `main` only when the maintainer says so (`git merge --no-ff sw-dev` on `main`).
+- `sw-dev` goes into `main` only when the maintainer says so, by a pull request merged with a merge commit: the checks run on
+  the pull request, and the merge makes a release when it raises the version ([Making a release](releasing.md)).
 
 ## Pushes
 

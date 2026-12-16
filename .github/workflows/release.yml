@@ -2,30 +2,23 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-# The release: one package for each system, made by the scripts of the repository (they run on a
-# computer too), checked, and, for a tag vX.Y.Z or vX.Y.Z-rcN, a DRAFT release that holds them.
-# Nothing is published: the maintainer publishes the draft. Started by hand (Actions > release >
-# Run workflow) it only builds and keeps the files as artifacts of the run: a trial. macOS
-# minutes cost ten times those of Linux (the repository is private): `only` picks one system.
-# The artifacts are replaced when a job runs again (`overwrite`), so that Re-run all jobs works.
-# See doc/releasing.md.
+# The release: made by a push to `main` (the merge of a pull request, or a direct push) that leaves in Cargo.toml a version
+# with no tag, no release and no draft on GitHub yet. A push that does not is over at the first job, green. For a new
+# version: the checks of ci.yml on the pushed commit, one package for each system (made by the scripts of the repository,
+# which run on a computer too) checked, and a DRAFT release for the tag v<version> that holds them. Nothing is published:
+# the maintainer publishes the draft, which makes the tag at the commit that was built. macOS minutes cost ten times those
+# of Linux (the repository is private): macOS is built here only. The artifacts are replaced when a job runs again
+# (`overwrite`), so that Re-run failed jobs works. See doc/releasing.md.
 name: release
 
 on:
   push:
-    tags: ["v*.*.*"]
-  workflow_dispatch:
-    inputs:
-      only:
-        description: "The system to build in this trial"
-        type: choice
-        options: [all, windows, linux, macos]
-        default: all
+    branches: [main]
 
 permissions:
   contents: read
 
-# Two runs on the same tag would race for the same release.
+# Two runs for `main` would race for the same release.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -35,25 +28,35 @@ defaults:
     shell: bash
 
 jobs:
-  # The tag must be the version of the workspace (v0.1.0-rc1 is a pre-release of 0.1.0), before any
-  # minute of Windows or macOS is spent.
+  # Is there a release to make? Asked before any minute of Windows or macOS is spent.
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # GitHub shows a draft only to a token that can write: this job needs it to see one, and only reads.
+    permissions:
+      contents: write
     outputs:
-      version: ${{ steps.info.outputs.version }}
+      new: ${{ steps.info.outputs.new }}
+      tag: ${{ steps.info.outputs.tag }}
       prerelease: ${{ steps.info.outputs.prerelease }}
       notes: ${{ steps.info.outputs.notes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: info
         env:
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-        run: python3 scripts/release_check.py tag $TAG | tee -a "$GITHUB_OUTPUT"
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/release_check.py release | tee -a "$GITHUB_OUTPUT"
+
+  # The checks of a pull request, on the commit that is built: a release is made only from green checks.
+  ci:
+    needs: check
+    if: needs.check.outputs.new == 'true'
+    uses: ./.github/workflows/ci.yml
 
   windows:
-    needs: check
-    if: github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == 'windows'
+    needs: [check, ci]
+    if: needs.check.outputs.new == 'true'
     runs-on: windows-2025
     timeout-minutes: 90
     env:
@@ -82,8 +85,8 @@ jobs:
   # and Fedora, whatever the image of the runner (GitHub retires its old ones). The same steps are in ci.yml
   # (package-linux): change both.
   linux:
-    needs: check
-    if: github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == 'linux'
+    needs: [check, ci]
+    if: needs.check.outputs.new == 'true'
     runs-on: ubuntu-24.04
     container: almalinux:8
     timeout-minutes: 60
@@ -115,8 +118,8 @@ jobs:
 
   # Apple silicon runner; the script builds both architectures and joins them (the universal package).
   macos:
-    needs: check
-    if: github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == 'macos'
+    needs: [check, ci]
+    if: needs.check.outputs.new == 'true'
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -139,10 +142,11 @@ jobs:
           overwrite: true
           retention-days: 14
 
-  # The draft release, for a tag only. This is the one job that may write to the repository.
+  # The draft release. This is the one job that writes to the repository (`check` can write only to see a draft). It
+  # needs every job before it, so a skipped or failed one (no new version, red checks, a package that failed) makes no draft.
   release:
-    needs: [check, windows, linux, macos]
-    if: github.event_name == 'push'
+    needs: [check, ci, windows, linux, macos]
+    if: needs.check.outputs.new == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -154,21 +158,23 @@ jobs:
           pattern: solidify-*
           merge-multiple: true
           path: dist
+      - name: Nothing yet for this version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/release_check.py release --require-new
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.check.outputs.tag }}
           PRERELEASE: ${{ needs.check.outputs.prerelease }}
           NOTES: ${{ needs.check.outputs.notes }}
         run: |
           cd dist
           sha256sum -c ./*.sha256
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "::error::there is a release for $TAG already: delete it (and its draft) to run this again"
-            exit 1
-          fi
-          flags=(--draft --verify-tag --title "Solidify ${TAG#v}")
+          # no --verify-tag: the tag does not exist, the draft makes it at this commit when it is published
+          flags=(--draft --target "$GITHUB_SHA" --title "Solidify ${TAG#v}")
           if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
           if [ -n "$NOTES" ]; then flags+=(--notes-file "../$NOTES"); else flags+=(--generate-notes); fi
           gh release create "$TAG" "${flags[@]}" ./*.zip ./*.tar.gz ./*.sha256

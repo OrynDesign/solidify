@@ -3,19 +3,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-"""The checks of a release, for the workflow .github/workflows/release.yml and for a person.
+"""The checks of a release, for the workflows .github/workflows/ci.yml and release.yml and for a person.
 
-    python3 scripts/release_check.py tag [TAG]
+    python3 scripts/release_check.py release [--require-new]
     python3 scripts/release_check.py package [--run] [--commit HASH] ARCHIVE...
 
-`tag`: TAG is `v<version>` or `v<version>-<suffix>` (`v0.1.0`, `v0.1.0-rc1`) and its version must be
-the one of the workspace (Cargo.toml). It prints `version=`, `prerelease=` (a suffix makes a
-pre-release) and `notes=` (doc/releases/<version>.md if it exists) for $GITHUB_OUTPUT. Without a
-TAG (a trial run of the workflow) it prints the same for the version of the workspace. The tag of a
-release (no suffix) is refused when its notes are missing or have a placeholder (`[[` on a line) and
-when the temporary CI-log code is still in .github (its script, the marked blocks of the workflows).
-For a tag with a suffix and for a trial run the notes are a warning on stderr (stdout goes to
-$GITHUB_OUTPUT) and the temporary code is not looked at.
+`release`: what a merge into main does with the version of the workspace (Cargo.toml). Its release is
+the tag `v<version>`. When that tag, a release or a draft release is on GitHub already (`git ls-remote`
+and `gh release list` say) there is nothing to release and it prints `new=false` (`--require-new`
+exits with status 1 instead). Otherwise it prints `new=true`, `version=`, `tag=`, `prerelease=` (a
+suffix, `0.2.0-rc1`, makes a pre-release) and `notes=` (doc/releases/<version>.md if it exists) for
+$GITHUB_OUTPUT. A release (no suffix) is refused when its notes are missing or have a placeholder (`[[`
+on a line) and when the temporary CI-log code is still in .github (its script, the marked blocks of the
+workflows). For a pre-release the notes are a warning on stderr (stdout goes to $GITHUB_OUTPUT) and the
+temporary code is not looked at. It needs `git` with an `origin` and `gh` logged in (GH_TOKEN and GH_REPO
+on a runner); GitHub shows a draft only to a token that can write.
 
 `package`: each ARCHIVE is a package of package_windows.py, package-linux.sh or package-macos.sh
 (solidify-<version>-<windows|linux|macos>-<arch>.zip or .tar.gz, with its .sha256 beside it).
@@ -31,6 +33,7 @@ Python 3.6 or later, standard library only. Exit status 1 and one line per probl
 
 import argparse
 import hashlib
+import json
 import os
 import plistlib
 import re
@@ -42,7 +45,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TAG = re.compile(r"^v(\d+\.\d+\.\d+)(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?$")
+VERSION = re.compile(r"^(\d+\.\d+\.\d+)(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?$")
 NAME = re.compile(r"^solidify-(?P<version>.+?)-(?P<system>windows|linux|macos)-(?P<arch>[0-9a-z_]+)\.(?:zip|tar\.gz)$")
 # The window and the command line of each system, in the folder of the package.
 PROGRAMS = {
@@ -69,9 +72,9 @@ def workspace_version():
     return re.search(r'^version = "([^"]+)"', text, re.MULTILINE).group(1)
 
 
-def warn(text):
-    """A warning on stderr (stdout of `tag` is for $GITHUB_OUTPUT), an annotation of the run inside GitHub Actions."""
-    print(("::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else "warning: ") + text, file=sys.stderr)
+def warn(text, kind="warning"):
+    """A warning on stderr (stdout of `release` is for $GITHUB_OUTPUT), an annotation of the run inside GitHub Actions."""
+    print(("::%s::" % kind if os.environ.get("GITHUB_ACTIONS") == "true" else kind + ": ") + text, file=sys.stderr)
 
 
 def placeholder_lines(text):
@@ -90,18 +93,15 @@ def temp_left(github):
     return left
 
 
-def tag_info(tag, version, notes_folder, github_folder=None):
-    """The `key=value` lines for a tag (None: a trial run), or SystemExit when it is not the version or is the tag of a
-    release (no suffix) that is not ready: no notes, placeholders in them, the temporary CI-log code still in
-    `github_folder`. For any other run the notes are only a warning and the temporary code is not looked at."""
-    suffix = None
-    if tag is not None:
-        match = TAG.match(tag)
-        if not match:
-            sys.exit("the tag %r is not v<major>.<minor>.<patch> or v<major>.<minor>.<patch>-<suffix>" % tag)
-        if match.group(1) != version:
-            sys.exit("the tag %s is for the version %s, but Cargo.toml says %s" % (tag, match.group(1), version))
-        suffix = match.group(2)
+def release_info(version, notes_folder, github_folder=None):
+    """The `key=value` lines for the release that `version` would make, or SystemExit when `version` is not
+    <major>.<minor>.<patch> with an optional -<suffix>, or is a release (no suffix) that is not ready: no notes,
+    placeholders in them, the temporary CI-log code still in `github_folder`. A suffix makes a pre-release: its notes
+    are only a warning and the temporary code is not looked at."""
+    match = VERSION.match(version)
+    if not match:
+        sys.exit("the version %r of Cargo.toml is not <major>.<minor>.<patch> or <major>.<minor>.<patch>-<suffix>" % version)
+    suffix = match.group(2)
     notes = Path(notes_folder) / (version + ".md")
     name = "doc/releases/%s.md" % version
     problems = []
@@ -111,20 +111,61 @@ def tag_info(tag, version, notes_folder, github_folder=None):
         todo = placeholder_lines(notes.read_text(encoding="utf-8", errors="replace"))
         if todo:
             problems.append("%s has placeholders ([[...]]) on line(s) %s" % (name, ", ".join(map(str, todo))))
-    if tag is not None and suffix is None:
+    if suffix is None:
         left = temp_left(github_folder) if github_folder is not None else []
         if left:
             problems.append("the temporary CI-log code is still in the repository (%s)" % ", ".join(left))
         if problems:
-            sys.exit("the tag %s is not ready for a release:\n  %s" % (tag, "\n  ".join(problems)))
+            sys.exit("the release v%s is not ready:\n  %s" % (version, "\n  ".join(problems)))
     else:
         for problem in problems:
             warn(problem)
     return [
         "version=" + version,
+        "tag=v" + version,
         "prerelease=" + ("true" if suffix else "false"),
         "notes=" + (name if notes.is_file() else ""),
     ]
+
+
+def ask(command):
+    """What a command prints, or SystemExit with what it said when it fails: a look that failed is never taken for
+    'nothing there'."""
+    try:
+        done = subprocess.run(
+            command, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True
+        )
+    except OSError as error:
+        sys.exit("cannot run %s: %s" % (command[0], error))
+    if done.returncode != 0:
+        sys.exit("`%s` failed: %s" % (" ".join(command[:3]), done.stderr.strip() or "status %d" % done.returncode))
+    return done.stdout
+
+
+def existing(tag):
+    """What GitHub has for `tag` already, as words: a tag, a release, a draft release (an empty list: nothing). A draft
+    has no tag until it is published, and GitHub shows it only to a token that can write."""
+    found = []
+    if ask(["git", "ls-remote", "--tags", "origin", "refs/tags/" + tag]).strip():
+        found.append("a tag")
+    for entry in json.loads(ask(["gh", "release", "list", "--limit", "1000", "--json", "tagName,isDraft"]) or "[]"):
+        if entry["tagName"] == tag:
+            found.append("a draft release" if entry["isDraft"] else "a release")
+    return found
+
+
+def release(version, require_new):
+    """The lines of `release`: `new=false` when the version has been released or drafted already, else `new=true` and
+    the lines of release_info (SystemExit when the release is not ready, or with `require_new` when it is not new)."""
+    tag = "v" + version
+    found = existing(tag)
+    if found:
+        said = "%s has %s already" % (tag, " and ".join(found))
+        if require_new:
+            sys.exit(said + ": nothing to make (to make a draft again, delete the old one in Releases)")
+        warn(said + ", so there is nothing to release (a new release needs a new version in Cargo.toml)", "notice")
+        return ["new=false", "version=" + version, "tag=" + tag]
+    return ["new=true"] + release_info(version, ROOT / "doc" / "releases", ROOT / ".github")
 
 
 def resource_string(data, key):
@@ -241,7 +282,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="what")
     sub.required = True  # the keyword needs Python 3.7
-    sub.add_parser("tag").add_argument("tag", nargs="?")
+    sub.add_parser("release").add_argument("--require-new", action="store_true")
     package = sub.add_parser("package")
     package.add_argument("archives", nargs="+")
     package.add_argument("--run", action="store_true")
@@ -249,8 +290,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     version = workspace_version()
-    if args.what == "tag":
-        print("\n".join(tag_info(args.tag, version, ROOT / "doc" / "releases", ROOT / ".github")))
+    if args.what == "release":
+        print("\n".join(release(version, args.require_new)))
         return 0
     commit = args.commit or head_commit()
     problems = []
