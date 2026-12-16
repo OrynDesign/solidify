@@ -93,9 +93,9 @@ window empty (and AppKit may show its own "cannot open" alert) while everything 
 `application:openURLs:` of the delegate (when implemented, `openFile:` and `openFiles:` are not called), and `winit`'s delegate
 implements only `applicationDidFinishLaunching:` and `applicationWillTerminate:`. Remedies if the first file does not arrive, cheapest
 first: install the handler once more from an observer of `NSApplicationWillFinishLaunchingNotification` (+45/-16 lines and the
-`NSNotification` feature of `objc2-foundation`, compiled for both targets and never run; **saved, not merged, on the branch
-`macos-cold-start-dev`**: take it only if a Finder double-click on a closed Solidify fails); add `application:openURLs:` to `winit`'s
-delegate class through the Objective-C runtime (hackier); `winit` 0.31 (needs a newer Rust and `eframe`).
+`NSNotification` feature of `objc2-foundation`; **merged**: on a GitHub macOS runner, Apple silicon, macOS 15 and 26, a model opened with
+`open -a` while Solidify was closed got AppKit's "could not be opened" alert and no model without it, and is loaded with it); add
+`application:openURLs:` to `winit`'s delegate class through the Objective-C runtime (hackier); `winit` 0.31 (needs a newer Rust and `eframe`).
 
 ## Limits and what is not tried
 
