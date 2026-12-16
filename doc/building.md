@@ -105,10 +105,14 @@ python3 scripts/make_icns.py              # rebuilds the icon from the logo (nee
 - **When something changes:** after a change of the logo, run `scripts/make_icns.py` (and `scripts/make_icons.py` for the Windows icon)
   and commit `solidify.icns`; when a format is added, add its extension and type to `crates/solidify-gui/assets/macos/Info.plist.in`
   (a test names the formats that are missing).
+- **Trying a package without a Mac:** Actions, `macos-check`, Run workflow. It builds the Apple silicon package, checks the bundle,
+  converts models with the command line, starts the app and opens a model with the app closed, open and marked as downloaded, on macOS
+  15 and 26. It runs by hand only (macOS minutes cost ten times those of Linux); `scripts/macos_app_check.py` says what it looks at.
 - **State:** a Mac is needed (the SDK, `lipo`, `codesign` and `ditto` run nowhere else). The window compiles and lints for both targets
-  on Linux; the script ran from its first line to its last with stand-ins for Apple's tools (`python3 scripts/test_package_macos.py`:
-  that found a bug in the default universal build, fixed). **It has never been run with the real tools**, nor under the bash 3.2 and
-  BSD tools of macOS, and no macOS package has been made ([macOS study](design/macos-port-study.md)).
+  on Linux, and the script runs with stand-ins for Apple's tools (`python3 scripts/test_package_macos.py`: that found a bug in the
+  default universal build, fixed). It has also run with the real tools on a GitHub runner (Apple silicon, `--arch arm64`, the bash 3.2 and
+  the BSD tools of the system): the package was made, its checks passed, and the app started and loaded a model on macOS 15.8 and 26.7.
+  **Not tried:** the universal build, an Intel Mac, a real Mac and a real double click in Finder ([macOS study](design/macos-port-study.md)).
 
 ## Tools in `scripts/`
 

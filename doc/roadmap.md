@@ -130,10 +130,12 @@ What reviewers proposed; **nothing here is decided or started**, the maintainer 
   remember the size of the window and the folder of Import (the folder chosen for the results is remembered already); a
   measuring tool; a system font as a fallback for Chinese and
   Japanese file names; one running instance that takes the files, a Windows file association and "Send to".
-- **macOS and distribution:** a cold start from Finder that is safe (a patch for it is kept on the branch `macos-cold-start-dev`,
-  to apply only if a Finder double click fails on the first Mac test); command hints in the menus of a Mac; a Homebrew cask in
-  the project's own tap; a signed `.dmg`. Notarisation (99 USD a year) was declined by the maintainer; the universal build
-  stays. A "portable mode" (a `settings.txt` next to the program wins) is not built.
+- **macOS and distribution:** a cold start from Finder that is safe (done and in the program: on a GitHub macOS runner, macOS 15 and 26,
+  a model opened while Solidify was closed was refused without the fix, see the macOS study); command hints in the menus of a Mac; a
+  Homebrew cask in the project's own tap; a signed `.dmg`. Notarisation (99 USD a year) was declined by the maintainer; the universal
+  build stays. The arm64 package was built, checked and started on Apple silicon with macOS 15 and 26 by `macos-check.yml`, a workflow started
+  by hand; the universal file (`release.yml` will build it) and its Intel half have never been run. A "portable mode" (a `settings.txt` next to
+  the program wins) is not built.
 - **Readers and repair:** several objects of a 3MF or OBJ (a slicer's plate is refused today; two study notes exist on the
   branch `multi-obj-dev`, which is not part of `sw-dev`: ask the maintainer); split the shells at non-manifold edges so that an assembly of
   touching bodies in one STL is not refused; the digits of the numbers of a 3MF; take out islands of open triangles and bridge

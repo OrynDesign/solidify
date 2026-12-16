@@ -7,7 +7,7 @@
 | `main` | the maintainer | The stable line, what GitHub shows first. Nothing is merged into it unless the maintainer says so. |
 | `sw-dev` | the coordinator | The reference branch of development: everything flows into it, never out of it. |
 | `<name>-dev` | one agent | A working branch, one per agent, started from `sw-dev` and checked out in a worktree of its own. |
-| `multi-obj-dev`, `macos-cold-start-dev` | the maintainer | Work kept apart: the study notes on several objects in one file (no code) and an unrun patch for starting the macOS program from Finder. They go into `sw-dev` only when the maintainer says so. |
+| `multi-obj-dev` | the maintainer | Work kept apart: the study notes on several objects in one file (no code). It goes into `sw-dev` only when the maintainer says so. |
 
 ## Merging
 
