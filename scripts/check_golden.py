@@ -17,7 +17,7 @@ tagged `clean` also the count of clean edges of `probe_edit.py --clean` (informa
 short chain and no triangle along it; it never makes a run worse).
 
 Usage (the stdlib only, but run it with the interpreter that has `cadquery-ocp`, see `doc/building.md`; the big
-models are slow, so on a shared machine put the team's `heavy` wrapper in front):
+models are slow, so on a shared machine put `nice` in front):
 
     venv/bin/python scripts/check_golden.py --models FOLDER_OR_GIT_URL --bin target/release/solidify --out now.json
     venv/bin/python scripts/check_golden.py --only name1,name2 --compare baseline.json          # the quick loop (SOLIDIFY_MODELS names the database)
@@ -58,14 +58,14 @@ One model never stops the rest: a refusal, a crash, a conversion or a check that
 the order of the models whatever the order they end in, the same numbers. The checks of a big model need a lot of memory (the peak is
 about 0.5 GB plus 120 times the size of the STEP file: 1 GB for a part of 5,000 faces), so a model waits for its checks until the ones
 that are running leave `--memory-gb` (16) free, and a model that alone needs more than that runs alone. The conversions are not held
-back: put the team's `heavy` wrapper in front, which decides how many cores.
+back: put `nice` in front, and `--jobs` decides how many cores.
 
 The checks of a STEP file (`verify_step.py`, `check_fidelity.py`, `check_exactness.py` and the clean-edge count of `probe_edit.py`) run
 from one process, `check_step.py`, that reads the file once (a third to a half of what the four cost together on a big one) and runs each
 as a child of its own, as the script would run alone: the same numbers, the same time limits, a crash ends one child. A script of
 another place (`--verify`, `--fidelity`, `--exactness`) is run alone, as it always was.
 
-`--only` takes parts of the identifiers (case does not matter). `--compare` judges a run against an earlier `--out` file and
+`--only` takes parts of the identifiers (case does not matter). `--out FILE` keeps the rows (the baseline of a later run; without it nothing is written). `--compare` judges a run against an earlier `--out` file and
 exits 1 on a `WORSE` line; models that are not in the earlier file are not compared. The rule: (a) validity is strict:
 a check of OpenCASCADE that fails now and did not in the earlier file is WORSE (one that failed already is `known`);
 (b) the faces and the STEP bytes of a model may rise by 10% at most over the earlier file, and fall as much as they like;
@@ -578,7 +578,7 @@ def main():
     models_db.add_arguments(ap)
     ap.add_argument("--bin", default=os.environ.get("SOLIDIFY") or os.path.join(repo_root(), "target", "release", "solidify"))
     ap.add_argument("--only", metavar="NAMES", help="comma-separated parts of the identifiers of the models")
-    ap.add_argument("--out", default="golden.json", help="the JSON written (default golden.json)")
+    ap.add_argument("--out", metavar="FILE", help="the JSON written, the baseline of a later `--compare` (without it nothing is written: the rows are in the table only)")
     ap.add_argument("--txt", metavar="FILE", help="also write the table here")
     ap.add_argument("--compare", metavar="JSON", help="an earlier --out file: say what got worse, exit 1 if anything did")
     ap.add_argument("--keep", metavar="DIR", help="keep the STEP files under 20 MB there")
@@ -608,10 +608,13 @@ def main():
         real_world_report.TIMEOUT = a.timeout  # the limit of `run`, which the conversion goes through
     a.memory = Memory(a.memory_gb)
     rows = run_all([functools.partial(measure_safe, a, i) for i in items], a.jobs, lambda r: "  measured %s: %s\n" % (r["model"], r["status"]))
-    with open(a.out, "w") as f:
-        json.dump(dict({"format": "solidify-baseline", "version": 1, "binary": os.path.abspath(a.bin), "units": "mm; seconds are indicative (shared server)"},
-                       **({} if a.files else {"half": a.set}), models=rows), f, indent=1)
-        f.write("\n")
+    if a.out:
+        with open(a.out, "w") as f:
+            json.dump(dict({"format": "solidify-baseline", "version": 1, "binary": os.path.abspath(a.bin), "units": "mm; seconds are indicative (shared server)"},
+                           **({} if a.files else {"half": a.set}), models=rows), f, indent=1)
+            f.write("\n")
+    else:
+        sys.stderr.write("no --out: the rows are not kept in a file\n")
     text = table(rows)
     print(text)
     if a.txt:

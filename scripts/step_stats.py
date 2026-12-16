@@ -22,7 +22,7 @@ Usage (Python 3.6 or later, standard library only):
 The file is memory-mapped and read statement by statement: nothing of it is kept but a few counters
 and, for the sharing estimate, one 4-byte slot per entity number and one hash per distinct
 geometric entity (a 150 MB file of 4 million entities needs a few hundred MB of memory, and about
-two minutes). Run it through the team's `hv.sh` wrapper on the big ones.
+two minutes). Put `nice` in front on the big ones.
 
 What is measured
 - Bytes and entities by type, bytes per face (the file's size over its ADVANCED_FACEs), and the

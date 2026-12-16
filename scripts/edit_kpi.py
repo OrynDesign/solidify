@@ -38,7 +38,7 @@ a bigger sample contains a smaller one. Sizes are in millimetres (OpenCASCADE re
 taken as written, in mm for every file `solidify` writes unless `--unit` said otherwise: `--uncertainty` overrides it). Every attempt runs
 in a forked child with a time limit, one that times out is repeated once (a pause of the server stops the clock of a healthy attempt too),
 a child that dies is repeated once and then counted as lost. shortcut: needs `fork` (Linux, macOS), not Windows. Big files: keep
-`--sample` small, raise `--timeout`, and run it with the team's wrappers. Output: per file a table, at the end one line per run and
+`--sample` small, raise `--timeout`, and put `nice` in front. Output: per file a table, at the end one line per run and
 the median and quartiles of the rate over the files, and the detail as JSON with `--json` (format `solidify-edit-kpi`, version 1).
 Exit status 0, whatever the numbers are (it measures, it does not judge).
 """

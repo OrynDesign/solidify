@@ -423,7 +423,7 @@ def peak_memory_mb():
 
 
 def peak_address_space_mb():
-    """The largest address space this process has had, in MB: what `ulimit -v` (hv.sh) counts, and it
+    """The largest address space this process has had, in MB: what `ulimit -v` counts, and it
     is more than the memory in use (None where the system does not say; Linux has it)."""
     try:
         with open("/proc/self/status") as status:

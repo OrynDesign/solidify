@@ -36,8 +36,8 @@ Usage:          venv/bin/python scripts/probe_edit.py part.step [more.step ...] 
                     [--ops chamfer,fillet] [--kinds circle,line,polyline,bspline] [--min-length 2]
                     [--min-angle 20] [--per-kind 20] [--seed 1] [--timeout 30] [--json out.json]
                     [--clean [--max-chain 3]]
-Sizes are in millimetres (OpenCASCADE reads every STEP unit as mm). Big files: run it through the team's
-`heavy` wrapper and keep `--per-kind` small. Output: per file a table (tried/ok for each kind and test),
+Sizes are in millimetres (OpenCASCADE reads every STEP unit as mm). Big files: put `nice` in front
+and keep `--per-kind` small. Output: per file a table (tried/ok for each kind and test),
 the failed edges, and the full detail as JSON with `--json` (format `solidify-probe-edit`, version 1).
 Exit status 0, whatever the verdicts are (it measures, it does not judge).
 """
