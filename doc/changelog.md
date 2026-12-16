@@ -3,6 +3,42 @@
 One short entry per result, newest first: what is new for whoever uses the program. How well each part is verified is
 in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadmap).
 
+## 2026-12-16
+
+- **On macOS, a model opened from the Finder while Solidify is closed now loads.** Opening a model with `open -a Solidify.app model.stl` (the
+  Apple event that a double click sends) while the application was closed gave an empty window and the message "The document could not be
+  opened"; the program now installs its handler of that event again when the application is about to finish launching. On GitHub's macOS
+  machines (virtual Apple silicon, macOS 15.8.3 and 26.7.3) the model was not loaded in 3 of 3 tries on each version before the change and was
+  loaded in 3 of 3 on each after it; an application that was already open loaded it before and after. Not tried: a real Mac, a real double
+  click in the Finder, Open With, the Dock icon, Intel and macOS 14 or earlier. The change is in code that only the macOS build compiles.
+
+## 2026-12-11
+
+- **The one surface of the pieces keeps the mesh inside its box.** A group of pieces of one cylinder or cone that would get one surface (the entry below) is also left as
+  it is where that surface would take a vertex of one of its faces out of the box of the mesh by more than the surface of the face does now, by more than the noise of the numbers of
+  the mesh and by more than one and a half sags of the facets round the vertex. In a soak of 404 synthetic parts and poses of the corpus models the program joins pieces in 62 files
+  (51 with `--nurbs`) and this leaves one group, a fillet tangent to the top of a box in a fine mesh that the mean took 0.66 micron out where 0.64 is allowed; the other files,
+  the 11 of the corpus among them, are written byte for byte as before. See [the note](design/rounds-design.md#the-pieces-of-one-cylinder-or-cone-are-given-one-surface-unify-11-december).
+- **The pieces of one cylinder or cone that the search found apart get one surface.** A CAD program joins two faces only where their surfaces are the same, and Fusion does not
+  join pieces that are 0.3 to 10 microns off one another (report 25: such a pair spoils the places beside it in 21 to 26% of the cylinders and in all of the tori), so the chamfers,
+  fillets and Press/Pull next to them failed. Pieces of cylinders or cones that touch, are tangent along their edges and lie within twice the uncertainty that the file declares of one
+  another are now written on one surface, the mean of theirs weighted by their areas; a group that would take a vertex of the mesh farther from its surface than the farthest vertex of the
+  file is now by more than a tenth of the declared uncertainty, or bend a joint, is left as it is. No face, edge or hole is added, taken away or moved; tori, spheres, faces with a seam
+  and files with free-form faces are not done. On the 46 CAD parts of the truth bench (medium mesh) 10 files change and 36 are the same, with the same faces and the volume and area of the CAD's
+  to 1e-5, and the declared uncertainty grows by 5% at most. In Fusion (report 29, 8 parts, the groups taken from the CAD): of the 737 tests compared 28 now work that failed and 10 now fail that
+  worked (net +18); of the 57 tests that fail only on our file beside a group 17 work, of the 52 far from a group none changes; the groups that a reference tool builds from the file alone
+  give the same tests (report 30b: 1 of 119 different on the notch). With the file that the program writes (report 33) the part-01 has 3 tests fixed and none new, the part-46 2 and 1. See [the note](design/rounds-design.md#the-pieces-of-one-cylinder-or-cone-are-given-one-surface-unify-11-december).
+
+## 2026-12-10
+
+- **A curved face takes the loose facets beside it, wide.** Where a cylinder, cone, torus or sphere that the search found leaves loose triangles in a heap along its edge, they now join it
+  when their corners lie within 35 of the declared uncertainties of its surface and their normals within 20 degrees; a face split in two beside such facets was 44% of the edges that failed in
+  Fusion (kit 18). The file is built with and without them and the one with fewer faces is kept. On the 46 CAD parts of the truth bench (medium mesh) the faces go from 176,387 to 172,299 (-2.3%;
+  25 parts change, none by more than 19 faces; -0.3% at the coarse mesh, -1.8% at the fine one) and the file declares at most 2.51e-4 of the diagonal (2.50e-4 before). In Fusion (report 18,
+  17 of 37 parts, 1,982 tests that work on the CAD's own file, Fusion 2707.1.23) the tests that fail on our file and work on the CAD's go from 506 to 453 (-53: 74 fixed, 21 new). The two builds
+  cost no more CPU than the one before: the median of the 46 parts takes 0.87 of the instructions of the program without it, the model A 1.01 and the slowest part 1.15. See
+  [the note](design/rounds-design.md#facets-that-a-recognised-curved-face-leaves-loose-beside-it-enter-it-wide-absorb-9-december).
+
 ## 2026-12-09
 
 - **Every conversion makes the complete recognition: the options for less are gone.** `--shapes`, `--planar`, `--triangles` and `--no-fit` no longer exist in the
