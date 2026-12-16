@@ -16,8 +16,10 @@ subfolder and through links; names that start with a dot (`.git`) are skipped:
 | `.stl`, `.3mf`, `.obj`, `.ply` | a **mesh**: what the program converts |
 
 The identifier of a file is its path below the folder without the extension, with `/`. A mesh with the identifier of a CAD
-part is the mesh that an exporter wrote for that part, and it becomes its mesh. A folder of meshes alone is a database too
-(the checks that need the right answer skip, and say so).
+part is the mesh that an exporter wrote for that part, and it becomes its mesh. A mesh tagged `of:ID` in `models.json` is a mesh of
+the part with that identifier whatever its name, so that a part can have several (the starter database holds three qualities of each);
+when the part has no mesh of its own name, its mesh is the one tagged `medium`, else the first by identifier, and the others keep
+their own half and unit. A folder of meshes alone is a database too (the checks that need the right answer skip, and say so).
 
 An optional `models.json` in the folder adds to what the extensions say or corrects it:
 
@@ -36,33 +38,44 @@ checked by `models_db.py check`; `tags` are read by the scripts that name them.
 - **Python scripts:** `--models SPEC` or the environment variable `SOLIDIFY_MODELS`. `SPEC` is a folder or a git URL
   (`https://`, `ssh://`, `git@host:path`, `file://`). A URL is cloned with `--depth 1` into `~/.cache/solidify-models/<hash
   of the URL>` (or `$SOLIDIFY_MODELS_CACHE`), with the git credentials that you already have: the scripts neither read nor
-  store them. `--refresh` updates the clone. `python3 scripts/models_db.py list [--kind cad|mesh] [--set dev|test]` and `check` (hashes, missing files, pairs of part and
-  mesh) show what a database holds.
+  store them. `--refresh` updates the clone. `venv/bin/python scripts/models_db.py list [--kind cad|mesh] [--set dev|test]` and
+  `check` (hashes, missing files, pairs of part and mesh) show what a database holds; `--models` and `--refresh` go before
+  or after the command.
 - **Rust tests:** `SOLIDIFY_MODELS=FOLDER cargo test --release -p solidify-core -p solidify-cli -- --ignored` (a folder, not a
-  URL: clone a private repository first; `SOLIDIFY_MODEL=text` keeps the models whose path holds the text). They read the
-  meshes of the database (the Rust tests do not read STEP files) and check what holds for any model: the file is written,
-  it declares the uncertainty the writer needs, two runs give the same bytes, the solids and voids written are those
-  found, the independent reader gets back the volume of the mesh, and every B-spline face is within the declared
-  uncertainty of its surface; one more prints, for each model, what fitting did against the search without it (faces,
-  bytes, deviation, declared uncertainty) and judges nothing. A plain `cargo test` builds its own shapes (a cube,
-  a disc, a plate with holes) and needs no database; the tests that need one are `#[ignore]`, and run with no database they
-  print `skipped: SOLIDIFY_MODELS not set` and pass.
+  URL: clone a private repository first). The tests look in the folder, its subfolders and through links for `.stl`, `.3mf`, `.obj`
+  and `.ply` files; they do not read `.step` files, and `models.json` is for the scripts only, so `unit` and `set` do not apply to
+  them. `SOLIDIFY_MODEL=text` keeps the models whose path below the folder holds `text`. A mesh that is not yet a solid that the program
+  takes (open, or enclosing no volume) is skipped with a line that says why. For every model they check what holds for any model:
+  the conversion is written, makes no more faces than the mesh has triangles, lies within a hundredth of the size of the part from
+  the mesh, and a second run gives the same bytes (the line with the time apart); the solids and voids written are the ones found;
+  the independent reader of the tests gets the volume of the mesh back (where it stops at a face it cannot read yet, the message is
+  printed and the test does not fail); every face on a B-spline surface of a `--nurbs` file is within the declared uncertainty of its
+  surface; the 3MF files are read with a finite box; the command line, a batch and a conversion with a report write the same file.
+  Fitting and the search without it are compared and the totals printed, with no limit (fitting is not always lighter). The
+  `real_*` tests of the `nurbs` module print one line of JSON per model: `-- --ignored real_ --nocapture --test-threads 1`. A plain
+  `cargo test` builds its own shapes (a cube, a disc, a plate with holes) and needs no database; the tests that need one are
+  `#[ignore]`, and run with no database they print `skipped: SOLIDIFY_MODELS not set` and pass.
 - **With no database** every script ends with code 2 and the message *No models database: give --models
   FOLDER_OR_GIT_URL or set SOLIDIFY_MODELS*, and every test skips: a clone of the repository builds and tests with nothing else.
 
-To fill a database from public sources, `python3 scripts/fetch_models.py --manifest FILE --dir FOLDER` takes a manifest of your own (each
-entry names a public repository, a commit, a path, a size and a SHA-256) and refuses any file that is not the one of the manifest;
-the repository holds no manifest.
+To fill a database from public sources, `venv/bin/python scripts/fetch_models.py --manifest FILE --dir FOLDER` takes a manifest of your
+own (each entry names a public repository, a commit, a path, a size and a SHA-256; the format is in
+`venv/bin/python scripts/fetch_models.py --help`) and refuses any file that is not the one of the manifest; the repository holds no manifest.
 
 ## The starter database
 
-`python3 scripts/make_starter_db.py DIR` writes a small database of parts that the script itself builds with OpenCASCADE:
+`venv/bin/python scripts/make_starter_db.py DIR` writes a small database of parts that the script itself builds with OpenCASCADE:
 each part as a STEP file (the right answer) and as three STL meshes (coarse, medium and fine), with a `models.json` that says which
 mesh is of which part (tag `of:PART`) and the SHA-256 of every file. There are 15 parts (a plate with holes, pins and bushings,
 countersinks, fillets, chamfers, a ring, a spherical cap, a T-slot, a thin wall, a solid of revolution, free-form walls, a
 cavity, three solids, a domed pin, a bracket); `--only GLOB` writes some of them, `--list` shows them. It is made of nothing of
 anybody's and is the same, byte for byte, on every run, so the checks below can be tried by anyone before they have models of
 their own.
+
+With the program as it is, `check_suite.py` on this database gives 43 PASS and 2 FAIL out of 45 meshes: `ring.medium` (the torus is
+not recognised: none of its true faces is found again) and `domed.medium` (a limit of the program with the spherical cap of the
+dome). They are known limits of the program, not mistakes of the check, so the first run ends with status 1 and two FAIL lines;
+a change that makes them PASS is a gain, and a third FAIL is a loss.
 
 ## The automatic check
 
@@ -71,7 +84,7 @@ their own.
 reason):
 
 ```text
-python scripts/check_suite.py --models DIR --bin target/release/solidify [--nurbs] [--only GLOB] [--set dev|test] [--qualities medium,fine] [--jobs N] [--json OUT]
+venv/bin/python scripts/check_suite.py --models DIR --bin target/release/solidify [--nurbs] [--only GLOB] [--set dev|test] [--qualities medium,fine] [--jobs N] [--json OUT]
 ```
 
 A CAD part is judged on the meshes that belong to it (the mesh with its identifier, the `mesh` of its entry in `models.json`, or a mesh
@@ -92,14 +105,15 @@ so that the check holds for a part of any size; the few lengths (a rounding floo
 `scripts/check_golden.py` is the golden rule of the recognition: it measures a run (faces by kind, bytes of the STEP, deviation,
 declared uncertainty, the verdicts of OpenCASCADE) and judges it against an earlier one: a check that failed now and did not
 before is WORSE; the faces and the bytes of a model may rise by 10% at most; over 20 models the median must not rise. The
-baseline is a file of your own, **outside the repository** (it holds the names of your models):
+baseline is a file of your own (it holds the names of your models, so never commit it: git ignores `before.json` and `golden.json`
+in the root of the repository, and a folder outside it is better still):
 
 ```text
-python scripts/check_golden.py --models DIR --bin target/release/solidify --out before.json      # with the program as it is
-python scripts/check_golden.py --models DIR --bin target/release/solidify --compare before.json  # after the change
+venv/bin/python scripts/check_golden.py --models DIR --bin target/release/solidify --out before.json      # with the program as it is
+venv/bin/python scripts/check_golden.py --models DIR --bin target/release/solidify --compare before.json  # after the change
 ```
 
-`--only` takes parts of the identifiers; `--set test` measures the other half, for the last check, not to tune on. The tags of a
+`--out FILE` keeps the rows of a run as the baseline of a later one; without it nothing is written. `--only` takes parts of the identifiers; `--set test` measures the other half, for the last check, not to tune on. The tags of a
 model in `models.json` say what it needs: `solids=N` and `voids=N` (the solids and voids the STEP must hold), `clean` and
 `clean=circle` (count the clean edges), `nurbs` (the models that `--nurbs` measures). `scripts/real_world_report.py` measures the
 recognition alone (faces by kind, loose triangles, the share of triangles in a real face, STEP size, time and memory).

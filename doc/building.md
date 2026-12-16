@@ -16,7 +16,8 @@ cargo test --workspace                    # and the window's tests (they need no
 
 No test needs a model file: each builds its own shapes, so a clone builds and tests with nothing else. The tests that read models are
 `#[ignore]` and run on request against a models database of yours: `SOLIDIFY_MODELS=FOLDER cargo test --release -p solidify-core -p
-solidify-cli -- --ignored` (with no database they print `skipped: SOLIDIFY_MODELS not set` and pass; [models](models.md)).
+solidify-cli -- --ignored` (with no database they print `skipped: SOLIDIFY_MODELS not set` and pass; the variable names a folder, not a
+git URL, so clone a private repository first; `SOLIDIFY_MODEL=text` keeps the models whose path holds `text`; [models](models.md)).
 
 `default-members` leave the window out, so a plain `cargo build` or `cargo test` never builds its ~170 crates. The core has two small
 dependencies, `miniz_oxide` and `quick-xml`, both only for reading 3MF; the view crate and the command line have none.
@@ -42,7 +43,7 @@ python scripts\package_windows.py --check-only EXE...   only the checks, on file
 The zip holds `solidify-gui.exe`, `solidify.exe`, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt` (as for Linux, so `cargo fetch` runs
 first) and a `README.txt` that says how to open a program that SmartScreen stops (the programs are not signed). The script builds
 with the folders of the machine mapped away, as the other two do, and refuses a program that holds one or needs the Visual C++
-runtime. `python3 scripts/release_check.py package --run FILE` judges any of the three packages
+runtime. `venv/bin/python scripts/release_check.py package --run FILE` judges any of the three packages
 ([Making a release](releasing.md)). Run on Windows only by the workflow of GitHub; its tests use stand-in programs
 (`python scripts/test_package_windows.py`).
 
@@ -95,7 +96,7 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 scripts/package-macos.sh                  # universal (Apple silicon and Intel), ad hoc signature -> dist/macos/*.zip
 scripts/package-macos.sh --arch arm64     # one architecture, a smaller file
 scripts/package-macos.sh --check-bundle PATH/Solidify.app   # anywhere: only the structure of a bundle
-python3 scripts/make_icns.py              # rebuilds the icon from the logo (needs rsvg-convert and Pillow)
+venv/bin/python scripts/make_icns.py              # rebuilds the icon from the logo (needs rsvg-convert and Pillow)
 ```
 
 - **What it makes:** `solidify-<version>-macos-<arch>.zip` (and its `.sha256`) holding `Solidify.app` (the window), `bin/solidify` (the
@@ -113,19 +114,21 @@ python3 scripts/make_icns.py              # rebuilds the icon from the logo (nee
   converts models with the command line, starts the app and opens a model with the app closed, open and marked as downloaded, on macOS
   15 and 26. It runs by hand only (macOS minutes cost ten times those of Linux); `scripts/macos_app_check.py` says what it looks at.
 - **State:** a Mac is needed (the SDK, `lipo`, `codesign` and `ditto` run nowhere else). The window compiles and lints for both targets
-  on Linux, and the script runs with stand-ins for Apple's tools (`python3 scripts/test_package_macos.py`: that found a bug in the
+  on Linux, and the script runs with stand-ins for Apple's tools (`venv/bin/python scripts/test_package_macos.py`: that found a bug in the
   default universal build, fixed). It has also run with the real tools on a GitHub runner (Apple silicon, `--arch arm64`, the bash 3.2 and
   the BSD tools of the system): the package was made, its checks passed, and the app started and loaded a model on macOS 15.8 and 26.7.
   **Not tried:** the universal build, an Intel Mac, a real Mac and a real double click in Finder ([macOS study](design/macos-port-study.md)).
 
 ## Tools in `scripts/`
 
-Every Python script has a `test_*.py` and `python3 -m unittest discover -s scripts` runs them (the `verify_step.py` tests need
-OpenCASCADE and skip without it).
-
-The scripts that use OpenCASCADE run in a virtual environment, made once with
-`python3 -m venv venv && venv/bin/pip install cadquery-ocp numpy` (no compiler needed; `venv/` is not committed) and
-launched as `venv/bin/python scripts/NAME.py`.
+The scripts need **Python 3.8 or later**: the `python3` of an older distribution (3.6 on AlmaLinux 8) fails on `math.dist` and
+`statistics.quantiles`. They run in a virtual environment, made once with
+`python3 -m venv venv && venv/bin/pip install cadquery-ocp numpy fonttools` (with a `python3` that is 3.8 or later, or name one such as
+`python3.11`; no compiler needed; `venv/` is not committed; on Windows the interpreter is `venv\Scripts\python`), and are launched as
+`venv/bin/python scripts/NAME.py`: every command of these pages that starts with `venv/bin/python` means that.
+`cadquery-ocp` and `numpy` are for the scripts that use OpenCASCADE, `fonttools` for `check_fonts.py` and `make_wordmark.py`; the
+others use only the standard library. Every Python script has a `test_*.py` and `venv/bin/python -m unittest discover -s scripts`
+runs them (the `verify_step.py` tests need OpenCASCADE and skip without it).
 
 | Script | What it does | Needs |
 |---|---|---|
@@ -136,7 +139,7 @@ launched as `venv/bin/python scripts/NAME.py`.
 | `check_shaders.py` | Compiles, links and draws the two OpenGL programs of the window on Mesa with no display (80 checks: the colour of each look, six model colours, a back face, the colour maps). It says SKIPPED and exits 0 where there is no `libEGL.so.1` (2 with `--require`), and cannot say how a real GPU or driver behaves | Linux with Mesa's EGL |
 | `make_status.py`, `readme_images.py`, `make_wordmark.py` | Build the Status section of the README, `doc/status.md` and the pictures from `doc/status.json`; `--check` fails when they are out of date. `make_wordmark.py` writes `wordmark.json` (the outlines of the digits), only when a digit changes | standard library; `fonttools` for the wordmark |
 | `make_roadmap.py` | Draw the timeline of the README's Roadmap section (`doc/roadmap/timeline-light.svg` and `timeline-dark.svg`) from the stages written at the top of the script, with the palette of the window; `--check` fails when a picture is out of date, and a phrase that does not fit its column is refused | standard library |
-| `make_parts.py`, `verify_step.py` | CAD-like test parts (crossing holes, free-form walls, cavities: `hollow`, `hollow2`, `captive`, `thin`, `nested`, `knife`), and the check of a STEP file against its STL in OpenCASCADE: `--aligned` holds planes, cylinders, cones and tori to 1e-11 (the axes of free-form walls, left as fitted, at 1e-6); `--solids N` and `--voids N`; `--timing`. It judges about 190,000 faces (the organic hull model: 204 s and 3.4 GB, the large filleted part 82 s and 1.6 GB), so run it through a wrapper that limits the load on a shared machine; the comparison of how exactly the directions are parallel or perpendicular grows with the square of the number of faces and is **skipped, and says so**, above about 31,000 distinct directions | `cadquery-ocp`, `numpy` |
+| `make_parts.py`, `verify_step.py` | CAD-like test parts (crossing holes, free-form walls, cavities: `hollow`, `hollow2`, `captive`, `thin`, `nested`, `knife`), and the check of a STEP file against its STL in OpenCASCADE: `--aligned` holds planes, cylinders, cones and tori to 1e-11 (the axes of free-form walls, left as fitted, at 1e-6); `--solids N` and `--voids N`; `--timing`. It judges about 190,000 faces (the organic hull model: 204 s and 3.4 GB, the large filleted part 82 s and 1.6 GB), so run it under `nice` on a shared machine; the comparison of how exactly the directions are parallel or perpendicular grows with the square of the number of faces and is **skipped, and says so**, above about 31,000 distinct directions | `cadquery-ocp`, `numpy` |
 | `models_db.py` | The database of reference models: a folder of yours, or a private git repository (an URL is cloned with `--depth 1` into `$SOLIDIFY_MODELS_CACHE` or `~/.cache/solidify-models`, with your own git credentials; `--refresh` updates it), never part of this repository. It finds CAD parts (`.step`, `.stp`) and meshes (`.stl`, `.3mf`, `.obj`, `.ply`) by extension, pairs a part with the mesh of the same name, and reads an optional `models.json` (unit, `dev`/`test` half, `sha256`, tags). `list [--kind cad\|mesh] [--set dev\|test]` and `check` (hashes, missing files, pairs). The library of every other script that reads models | standard library |
 | `real_world_report.py` | Measure the recognition on the mesh models of the database (`--models` or `$SOLIDIFY_MODELS`; `--set dev\|test`; or the files named on the command line, with no database): faces by kind, loose triangles, the share of triangles in a real face, STEP size, time and memory. `--step` converts as well, `--json FILE` keeps the numbers, `--compare FILE` shows what changed, `--bin FILE` names the program | standard library |
 | `check_golden.py` | The golden rule: measures the meshes of the database (`--models`, `--set dev\|test\|all`, `--only` for a few, `--jobs N`; or files named on the command line) and judges a run against an earlier `--out` file (`--compare`) by the rule of 2026-11-23: a check of `verify_step.py` that fails and did not is WORSE (one that failed already is `known`); the faces and the STEP bytes of a model may rise by 10% at most and fall as they like; from 20 models on the median of faces now over faces before must not be above 1.00; in the default mode the declared uncertainty and the largest deviation stay under 3e-4 of the diagonal. What a model needs is in the tags of its `models.json` entry: `solids=N`, `voids=N`, `clean`, `clean=circle`, `nurbs`. `--nurbs` measures the opt-in path with a baseline of its own. The baseline is yours: keep it outside the repository | the Python with `cadquery-ocp` |
@@ -160,10 +163,10 @@ launched as `venv/bin/python scripts/NAME.py`.
 | `tolerances.json` | The limits of `check_suite.py`, each with the reason for its value and the script it was taken from (`verify_step.py`, `check_distance.py`, `check_fidelity.py`, `check_golden.py`, `truth_bench.py`); `--tolerances FILE` replaces the ones it names | read by `check_suite.py` |
 | `fusion/SolidifyProbe/` | A script of Autodesk Fusion, not of Python: tries chamfer, fillet and Press/Pull on the STEP files of a folder and writes a report ([below](#fusion-probe)). Its tests, `test_fusion_probe_logic.py` and `test_fusion_probe_flow.py` (against a fake `adsk`), run anywhere | Fusion; Python 3 for the tests |
 | `check_distance.py` | The distance of the STL vertices from the faces of the STEP, measured again by OpenCASCADE and compared with the `Deviation:` line of the converter (sampled on big models) | `cadquery-ocp`, `numpy` |
-| `check_fidelity.py` | A STEP file against its STL in both directions, between the corners too, with the face to blame: every point of every face (tessellated at a quarter of the declared uncertainty, on the surface) against the nearest triangle of the mesh, every corner, edge middle and triangle centre of the mesh against the result, the box, the volume, the area, the validity and a torus face that crosses its own axis. The limits are multiples of what the data give (the declared uncertainty, the noise of the f32 numbers, the residual of the face at its corners, the sag of the facets read from the turn of the mesh), never millimetres, and the mesh may be any STL (a fine tessellation of the original CAD part gives the distance from the true surfaces). It sees what the deviation of the vertices and `verify_step.py` cannot: a surface that leaves the mesh between corners that lie on it (the `--nurbs` B-spline faces of the clamp-like part and the thin-slit part do, by 0.3 and 0.45 mm; the facets cannot say whether that is wrong, so on a B-spline face it is information). `python scripts/check_fidelity.py model.stl model.step [--json F] [--all]`, or `fidelity(stl, step)`; exit 1 on FAIL; 200,000 points against 80,000 triangles in 8 s | `cadquery-ocp`, `numpy` |
+| `check_fidelity.py` | A STEP file against its STL in both directions, between the corners too, with the face to blame: every point of every face (tessellated at a quarter of the declared uncertainty, on the surface) against the nearest triangle of the mesh, every corner, edge middle and triangle centre of the mesh against the result, the box, the volume, the area, the validity and a torus face that crosses its own axis. The limits are multiples of what the data give (the declared uncertainty, the noise of the f32 numbers, the residual of the face at its corners, the sag of the facets read from the turn of the mesh), never millimetres, and the mesh may be any STL (a fine tessellation of the original CAD part gives the distance from the true surfaces). It sees what the deviation of the vertices and `verify_step.py` cannot: a surface that leaves the mesh between corners that lie on it (the `--nurbs` B-spline faces of the clamp-like part and the thin-slit part do, by 0.3 and 0.45 mm; the facets cannot say whether that is wrong, so on a B-spline face it is information). `venv/bin/python scripts/check_fidelity.py model.stl model.step [--json F] [--all]`, or `fidelity(stl, step)`; exit 1 on FAIL; 200,000 points against 80,000 triangles in 8 s | `cadquery-ocp`, `numpy` |
 | `step_stats.py` | Where the bytes of a STEP file go (entities and bytes by type, what the bytes are made of, how many entities repeat another). A 150 MB file takes about two minutes | standard library |
 | `make_3mf.py`, `make_obj.py`, `make_ply.py` | Write an STL as a 3MF, an OBJ or a PLY in many variants, to try the readers | Python 3, `numpy` |
-| `make_3mf_slicers.py` | Write 14 synthetic 3MF packages in the layouts of PrusaSlicer, Bambu Studio, OrcaSlicer and Cura (modifiers, mirrors, copies, items not printable), each with a promise of what a reader must do: `python scripts/make_3mf_slicers.py OUT_DIR --check path/to/solidify` runs `solidify info` over them and exits 1 if any differs; `--list`, `--stl MODEL.stl`. The only real slicer file is the Bambu Studio one of the samples ([the audit](design/3mf-audit.md)) | standard library; a built `solidify` for `--check` |
+| `make_3mf_slicers.py` | Write 14 synthetic 3MF packages in the layouts of PrusaSlicer, Bambu Studio, OrcaSlicer and Cura (modifiers, mirrors, copies, items not printable), each with a promise of what a reader must do: `venv/bin/python scripts/make_3mf_slicers.py OUT_DIR --check path/to/solidify` runs `solidify info` over them and exits 1 if any differs; `--list`, `--stl MODEL.stl`. The only real slicer file is the Bambu Studio one of the samples ([the audit](design/3mf-audit.md)) | standard library; a built `solidify` for `--check` |
 | `make_batch.py` | Builds a mixed folder of models in the four input formats (damaged, refused, text with few digits, free-form walls), converts it in one batch and checks the results with OpenCASCADE: `python make_batch.py WORKDIR [--solidify PATH]` | `cadquery-ocp`, `numpy`, a built `solidify` |
 | `make_icons.py`, `make_latin_fonts.py`, `make_cjk_fonts.py`, `check_fonts.py`, `make_lockups.py`, `contrast_table.py` | The icons, fonts, lockups and contrast table ([visual-identity.md](visual-identity.md#regenerating-every-asset)) | Pillow, `fonttools`, a browser or `rsvg-convert` |
 | `collect_feedback.py` | Sum up the Help-menu reports that come in as GitHub issues (below) | standard library; no token |
@@ -248,9 +251,9 @@ the size of the file does), so the script accounts for them:
   could not be read). Standard library only, **no token: it never asks for one, reads one or stores one**.
 
 ```text
-python3 scripts/collect_feedback.py --issues issues.json --md digest.md --csv digest.csv
-python3 scripts/collect_feedback.py --repo OrynDesign/Solidify --state open --since 2026-11-01 --md digest.md   (a public repository)
-python3 scripts/collect_feedback.py --reports folder-of-zips-and-md-files --csv digest.csv --force
+venv/bin/python scripts/collect_feedback.py --issues issues.json --md digest.md --csv digest.csv
+venv/bin/python scripts/collect_feedback.py --repo OrynDesign/Solidify --state open --since 2026-11-01 --md digest.md   (a public repository)
+venv/bin/python scripts/collect_feedback.py --reports folder-of-zips-and-md-files --csv digest.csv --force
 ```
 
 The reports come from the GitHub REST API (a public repository, without a token: 60 requests an hour), from files saved with the GitHub
