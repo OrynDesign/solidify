@@ -31,9 +31,9 @@
 - In a working branch the history stays short and linear. Nothing from `sw-dev` is merged into a working branch, and
   nothing is cherry-picked.
 - A merged branch is deleted, with its worktree, its build folders and its temporary files.
-- `sw-dev` goes into `main` only when the maintainer says so, by a pull request merged with a merge commit: no check runs on
-  the pull request; the checks run after the merge, on `main` (`release.yml` calls `ci.yml`), and the merge makes a release when
-  it raises the version ([Making a release](releasing.md)).
+- `sw-dev` goes into `main` only when the maintainer says so, by a pull request merged with a merge commit: no check starts by itself on
+  a pull request; the maintainer runs `ci.yml` by hand on the branch before the merge and, after it, `release.yml` on `main`, which makes
+  a release when the version is new ([Making a release](releasing.md)).
 
 ## Pushes
 

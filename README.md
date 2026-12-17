@@ -158,8 +158,8 @@ repository with STEP and STL files that you may use ([Models and checks](doc/mod
 6. Optional: build a kit for the Fusion probe from your database
    (`venv/bin/python scripts/kit/build_kit.py --models DIR --out kit --program ours=target/release/solidify`) and run it in
    Fusion on your own computer ([Kits](doc/kits.md)).
-7. Open the pull request ([Contributing](CONTRIBUTING.md)). The checks of the repository (CI) never run on the pull
-   request: they start when a pull request into `main` has been accepted and merged, so run the steps above first.
+7. Open the pull request ([Contributing](CONTRIBUTING.md)). The checks of the repository (CI) do not start on a pull
+   request: run the steps above first; the maintainer starts the CI by hand when the pull request has been reviewed.
 
 ## Documentation
 

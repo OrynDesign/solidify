@@ -72,8 +72,9 @@ too.
 5. Commit messages: a tag first (`core:`, `cli:`, `gui:`, `build:`, `test:`, `doc:`, `chore:`),
    English, infinitive mood, a short subject, the detail in the body. One commit per topic.
 6. Open the pull request against `sw-dev` and describe what changed, how you checked it, and what you
-   could not check. The checks of the repository (`ci.yml`) never run on a pull request: they start when a pull request
-   into `main` has been accepted and merged, so the commands above are yours to run before you open it.
+   could not check. The checks of the repository (`ci.yml`) do not start on a pull request, so that anybody can open one
+   without a run being paid for: the commands above are yours to run before you open it, and the maintainer starts the checks
+   by hand when the pull request has been reviewed.
 
 ## Things to know
 
