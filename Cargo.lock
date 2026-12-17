@@ -2301,14 +2301,14 @@ dependencies = [
 
 [[package]]
 name = "solidify-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "solidify-core",
 ]
 
 [[package]]
 name = "solidify-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "miniz_oxide 0.9.1",
  "quick-xml",
@@ -2316,7 +2316,7 @@ dependencies = [
 
 [[package]]
 name = "solidify-gui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "eframe",
  "log",
@@ -2332,7 +2332,7 @@ dependencies = [
 
 [[package]]
 name = "solidify-view"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "stable_deref_trait"
