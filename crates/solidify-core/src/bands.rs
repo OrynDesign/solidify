@@ -41,8 +41,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::curved::{Cone, Curved, Sphere, Torus};
 use crate::cylinder::{
     Context, Cylinder, Edges, Found, PLANE_ANGLE, ROUGH, STRICT, analyse_arc_cuts, analyse_cuts,
-    axis_of, boundary, design, finish, fit_circle, frame_of, is_a_patch_between_flat_faces,
-    start_direction,
+    axis_of, boundary, counted_rings, design, finish, fit_circle, frame_of,
+    is_a_patch_between_flat_faces, start_direction, wrong_ends,
 };
 use crate::planar::FREE;
 use crate::validate::{dot, norm, sub};
@@ -77,6 +77,10 @@ const MIN_CIRCLE_POINTS: usize = 5;
 /// (the sag of a facet that takes up 84 degrees): a unit whose corners lie on the cylinder but
 /// whose middle is farther is a chord across it, not a facet.
 pub(crate) const MAX_SAG: f64 = 0.25;
+/// The middle of a facet of a cone, a torus or a sphere is at most this fraction of the length of the facet from the
+/// surface: neighbouring facets turn by 30 degrees at most (`cylinder::MAX_FACET_COS`), so the sag of a chord is 0.066
+/// of its length at most, and twice that is the limit.
+const MAX_CHORD_SAG: f64 = 0.125;
 /// A flat face along the axis whose middle is farther from a cylinder than this fraction of its
 /// radius is a chord across it, not a facet of it (the sag of a facet of 36 degrees).
 const CHORD_SAG: f64 = 0.05;
@@ -215,6 +219,22 @@ impl Units<'_> {
         } else {
             self.cx.triangle_normal(u - self.planar)
         }
+    }
+}
+
+/// Is a unit whose corners lie on `surface` a chord across it, not a facet of it? `off` is how far its middle is from
+/// the surface and `extent` the length of the unit. The wall of a hole that crosses a cylinder has no corner of its
+/// own: its triangles are chords between the two rims, with their middle far off it (a fourth of the radius). So are
+/// those of a hole that cuts a torus, which have it a fifth of their length off or more where a facet has a fifteenth
+/// of it (`MAX_CHORD_SAG`). Not for a cone or a sphere: what lies across them with its corners on them, flat quads of
+/// the rounding of a corner whose middle is a fifth of their length off a sphere, is another surface, and a band taken
+/// without it makes as many cones (5 to 85 degrees) of one torus, whose edges are chords of conics: a part of 220 mm went
+/// from 1,890 faces and 4e-5 mm of declared uncertainty to 1,818 and 0.15 mm.
+fn is_chord_across(surface: &Curved, off: f64, extent: f64) -> bool {
+    match surface {
+        Curved::Cylinder(c) => off > MAX_SAG * c.radius,
+        Curved::Torus(_) => off > MAX_CHORD_SAG * extent,
+        _ => false,
     }
 }
 
@@ -670,8 +690,9 @@ fn to_profile(seed: &Seed, p: [f64; 3]) -> [f64; 2] {
 /// A chamfer and the first strip of the wall beside it are three or four points of one
 /// profile, which any three points that are not on a line make a circle: the march takes
 /// them both, and ends with a circle of too few points to be a torus or a sphere. When it
-/// does, it is made again with straight profiles only, which takes the chamfer alone (the
-/// cone) and leaves the wall to the march from the far ring of the cone.
+/// does (or ends with a circle that is neither a torus nor a sphere: its centre is across the axis), it is made again
+/// with straight profiles only, which takes the chamfer alone (the cone) and leaves the wall to the march from the far
+/// ring of the cone.
 fn march(
     units: &Units,
     seed: &Seed,
@@ -733,6 +754,7 @@ fn march_pass(
         }
     };
     let cell = 2.0 * tolerance;
+    let cell_squared = cell * cell;
     let cell_of = |q: [f64; 2]| ((q[0] / cell).floor() as i64, (q[1] / cell).floor() as i64);
     let mut points: Vec<[f64; 2]> = vec![[seed.rho, 0.0]];
     let mut grid: HashMap<(i64, i64), [f64; 2]> = HashMap::new();
@@ -757,7 +779,8 @@ fn march_pass(
         units.corners(x, |v| {
             let q = to_profile(seed, cx.positions[v as usize]);
             let (i, j) = cell_of(q);
-            let near = |p: &[f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) <= cell;
+            // Not `hypot`: libm's is a hundred instructions where this is three, and it ran for every corner against nine cells.
+            let near = |p: &[f64; 2]| (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) <= cell_squared;
             let known = (i - 1..=i + 1)
                 .flat_map(|a| (j - 1..=j + 1).map(move |b| (a, b)))
                 .any(|key| grid.get(&key).is_some_and(near))
@@ -873,6 +896,7 @@ fn march_pass(
                     concave: false,
                 })
             } else {
+                *short_circle = Some(members.clone());
                 return None;
             }
         }
@@ -979,10 +1003,13 @@ fn march_pass(
     }
     let edge_limit = cx.regions.boundary_tolerance.max(STRICT * tolerance);
     let mut faces_out: Vec<(u32, bool)> = Vec::with_capacity(members.len());
+    // How far the facets that stay are from the surface in their middle (their sag).
+    let mut sag = 0.0f64;
     for &m in &members {
         let mut centroid = [0.0; 3];
         let mut count = 0.0;
         let mut off = false;
+        let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
         units.corners(m, |v| {
             let p = cx.positions[v as usize];
             let limit = if on_edge.contains(&v) {
@@ -991,8 +1018,10 @@ fn march_pass(
                 STRICT * tolerance
             };
             off |= surface.distance(p).abs() > limit;
-            for (c, x) in centroid.iter_mut().zip(p) {
-                *c += x;
+            for (i, &x) in p.iter().enumerate() {
+                centroid[i] += x;
+                low[i] = low[i].min(x);
+                high[i] = high[i].max(x);
             }
             count += 1.0;
         });
@@ -1005,7 +1034,11 @@ fn march_pass(
         // A unit whose corners are all on a cylinder but which is not part of it: the wall of a
         // hole that crosses it has no corner of its own, its facets are chords between the two
         // rims, which cross the axis or lie across the surface. They belong to the other surface.
-        let apart = radius.is_some_and(|r| surface.distance(centroid).abs() > MAX_SAG * r);
+        let apart = is_chord_across(
+            &surface,
+            surface.distance(centroid).abs(),
+            norm(sub(high, low)),
+        );
         // A flat face along the axis that takes up a good angle about it and whose middle is well
         // off the cylinder (a twentieth of the radius: a facet of 36 degrees), with its corners on
         // it, is a chord across it (the D of a shaft, the flat that arcs end against), not a facet of
@@ -1020,12 +1053,19 @@ fn march_pass(
                 && is_wide(units, m, seed.axis, seed.origin, tolerance)
         });
         if side.abs() < 0.5 || apart || wide {
-            if radius.is_some() {
+            if radius.is_some() || apart {
                 continue;
             }
             return None;
         }
+        sag = sag.max(surface.distance(centroid).abs());
         faces_out.push((m, side > 0.0));
+    }
+    // A torus is all convex or all concave: what faces the other way than most of it is no facet of it, whatever its
+    // corners say (a plane that cuts it has its corners on it, as the wall of a slot does).
+    if matches!(surface, Curved::Torus(_)) {
+        let outward = faces_out.iter().filter(|&&(_, out)| out).count() * 2 > faces_out.len();
+        faces_out.retain(|&(_, out)| out == outward);
     }
     if faces_out.len() < members.len() {
         let kept: Vec<u32> = faces_out.iter().map(|&(m, _)| m).collect();
@@ -1132,28 +1172,79 @@ fn march_pass(
     // A cone or a torus ends in rings and, if it is part of a ring, along its profile; a
     // sphere may be bounded by arcs that have no common axis.
     let sphere = matches!(surface, Curved::Sphere(_));
-    let ends = boundary(
-        cx,
-        &tris,
-        &|t| walk.in_group[units.of(t) as usize],
-        surface.axis(),
-        surface.origin(),
-        match surface {
-            Curved::Sphere(_) => Edges::Free,
-            Curved::Cone(_) => Edges::Cone,
-            Curved::Cylinder(_) => Edges::Strip,
-            // A torus that is a part of a ring may end against a flat face along any straight
-            // edge too (the rounded rim of an arc meeting the chamfer of a straight side), which
-            // is a chain of chords where the faces are allowed them.
-            Curved::Torus(_) if cx.regions.chords => Edges::Cone,
-            _ => Edges::Band,
-        },
-        radius.is_some() || matches!(surface, Curved::Cone(_)),
-    )?;
-    let mut rings = ends.rings;
-    let cylinder = radius.is_some();
-    // Where another surface cuts a cylinder: the rim of a hole across it, or a tilted plane.
+    let cone = matches!(surface, Curved::Cone(_));
     let owned = |t: u32| taken[units.of(t) as usize];
+    let ends_of = |edges: Edges| {
+        boundary(
+            cx,
+            &tris,
+            &|t| walk.in_group[units.of(t) as usize],
+            surface.axis(),
+            surface.origin(),
+            edges,
+            radius.is_some() || cone,
+        )
+    };
+    let mut ends = ends_of(match surface {
+        Curved::Sphere(_) => Edges::Free,
+        Curved::Cone(_) => Edges::Cone,
+        Curved::Cylinder(_) => Edges::Strip,
+        // A torus that is a part of a ring may end against a flat face along any straight
+        // edge too (the rounded rim of an arc meeting the chamfer of a straight side), which
+        // is a chain of chords where the faces are allowed them.
+        Curved::Torus(_) if cx.regions.chords => Edges::Torus,
+        _ => Edges::Band,
+    })?;
+    // A cone that `Edges::Cone` cannot read (a ring that goes on in a chain of edges against loose triangles is
+    // taken for a cut, and rings and cuts that do not close are refused) may end against those triangles along
+    // chords instead.
+    if cone
+        && cx.regions.chords
+        && !((1..=2).contains(&ends.rings.len())
+            && analyse_cuts(cx, &ends.cuts, surface.axis(), surface.origin(), &owned).is_some())
+        && let Some(loose) = ends_of(Edges::LooseCone)
+    {
+        ends = loose;
+    }
+    // A torus may end against loose triangles only where they are the wall of a hole that cuts it: chords between
+    // rims that lie on it, whose middle is far from it (as for the units left out above). Anything else beside it
+    // is another surface that is not found, and the torus is no better found than it was. The chords of its edge
+    // end in `brep`, which gives them up beyond what `chord_limit` allows: such a torus is left alone too, and
+    // its units are free for what else may be found in them. A cone ends against loose triangles along chords as
+    // well (the next chamfer of a rim that no fit takes), and is judged by the same limit of its chords.
+    if matches!(surface, Curved::Torus(_) | Curved::Cone(_))
+        && ends.walls.iter().any(|&(t, middle)| {
+            let corners = cx.triangles[t as usize].map(|v| cx.positions[v as usize]);
+            let middle_of_it: [f64; 3] =
+                std::array::from_fn(|i| (corners[0][i] + corners[1][i] + corners[2][i]) / 3.0);
+            let length = (0..3)
+                .map(|k| norm(sub(corners[k], corners[(k + 1) % 3])))
+                .fold(0.0, f64::max);
+            // A torus has loose triangles across it that are far from it (the wall of a hole); a cone, ones that are
+            // as near to it as a facet of it is, a chamfer that goes on from it: beyond that the neighbour leaves
+            // the cone at a crease, and what lies there says nothing of the cone.
+            let near = surface.distance(middle_of_it).abs() <= MAX_CHORD_SAG * length;
+            near == matches!(surface, Curved::Torus(_))
+                || surface.distance(middle).abs()
+                    > crate::chords::chord_limit(cx.regions.boundary_tolerance, sag)
+        })
+    {
+        return None;
+    }
+    // What a cone has against loose triangles is the proof of the cone, so it needs both of its circles: a strip of
+    // the facets of a free-form face is a cone to the numbers of its corners, and no ring closes its chain of chords.
+    if matches!(surface, Curved::Cone(_)) && !ends.walls.is_empty() && ends.rings.len() != 2 {
+        return None;
+    }
+    let cylinder = radius.is_some();
+    // The rings as ends: those that the walls of a step join into one loop round the axis are one.
+    let counted = if cylinder {
+        counted_rings(cx.positions, (surface.axis(), surface.origin()), &ends)
+    } else {
+        Vec::new()
+    };
+    let mut rings = ends.rings;
+    // Where another surface cuts a cylinder: the rim of a hole across it, or a tilted plane.
     let loops = match analyse_cuts(cx, &ends.cuts, surface.axis(), surface.origin(), &owned) {
         Some(loops) => loops,
         // An arc that goes only part of the way round (a rounded corner, a fillet) ends in chains
@@ -1179,13 +1270,14 @@ fn march_pass(
         },
         None => return None,
     };
-    // A cylinder ends at exactly two heights, or in curves that go round it or end it, as
-    // `cylinder.rs` demands; or its rings go on into its cuts and the whole boundary is loops of
-    // edges that lie all against flat faces (see `is_a_patch_between_flat_faces`).
-    let ends_made = rings.len() + loops.winding + loops.chains;
+    // A cylinder ends at two heights or curves at least, as `cylinder.rs` demands (more where a rib or a ledge
+    // cuts it: every ring is the edge of a flat face square to the axis or of a surface found as well); or its
+    // rings go on into its cuts and the whole boundary is loops of edges that lie all against flat faces (see
+    // `is_a_patch_between_flat_faces`).
+    let ends_made = counted.len() + loops.winding + loops.chains;
     if cylinder
-        && ends_made != 2
-        && !(ends_made < 2 && is_a_patch_between_flat_faces(cx, &ends.cuts, &loops, &owned))
+        && (wrong_ends(ends_made, &counted, &loops)
+            && !(ends_made < 2 && is_a_patch_between_flat_faces(cx, &ends.cuts, &loops, &owned)))
         || !cylinder && !sphere && (rings.is_empty() || rings.len() > 2)
     {
         return None;
@@ -1367,6 +1459,47 @@ mod tests {
     use crate::topology::Topology;
     use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
+    #[test]
+    fn a_unit_far_from_a_torus_is_a_chord_across_it_but_not_so_for_a_cone_or_a_sphere() {
+        use crate::curved::{Cone, Sphere, Torus};
+        let (axis, ref_dir) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let cylinder = Curved::Cylinder(Cylinder {
+            origin: [0.0; 3],
+            axis,
+            ref_dir,
+            radius: 4.0,
+            concave: false,
+        });
+        let torus = Curved::Torus(Torus {
+            centre: [0.0; 3],
+            axis,
+            ref_dir,
+            major: 10.0,
+            minor: 1.0,
+            concave: true,
+        });
+        let cone = Curved::Cone(Cone {
+            apex: [0.0; 3],
+            axis,
+            ref_dir,
+            half_angle: 0.5,
+            base: 1.0,
+            concave: false,
+        });
+        let sphere = Curved::Sphere(Sphere {
+            centre: [0.0; 3],
+            axis,
+            ref_dir,
+            radius: 5.0,
+            concave: false,
+        });
+        // A chord of the wall of a hole is far off the surface for its length; the facet of a tessellated one is not.
+        assert!(is_chord_across(&torus, 5.0, 17.0) && !is_chord_across(&torus, 0.02, 1.0));
+        assert!(is_chord_across(&cylinder, 1.5, 17.0) && !is_chord_across(&cylinder, 0.02, 1.0));
+        // A quad of another surface a fifth of its length off a sphere or a cone is no chord across them.
+        assert!(!is_chord_across(&sphere, 0.35, 1.75) && !is_chord_across(&cone, 0.35, 1.75));
+    }
+
     fn regions_of(triangles: &[Tri]) -> Regions {
         let mut builder = MeshBuilder::new();
         for t in triangles {
@@ -1375,6 +1508,21 @@ mod tests {
         let mesh = builder.finish();
         let topology = Topology::build(&mesh).unwrap();
         let mut regions = grow(&mesh, &topology);
+        crate::shapes::find(&mesh, &topology, &mut regions);
+        regions
+    }
+
+    /// [`regions_of`] without the search by fitting, so that what is found of the cones is found by the
+    /// march of this module.
+    fn regions_of_by_marching(triangles: &[Tri]) -> Regions {
+        let mut builder = MeshBuilder::new();
+        for t in triangles {
+            builder.push_triangle(*t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let mut regions = grow(&mesh, &topology);
+        regions.fit = false;
         crate::shapes::find(&mesh, &topology, &mut regions);
         regions
     }
@@ -1492,7 +1640,7 @@ mod tests {
 
     #[test]
     fn a_profile_circle_a_hair_off_the_axis_is_a_sphere_and_no_spindle() {
-        // The rounded end of a rod of the model E of the real-world models: a circle of radius 0.3
+        // The rounded end of a rod of a part with thin fillets: a circle of radius 0.3
         // whose centre is 9e-5 off the axis, found at a limit of 7e-5, is no torus (a spindle of a
         // major radius of 9e-5 that a CAD kernel finds self-intersecting).
         assert!(on_the_axis(9e-5, 7e-5));
@@ -1504,9 +1652,9 @@ mod tests {
     }
 
     #[test]
-    fn a_ring_that_is_no_surface_leaves_everything_flat() {
-        // The chamfer ring wobbles: its corners are on no cone, so the cylinder it
-        // ends against has nothing to end against either.
+    fn a_ring_that_is_no_surface_leaves_the_chamfer_flat_and_the_wall_a_cylinder() {
+        // The chamfer ring wobbles: its corners are on no cone, so the chamfer stays flat; the wall
+        // under it is the cylinder it was, which ends against loose triangles along chords.
         let mut triangles = chamfered_pin();
         for t in &mut triangles {
             for p in t.iter_mut() {
@@ -1517,7 +1665,10 @@ mod tests {
                 }
             }
         }
-        assert!(regions_of(&triangles).curved.is_empty());
+        let regions = regions_of(&triangles);
+        assert!(of_kind(&regions, Kind::Cone).is_empty());
+        assert_eq!(of_kind(&regions, Kind::Cylinder).len(), 1);
+        assert_eq!(regions.curved.len(), 1);
     }
 
     #[test]
@@ -1684,6 +1835,120 @@ mod tests {
         assert!(of_kind(&regions, Kind::Cone).is_empty());
     }
 
+    /// A pin of radius 5 and 12 tall with a chamfer of 1 at the top whose cone is whole over the half of the turn.
+    /// Over the other half every facet of the chamfer is four triangles round a node a little inside it (a hundredth
+    /// or two hundredths of the radius, by turns): loose triangles a little off the cone, and no cone of their own,
+    /// as a chamfer that goes on from the cone in another surface. The node of the rim at each end of the cone is
+    /// moved along the rim, so that the edge it ends in is a chord of the cone and not along its profile.
+    fn pin_whose_chamfer_goes_loose(sides: usize) -> Vec<Tri> {
+        use std::f64::consts::TAU;
+        // Half a degree: the chord it makes of the edge sags off the cone by a few millionths of the size of the pin.
+        const SHEAR: f64 = 0.0087;
+        let at = |r: f64, z: f64, k: usize, shear: f64| -> [f32; 3] {
+            let angle = TAU * k as f64 / sides as f64 + shear;
+            [(r * angle.cos()) as f32, (r * angle.sin()) as f32, z as f32]
+        };
+        let rim = |k: usize| {
+            let shear = if k == 0 {
+                -SHEAR
+            } else if k == sides / 2 {
+                SHEAR
+            } else {
+                0.0
+            };
+            at(4.0, 12.0, k, shear)
+        };
+        let foot = |k: usize| at(5.0, 11.0, k, 0.0);
+        let on_the_rim = |v: [f32; 3]| v[2] == 12.0 && f64::from(v[0]).hypot(f64::from(v[1])) > 3.5;
+        // The pin with its chamfer taken out, and the rim as it is with the sheared nodes.
+        let mut triangles: Vec<Tri> = revolution(
+            &[
+                (0.0, 0.0),
+                (5.0, 0.0),
+                (5.0, 11.0),
+                (4.0, 12.0),
+                (0.0, 12.0),
+            ],
+            sides,
+        )
+        .into_iter()
+        .filter(|t| !(t.iter().any(|v| v[2] == 11.0) && t.iter().any(|v| v[2] == 12.0)))
+        .map(|t| {
+            t.map(|v| {
+                match [0, sides / 2]
+                    .into_iter()
+                    .find(|&k| on_the_rim(v) && v == at(4.0, 12.0, k, 0.0))
+                {
+                    Some(k) => rim(k),
+                    None => v,
+                }
+            })
+        })
+        .collect();
+        for k in 0..sides {
+            let j = (k + 1) % sides;
+            if k < sides / 2 {
+                triangles.push([foot(k), foot(j), rim(j)]);
+                triangles.push([foot(k), rim(j), rim(k)]);
+            } else {
+                let inset = if k % 2 == 0 { 0.02 } else { 0.04 };
+                let node = at(4.5 - inset, 11.5, k, 0.0);
+                let half = TAU * 0.5 / sides as f64;
+                let node = [
+                    (f64::from(node[0]) * half.cos() - f64::from(node[1]) * half.sin()) as f32,
+                    (f64::from(node[0]) * half.sin() + f64::from(node[1]) * half.cos()) as f32,
+                    node[2],
+                ];
+                for (a, b) in [
+                    (foot(k), foot(j)),
+                    (foot(j), rim(j)),
+                    (rim(j), rim(k)),
+                    (rim(k), foot(k)),
+                ] {
+                    triangles.push([node, a, b]);
+                }
+            }
+        }
+        triangles
+    }
+
+    #[test]
+    fn a_cone_ends_against_loose_triangles_that_go_on_from_it() {
+        use crate::testutil::turned;
+        // Half a turn of a chamfer is a cone, the rest is loose triangles that stay as near to it as its own facets
+        // are, and the edges where it ends are chords of it: the rings go on in cuts that are no loop, and the cone
+        // is found along those chords, as a torus is beside loose triangles. The same at three finenesses of the
+        // facets, a tenth and ten times the size, turned about a skew axis and moved.
+        for sides in [24, 48, 96] {
+            for scale in [0.1, 1.0, 10.0] {
+                for (angles, shift) in [
+                    ([0.0; 3], [0.0; 3]),
+                    ([0.4, -0.7, 1.1], [35.0, -20.0, 15.0]),
+                ] {
+                    let scaled: Vec<Tri> = pin_whose_chamfer_goes_loose(sides)
+                        .iter()
+                        .map(|t| t.map(|v| v.map(|x| (f64::from(x) * scale) as f32)))
+                        .collect();
+                    let regions = regions_of_by_marching(&turned(&scaled, angles, shift));
+                    // The half turn of the chamfer is `sides` triangles, all of the cone.
+                    let planar = regions.planes.len();
+                    let covered = regions
+                        .region_of
+                        .iter()
+                        .filter(|&&r| {
+                            (planar..planar + regions.curved.len()).contains(&(r as usize))
+                                && regions.curved[r as usize - planar].kind() == Kind::Cone
+                        })
+                        .count();
+                    assert_eq!(
+                        covered, sides,
+                        "{sides} sides, x{scale}, turned {angles:?}: triangles in cones"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_wall_of_zigzag_triangles_is_a_cylinder_found_from_the_arc_of_the_floor() {
         // No two of its triangles are coplanar, so no flat region and no cylinder for the
@@ -1756,6 +2021,58 @@ mod tests {
                     unreachable!()
                 };
                 assert!((cone.half_angle - FRAC_PI_4).abs() < 1e-4, "{bands} bands");
+            }
+        }
+    }
+
+    #[test]
+    fn the_ring_of_a_cone_may_be_off_its_circle_by_the_boundary_limit_not_by_four_tolerances() {
+        // The corners of the ring where a chamfer meets the wall are an exporter's approximation of the curve
+        // where the two surfaces meet: here the nodes of one half of the ring are a little outside its circle and
+        // those of the other half inside. The chamfers are still cones, at the size, a tenth of it and ten times it,
+        // with the hole turned.
+        use crate::testutil::turned;
+        let (outer, inner) = square_with_round_hole(20.0, 12, 2.0);
+        let clean = chamfered_zigzag_holed_prism(&outer, &inner, (0.0, 16.0), 0.2, 3);
+        for scale in [0.1, 1.0, 10.0] {
+            for (angles, shift) in [
+                ([0.0; 3], [0.0; 3]),
+                ([0.4, -0.7, 1.1], [35.0, -20.0, 15.0]),
+            ] {
+                let scaled: Vec<Tri> = clean
+                    .iter()
+                    .map(|t| t.map(|v| v.map(|x| (f64::from(x) * scale) as f32)))
+                    .collect();
+                let base = regions_of(&turned(&scaled, angles, shift));
+                // 2.5 tolerances of the mesh: the chords of the two halves of the ring then differ by 5, over the four that
+                // a ring was held to and under the fourteen of the boundary limit, and the profile of the cone is still a line.
+                let off = 2.5 * base.tolerance;
+                let noisy: Vec<Tri> = scaled
+                    .iter()
+                    .map(|t| {
+                        t.map(|v| {
+                            let r = f64::from(v[0]).hypot(f64::from(v[1]));
+                            let ring = (r - 2.0 * scale).abs() < 1e-6 * scale
+                                && (v[2] == 0.2 * scale as f32 || v[2] == 15.8 * scale as f32);
+                            if !ring {
+                                return v;
+                            }
+                            // Half of the nodes of the circle outwards and half inwards, the same at each of the triangles
+                            // that share a node.
+                            let node = (f64::from(v[1]).atan2(f64::from(v[0]))
+                                / (std::f64::consts::TAU / 12.0))
+                                .round() as i64;
+                            let s = if node.rem_euclid(12) < 6 { 1.0 } else { -1.0 } * off / r;
+                            [v[0] * (1.0 + s) as f32, v[1] * (1.0 + s) as f32, v[2]]
+                        })
+                    })
+                    .collect();
+                let regions = regions_of(&turned(&noisy, angles, shift));
+                assert_eq!(
+                    of_kind(&regions, Kind::Cone).len(),
+                    2,
+                    "x{scale}, turned {angles:?}"
+                );
             }
         }
     }

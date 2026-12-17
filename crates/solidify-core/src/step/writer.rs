@@ -39,11 +39,15 @@ use crate::solid::Solid;
 use crate::unit::LengthUnit;
 use crate::validate::{norm, sub};
 
-/// Smallest uncertainty written into the file, in the file's length unit.
-const MIN_UNCERTAINTY: f64 = 1e-7;
+/// Smallest uncertainty written into the file, in the file's length unit. It is the one quantity here that is
+/// absolute on purpose: 1e-7 is the confusion distance of the CAD kernels that read the file (OpenCASCADE's
+/// `Precision::Confusion`), a property of the reader and not of the part, and below it a reader merges points
+/// whatever the file says. A part whose corners are exact (the declared uncertainty is four times their distance
+/// from the surfaces, zero) is the only one that gets it.
+pub(crate) const MIN_UNCERTAINTY: f64 = 1e-7;
 /// The uncertainty is this many times the largest distance of a vertex from what it should lie on:
 /// the surfaces of its faces ([`Brep::deviation`]) and the curves of its edges ([`edge_mismatch`]).
-const UNCERTAINTY_MARGIN: f64 = 4.0;
+pub(crate) const UNCERTAINTY_MARGIN: f64 = 4.0;
 /// A computed position is rounded by at most this share of the uncertainty the file declares.
 const POSITION_ROUNDING: f64 = 1e-3;
 /// Entities of the fixed part of the file that do not depend on the unit.
@@ -93,7 +97,7 @@ pub struct StepOptions {
 pub struct Compact {
     /// A straight edge is a `POLYLINE` through its two end points instead of a `LINE` with a
     /// `VECTOR` and a `DIRECTION` of its own (about 18% of the bytes of the models of
-    /// `samples/real-world`). OpenCASCADE reads such an edge as a B-spline of degree 1.
+    /// the reference set). OpenCASCADE reads such an edge as a B-spline of degree 1.
     pub polyline_edges: bool,
     /// The placement of a plane has no reference direction (`$`: the standard makes it optional
     /// and the reader chooses one, which a plane does not care about). It saves a `DIRECTION` per
@@ -173,8 +177,11 @@ pub struct StepStats {
     pub mean_distance: f64,
 }
 
-/// The uncertainty that the digits of a file with chords are chosen for at most: seven decimals.
-const CHORD_POSITION_UNCERTAINTY: f64 = 1e-4;
+/// The uncertainty that the digits of a file with chords are chosen for at most, as a fraction of the diagonal of
+/// the part: a thin triangle rounded too coarsely is no longer a valid face (three of a part with thin fillets, 3.3 mm long
+/// and 0.04 wide, are not), and what is thin is thin in proportion to the part. 3e-6 gives seven decimals to the
+/// parts of 29 to 290 mm (every reference model with chords), eight to a smaller one and six to a larger one.
+const CHORD_POSITION_UNCERTAINTY: f64 = 3e-6;
 
 /// How the writer says things: the variants asked for and the digits of the positions it computed.
 #[derive(Debug, Clone, Copy)]
@@ -193,10 +200,25 @@ fn position_digits(uncertainty: f64) -> Digits {
     Digits::Fixed(decimals.clamp(3.0, f64::from(DERIVED_DECIMALS)) as u8)
 }
 
+/// The length of the diagonal of the box of some points.
+fn diagonal(points: &[[f64; 3]]) -> f64 {
+    let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in points {
+        for axis in 0..3 {
+            low[axis] = low[axis].min(p[axis]);
+            high[axis] = high[axis].max(p[axis]);
+        }
+    }
+    if points.is_empty() {
+        return 0.0;
+    }
+    norm(sub(high, low))
+}
+
 /// The largest distance of an end vertex of a circle or a free-form curve from its curve. A line is
 /// written from vertex to vertex and has none; [`Brep::deviation`] is the distance of a vertex from
 /// the surfaces of its faces and does not say how well the circle of a ring passes through the
-/// corners that the surfaces put on it (the model C of the real-world models has one 2.9e-4 mm off
+/// corners that the surfaces put on it (a part with tori has one 2.9e-4 mm off
 /// against the 2.7e-4 that four times the deviation declared).
 pub(crate) fn edge_mismatch(brep: &Brep) -> f64 {
     let mut worst = 0.0f64;
@@ -259,13 +281,14 @@ pub(crate) fn write_brep_with<W: Write>(
     let uncertainty = MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * brep.deviation.max(mismatch));
     // The digits of the coordinates follow what the placed corners are known to, not the chords
     // that widen the uncertainty, and a file with chords keeps seven decimals at least: a thin
-    // triangle rounded to a micron is no longer a valid face (three of the model E of the
-    // real-world models, 3.3 mm long and 0.04 wide, are not).
+    // triangle rounded to a micron is no longer a valid face (three of a part with thin fillets, 3.3 mm long and 0.04 wide, are not).
     let mut exact = MIN_UNCERTAINTY
         .max(UNCERTAINTY_MARGIN * brep.exact_deviation.max(edge_mismatch(brep)))
         .min(uncertainty);
     if brep.deviation > brep.exact_deviation || brep.fitted || brep.nurbs_faces > 0 {
-        exact = exact.min(CHORD_POSITION_UNCERTAINTY);
+        exact = exact
+            .min(CHORD_POSITION_UNCERTAINTY * diagonal(&brep.points))
+            .max(MIN_UNCERTAINTY);
     }
     let style = Style {
         compact: options.compact,
@@ -1217,6 +1240,75 @@ mod tests {
     }
 
     #[test]
+    fn a_block_with_four_rounded_top_edges_is_four_cylinders_with_curved_mitres() {
+        use crate::testutil::mitre_block;
+        // Fillets cut in facets of 7.5 degrees: the mitre at a corner has thirteen corners, and a
+        // curve through them alone is farther from the cylinders than a tolerance (54 flat faces).
+        let (w, d, h, r) = (50.0, 60.0, 10.0, 3.0);
+        let (text, stats) = write(&mitre_block((w, d, h), r, 12), &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.faces, found.cylinders, found.solids), (10, 4, 1));
+        assert_eq!(stats.cylindrical_faces, 4);
+        assert_eq!(found.splines, 4, "one mitre at each corner");
+        // The block less what the fillets take: a strip along each side that is a quarter of a
+        // square of side r less a quarter disc, where the strips overlap at the corners.
+        let removed =
+            2.0 * (w + d) * (1.0 - PI / 4.0) * r * r - 8.0 * r.powi(3) * (5.0 / 6.0 - PI / 4.0);
+        let exact = w * d * h - removed;
+        assert!(
+            (found.volume - exact).abs() < 1e-3 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+    }
+
+    #[test]
+    fn a_block_with_coarse_mitred_fillets_is_four_cylinders_and_the_volume_of_the_true_round() {
+        use crate::testutil::mitre_block;
+        use crate::validate::{cross, dot};
+        // Fillets of radius 8 in four facets of 22.5 degrees: ten faces, and the volume of the
+        // true rounds. The mesh holds less, by the chord error of its facets (a fillet bulges
+        // beyond its chords): the block less the section that the polygon takes off, `g(u)` the
+        // depth taken at the inset `u` from the walls, over the lines of length 2 (w + d) - 8 u.
+        let (w, d, h, r, steps) = (50.0, 60.0, 10.0, 8.0, 4);
+        let triangles = mitre_block((w, d, h), r, steps);
+        let (text, _) = write(&triangles, &fixed_time());
+        let found = verify(&StepFile::parse(&text));
+        assert_eq!((found.faces, found.cylinders, found.solids), (10, 4, 1));
+        let rows: Vec<(f64, f64)> = (0..=steps)
+            .map(|k| {
+                let angle = FRAC_PI_2 * k as f64 / steps as f64;
+                (r * (1.0 - angle.sin()), r * (1.0 - angle.cos()))
+            })
+            .collect();
+        let length = |u: f64| 2.0 * (w + d) - 8.0 * u;
+        let mut polygon = 0.0;
+        for pair in rows.windows(2) {
+            let ((u1, g1), (u0, g0)) = (pair[0], pair[1]);
+            let (b0, da, db) = (length(u0), g1 - g0, length(u1) - length(u0));
+            polygon += (u1 - u0) * (g0 * b0 + (g0 * db + b0 * da) / 2.0 + da * db / 3.0);
+        }
+        let mesh: f64 = triangles
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|p| p.map(f64::from));
+                dot(a, cross(b, c)) / 6.0
+            })
+            .sum();
+        assert!((mesh - (w * d * h - polygon)).abs() < 1e-6 * mesh, "{mesh}");
+        let removed =
+            2.0 * (w + d) * (1.0 - PI / 4.0) * r * r - 8.0 * r.powi(3) * (5.0 / 6.0 - PI / 4.0);
+        let exact = w * d * h - removed;
+        assert!(
+            (found.volume - exact).abs() < 1e-3 * exact,
+            "{} vs {exact}",
+            found.volume
+        );
+        // The chord error is 0.94% of the mesh's volume: what `verify_step.py` says of the file.
+        assert!((exact - mesh) / mesh > 9e-3, "{}", (exact - mesh) / mesh);
+    }
+
+    #[test]
     fn a_wall_of_zigzag_triangles_is_a_cylinder_with_the_volume_of_a_sector() {
         use crate::testutil::sector;
         let (r, a, h) = (10.0, 2.0 * PI / 3.0, 6.0);
@@ -1603,7 +1695,7 @@ mod tests {
     fn a_countersink_that_cuts_the_wall_of_a_counterbore_is_two_faces_that_meet_along_a_curve() {
         use crate::testutil::counterbore_beside_countersink;
         // The part sits 150 mm from the origin, as the real ones do: its tolerance is then a few
-        // times the noise of an exporter's curve, which is what the real models have.
+        // times the noise of an exporter's curve, which is what the reference models have.
         let part = |noise: f64| {
             turned(
                 &counterbore_beside_countersink(noise),
@@ -1647,16 +1739,20 @@ mod tests {
     fn corners_beyond_the_limit_of_a_boundary_are_not_the_curve_of_a_countersink() {
         use crate::testutil::counterbore_beside_countersink;
         // 2e-3 off both surfaces is more than the limit of the boundary of a part this size (6e-4):
-        // the cone and the pocket are no surfaces then, and nothing is made up.
+        // the corners that far off are no corners of the cone or of the pocket and nothing is made up. The units of the
+        // cone that no such corner touches keep it (its other faces go back to triangles: 44 faces of the nine, where a
+        // floor of one share for the chords of fitting left over a hundred), and the file stays within the limit of the
+        // vertices that it was found on.
         let part = turned(
             &counterbore_beside_countersink(2e-3),
             [0.0; 3],
             [150.0, -150.0, 5.0],
         );
-        let (text, _) = write(&part, &fitting());
+        let (text, stats) = write(&part, &fitting());
         let found = verify(&StepFile::parse(&text));
-        assert_eq!(found.cones, 0);
-        assert!(found.faces > 100, "{}", found.faces);
+        assert_eq!(found.cones, 1);
+        assert!(found.faces > 30, "{}", found.faces);
+        assert!(stats.max_distance < 6e-4, "{}", stats.max_distance);
     }
 
     #[test]
@@ -2530,7 +2626,7 @@ mod tests {
             );
         }
         // a part in a generic position: its corners are computed, and a B-rep that declares an
-        // uncertainty of 2e-5 (as the real models do) gets them to 8 decimals
+        // uncertainty of 2e-5 (as the reference models do) gets them to 8 decimals
         let (outer, inner) = square_with_round_hole(20.0, 16, 6.0);
         let part = turned(
             &holed_prism(&outer, &inner, 0.0, 8.0),
@@ -2552,11 +2648,13 @@ mod tests {
         );
     }
 
-    /// The most decimals of any coordinate of a point in the file.
+    /// The most decimals of any coordinate of a vertex in the file (the planes and the curved surfaces are placed at
+    /// points that keep all their digits).
     fn most_decimals(file: &StepFile) -> usize {
         let decimals = |number: &str| number.split_once('.').map_or(0, |(_, after)| after.len());
         let mut most = 0;
-        for id in file.ids_named("CARTESIAN_POINT") {
+        for vertex in file.ids_named("VERTEX_POINT") {
+            let id = crate::step::testkit::refs(&file.entities[&vertex].args)[0];
             let args = &file.entities[&id].args;
             for number in args[args.rfind('(').unwrap() + 1..args.find("))").unwrap()].split(',') {
                 most = most.max(decimals(number));
@@ -2566,8 +2664,138 @@ mod tests {
     }
 
     #[test]
+    fn the_surfaces_are_written_with_every_digit_of_the_numbers_they_were_made_to_touch_with() {
+        use crate::brep::{Face, Surface};
+        use crate::step::testkit::{fields, numbers, refs};
+        use crate::validate::dot;
+        // A box with every edge rounded, in a generic position: flat faces of several triangles, strips of cylinders and
+        // patches of spheres that are tangent to them, the numbers of every one of them computed.
+        let part = turned(
+            &rounded_box((40.0, 30.0, 20.0), 4.0, 12),
+            [0.3, -0.7, 1.1],
+            [100.0, -50.0, 30.0],
+        );
+        let solid = prepare(&model_of(&part)).expect("a valid solid");
+        let brep = solid.brep(true, true, true).expect("a B-rep");
+        let mut out = Vec::new();
+        write_brep(&brep, &fixed_time(), &mut out).unwrap();
+        let file = StepFile::parse(&String::from_utf8(out).unwrap());
+        // The location and the axis of what a surface is placed by.
+        let placement = |surface: u64| {
+            let placement = refs(&file.entities[&surface].args)[0];
+            let parts = refs(&file.entities[&placement].args);
+            let triple = |id: u64| numbers(fields(&file.entities[&id].args)[1]);
+            (triple(parts[0]), triple(parts[1]))
+        };
+        // The flat faces come in the order of the faces: the normal is the normal of the face, and a plane of several
+        // triangles is placed at a point that lies on it to the rounding of the numbers, though the vertices are written
+        // with 8 decimals.
+        let planes = file.ids_named("PLANE");
+        let faces: Vec<&Face> = brep
+            .faces
+            .iter()
+            .filter(|f| f.surface == Surface::Plane)
+            .collect();
+        assert_eq!(planes.len(), faces.len());
+        for (&id, face) in planes.iter().zip(&faces) {
+            let (at, normal) = placement(id);
+            assert_eq!(normal, face.normal.to_vec(), "the normal keeps every digit");
+            if face.merged {
+                let off = dot(face.normal, [at[0], at[1], at[2]]) - face.offset;
+                assert!(off.abs() < 1e-12, "a plane is {off:e} off its face");
+            }
+        }
+        // The cylinders and the spheres come in the order that the faces first use them.
+        let mut order: Vec<usize> = Vec::new();
+        for face in &brep.faces {
+            if let Surface::Curved(k) = face.surface
+                && !order.contains(&(k as usize))
+            {
+                order.push(k as usize);
+            }
+        }
+        let mut surfaces = file.ids_named("CYLINDRICAL_SURFACE");
+        surfaces.extend(file.ids_named("SPHERICAL_SURFACE"));
+        surfaces.sort_unstable();
+        assert_eq!(surfaces.len(), order.len());
+        for (&id, &k) in surfaces.iter().zip(&order) {
+            let (at, axis) = placement(id);
+            let surface = &brep.curved[k];
+            assert_eq!(axis, surface.axis().to_vec(), "the axis keeps every digit");
+            assert_eq!(at, surface.origin().to_vec(), "the place keeps every digit");
+        }
+    }
+
+    #[test]
+    fn the_seam_of_a_thick_torus_is_in_the_plane_of_its_axis_to_a_nanometre() {
+        use crate::step::testkit::{fields, numbers, refs};
+        use crate::testutil::{arc, revolution};
+        use crate::validate::{dot, sub};
+        use std::f64::consts::{FRAC_PI_2, PI};
+        // A bell: a wall round the axis that flares out along a quarter of a circle thirty times as wide as the wall (a
+        // torus that touches the wall at its inner ring, major radius the wall and the tube, and the flat top at its outer
+        // one), closed by a flat top and bottom.
+        // OpenCASCADE closes the boundary of a face in the parameters of its surface to 1e-7 over the sum of the radii of
+        // the torus, and a seam (the plane of a meridian) that is `d` off the axis is off by `d` over the radius of the
+        // inner ring in them: `d` must be under 6e-9 mm for a wall of 3.9 mm, and a centre rounded to the seven decimals of
+        // the corners leaves a few hundredths of a micron. The test asks for 1e-10.
+        for scale in [0.1, 1.0, 10.0] {
+            let (wall, tube) = (3.86 * scale, 30.0 * scale);
+            let mut profile = vec![(0.0, -10.0 * scale), (wall, -10.0 * scale), (wall, 0.0)];
+            profile.extend(
+                arc((wall + tube, 0.0), tube, PI, FRAC_PI_2, 12)
+                    .into_iter()
+                    .skip(1),
+            );
+            let top = profile.last().unwrap().1;
+            profile.push((0.0, top));
+            let part = turned(
+                &revolution(&profile, 48),
+                [0.3, -0.7, 1.1],
+                [100.0 * scale, -50.0 * scale, 30.0 * scale],
+            );
+            let solid = prepare(&model_of(&part)).expect("a valid solid");
+            let mut brep = solid.brep(true, true, true).expect("a B-rep");
+            // A model whose numbers carry the noise of an `f32` declares an uncertainty of a tenth of a micron and has its
+            // corners written to seven decimals; these are exact to the last digit.
+            brep.deviation = 1e-4 * scale;
+            brep.exact_deviation = 1e-5 * scale;
+            let mut out = Vec::new();
+            write_brep(&brep, &fixed_time(), &mut out).unwrap();
+            let file = StepFile::parse(&String::from_utf8(out).unwrap());
+            let tori = file.ids_named("TOROIDAL_SURFACE");
+            assert_eq!(tori.len(), 1, "scale {scale}: one torus");
+            let placement = |id: u64| {
+                let parts = refs(&file.entities[&refs(&file.entities[&id].args)[0]].args);
+                let triple = |id: u64| -> [f64; 3] {
+                    numbers(fields(&file.entities[&id].args)[1])
+                        .try_into()
+                        .unwrap()
+                };
+                (triple(parts[0]), triple(parts[1]))
+            };
+            let number = |args: &str, k: usize| fields(args)[k].trim().parse::<f64>().unwrap();
+            let minor = number(&file.entities[&tori[0]].args, 3);
+            // The circle of the meridian is the one as wide as the tube.
+            let seams: Vec<u64> = file
+                .ids_named("CIRCLE")
+                .into_iter()
+                .filter(|&id| (number(&file.entities[&id].args, 2) - minor).abs() < 1e-9 * minor)
+                .collect();
+            assert_eq!(seams.len(), 1, "scale {scale}: one seam");
+            let (centre, normal) = placement(seams[0]);
+            let (at, _) = placement(tori[0]);
+            let off = dot(normal, sub(at, centre)).abs();
+            assert!(
+                off < 1e-10 * scale,
+                "scale {scale}: the seam is {off:e} off the axis"
+            );
+        }
+    }
+
+    #[test]
     fn chords_widen_the_uncertainty_but_not_the_rounding_of_the_corners() {
-        // A thin triangle of the model E of the real-world models (3.3 long, 0.04 wide) is no longer a
+        // A thin triangle of a part with thin fillets (3.3 long, 0.04 wide) is no longer a
         // valid face for OpenCASCADE when its corners are rounded to a micron, as the chords of a model
         // that declare an uncertainty of 7e-3 would have them: the digits follow the placed corners.
         let options = fixed_time();
@@ -2607,7 +2835,7 @@ mod tests {
         let file = StepFile::parse(&String::from_utf8(out).unwrap());
         assert_eq!(most_decimals(&file), 6, "without chords the corners decide");
         // The corners that fitting moved onto the surfaces it found are the same: faces as thin as a
-        // few microns exist beside them (model F, with fitting on, had a sliver 0.4 micron wide that
+        // few microns exist beside them (a small part with tori, with fitting on, had a sliver 0.4 micron wide that
         // three decimals turned inside out), so a file made with fitting keeps seven decimals too.
         brep.fitted = true;
         let mut out = Vec::new();
@@ -2681,34 +2909,26 @@ mod tests {
         );
     }
 
-    /// The models named by `SOLIDIFY_MODELS` (paths separated by `:`): the uncertainty each declares,
-    /// what it was before the vertices of circles and curves counted, and what the B-rep says.
+    /// The models of the database (the folder `SOLIDIFY_MODELS`, `SOLIDIFY_MODEL` picks some): the uncertainty each
+    /// declares, what it was before the vertices of circles and curves counted, and what the B-rep says.
     ///
-    /// `SOLIDIFY_MODELS=a.stl:b.3mf cargo test --release -p solidify-core declared_uncertainty_of_models
+    /// `SOLIDIFY_MODELS=FOLDER cargo test --release -p solidify-core declared_uncertainty_of_models
     /// -- --ignored --nocapture`
     #[test]
-    #[ignore = "converts the models named by SOLIDIFY_MODELS"]
+    #[ignore = "converts the models of the database"]
     fn declared_uncertainty_of_models() {
-        let models = std::env::var("SOLIDIFY_MODELS").expect("set SOLIDIFY_MODELS");
         println!(
             "{:<28} {:>12} {:>12} {:>12} {:>12}",
             "model", "deviation", "mismatch", "declared was", "declared now"
         );
-        for path in models.split(':').filter(|p| !p.is_empty()) {
-            let model = crate::load(std::path::Path::new(path)).expect("a model");
-            let model = match crate::repair(&model) {
-                Some(done) => done.model,
-                None => model,
-            };
+        for path in crate::testutil::solids() {
+            let model = crate::testutil::database_model(&path);
             let solid = prepare(&model).expect("a solid");
             let brep = solid.brep(true, true, true).expect("a B-rep");
             let (deviation, mismatch) = (brep.deviation, edge_mismatch(&brep));
             let was = MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * deviation);
             let now = MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * deviation.max(mismatch));
-            let name = std::path::Path::new(path)
-                .file_name()
-                .unwrap()
-                .to_string_lossy();
+            let name = path.file_name().unwrap().to_string_lossy();
             println!("{name:<28} {deviation:>12.3e} {mismatch:>12.3e} {was:>12.3e} {now:>12.3e}");
         }
     }

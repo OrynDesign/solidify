@@ -12,7 +12,7 @@
 #       share/applications/solidify.desktop
 #       share/icons/hicolor/{scalable,64x64,128x128,256x256}/apps/solidify.{svg,png}
 #       install.sh             puts the window in the menu of the desktop (~/.local/share)
-#       README.txt  LICENSE  NOTICE
+#       README.txt  LICENSE  NOTICE  THIRD-PARTY-NOTICES.txt
 #
 # The program needs the glibc of the machine that BUILT it (and any newer one), so the
 # tarball is only as portable as its build host. Build on an old one: this script
@@ -29,9 +29,10 @@
 #   scripts/package-linux.sh [--out DIR] [--no-build] [--max-glibc X.Y] [--allow-newer-glibc]
 #   scripts/package-linux.sh --check-only BINARY...     only the two checks, on files
 #
-# Needs: bash, cargo (unless --no-build), objdump and readelf (binutils), tar, gzip,
-# sha256sum, python3 (to cut the PNG icons out of solidify.ico; without it the icon
-# is the SVG only).
+# Needs: bash, cargo, objdump and readelf (binutils), tar, gzip, sha256sum, python3 (to
+# write THIRD-PARTY-NOTICES.txt: it reads the licence files of the crates of all targets,
+# so `cargo fetch` runs first, and the first time that needs the network; also to cut the
+# PNG icons out of solidify.ico: without it the icon is the SVG only).
 
 set -euo pipefail
 
@@ -40,6 +41,7 @@ out="$root/dist/linux"
 build=yes
 max_glibc=2.28
 strict=yes
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
 
 die() { echo "package-linux: $*" >&2; exit 1; }
 
@@ -75,6 +77,13 @@ check_binary() {
             *) echo "  links to $lib: only glibc and libgcc_s are allowed" >&2; bad=1 ;;
         esac
     done < <(readelf -d "$bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
+    # The folders of the machine that built it must not be inside (the build below maps them away).
+    for dir in "$root" "$cargo_home"; do
+        if grep -a -q -F -- "$dir" "$bin"; then
+            echo "  holds the folder $dir of the machine that built it: build with this script, without --no-build" >&2
+            bad=1
+        fi
+    done
     return $bad
 }
 
@@ -120,6 +129,15 @@ arch=$(uname -m)
 name="solidify-$version-linux-$arch"
 target="${CARGO_TARGET_DIR:-$root/target}/release"
 
+# Keep the folders of this machine out of the programs (rustc writes them into panic messages and debug
+# information): the sources, the cargo home and the home of the person who builds. The last mapping that
+# matches wins, so the narrowest comes last. The flags go through CARGO_ENCODED_RUSTFLAGS (separated by the
+# character 0x1f) so that a folder name with spaces stays in one piece; the RUSTFLAGS already set are kept.
+sep=$'\037'
+rf=${RUSTFLAGS:-}
+flags=${CARGO_ENCODED_RUSTFLAGS:-${rf// /$sep}}
+export CARGO_ENCODED_RUSTFLAGS="${flags:+$flags$sep}--remap-path-prefix=$HOME=~${sep}--remap-path-prefix=$cargo_home=~/.cargo${sep}--remap-path-prefix=$root=."
+
 if [ "$build" = yes ]; then
     cargo build --release --locked -p solidify-cli -p solidify-gui
 fi
@@ -134,6 +152,12 @@ check_binary "$target/solidify-gui"
 stage="$out/$name"
 mkdir -p "$out"
 [ ! -e "$stage" ] || die "$stage exists already: remove it first"
+# A run that stops half way (the notices cannot be written, a tool is missing) takes away the
+# folder it was making, so that the next try is not refused for it: only that folder, only
+# when this run made it.
+finished=no
+cleanup() { [ "$finished" = yes ] || rm -rf "$stage"; }
+trap cleanup EXIT
 mkdir -p "$stage/bin" "$stage/share/applications" "$stage/share/icons/hicolor/scalable/apps"
 install -m 755 "$target/solidify" "$target/solidify-gui" "$stage/bin/"
 install -m 644 crates/solidify-gui/assets/linux/solidify.desktop "$stage/share/applications/"
@@ -142,6 +166,11 @@ png_icons "$stage/share/icons/hicolor"
 install -m 755 scripts/install-linux-user.sh "$stage/install.sh"
 install -m 644 LICENSE "$stage/LICENSE"
 install -m 644 NOTICE "$stage/NOTICE"
+# The licence texts that the binaries need to travel with them (the same file for every system).
+cargo fetch --locked
+python3 scripts/make_third_party_notices.py --out "$stage/THIRD-PARTY-NOTICES.txt" ||
+    die "cannot write THIRD-PARTY-NOTICES.txt (see above); the binaries are built, so --no-build tries again"
+chmod 644 "$stage/THIRD-PARTY-NOTICES.txt"
 cat > "$stage/README.txt" <<EOF
 Solidify $version for Linux ($arch)
 
@@ -166,7 +195,8 @@ SOLIDIFY_BACKEND=wayland chooses the window system. The settings are in
 
 Solidify is free software: you can redistribute it and modify it under the terms of the
 GNU General Public License, version 3 or (at your option) any later version. It comes
-WITHOUT ANY WARRANTY. See LICENSE and NOTICE.
+WITHOUT ANY WARRANTY. See LICENSE and NOTICE; THIRD-PARTY-NOTICES.txt has the licences of
+the code and the fonts of other people that are inside the program.
 
 Copyright (c) 2026 Edoardo Guerra. The source code of this version is at
 $repository
@@ -177,5 +207,6 @@ epoch=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || date +%s)}
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$epoch" \
     -C "$out" -czf "$tarball" "$name"
 (cd "$out" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+finished=yes
 echo "Wrote $tarball"
 cat "$tarball.sha256"

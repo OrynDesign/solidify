@@ -1,0 +1,179 @@
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
+
+# The checks of the repository. They start only by hand: the maintainer runs this workflow (Actions > ci > Run workflow) on the
+# branch to try, when a pull request has been reviewed and looks fit for `main`; release.yml calls it too, and the maintainer
+# starts that by hand as well. Nothing starts it on a pull request or a push, so that anybody can open a pull request without
+# a run being paid for. On Linux: format, licence
+# headers, no model file in the repository, the tests of the scripts; clippy (warnings are errors) and the tests on Linux
+# and Windows; whether both write the same STEP files (from models that a script writes, no model is in the repository);
+# the Linux and Windows packages, built and checked as the release builds them. macOS is not here: its minutes cost ten
+# times those of Linux (the repository is private); release.yml builds and checks its package and `macos-check` tries it
+# by hand. The toolchain is the one of rust-toolchain.toml. See doc/releasing.md.
+name: ci
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0" # no debug information: faster builds, smaller target folders
+  RUST_BACKTRACE: "1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Licence headers
+        if: ${{ !cancelled() }}
+        run: python3 scripts/license_headers.py --check
+      # The repository holds no model of anybody: a database of models is a folder of the user (doc/models.md).
+      - name: No model file in the repository
+        if: ${{ !cancelled() }}
+        run: python3 scripts/release_check.py no-models
+      - name: Tests of the scripts of the release and of the checks
+        if: ${{ !cancelled() }}
+        run: |
+          cd scripts
+          python3 -m unittest test_package_windows test_package_macos test_release_check test_make_macos_bundle test_make_third_party_notices test_crossos_check test_check_suite
+          bash test_linux_scripts.sh
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -p solidify-core -p solidify-view -p solidify-cli -p solidify-gui -- -D warnings
+      # No fail-fast and no skipped step: one run shows every failure of the system, not the first.
+      - name: Test the core, the viewer and the command line
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast -p solidify-core -p solidify-view -p solidify-cli
+      - name: Test the window (it needs no display)
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast -p solidify-gui
+
+  # Do the systems write the same STEP files? Each builds the command line (as it is shipped) and converts
+  # a few models that scripts/crossos_check.py writes (the same bytes on every system); `crossos-compare` then compares what
+  # they wrote, Linux first; only if the script is there.
+  crossos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      PY: ${{ startsWith(matrix.os, 'windows') && 'python' || 'python3' }}
+      EXE: ${{ startsWith(matrix.os, 'windows') && '.exe' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        if: hashFiles('scripts/crossos_check.py') != ''
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build the command line and convert the models
+        if: hashFiles('scripts/crossos_check.py') != ''
+        run: |
+          cargo build --release --locked -p solidify-cli
+          "$PY" scripts/crossos_check.py run --bin "target/release/solidify$EXE" --out crossos
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: hashFiles('scripts/crossos_check.py') != ''
+        with:
+          name: crossos-${{ runner.os }}
+          path: crossos
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  crossos-compare:
+    needs: crossos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: hashFiles('scripts/crossos_check.py') != ''
+        with:
+          pattern: crossos-*
+          path: crossos
+      - name: Compare the files (exit status 1 when the systems differ)
+        if: hashFiles('scripts/crossos_check.py') != ''
+        run: python3 scripts/crossos_check.py compare crossos/crossos-Linux $(ls -d crossos/crossos-* | grep -v crossos-Linux)
+
+  # The packages of the release, built and checked by the same steps as in release.yml (change both). macOS is not
+  # built here (its minutes cost ten times): release.yml does. The artifacts are not named as those of release.yml
+  # (`solidify-*`), which the release downloads from this same run.
+  package-linux:
+    runs-on: ubuntu-24.04
+    container: almalinux:8
+    timeout-minutes: 60
+    steps:
+      # git first: the checkout is then a real clone and the window holds the commit it was built from
+      - name: Packages of the container
+        run: dnf install -y git gcc python3 tar gzip xz curl file gawk
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup show active-toolchain || rustup toolchain install
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Build and pack
+        run: scripts/package-linux.sh --max-glibc 2.28
+      - name: Check the package
+        run: python3 scripts/release_check.py package --run dist/linux/*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-linux
+          path: |
+            dist/linux/*.tar.gz
+            dist/linux/*.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  package-windows:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1" # the messages of the script come in order with those of cargo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build and pack
+        run: python scripts/package_windows.py
+      - name: Check the package
+        run: python scripts/release_check.py package --run dist/windows/*.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-windows
+          path: |
+            dist/windows/*.zip
+            dist/windows/*.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1

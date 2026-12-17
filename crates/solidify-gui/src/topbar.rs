@@ -22,11 +22,6 @@
 //!                           Light mode
 //!                           PC mode         (follow the computer)
 //!           Language >      English, Italiano...
-//!           Surfaces >      Recognise and align shapes   (the default) shapes, then
-//!                                                  parallel, perpendicular, coaxial
-//!                           Recognise shapes       flat faces, cylinders, as fitted
-//!                           Merge flat faces       cylinders stay small flat faces
-//!                           One face per triangle
 //!           Model colour >  [#] Choose a colour...   a swatch of the colour in use; opens the
 //!                                                    card of `colour_card.rs`
 //!                               Reset to default colour   greyed while it is the default
@@ -38,7 +33,7 @@
 //!           About Solidify...               the card of `about_card.rs`: version, copyright, licence
 //! ```
 //!
-//! The look, the language, the surfaces, the colour of the model (if one was chosen) and the
+//! The look, the language, the colour of the model (if one was chosen) and the
 //! recent files are remembered between runs (see `settings.rs`). To add a menu, an entry or an option, add it to
 //! `App::menus` and say what it does in the `match` of [`App::top_bar`].
 
@@ -52,7 +47,7 @@ use crate::menu::{self, Entry, Menu};
 use crate::model_colour::Rgb;
 use crate::queue::Queue;
 use crate::reveal;
-use crate::settings::{Os, Surfaces, ThemeChoice};
+use crate::settings::{Os, ThemeChoice};
 use crate::theme::{Palette, TEXT_TITLE, TOPBAR_HEIGHT, semibold};
 use crate::widgets::palette;
 
@@ -85,8 +80,6 @@ enum MenuAction {
     Theme(ThemeChoice),
     /// Settings > Language > one of the languages.
     Language(Lang),
-    /// Settings > Surfaces > one of the ways to make faces.
-    Surfaces(Surfaces),
     /// Settings > Model colour > Choose a colour...
     ChooseModelColour,
     /// Settings > Model colour > Reset to default colour.
@@ -160,9 +153,6 @@ impl App {
         let swatch = Color32::from_rgb(red, green, blue);
         let look =
             |label, choice| Entry::choice(label, self.theme == choice, MenuAction::Theme(choice));
-        let surface = |label, choice| {
-            Entry::choice(label, self.surfaces == choice, MenuAction::Surfaces(choice))
-        };
         vec![
             Menu {
                 title: lang.t(Msg::MenuFile),
@@ -208,15 +198,6 @@ impl App {
                                 )
                             })
                             .collect(),
-                    ),
-                    Entry::submenu(
-                        lang.t(Msg::MenuSurfaces),
-                        vec![
-                            surface(lang.t(Msg::SurfacesAligned), Surfaces::Aligned),
-                            surface(lang.t(Msg::SurfacesShapes), Surfaces::Shapes),
-                            surface(lang.t(Msg::SurfacesMerge), Surfaces::Flat),
-                            surface(lang.t(Msg::SurfacesTriangles), Surfaces::Triangles),
-                        ],
                     ),
                     Entry::submenu(
                         lang.t(Msg::MenuModelColour),
@@ -291,7 +272,6 @@ impl App {
             Some(MenuAction::Exit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Some(MenuAction::Theme(choice)) => self.set_theme(&ctx, choice),
             Some(MenuAction::Language(lang)) => self.set_language(&ctx, lang),
-            Some(MenuAction::Surfaces(surfaces)) => self.set_surfaces(surfaces),
             Some(MenuAction::ChooseModelColour) => self.colour_card.toggle(),
             Some(MenuAction::ResetModelColour) => self.reset_model_colour(),
             Some(MenuAction::Reset) => self.reset_settings(),

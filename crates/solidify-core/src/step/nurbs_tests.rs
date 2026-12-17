@@ -396,6 +396,9 @@ fn a_surface_whose_knots_do_not_span_anything_fails_the_reader() {
 #[test]
 #[ignore = "writes a file; run with SOLIDIFY_NURBS_OUT set"]
 fn write_the_part_for_the_checks_outside_cargo() {
-    let path = std::env::var("SOLIDIFY_NURBS_OUT").expect("set SOLIDIFY_NURBS_OUT");
+    let Some(path) = std::env::var_os("SOLIDIFY_NURBS_OUT") else {
+        println!("skipped: SOLIDIFY_NURBS_OUT not set");
+        return;
+    };
     std::fs::write(path, write(&cube_with_top(&top(9, 8, hill))).0).expect("the file");
 }

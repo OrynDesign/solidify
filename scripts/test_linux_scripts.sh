@@ -45,6 +45,35 @@ if [ -n "$prog" ] && ! readelf -d "$prog" 2>/dev/null | sed -n 's/.*(NEEDED).*\[
     check "a program that needs only glibc is accepted" "$package" --max-glibc 99 --check-only "$prog"
     check "and refused when the limit is below what it needs" fails "$package" --max-glibc 1.0 --check-only "$prog"
     check "an option after --check-only is no file to accept" fails "$package" --max-glibc 99 --check-only "$prog" --max-glibc 1.0
+    # A program that holds the folder of the sources of the machine that built it is refused.
+    cp "$prog" "$tmp/prog-path" && printf '%s' "$root/crates" >> "$tmp/prog-path"
+    check "a program that holds the folder of the machine is refused" fails "$package" --max-glibc 99 --check-only "$tmp/prog-path"
+
+    # The whole script without a build, on copies of that program: THIRD-PARTY-NOTICES.txt is in the
+    # tarball and the README names it. A stand-in `cargo` has the answer of a project with no crates
+    # to `cargo metadata` (which make_third_party_notices.py runs), or fails when STUB_NO_METADATA is set.
+    stubs="$tmp/stubs"
+    mkdir -p "$stubs" "$tmp/target/release"
+    cat > "$stubs/cargo" <<'STUB'
+#!/bin/sh
+if [ "$1" = metadata ]; then
+    [ -z "$STUB_NO_METADATA" ] || exit 1
+    echo '{"packages": [], "workspace_members": [], "resolve": {"nodes": []}}'
+fi
+STUB
+    chmod +x "$stubs/cargo"
+    cp "$prog" "$tmp/target/release/solidify"
+    cp "$prog" "$tmp/target/release/solidify-gui"
+    pack() { PATH="$stubs:$PATH" CARGO_TARGET_DIR="$tmp/target" "$package" --no-build --max-glibc 99 --out "$1"; }
+    check "a package is made" pack "$tmp/out"
+    tarball=$(echo "$tmp"/out/solidify-*.tar.gz)
+    check "THIRD-PARTY-NOTICES.txt is in the tarball" tar -tzf "$tarball" --wildcards '*/THIRD-PARTY-NOTICES.txt'
+    check "and starts as the script writes it" grep -qx 'THIRD-PARTY NOTICES OF Solidify' <(tar -xzOf "$tarball" --wildcards '*/THIRD-PARTY-NOTICES.txt')
+    check "and the README names it" grep -q 'THIRD-PARTY-NOTICES.txt' <(tar -xzOf "$tarball" --wildcards '*/README.txt')
+    no_notices() { STUB_NO_METADATA=1 pack "$tmp/out-without"; }
+    check "no package is made when the notices cannot be written" fails no_notices
+    check "and nothing of it is left in the way of the next try" test -z "$(ls "$tmp/out-without")"
+    check "which makes it" pack "$tmp/out-without"
 fi
 
 # --- install-linux-user.sh in a folder whose name has a space, an ampersand, a bar and a percent sign.

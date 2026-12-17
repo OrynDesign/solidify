@@ -587,7 +587,7 @@ mod tests {
     use crate::app::tests::{context, frame, settle, text_problems, texts};
     use crate::fonts::Cjk;
     use crate::inspect::Inspection;
-    use crate::inspect::samples::{chamfered_pin, model_of, pin_triangles, tetrahedron};
+    use crate::inspect::samples::{chamfered_pin, cubes, tetrahedron};
     use crate::inspect_panel::harness::{app_with, click, where_is};
     use eframe::egui::{Theme, vec2};
     use solidify_core::FaceMode;
@@ -722,20 +722,19 @@ mod tests {
 
     #[test]
     fn a_long_list_shows_its_first_rows_and_says_how_many_there_are() {
-        // A pin with as many flat sides as to need more rows than the list keeps.
-        let sides = crate::inspect::LIST_ROWS + 40;
-        let model = model_of("list_long", &pin_triangles(sides));
-        let inspection = Inspection::computed(&model, FaceMode::Planar, ViewMode::Shapes);
+        // Cubes side by side, with as many flat faces as to need more rows than the list keeps
+        // (a round pin would be one face, whatever its sides).
+        let count = crate::inspect::LIST_ROWS / 6 + 7;
+        let model = cubes("list_long", count);
+        let inspection = Inspection::computed(&model, crate::inspect::FACES, ViewMode::Shapes);
         let mut app = app_with(Lang::English, &model, inspection);
-        // The faces are made the way the window is set to make them.
-        app.surfaces = crate::settings::Surfaces::Flat;
         let ctx = context(Theme::Light, Cjk::first_for(Lang::English));
         open_all(&ctx);
         let size = vec2(1100.0, 720.0);
         frame(&ctx, &mut app, size, 0.0);
         let out = frame(&ctx, &mut app, size, 0.5);
         let all: Vec<String> = texts(&out).into_iter().map(|t| t.2).collect();
-        let total = sides + 2;
+        let total = 6 * count;
         // The count of the group is that of all its faces, and the list keeps 200 rows of it.
         assert!(all.iter().any(|t| t == &total.to_string()), "{all:?}");
         let Status::Ready(ready) = app.inspection.status(true) else {

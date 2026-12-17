@@ -88,7 +88,8 @@ pub(crate) fn about(version: &str) -> About {
             what: "Source code and project page",
             url: SOURCE_URL,
         },
-        more: "See the file NOTICE for the additional terms and the third-party notices.",
+        // One line: the card must show all its text in the smallest window without scrolling.
+        more: "See NOTICE (additional terms) and THIRD-PARTY-NOTICES.txt (third-party licences).",
     }
 }
 
@@ -172,6 +173,8 @@ mod tests {
         let more = about("1").more;
         assert!(more.contains("NOTICE"));
         assert!(more.contains("third-party"));
+        // The name of the file that the packages carry (scripts/package_windows.py and the others).
+        assert!(more.contains("THIRD-PARTY-NOTICES.txt"));
     }
 
     #[test]

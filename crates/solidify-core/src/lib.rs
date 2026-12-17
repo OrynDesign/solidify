@@ -14,8 +14,11 @@
 
 mod bands;
 pub mod batch;
+mod blend;
+mod blend_surface;
 mod brep;
 mod chords;
+mod contact;
 pub mod convert;
 mod crossing;
 mod curved;
@@ -42,8 +45,10 @@ pub mod solid;
 mod spline;
 pub mod step;
 pub mod stl;
+mod strip_tori;
 pub mod threemf;
 mod topology;
+mod unify;
 pub mod unit;
 pub mod validate;
 pub mod warning;
@@ -58,7 +63,7 @@ pub use convert::{
 };
 pub use error::{Error, Result};
 pub use format::{InputFormat, OutputFormat, format_distance, human_size};
-pub use inspect::{Analysis, FaceKind, analyse, analyse_with_fit};
+pub use inspect::{Analysis, FaceKind, analyse, analyse_for_nurbs, analyse_with_fit};
 pub use mesh::{Mesh, MeshBuilder};
 pub use nurbs_faces::NurbsReport;
 pub use obj::ParsedObj;

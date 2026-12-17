@@ -31,6 +31,9 @@ pub(crate) struct Tolerance {
     pub position: f64,
     /// Components of a `DIRECTION`.
     pub direction: f64,
+    /// Coordinates of the `CARTESIAN_POINT` that a `PLANE` is placed at: the new writer places a flat face beside a curved one at
+    /// its vertex taken onto the plane, with every digit, and the vertex was placed that far off it.
+    pub plane: f64,
 }
 
 /// The uncertainty a file declares, in its unit.
@@ -194,6 +197,8 @@ struct Walk<'a> {
     old: &'a StepFile,
     new: &'a StepFile,
     tolerance: Tolerance,
+    /// Are the arguments being compared those of a `PLANE`?
+    in_plane: bool,
     paired: HashSet<(u64, u64)>,
     reached_old: HashSet<u64>,
     reached_new: HashSet<u64>,
@@ -228,12 +233,18 @@ impl Walk<'_> {
                 .map_err(|why| format!("old #{o} {} vs new #{n}: {why}", a.name));
         }
         let allowed = match a.name.as_str() {
+            "CARTESIAN_POINT" if self.in_plane => self.tolerance.plane,
             "CARTESIAN_POINT" => self.tolerance.position,
             "DIRECTION" => self.tolerance.direction,
             _ => 0.0,
         };
-        self.args(&args_a, &args_b, allowed)
-            .map_err(|why| format!("old #{o} {} vs new #{n}: {why}", a.name))
+        let was = self.in_plane;
+        self.in_plane = a.name == "PLANE" || (was && a.name == "AXIS2_PLACEMENT_3D");
+        let result = self
+            .args(&args_a, &args_b, allowed)
+            .map_err(|why| format!("old #{o} {} vs new #{n}: {why}", a.name));
+        self.in_plane = was;
+        result
     }
 
     /// The uncertainty of the new file may be larger than that of the old one (the writer now
@@ -292,6 +303,7 @@ pub(crate) fn same_solid(
         old,
         new,
         tolerance,
+        in_plane: false,
         paired: HashSet::new(),
         reached_old: HashSet::new(),
         reached_new: HashSet::new(),
@@ -470,10 +482,14 @@ mod tests {
                 let (old, new) = both(&triangles, &options);
                 let (a, b) = (StepFile::parse(&old), StepFile::parse(&new));
                 // The new file writes a computed position to a thousandth of the uncertainty it
-                // declares (which is that of the old file or more) and nothing else differs.
+                // declares (which is that of the old file or more), the normal of a flat face beside a
+                // curved one and the axis of a curved one with every digit where the old file wrote twelve
+                // decimals, places that flat face at a point of its plane (a vertex is off it by what the
+                // file declares at most), and nothing else differs.
                 let tolerance = Tolerance {
                     position: 1e-3 * uncertainty(&b),
-                    direction: 0.0,
+                    direction: 1e-12,
+                    plane: 0.25 * uncertainty(&b),
                 };
                 if let Err(why) = same_solid(&a, &b, tolerance) {
                     panic!("{name}: {why}");
@@ -629,7 +645,7 @@ mod tests {
         assert!(why.contains("CARTESIAN_POINT"), "{why}");
         let loose = Tolerance {
             position: 1e-6,
-            direction: 0.0,
+            ..Tolerance::default()
         };
         same_solid(&file, &other, loose).unwrap();
         // a direction is judged by its own tolerance, not by that of the positions
@@ -638,8 +654,8 @@ mod tests {
                 &file,
                 &other,
                 Tolerance {
-                    position: 0.0,
-                    direction: 1e-6
+                    direction: 1e-6,
+                    ..Tolerance::default()
                 }
             )
             .is_err()
@@ -689,7 +705,7 @@ mod tests {
 
     /// The same-named `.step` files of two folders (or two files), for the models that are too big for
     /// a unit test: the files of the program before a change in one folder and after it in the other.
-    /// It reads both files whole (a model A of 150 MB takes about 1.5 GB): run it through `hv.sh`.
+    /// It reads both files whole (a file of 150 MB takes about 1.5 GB): mind the memory.
     ///
     /// `SOLIDIFY_STEP_OLD=<folder or file> SOLIDIFY_STEP_NEW=<folder or file> [SOLIDIFY_POSITION_TOL=1e-9]
     /// [SOLIDIFY_DIRECTION_TOL=1e-12] cargo test -p solidify-core files_of_two_folders -- --ignored --nocapture`.
@@ -697,7 +713,13 @@ mod tests {
     #[test]
     #[ignore = "compares the files named by SOLIDIFY_STEP_OLD and SOLIDIFY_STEP_NEW"]
     fn files_of_two_folders_are_the_same_solids() {
-        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
+        let (Ok(old), Ok(new)) = (
+            std::env::var("SOLIDIFY_STEP_OLD"),
+            std::env::var("SOLIDIFY_STEP_NEW"),
+        ) else {
+            println!("skipped: SOLIDIFY_STEP_OLD and SOLIDIFY_STEP_NEW not set");
+            return;
+        };
         let number = |name: &str| {
             std::env::var(name).map_or(0.0, |v| {
                 if v == "auto" {
@@ -711,10 +733,7 @@ mod tests {
             number("SOLIDIFY_POSITION_TOL"),
             number("SOLIDIFY_DIRECTION_TOL"),
         );
-        let (old, new) = (
-            std::path::PathBuf::from(var("SOLIDIFY_STEP_OLD")),
-            std::path::PathBuf::from(var("SOLIDIFY_STEP_NEW")),
-        );
+        let (old, new) = (std::path::PathBuf::from(old), std::path::PathBuf::from(new));
         let pairs: Vec<(std::path::PathBuf, std::path::PathBuf)> = if old.is_dir() {
             let mut names: Vec<_> = std::fs::read_dir(&old)
                 .expect("the old folder")
@@ -744,6 +763,7 @@ mod tests {
                 } else {
                     direction
                 },
+                plane: 0.25 * uncertainty(&y),
             };
             let result = same_solid(&x, &y, tolerance);
             println!(
@@ -767,23 +787,18 @@ mod tests {
         );
     }
 
-    /// The models named by `SOLIDIFY_MODELS` (paths separated by `:`), converted as the command line
-    /// converts them (repaired, recognised, aligned) and written by the oracle and by the writer of
+    /// The models of the database (the folder `SOLIDIFY_MODELS`, `SOLIDIFY_MODEL` picks some), converted as the
+    /// command line converts them (repaired, recognised, aligned) and written by the oracle and by the writer of
     /// the program from the one B-rep, then compared as solids (a thousandth of the uncertainty in
     /// a position, nothing in anything else): the check that does not need the old program, so it
-    /// holds on the recognition of the day. It keeps both files in memory (a model A of 150 MB takes
-    /// about 2 GB): run it with `--release`, through `hv.sh`.
+    /// holds on the recognition of the day. It keeps both files in memory (a file of 150 MB takes
+    /// about 2 GB): run it with `--release`.
     #[test]
-    #[ignore = "converts the models named by SOLIDIFY_MODELS with both writers"]
+    #[ignore = "converts the models of the database with both writers"]
     fn models_written_by_both_writers_are_the_same_solid() {
-        let models = std::env::var("SOLIDIFY_MODELS")
-            .expect("set SOLIDIFY_MODELS to paths separated by `:`");
-        for path in models.split(':').filter(|p| !p.is_empty()) {
-            let model = crate::load(std::path::Path::new(path)).expect("a model");
-            let model = match crate::repair(&model) {
-                Some(done) => done.model,
-                None => model,
-            };
+        for path in crate::testutil::solids() {
+            let model = crate::testutil::database_model(&path);
+            let name = path.display();
             let solid = crate::solid::prepare(&model).expect("a solid");
             let brep = solid.brep(true, true, true).expect("a B-rep");
             let options = fixed_time();
@@ -801,11 +816,12 @@ mod tests {
             );
             let tolerance = Tolerance {
                 position: 1e-3 * uncertainty(&b),
-                direction: 0.0,
+                direction: 1e-12,
+                plane: 0.25 * uncertainty(&b),
             };
             let result = same_solid(&a, &b, tolerance);
             println!(
-                "{path}: {} bytes, {} entities and {:.2?} by the oracle, {} bytes, {} entities and {:.2?} now: {}",
+                "{name}: {} bytes, {} entities and {:.2?} by the oracle, {} bytes, {} entities and {:.2?} now: {}",
                 sizes.0,
                 a.entities.len(),
                 old_time,
@@ -816,7 +832,7 @@ mod tests {
                     .as_ref()
                     .map_or_else(|why| why.clone(), |()| "the same solid".to_string())
             );
-            assert!(result.is_ok(), "{path}");
+            assert!(result.is_ok(), "{name}");
         }
     }
 

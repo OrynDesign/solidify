@@ -26,7 +26,7 @@ mod param;
 #[cfg(test)]
 mod real;
 mod study;
-mod surface;
+pub(crate) mod surface;
 mod survey;
 #[cfg(test)]
 pub(crate) mod testing;
@@ -34,10 +34,12 @@ pub(crate) mod testing;
 // What the B-rep, the STEP writer and `nurbs_faces.rs` need of the library: the surface type and its degree, the fit of
 // one patch with the runs of its outline, the check in both directions, and the flat face across every edge of an outline.
 pub(crate) use boundary::Plane;
-pub(crate) use check::check;
-pub(crate) use study::{LocalPatch, fit_with_edges};
-pub(crate) use surface::{BSplineSurface, DEGREE};
-pub(crate) use survey::{faces_across, plane_faces};
+pub(crate) use check::check_at_the_knots;
+pub(crate) use study::{FAIRNESS, LocalPatch, MAX_OFFSET, fit_with_edges};
+pub(crate) use surface::{BSplineSurface, DEGREE, MOST_POINTS};
+pub(crate) use survey::{
+    Reach, Shape, claim_faces, cut_region, faces_across, plane_faces, plane_of, wall_faces,
+};
 
 pub use boundary::{BoundaryStudy, Curve, Edge, EdgeShape, Kept};
 pub use check::{Checks, Distances};

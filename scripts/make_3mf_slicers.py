@@ -8,10 +8,9 @@ printing, to try the 3MF reader of Solidify against what a slicer does and not o
 we write ourselves. A development tool, not part of the program. Python 3.6 or later, standard
 library only.
 
-The layouts follow real files (the only real one we have is `samples/real-world/
-model-b.3mf`, written by Bambu Studio; the others are written from the public
-sources and documentation of the programs and are NOT checked against a real file: see the
-list at the end). What matters to a reader is in the packages: where the mesh is, how objects
+The layouts follow real files (the only real one we have seen is a file written by Bambu Studio; the
+others are written from the public sources and documentation of the programs and are NOT checked
+against a real file: see the list at the end). What matters to a reader is in the packages: where the mesh is, how objects
 refer to each other (components, the production extension's `p:path`), the transform of the
 build item, the metadata files that say which part of an object is a modifier or a cut, and the
 many things that must simply be ignored (thumbnails, settings, colours).

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional terms (GPLv3 section 7): see the file NOTICE.
 
-//! Tests of the 3MF reader against the way the slicers write their files: the layout of the one
-//! real file we have (Bambu Studio), and the layouts of PrusaSlicer, OrcaSlicer, Cura and the
+//! Tests of the 3MF reader against the way the slicers write their files: the layout of a file that
+//! Bambu Studio wrote, and the layouts of PrusaSlicer, OrcaSlicer, Cura and the
 //! production extension as their sources and documentation describe them. Every package is built
 //! here, in code, from the test cubes. `scripts/make_3mf_slicers.py` writes the same layouts to
 //! disk for the command line and OpenCASCADE.
@@ -16,7 +16,7 @@ use super::tests::{
     CORE, PRODUCTION, bounds, cube_package, error_text, mesh_xml, model_xml, package_with,
 };
 use super::*;
-use crate::testutil::{Tri, cube};
+use crate::testutil::{Tri, cube, database};
 use crate::{LengthUnit, analyze};
 
 /// The part of the tests: a cube of edge 2 centred on the origin, as a slicer keeps a mesh (near
@@ -33,7 +33,7 @@ fn helper() -> Vec<Tri> {
 const BAMBU: &str = "http://schemas.bambulab.com/package/2021";
 const SLIC3R: &str = "http://schemas.slic3r.org/3mf/2017/06";
 
-/// The part of the real Bambu Studio file, as it is, with its metadata, around `resources` and
+/// The part of a Bambu Studio file, as such a file has it, with its metadata, around `resources` and
 /// `build`.
 fn bambu_model(resources: &str, build: &str) -> String {
     format!(
@@ -46,7 +46,7 @@ fn bambu_model(resources: &str, build: &str) -> String {
  <metadata name="Description"></metadata>
  <metadata name="Designer"></metadata>
  <metadata name="DesignerCover"></metadata>
- <metadata name="DesignerUserId">2318924521</metadata>
+ <metadata name="DesignerUserId">1</metadata>
  <metadata name="License"></metadata>
  <metadata name="ModificationDate">2024-07-31</metadata>
  <metadata name="Origin"></metadata>
@@ -120,11 +120,11 @@ fn bambu_package(resources: &str, build: &str, settings: &str) -> Vec<u8> {
     package_with(&bambu_model(resources, build), &extra)
 }
 
-/// The item of the real file: a translation, `printable="1"`.
+/// The item of a Bambu Studio file: a translation, `printable="1"`.
 const BAMBU_ITEM: &str = r#"  <item objectid="2" transform="1 0 0 0 1 0 0 0 1 128 128 20.1057301" printable="1"/>
 "#;
 
-/// The object of the real file that holds the one component, with its tiny translation.
+/// The object of a Bambu Studio file that holds the one component, with its tiny translation.
 const BAMBU_HOLDER: &str = r#"  <object id="2" type="model">
    <components>
     <component objectid="1" transform="1 0 0 0 1 0 0 0 1 1.90734863e-06 0 0"/>
@@ -799,20 +799,25 @@ fn an_object_near_its_origin_with_no_translation_is_read_exactly_as_it_was() {
 }
 
 #[test]
-#[ignore = "reads the 3 MB Bambu Studio file of samples/real-world (155,622 triangles)"]
-fn the_real_bambu_file_is_read_where_the_slicer_puts_it() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../samples/real-world/model-b.3mf");
-    let parsed = read_file(&path).unwrap();
-    assert_eq!(parsed.unit, Some(LengthUnit::Millimetre));
-    assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
-    assert_eq!(parsed.mesh.triangle_count(), 155_622);
-    let (low, high) = bounds(&parsed.mesh);
-    // The mesh is centred on the origin (x from -43.735 to 43.737, y from -65.327 to 65.325, z
-    // from -20.106 to 20.105) and the build moves it by (128, 128, 20.1057301), which stands it
-    // on the plate: the box, as a slicer places it.
-    let size = [high[0] - low[0], high[1] - low[1], high[2] - low[2]];
-    assert!(near(size, [87.472_885, 130.651_57, 40.211_06]), "{size:?}");
-    assert!(near(low, [84.264_57, 62.673_17, 0.0]), "{low:?}");
-    assert!(near(high, [171.737_45, 193.324_74, 40.211_06]), "{high:?}");
+#[ignore = "reads the 3MF files of the database"]
+fn the_3mf_files_of_the_database_are_read_with_a_unit_and_a_box() {
+    for path in database::files(&["3mf"]).unwrap_or_default() {
+        let name = path.display();
+        let parsed = read_file(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(parsed.mesh.triangle_count() > 0, "{name}");
+        let (low, high) = bounds(&parsed.mesh);
+        // The mesh is where the build puts it: a box that is not empty and holds no number that is not one.
+        assert!(
+            low.iter()
+                .zip(&high)
+                .all(|(l, h)| l.is_finite() && h.is_finite() && l <= h),
+            "{name}: {low:?} {high:?}"
+        );
+        println!(
+            "{name}: {} triangles, unit {:?}, {} warnings, box {low:?} to {high:?}",
+            parsed.mesh.triangle_count(),
+            parsed.unit,
+            parsed.warnings.len()
+        );
+    }
 }

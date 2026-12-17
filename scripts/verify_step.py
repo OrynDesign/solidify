@@ -33,7 +33,7 @@ recognised on, whose corners lie on it: volume and area to 1e-3, the box by the 
 
 What the 1e-3 is: the CHORD ERROR. A circle meshed in N segments has less area than the circle by
 2 pi^2 / (3 N^2): 1e-3 at 80 segments, 1e-2 at 25. A model with many recognised curved faces on a
-coarse mesh is therefore near the limit (the model A is at 9.9e-4) and the true surfaces may
+coarse mesh is therefore near the limit (a boat-shaped part with many curved faces is at 9.9e-4) and the true surfaces may
 legitimately differ from the facets by more. A failure of the volume or the area on such a model must
 be looked at (how many facets round each curved face, the deviation of the vertices in the face
 report, a radius that is a little off moves the volume as well), never ignored and never loosened to
@@ -72,12 +72,13 @@ import time
 
 try:
     from OCP.Bnd import Bnd_Box
-    from OCP.BRep import BRep_Builder
+    from OCP.BRep import BRep_Builder, BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
     from OCP.BRepBndLib import BRepBndLib
     from OCP.BRepCheck import BRepCheck_Analyzer
     from OCP.BRepGProp import BRepGProp
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.BRepTools import BRepTools
     from OCP.GeomAbs import (
         GeomAbs_BezierCurve,
         GeomAbs_BSplineCurve,
@@ -93,6 +94,7 @@ try:
     )
     from OCP.GProp import GProp_GProps
     from OCP.IFSelect import IFSelect_RetDone
+    from OCP.TopLoc import TopLoc_Location
     from OCP.STEPControl import STEPControl_Reader
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID, TopAbs_VERTEX, TopAbs_WIRE
     from OCP.TopExp import TopExp, TopExp_Explorer
@@ -186,7 +188,7 @@ def box_tolerance(want, curved_scale=None, unit=1.0):
     """How far the box of the result may be from the box of the STL, in mm. `want` is the box of the
     STL in mm, `unit` the mm of one unit of the STL. The noise of f32 numbers at the largest coordinate
     (NOISE_ULPS units in the last place there: 1.2e-4 mm at 604 mm, where 1.5e-7 of the value, 9.1e-5,
-    was too strict for model F), and never less than 1.5e-7 of that coordinate, which is all that a
+    was too strict for a part 600 mm from the origin), and never less than 1.5e-7 of that coordinate, which is all that a
     model near the origin needs (the file holds the round decimal 25.4 where the STL holds the nearest
     f32, 25.3999996); with curved faces also the sagitta of a facet of 0.1 radian, 0.00125 of the
     largest radius (`curved_scale`, None without curved faces)."""
@@ -205,7 +207,7 @@ def size_limit(has_curved):
     the facets of the mesh it was recognised on, whose corners lie on it. A circle meshed in N segments
     has less area than the circle by 2 pi^2 / (3 N^2): 1e-3 at 80 segments, 1e-2 at 25; its perimeter, so
     the side of a prism, by a quarter of that. The more curved faces a model has, and the coarser its
-    mesh, the nearer to the limit it is (the model A: 9.9e-4); a model whose true surfaces differ from
+    mesh, the nearer to the limit it is (a boat-shaped part: 9.9e-4); a model whose true surfaces differ from
     its facets by more is not wrong for that, but a failure on a model with many recognised curved
     faces must be looked at (the number of facets round each face, the deviation of the vertices, a
     radius that is a little off moves the volume as much), never ignored and never loosened to pass."""
@@ -346,6 +348,40 @@ def compound_of(shapes):
     return compound
 
 
+# The tessellation (mm) that measures the box of the faces on B-spline surfaces (`shape_box`).
+BSPLINE_BOX_DEFLECTION = 0.004
+
+
+def shape_box(shape, faces, bsplines, deflection=BSPLINE_BOX_DEFLECTION):
+    """The box of a shape, [xmin, ymin, zmin, xmax, ymax, zmax] in mm. A face on a B-spline surface that has no
+    PCURVE (the way `solidify convert --nurbs` writes them) gets from the kernel's exact box the box of the whole
+    UV rectangle of its surface, which sticks out of the face, by up to a millimetre or more (a false protrusion
+    beyond the STL's box). These faces, `bsplines`, are measured from the nodes of a tessellation instead (they lie
+    on the face, so the box can fall short of the true one by the sagitta of a facet, at most `deflection`, and
+    never goes beyond it); every other face, from `faces` (all the faces of the shape), by the exact box as before.
+    The tessellation is removed again: the volume of the shape must not use it."""
+    box = Bnd_Box()
+    if not bsplines:
+        BRepBndLib.AddOptimal_s(shape, box, False, False)
+    else:
+        skip = {hash(face) for face in bsplines}
+        BRepBndLib.AddOptimal_s(compound_of([face for face in faces if hash(face) not in skip]), box, False, False)
+        patches = compound_of(bsplines)
+        BRepMesh_IncrementalMesh(patches, deflection, False, 0.5, False)  # not in parallel: the server is shared
+        for face in bsplines:
+            location = TopLoc_Location()
+            mesh = BRep_Tool.Triangulation_s(TopoDS.Face(face), location)
+            if mesh is None:  # not tessellated: the exact box of that face, as before
+                BRepBndLib.AddOptimal_s(face, box, False, False)
+                continue
+            transformation = location.Transformation()
+            for i in range(1, mesh.NbNodes() + 1):
+                box.Add(mesh.Node(i).Transformed(transformation))
+        BRepTools.Clean_s(patches)
+    low, high = box.CornerMin(), box.CornerMax()
+    return [low.X(), low.Y(), low.Z(), high.X(), high.Y(), high.Z()]
+
+
 def extrusion_volume(shape, walls, deflection):
     """The volume of a shape with free-form walls (surfaces of extrusion over a B-spline): the walls
     from a tessellation within `deflection` (OpenCASCADE's own integral is unreliable for a surface of
@@ -361,6 +397,21 @@ def extrusion_volume(shape, walls, deflection):
     return props.Mass()
 
 
+PREREAD = {}  # STEP path -> its shape, for a process that runs several checks of one file (`check_step.py`) and reads it once
+
+
+def read_shape(path):
+    """The shape of a STEP file, or None when OpenCASCADE cannot read it. Reading it (the transfer of the entities of the file into
+    a shape) is a third to a half of what the checks of a big file cost, so a process that runs them all reads it once (PREREAD)."""
+    if path in PREREAD:
+        return PREREAD[path]
+    reader = STEPControl_Reader()
+    if reader.ReadFile(path) != IFSelect_RetDone:
+        return None
+    reader.TransferRoots()
+    return reader.OneShape()
+
+
 def peak_memory_mb():
     """The most memory this process has used so far, in MB (None where the system does not say)."""
     try:
@@ -372,7 +423,7 @@ def peak_memory_mb():
 
 
 def peak_address_space_mb():
-    """The largest address space this process has had, in MB: what `ulimit -v` (hv.sh) counts, and it
+    """The largest address space this process has had, in MB: what `ulimit -v` counts, and it
     is more than the memory in use (None where the system does not say; Linux has it)."""
     try:
         with open("/proc/self/status") as status:
@@ -441,15 +492,11 @@ def main():
         sys.stdout.reconfigure(line_buffering=True)  # the lines of a long run appear as they are made
     clock = Clock(args.timing)
 
-    reader = STEPControl_Reader()
-    if reader.ReadFile(args.step) != IFSelect_RetDone:
+    shape = read_shape(args.step)
+    if shape is None:
         sys.exit(f"FAIL: OpenCASCADE cannot read {args.step}")
+    gc.collect()  # the model of the file (millions of entities for a big one) is no longer needed
     clock.lap("read the STEP file")
-    reader.TransferRoots()
-    shape = reader.OneShape()
-    del reader  # the model of the file (millions of entities for a big one) is no longer needed
-    gc.collect()
-    clock.lap("make the shape")
 
     lo, hi, volume, area = stl_facts(read_binary_stl(args.stl))
     scale = MM_PER_UNIT[args.unit]  # OpenCASCADE reports millimetres
@@ -651,10 +698,7 @@ def main():
             check("free-form axes", worst_extrusion < 1e-6, f"{worst_extrusion:.2e}")
     clock.lap("the faces and their directions")
 
-    box = Bnd_Box()
-    BRepBndLib.AddOptimal_s(shape, box, False, False)
-    low, high = box.CornerMin(), box.CornerMax()
-    got = [low.X(), low.Y(), low.Z(), high.X(), high.Y(), high.Z()]
+    got = shape_box(shape, [face_map.FindKey(i) for i in range(1, faces + 1)] if by_kind["bsplines"] else [], by_kind["bsplines"])
     want = [v * scale for v in (*lo, *hi)]
     tolerance = box_tolerance(want, max(scale_of(f) for f in curved) if curved else None, scale)
     worst = max(abs(g - w) for g, w in zip(got, want))

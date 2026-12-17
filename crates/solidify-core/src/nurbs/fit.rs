@@ -54,26 +54,32 @@ impl Banded {
     }
 
     /// Replaces the matrix by its Cholesky factor `L` (`L L^T` is the matrix); false when a
-    /// pivot is not positive.
+    /// pivot is not positive. Column by column: the pivot, the column over it, and then what the column takes off the
+    /// matrix that is left (every entry loses its terms one after the other in the order of the columns, as it would
+    /// row by row, but the entries of a row are independent of each other, which a row at a time is not).
     pub(super) fn factor(&mut self) -> bool {
         let (n, bw) = (self.n, self.bw);
-        for i in 0..n {
-            let low = i.saturating_sub(bw);
-            for j in low..=i {
-                let mut sum = self.data[self.slot(i, j)];
-                let first = low.max(j.saturating_sub(bw));
-                for k in first..j {
-                    sum -= self.data[self.slot(i, k)] * self.data[self.slot(j, k)];
-                }
-                let slot = self.slot(i, j);
-                if i == j {
-                    if sum <= 0.0 || !sum.is_finite() {
-                        return false;
-                    }
-                    self.data[slot] = sum.sqrt();
-                } else {
-                    let pivot = self.data[self.slot(j, j)];
-                    self.data[slot] = sum / pivot;
+        let mut column: Vec<f64> = Vec::with_capacity(bw);
+        for k in 0..n {
+            let top = (k + bw).min(n - 1);
+            let slot = self.slot(k, k);
+            let sum = self.data[slot];
+            if sum <= 0.0 || !sum.is_finite() {
+                return false;
+            }
+            let pivot = sum.sqrt();
+            self.data[slot] = pivot;
+            column.clear();
+            for i in k + 1..=top {
+                let slot = self.slot(i, k);
+                self.data[slot] /= pivot;
+                column.push(self.data[slot]);
+            }
+            for i in k + 1..=top {
+                let (first, last) = (self.slot(i, k + 1), self.slot(i, i));
+                let from_row = column[i - k - 1];
+                for (entry, &of_column) in self.data[first..=last].iter_mut().zip(&column) {
+                    *entry -= from_row * of_column;
                 }
             }
         }
@@ -532,6 +538,74 @@ mod tests {
         band.solve(&mut y);
         for (p, q) in x.iter().zip(&y) {
             assert!((p - q).abs() < 1e-12, "{p} {q}");
+        }
+    }
+
+    /// The factorisation as it was written before, row by row: the new one must give the same bits.
+    fn factor_by_rows(matrix: &mut Banded) -> bool {
+        let (n, bw) = (matrix.n, matrix.bw);
+        for i in 0..n {
+            let low = i.saturating_sub(bw);
+            for j in low..=i {
+                let mut sum = matrix.data[matrix.slot(i, j)];
+                let first = low.max(j.saturating_sub(bw));
+                for k in first..j {
+                    sum -= matrix.data[matrix.slot(i, k)] * matrix.data[matrix.slot(j, k)];
+                }
+                let slot = matrix.slot(i, j);
+                if i == j {
+                    if sum <= 0.0 || !sum.is_finite() {
+                        return false;
+                    }
+                    matrix.data[slot] = sum.sqrt();
+                } else {
+                    let pivot = matrix.data[matrix.slot(j, j)];
+                    matrix.data[slot] = sum / pivot;
+                }
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn the_factor_has_the_same_bits_whatever_the_size_and_the_band_and_fails_where_it_failed() {
+        let mut seed = 3u64;
+        let mut random = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        };
+        // Bands wider and narrower than the matrix; scales of a thousandth to a thousand; one that is not positive
+        // definite (a diagonal too small) and one with a diagonal that is NaN.
+        for (n, bw, scale, diagonal) in [
+            (1, 0, 1.0, 5.0),
+            (2, 1, 1.0, 5.0),
+            (9, 3, 1e-3, 4.0),
+            (40, 7, 1.0, 3.0),
+            (40, 60, 1e3, 3.0),
+            (120, 16, 1.0, 2.2),
+            (60, 12, 1.0, 0.05),
+            (30, 5, 1.0, f64::NAN),
+        ] {
+            let mut matrix = Banded::new(n, bw);
+            for i in 0..n {
+                for j in i.saturating_sub(bw)..=i {
+                    let v = if i == j { diagonal } else { random() };
+                    matrix.add(i, j, scale * v);
+                }
+            }
+            let mut by_rows = Banded {
+                n,
+                bw,
+                data: matrix.data.clone(),
+            };
+            let (done, by_rows_done) = (matrix.factor(), factor_by_rows(&mut by_rows));
+            assert_eq!(done, by_rows_done, "n {n} band {bw}");
+            if done {
+                let bits = |m: &Banded| m.data.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                assert_eq!(bits(&matrix), bits(&by_rows), "n {n} band {bw}");
+            }
         }
     }
 

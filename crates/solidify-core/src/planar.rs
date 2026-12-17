@@ -36,7 +36,7 @@ pub(crate) const FREE: u32 = u32::MAX;
 const LONELY: u32 = u32::MAX - 1;
 
 /// The tolerance is this many units in the last place of the largest coordinate
-/// (the rounding of an `f32` coordinate is at most half of one).
+/// (the rounding of an `f32` coordinate is at most half of one)...
 const ULPS: f64 = 4.0;
 /// ...but never more than this fraction of the size of the model (a part far
 /// smaller than its distance from the origin has coordinates too coarse to
@@ -68,7 +68,10 @@ const SLIVER_DISTANCE: f64 = 0.5;
 /// numbers, at most one bound, and the fitted plane by as much again, so twice the bound keeps
 /// every flat corner. The noise is that of the whole mesh and not of the triangle: a program that
 /// turns and moves a mesh in `f32` leaves every vertex off by the rounding at the size of the largest
-/// numbers, also those that end near the origin.
+/// numbers, also those that end near the origin. Not more than two: the position battery collapses again (a sliver of
+/// 4e-5 beside a facet at 200 mm is taken into it). What is left is that this noise steps by a factor of two where the
+/// largest coordinate of an axis passes a power of two: a turn takes a part over such a step (3,787 faces, 1,468
+/// turned), and with six bounds it is 722 in every copy: a noise estimated without the steps is not built.
 const SLIVER_NOISE: f64 = 2.0;
 /// The noise of the numbers of a text file written with few digits, as a fraction of the step
 /// the digits were rounded to: a corner is off by half a step along each axis and by up to
@@ -120,6 +123,11 @@ pub(crate) struct Regions {
     /// The same for the distance of a vertex of the mesh from the result (the `Deviation:` of the
     /// command line).
     pub reach: f64,
+    /// The most that the curved faces of these regions may add to the volume of the part, or take from
+    /// it, beyond the facets they were found on, in cubic units (see `Brep::chord_volumes`): the faces
+    /// that add the most go back to triangles until they are under it. Unbounded for the search without
+    /// fitting.
+    pub chord_budget: f64,
     /// How far from its surface a corner of a region may lie when it is inside the surface: the
     /// tolerance of the interior, which every corner of a surface that is judged without being
     /// told where it is has to meet.
@@ -130,11 +138,68 @@ pub(crate) struct Regions {
     /// march over the units of a cone, a torus or a sphere (`bands::march_pass`), and `brep` for the
     /// corners and the chords of the faces that end against anything.
     pub boundary_tolerance: f64,
+    /// The base of the cap of a chord ([`precision::chord_base`]): the boundary limit, or the share of the size of
+    /// the part that a corner on an edge may be off its surface if that is more, whatever the position of the part.
+    pub chord_base: f64,
+    /// Whether `brep` caps the chords of the faces it builds by [`chord_base`](Regions::chord_base) or by the
+    /// boundary limit alone, as it did: `brep::build` makes a second build with it off when the wide cap leaves a
+    /// curved face too thin for the uncertainty that the file would declare ([`chords::THIN_DEVIATIONS`]), and keeps
+    /// the build with fewer faces unless that declares more than a share of the size of the part.
+    pub wide_chords: bool,
+    /// The least that the cap of a chord is, in a build without the wide cap: what the file declares anyway (`brep::settle`
+    /// makes a second narrow build with it). Zero for the first.
+    pub chord_floor: f64,
+    /// The `chord_floor` that a second narrow build of an earlier build of these faces (a clone of this one: they share it)
+    /// was kept with, as the bits of an `f64`, zero while there is none: the builds that follow begin with it instead of
+    /// making the first narrow build to find it.
+    pub floor_found: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Whether a chord beyond its cap takes back the units beside it (a flat region or a loose triangle: see
+    /// [`Regions::demote_units`]) and the face keeps the rest, or takes back the whole face, as it did: `brep::build_with`
+    /// judges the first against the second.
+    pub chord_units: bool,
+    /// Whether `brep::place_on` may put a corner that the data cannot tell from one on a line or a ring of contact onto it
+    /// from across the band of the double root (`contact::across_the_band`, `contact::on_contact_ring`), and `brep` takes the
+    /// corners of a chain in the band of a ring where two surfaces touch for the circle that they touch along
+    /// (`contact::tangent_ring`): `brep::made_exact` builds again without it where the corners that moved to follow it raise
+    /// what the file declares.
+    pub bands: bool,
+    /// Whether the faces are counted as `--nurbs` writes them, a patch of loose triangles that share edges being one face
+    /// (see [`crate::analyse_for_nurbs`]): `brep::settle` leaves out the builds that look for fewer faces there, whose
+    /// count of faces (a face for every loose triangle) is not the one that matters.
+    pub patch_faces: bool,
+    /// Whether the search with fitting may be given more work where it was cut off ([`crate::fit::EXTENSION`]); not for the
+    /// faces of `--nurbs`, nor in a search that is not judged against one without the extension (`Solid::brep_chords`).
+    pub extend: bool,
+    /// Whether it was, and found surfaces that the faces kept (set by the search, shared by the clones of these regions as
+    /// `floor_found` is): the file that came of it is judged against the one without (`Solid::brep_chords`).
+    pub extended: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The faces that have given units back for a chord that was off (`brep::build_with` keeps it between its rounds), and
+    /// the most that a chord of such a face may be off its surface from then on: what the file declares without the chords
+    /// of those faces, so that keeping part of a face does not raise it: the lowest of what it was at each round that gave
+    /// units back, since the faces that go back whole in between take their chords out of it (`f64::INFINITY` until then).
+    pub held: Vec<bool>,
+    pub held_to: f64,
+    /// The curved faces (regions, lowest first) that took free units in at a corner limit wider than the boundary one
+    /// (`shapes::absorb_free_units`: the facets that a fitted face leaves loose beside it), and how far a corner of
+    /// such a face may lie off it: `brep::attempt` judges its corners by that limit, not the boundary one.
+    pub wide: Vec<u32>,
+    pub wide_limit: f64,
+    /// The triangles of those units: `solid::build_faces` builds the faces again without them (`demote_units`) and keeps
+    /// the file that has fewer faces, as the faces of the search with fitting are judged against those of the search
+    /// without it.
+    pub wide_units: Vec<u32>,
     /// How far from its surface a corner can lie only because of the rounding of its numbers
     /// (see [`noise`]): what tells noise from geometry, which the tolerance, a multiple of
     /// it, does not.
     pub noise: f64,
+    /// Whether fitting may take a strip of tube along a short arc for a torus ([`crate::strip_tori`]), and the triangles of
+    /// every such torus it found: `None` where it may not. `Solid::brep_all` builds the file again without them where one of
+    /// them is no face of the result.
+    pub thin_tori: Option<Strips>,
 }
+
+/// The triangles of the strips of tube that fitting took for tori (see [`Regions::thin_tori`]).
+pub type Strips = std::sync::Arc<std::sync::Mutex<Vec<Vec<u32>>>>;
 
 impl Regions {
     /// No region at all: every triangle stays a face of its own.
@@ -148,9 +213,25 @@ impl Regions {
             fit: false,
             budget: f64::INFINITY,
             reach: f64::INFINITY,
+            chord_budget: f64::INFINITY,
             tolerance: 0.0,
             boundary_tolerance: 0.0,
+            chord_base: 0.0,
+            wide_chords: false,
+            chord_floor: 0.0,
+            floor_found: Default::default(),
+            chord_units: false,
+            bands: true,
+            patch_faces: false,
+            extend: false,
+            extended: Default::default(),
+            held: Vec::new(),
+            held_to: f64::INFINITY,
+            wide: Vec::new(),
+            wide_limit: 0.0,
+            wide_units: Vec::new(),
             noise: 0.0,
+            thin_tori: None,
         }
     }
 
@@ -192,6 +273,63 @@ impl Regions {
 
     /// Gives up the marked regions: a planar region turns back into free
     /// triangles, a curved surface into the planar regions it was made of.
+    /// Gives back the units of the curved faces that hold `triangles` (the flat region that a triangle was taken from,
+    /// or the triangle alone if it was loose): the rest of each face stays, unless it is left with fewer triangles than
+    /// a surface needs ([`crate::fit::MIN_TRIANGLES`]), when it goes back whole.
+    pub(crate) fn demote_units(&mut self, triangles: &[u32]) {
+        let planar = self.planes.len();
+        let (mut back, mut touched) = (vec![false; planar], vec![false; self.count()]);
+        for &t in triangles {
+            let r = self.region_of[t as usize];
+            if r == FREE || (r as usize) < planar {
+                continue;
+            }
+            touched[r as usize] = true;
+            match self.original[t as usize] {
+                FREE => self.region_of[t as usize] = FREE,
+                o => back[o as usize] = true,
+            }
+        }
+        let mut left = vec![0usize; self.count()];
+        for (t, region) in self.region_of.iter_mut().enumerate() {
+            if *region != FREE && *region as usize >= planar {
+                let o = self.original[t];
+                if o != FREE && back[o as usize] {
+                    *region = o;
+                }
+            }
+            if *region != FREE {
+                left[*region as usize] += 1;
+            }
+        }
+        let gone: Vec<bool> = (0..self.count())
+            .map(|r| touched[r] && left[r] < crate::fit::MIN_TRIANGLES)
+            .collect();
+        self.demote(&gone);
+    }
+
+    /// How many faces the curved faces that gave units back (`held`) have fewer than they would going back whole: each keeps
+    /// its units as one face, so it saves all of them but one.
+    pub(crate) fn units_saved(&self) -> usize {
+        let planar = self.planes.len();
+        let mut units: Vec<std::collections::HashSet<(bool, u32)>> =
+            vec![Default::default(); self.count()];
+        for (t, &r) in self.region_of.iter().enumerate() {
+            if r != FREE
+                && r as usize >= planar
+                && self.held.get(r as usize).copied().unwrap_or(false)
+            {
+                // A loose triangle is a unit of its own, a flat region one for all its triangles.
+                units[r as usize].insert(if self.original[t] == FREE {
+                    (false, t as u32)
+                } else {
+                    (true, self.original[t])
+                });
+            }
+        }
+        units.iter().map(|u| u.len().saturating_sub(1)).sum()
+    }
+
     pub(crate) fn demote(&mut self, bad: &[bool]) {
         let planar = self.planes.len();
         for (t, region) in self.region_of.iter_mut().enumerate() {
@@ -210,20 +348,11 @@ impl Regions {
 /// How far from a plane a corner may lie in this mesh when its numbers are `f32`
 /// numbers that were never rounded further.
 pub(crate) fn tolerance(mesh: &Mesh) -> f64 {
-    let mut largest = 0.0f64;
-    let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
-    for vertex in &mesh.vertices {
-        for axis in 0..3 {
-            let c = f64::from(vertex[axis]);
-            largest = largest.max(c.abs());
-            low[axis] = low[axis].min(c);
-            high[axis] = high[axis].max(c);
-        }
-    }
     if mesh.vertices.is_empty() {
         return 0.0;
     }
-    let size = norm(sub(high, low));
+    let largest = precision::largest_coordinate(&mesh.vertices);
+    let size = precision::diameter(&mesh.vertices);
     (ULPS * f64::from(f32::EPSILON) * largest).min(MAX_FRACTION_OF_SIZE * size)
 }
 
@@ -254,25 +383,20 @@ pub(crate) fn grow(mesh: &Mesh, topology: &Topology) -> Regions {
     grow_at(mesh, topology, tolerance(mesh))
 }
 
-/// The size of the box around the mesh.
-fn size_of(mesh: &Mesh) -> f64 {
-    let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
-    for vertex in &mesh.vertices {
-        for axis in 0..3 {
-            let c = f64::from(vertex[axis]);
-            low[axis] = low[axis].min(c);
-            high[axis] = high[axis].max(c);
-        }
-    }
-    if mesh.vertices.is_empty() {
-        return 0.0;
-    }
-    norm(sub(high, low))
+/// The size of the mesh ([`precision::diameter`]: the same turned or moved, and in any unit).
+pub(crate) fn size_of(mesh: &Mesh) -> f64 {
+    precision::diameter(&mesh.vertices)
 }
 
 /// The planar regions of a mesh with a given tolerance.
 pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regions {
     let count = mesh.triangles.len();
+    let size = if tolerance > 0.0 { size_of(mesh) } else { 0.0 };
+    let boundary = if tolerance > 0.0 {
+        precision::boundary_limit(tolerance, size, mesh.resolution)
+    } else {
+        0.0
+    };
     let mut regions = Regions {
         region_of: vec![FREE; count],
         planes: Vec::new(),
@@ -282,13 +406,29 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
         fit: crate::fit::BY_DEFAULT,
         budget: f64::INFINITY,
         reach: f64::INFINITY,
+        chord_budget: f64::INFINITY,
         tolerance,
-        boundary_tolerance: if tolerance > 0.0 {
-            precision::boundary_limit(tolerance, size_of(mesh), mesh.resolution)
+        boundary_tolerance: boundary,
+        chord_base: if tolerance > 0.0 {
+            precision::chord_base(boundary, size)
         } else {
             0.0
         },
+        wide_chords: true,
+        chord_floor: 0.0,
+        floor_found: Default::default(),
+        chord_units: true,
+        bands: true,
+        patch_faces: false,
+        extend: false,
+        extended: Default::default(),
+        held: Vec::new(),
+        held_to: f64::INFINITY,
+        wide: Vec::new(),
+        wide_limit: 0.0,
+        wide_units: Vec::new(),
         noise: noise(mesh),
+        thin_tori: None,
     };
     if count == 0 || tolerance <= 0.0 {
         return regions;
@@ -345,6 +485,8 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
         stack.clear();
         stack.push(seed);
         let mut refit_at = 2usize;
+        // How many members the moments held when the plane was last fitted to them (none: it is the plane of the seed).
+        let mut fitted_with = 0usize;
 
         for sweep in 0..SWEEPS {
             let mut joined = false;
@@ -370,14 +512,23 @@ pub(crate) fn grow_at(mesh: &Mesh, topology: &Topology, tolerance: f64) -> Regio
                     joined = true;
                     if members.len() >= refit_at {
                         plane = moments.fit(origin, reference);
+                        fitted_with = members.len();
                         refit_at = members.len() + 1 + members.len() / 4;
                     }
                 }
             }
+            // A seed that nothing joined is no region whatever its plane is: it is fitted no more.
+            if members.len() < 2 {
+                break;
+            }
             // Sweep again with the final plane: triangles turned down while the
-            // plane was still rough may fit now.
-            plane = moments.fit(origin, reference);
-            if members.len() < 2 || sweep + 1 == SWEEPS || (sweep > 0 && !joined) {
+            // plane was still rough may fit now. The moments that the plane was last fitted to are these ones when no
+            // triangle has joined since, and the same moments give the same plane.
+            if fitted_with != members.len() {
+                plane = moments.fit(origin, reference);
+                fitted_with = members.len();
+            }
+            if sweep + 1 == SWEEPS || (sweep > 0 && !joined) {
                 break;
             }
             stack.extend(members.iter().copied());
@@ -555,7 +706,7 @@ pub(crate) fn smallest_eigenvector(mut a: [[f64; 3]; 3]) -> [f64; 3] {
 mod tests {
     use super::*;
     use crate::MeshBuilder;
-    use crate::testutil::{cube, rounded_ascii_stl, tilted_cube, voxels};
+    use crate::testutil::{Tri, cube, rounded_ascii_stl, tilted_cube, turn_by, turned, voxels};
 
     fn mesh_of(triangles: &[[[f32; 3]; 3]]) -> Mesh {
         let mut builder = MeshBuilder::new();
@@ -581,6 +732,95 @@ mod tests {
         }
         sizes.sort_unstable();
         sizes
+    }
+
+    /// A closed slab under a top made of `top` (counter-clockwise seen from above): the walls drop from its edge to a flat bottom.
+    fn slab_under(top: &[Tri], bottom: f32) -> Vec<Tri> {
+        let down = |p: [f32; 3]| [p[0], p[1], bottom];
+        let mut slab: Vec<Tri> = top.to_vec();
+        // the bottom, the top turned over
+        slab.extend(top.iter().map(|&[a, b, c]| [down(a), down(c), down(b)]));
+        // the walls, along the edges that only one triangle of the top has, the way round that the top does not go
+        let edges: Vec<([f32; 3], [f32; 3])> = top
+            .iter()
+            .flat_map(|&[a, b, c]| [(a, b), (b, c), (c, a)])
+            .collect();
+        for &(a, b) in &edges {
+            if !edges.contains(&(b, a)) {
+                slab.push([b, a, down(a)]);
+                slab.push([b, down(a), down(b)]);
+            }
+        }
+        slab
+    }
+
+    /// The top of a fan of `n` triangles round a middle corner, whose rim is off the plane by `rim` (a different amount
+    /// at every corner): a region that is flat to the tolerance and that no triangle of is in the plane of another.
+    fn fan_top(n: usize, rim: &[f32]) -> Vec<Tri> {
+        let middle = [0.0f32, 0.0, 0.0];
+        let corner = |k: usize| {
+            let angle = std::f32::consts::TAU * k as f32 / n as f32;
+            [4.0 * angle.cos(), 4.0 * angle.sin(), rim[k % rim.len()]]
+        };
+        (0..n).map(|k| [middle, corner(k), corner(k + 1)]).collect()
+    }
+
+    #[test]
+    fn the_plane_of_a_region_is_the_fit_of_all_its_triangles_however_many_joined_after_the_last_fit_on_the_way()
+     {
+        // The plane is fitted again when a quarter more triangles have joined, and again at the end: a region of five or
+        // of seven has triangles that joined after the last fit on the way, and the plane has to be fitted to them too.
+        // Whatever the size of the part, the way it lies and where it is.
+        let rim = [0.03f32, -0.02, 0.04, -0.035, 0.01, -0.04, 0.025];
+        for n in [3usize, 4, 5, 6, 7, 8, 9, 11] {
+            for scale in [0.1f32, 1.0, 10.0] {
+                for (angles, shift) in [
+                    ([0.0; 3], [0.0; 3]),
+                    ([0.4, -0.7, 1.1], [3.0, -2.0, 5.0]),
+                    ([2.1, 0.3, -0.5], [-20.0, 7.0, 1.0]),
+                ] {
+                    let flat: Vec<Tri> = fan_top(n, &rim.map(|z| z * scale))
+                        .iter()
+                        .map(|t| t.map(|p| [p[0] * scale, p[1] * scale, p[2]]))
+                        .collect();
+                    let moved = shift.map(|x| x * f64::from(scale));
+                    let top = turned(&flat, angles, moved);
+                    let mesh = mesh_of(&turned(&slab_under(&flat, -scale), angles, moved));
+                    let topology = Topology::build(&mesh).expect("a closed slab");
+                    let regions = grow_at(&mesh, &topology, 0.1 * f64::from(scale));
+                    let region = regions.region_of[0];
+                    let which = format!("{n} triangles, x{scale}, turned {angles:?}");
+                    assert_ne!(region, FREE, "{which}");
+                    assert!(
+                        regions.region_of[..n].iter().all(|&r| r == region),
+                        "{which}: one region"
+                    );
+                    // The fit of the moments of all of them, from the first corner of the first.
+                    let origin = top[0][0].map(f64::from);
+                    let mut moments = Moments::default();
+                    for t in &top {
+                        let [a, b, c] = t.map(|p| p.map(f64::from));
+                        moments.add(origin, [a, b, c], norm(cross(sub(b, a), sub(c, a))) / 2.0);
+                    }
+                    let expected = moments.fit(origin, turn_by(angles, [0.0, 0.0, 1.0]));
+                    let plane = regions.planes[region as usize];
+                    for k in 0..3 {
+                        assert!(
+                            (plane.normal[k] - expected.normal[k]).abs() < 1e-9,
+                            "{which}: {:?} against {:?}",
+                            plane.normal,
+                            expected.normal
+                        );
+                    }
+                    assert!(
+                        (plane.offset - expected.offset).abs() < 1e-9 * f64::from(scale),
+                        "{which}: {} against {}",
+                        plane.offset,
+                        expected.offset
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -787,14 +1027,85 @@ mod tests {
         }
     }
 
+    /// A prism over a polygon whose wall facets are columns of `quads` coplanar quads (two triangles each), as an
+    /// exporter that cuts finely writes a round pin: every corner of the wall is on the cylinder.
+    fn prism_of_columns(outline: &[[f64; 2]], height: f64, quads: usize) -> Vec<[[f64; 3]; 3]> {
+        let n = outline.len();
+        let mid = [
+            outline.iter().map(|p| p[0]).sum::<f64>() / n as f64,
+            outline.iter().map(|p| p[1]).sum::<f64>() / n as f64,
+        ];
+        let at = |k: usize, z: f64| [outline[k % n][0], outline[k % n][1], z];
+        let mut triangles = Vec::new();
+        for k in 0..n {
+            triangles.push([[mid[0], mid[1], height], at(k, height), at(k + 1, height)]);
+            triangles.push([[mid[0], mid[1], 0.0], at(k + 1, 0.0), at(k, 0.0)]);
+            for layer in 0..quads {
+                let (low, high) = (
+                    height * layer as f64 / quads as f64,
+                    height * (layer + 1) as f64 / quads as f64,
+                );
+                let (a, b, c, d) = (at(k, high), at(k, low), at(k + 1, low), at(k + 1, high));
+                triangles.push([a, b, c]);
+                triangles.push([a, c, d]);
+            }
+        }
+        // every triangle faces away from the middle of the solid
+        let inside = [mid[0], mid[1], height / 2.0];
+        for t in &mut triangles {
+            let (u, v) = (sub(t[1], t[0]), sub(t[2], t[0]));
+            let from = [0, 1, 2].map(|i| (t[0][i] + t[1][i] + t[2][i]) / 3.0 - inside[i]);
+            if dot(cross(u, v), from) < 0.0 {
+                t.swap(1, 2);
+            }
+        }
+        triangles
+    }
+
+    #[test]
+    fn a_pin_has_a_region_to_a_facet_of_its_wall_at_any_size_and_turned() {
+        // A regular 48-gon of radius 5 (a pin), 12 tall, every facet of the wall a column of 16 or 50 coplanar quads,
+        // at a tenth of the size, as it is and ten times as big, plain and turned about a skew axis and moved (the
+        // numbers of a part in a skew position are rounded to `f32` after the turn): the wall is 48 flat regions and
+        // the two ends 2 more, whatever the noise of the numbers.
+        let pin: Vec<[f64; 2]> = (0..48)
+            .map(|k| {
+                let a = std::f64::consts::TAU * f64::from(k) / 48.0;
+                [5.0 * a.cos(), 5.0 * a.sin()]
+            })
+            .collect();
+        for quads in [16, 50] {
+            for scale in [0.1, 1.0, 10.0] {
+                for (angles, shift) in [
+                    ([0.0; 3], [0.0; 3]),
+                    ([0.4, -0.7, 1.1], [35.0, -20.0, 15.0]),
+                ] {
+                    let part: Vec<Tri> = prism_of_columns(&pin, 12.0, quads)
+                        .iter()
+                        .map(|t| t.map(|v| v.map(|c| (c * scale) as f32)))
+                        .collect();
+                    let part = crate::testutil::turned(&part, angles, shift.map(|c| c * scale));
+                    let (_, regions) = regions_of(&part);
+                    assert_eq!(
+                        regions.planes.len(),
+                        50,
+                        "{quads} quads, x{scale}, turned {angles:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_regions_carry_the_limit_of_the_interior_and_the_wider_one_of_the_boundary() {
-        // A cube of 100 at 100 mm from the origin: a tolerance of 5e-5, a diagonal of 173 mm.
+        // A cube of 100 at 100 mm from the origin: a tolerance of 5e-5, a diagonal of 173 mm. The share of its size
+        // (5.7e-3) is far over 14 tolerances, which are the limit.
+        let diagonal = 100.0 * 3.0f64.sqrt();
         let (mesh, regions) = regions_of(&cube([100.0, 100.0, 100.0], 100.0, false));
         assert_eq!(regions.tolerance, tolerance(&mesh));
-        assert_eq!(regions.boundary_tolerance, 1e-3);
-        // Moved a hundred times further the interior tolerance is two orders larger and the boundary
-        // limit is what it was.
+        assert!((regions.boundary_tolerance - 14.0 * regions.tolerance).abs() < 1e-12);
+        // Moved a hundred times further the interior tolerance is two orders larger, 14 of them are more than the share
+        // of the size, and that is the limit (or the tolerance itself, when that is the larger).
         let far = cube([10_000.0, 100.0, 100.0], 100.0, false);
         let (_, away) = regions_of(&far);
         assert!(
@@ -802,14 +1113,47 @@ mod tests {
             "{}",
             away.tolerance
         );
-        assert_eq!(away.boundary_tolerance, away.tolerance.max(1e-3));
-        // A part of 5 mm has the ceiling of its size, and none of the numbers is wider than the tolerance.
+        assert_eq!(
+            away.boundary_tolerance,
+            away.tolerance.max(3.3e-5 * diagonal)
+        );
+        // A part of 5 mm: 14 of its tolerances, and none of the numbers is wider than the tolerance.
         let (small, tiny) = regions_of(&cube([1.0, 1.0, 1.0], 5.0, false));
-        assert!((tiny.boundary_tolerance - 3e-5 * 5.0 * 3.0f64.sqrt()).abs() < 1e-12);
+        assert!((tiny.boundary_tolerance - 14.0 * tiny.tolerance).abs() < 1e-12);
         assert!(tiny.boundary_tolerance >= tiny.tolerance && tiny.tolerance == tolerance(&small));
         // A region set that nothing was grown for has neither.
         let none = Regions::none(3);
         assert_eq!((none.tolerance, none.boundary_tolerance), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_part_on_the_origin_has_a_tighter_boundary_limit_than_the_same_part_on_the_plate() {
+        // The limit is at most 14 tolerances, and the tolerance is four units in the last place of the largest coordinate:
+        // the cube of 20 centred on the origin has numbers up to 10, so its limit is 14 tolerances of 4.8e-6, and the same
+        // cube 100 mm away has numbers up to 110 and a limit 11 times as wide. That is the behaviour that is meant for a
+        // corner on an edge (the limit follows the noise of the numbers, which the share of the size alone does not: see
+        // `precision.rs`); the cap of the chords of a face that is built is not, because the sag of a chord is the
+        // deflection of the mesh.
+        let (_, origin) = regions_of(&cube([-10.0, -10.0, -10.0], 20.0, false));
+        let (_, plate) = regions_of(&cube([90.0, 90.0, 90.0], 20.0, false));
+        assert!((origin.boundary_tolerance - 14.0 * origin.tolerance).abs() < 1e-12);
+        assert!((plate.boundary_tolerance - 14.0 * plate.tolerance).abs() < 1e-12);
+        let ratio = plate.boundary_tolerance / origin.boundary_tolerance;
+        assert!((10.0..12.0).contains(&ratio), "{ratio}");
+        // ...and both are under the share of the size, 3.3e-5 of 34.6 mm: it is the cap that is the limit.
+        assert!(plate.boundary_tolerance < 3.3e-5 * 20.0 * 3.0f64.sqrt());
+        // The base of the cap of a chord is that share on the origin and on the plate alike.
+        let share = 3.3e-5 * 20.0 * 3.0f64.sqrt();
+        assert!(
+            (origin.chord_base - share).abs() < 1e-12,
+            "{}",
+            origin.chord_base
+        );
+        assert!(
+            (plate.chord_base - share).abs() < 1e-12,
+            "{}",
+            plate.chord_base
+        );
     }
 
     #[test]

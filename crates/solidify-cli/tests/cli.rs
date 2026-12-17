@@ -4,12 +4,43 @@
 
 //! End-to-end tests: run the real `solidify` executable.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::sync::{Mutex, PoisonError};
+
+/// The models database of the tests (`SOLIDIFY_MODELS`), the file that the tests of the core include too.
+#[path = "../../solidify-core/tests/common/mod.rs"]
+mod database;
+
+/// A folder of its own for one test, new and empty at every call: the test finds nothing that an earlier run or
+/// another test left, so the tests can run in parallel and be repeated in the same target folder. A `key` belongs to
+/// one test, a second use of it is refused (two tests in one folder would erase each other's files).
+/// shortcut: two runs of this program at the same time in one target folder still share the folders, give each its own.
+fn own_dir(key: &str) -> PathBuf {
+    static KEYS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let first = KEYS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key.to_string());
+    assert!(first, "two tests use the folder `{key}`");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("own")
+        .join(key);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The path of the file `name` in a folder of its own: `cube.stl` and `cube.obj` do not share the `cube.step` that
+/// `convert` writes next to them.
+fn private(name: &str) -> PathBuf {
+    own_dir(name).join(name)
+}
 
 /// Writes a binary STL with the first `count` triangles of a unit tetrahedron
 /// (4 make the closed solid, volume 1/6) and returns its path. Each test uses its
-/// own file name, so tests can run in parallel.
+/// own file name (see [`private`]).
 fn write_tetrahedron_parts(name: &str, count: usize) -> PathBuf {
     let (o, x, y, z) = (
         [0f32, 0., 0.],
@@ -30,7 +61,7 @@ fn write_tetrahedron_parts(name: &str, count: usize) -> PathBuf {
         }
         bytes.extend_from_slice(&[0u8; 2]);
     }
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let path = private(name);
     std::fs::write(&path, bytes).unwrap();
     path
 }
@@ -61,7 +92,7 @@ fn write_cube(name: &str) -> PathBuf {
             bytes.extend_from_slice(&[0u8; 2]);
         }
     }
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let path = private(name);
     std::fs::write(&path, bytes).unwrap();
     path
 }
@@ -128,7 +159,7 @@ fn write_bump_plate(name: &str) -> PathBuf {
         }
         bytes.extend_from_slice(&[0u8; 2]);
     }
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let path = private(name);
     std::fs::write(&path, bytes).unwrap();
     path
 }
@@ -164,7 +195,7 @@ fn write_hollow_cube(name: &str) -> PathBuf {
         }
         bytes.extend_from_slice(&[0u8; 2]);
     }
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let path = private(name);
     std::fs::write(&path, bytes).unwrap();
     path
 }
@@ -198,7 +229,7 @@ fn write_pin(name: &str, sides: usize) -> PathBuf {
         }
         bytes.extend_from_slice(&[0u8; 2]);
     }
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let path = private(name);
     std::fs::write(&path, bytes).unwrap();
     path
 }
@@ -243,7 +274,7 @@ fn write_revolved(name: &str, profile: &[(f64, f64)], sides: usize) -> PathBuf {
         }
         bytes.extend_from_slice(&[0u8; 2]);
     }
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let path = private(name);
     std::fs::write(&path, bytes).unwrap();
     path
 }
@@ -322,7 +353,7 @@ fn wrong_usage_exits_with_code_two() {
     assert!(text(&out.stderr).contains("--help"));
 }
 
-/// Removes the output of a previous run so the tests can be repeated.
+/// Removes a file that an earlier step of the test wrote, so that a later step can write it again.
 fn fresh(path: &std::path::Path) -> PathBuf {
     let _ = std::fs::remove_file(path);
     path.to_path_buf()
@@ -331,7 +362,7 @@ fn fresh(path: &std::path::Path) -> PathBuf {
 #[test]
 fn convert_writes_a_step_solid_next_to_the_input() {
     let file = write_tetrahedron("convert.stl");
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let out = solidify(&["convert", file.to_str().unwrap()]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(text(&out.stdout).contains("4 triangles, closed solid"));
@@ -345,7 +376,7 @@ fn convert_writes_a_step_solid_next_to_the_input() {
 #[test]
 fn straight_edges_are_polylines_unless_no_compact_is_asked_for_and_it_is_the_same_solid() {
     let file = write_cube("compact.stl");
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let compact = solidify(&["convert", file.to_str().unwrap()]);
     assert!(compact.status.success(), "{}", text(&compact.stderr));
     let small = std::fs::read_to_string(&step).unwrap();
@@ -385,7 +416,7 @@ fn straight_edges_are_polylines_unless_no_compact_is_asked_for_and_it_is_the_sam
 #[test]
 fn nurbs_makes_the_free_top_of_a_plate_one_face_and_is_off_unless_asked_for() {
     let file = write_bump_plate("nurbs-plate.stl");
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let plain = solidify(&["convert", file.to_str().unwrap()]);
     assert!(plain.status.success(), "{}", text(&plain.stderr));
     let before = std::fs::read_to_string(&step).unwrap();
@@ -481,7 +512,6 @@ fn nurbs_is_for_one_model_and_for_convert_only() {
 #[test]
 fn the_deviation_from_the_vertices_is_reported_in_the_chosen_unit() {
     let file = write_tetrahedron("deviation.stl");
-    fresh(&file.with_extension("step"));
     let out = solidify(&["convert", file.to_str().unwrap(), "--unit", "cm"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
@@ -498,7 +528,7 @@ fn the_deviation_from_the_vertices_is_reported_in_the_chosen_unit() {
 #[test]
 fn a_bare_file_argument_behaves_like_convert() {
     let file = write_tetrahedron("bare.stl");
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let out = solidify(&[file.to_str().unwrap()]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(step.exists());
@@ -507,7 +537,7 @@ fn a_bare_file_argument_behaves_like_convert() {
 #[test]
 fn the_unit_is_written_into_the_file_and_announced() {
     let file = write_tetrahedron("unit.stl");
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let out = solidify(&["convert", file.to_str().unwrap(), "--unit", "in"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(
@@ -525,7 +555,7 @@ fn the_unit_is_written_into_the_file_and_announced() {
 #[test]
 fn the_default_unit_is_millimetres_and_is_announced() {
     let file = write_tetrahedron("default_unit.stl");
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let out = solidify(&["convert", file.to_str().unwrap()]);
     assert!(text(&out.stdout).contains("Units: millimetres"));
     assert!(
@@ -545,7 +575,7 @@ fn a_wrong_unit_is_a_usage_error() {
 #[test]
 fn an_existing_output_is_kept_unless_overwrite_is_given() {
     let file = write_tetrahedron("exists.stl");
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     assert!(
         solidify(&["convert", file.to_str().unwrap()])
             .status
@@ -574,7 +604,7 @@ fn an_existing_output_is_kept_unless_overwrite_is_given() {
 #[test]
 fn an_explicit_output_path_is_used() {
     let file = write_tetrahedron("explicit.stl");
-    let target = fresh(&PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("chosen-name.step"));
+    let target = private("chosen-name.step");
     let out = solidify(&[
         "convert",
         file.to_str().unwrap(),
@@ -588,7 +618,7 @@ fn an_explicit_output_path_is_used() {
 #[test]
 fn a_model_with_holes_is_refused_when_repair_is_off_and_writes_nothing() {
     let file = write_tetrahedron_parts("open.stl", 3);
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let out = solidify(&["convert", file.to_str().unwrap(), "--no-repair"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = text(&out.stderr);
@@ -600,7 +630,7 @@ fn a_model_with_holes_is_refused_when_repair_is_off_and_writes_nothing() {
 #[test]
 fn a_model_with_a_hole_is_repaired_by_default_and_says_so() {
     let file = write_tetrahedron_parts("open_repaired.stl", 3);
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let out = solidify(&["convert", file.to_str().unwrap()]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(
@@ -632,9 +662,8 @@ fn info_says_whether_the_model_can_be_exported_and_what_the_repair_would_do() {
 }
 
 #[test]
-fn flat_triangles_become_one_face_unless_triangles_is_asked_for() {
+fn flat_triangles_become_one_face() {
     let file = write_cube("cube.stl");
-    fresh(&file.with_extension("step"));
     let merged = solidify(&["convert", file.to_str().unwrap()]);
     assert!(merged.status.success(), "{}", text(&merged.stderr));
     assert!(
@@ -642,25 +671,12 @@ fn flat_triangles_become_one_face_unless_triangles_is_asked_for() {
         "{}",
         text(&merged.stdout)
     );
-    let faceted = solidify(&[
-        "convert",
-        file.to_str().unwrap(),
-        "--overwrite",
-        "--triangles",
-    ]);
-    assert!(faceted.status.success(), "{}", text(&faceted.stderr));
-    assert!(
-        text(&faceted.stdout).contains("1 solid(s), 12 faces, 18 edges, 8 vertices"),
-        "{}",
-        text(&faceted.stdout)
-    );
 }
 
 #[test]
-fn a_round_pin_becomes_one_cylindrical_face_unless_planar_is_asked_for() {
+fn a_round_pin_becomes_one_cylindrical_face() {
     let file = write_pin("pin.stl", 48);
     let output = file.with_extension("step");
-    fresh(&output);
     let analytic = solidify(&["convert", file.to_str().unwrap()]);
     assert!(analytic.status.success(), "{}", text(&analytic.stderr));
     assert!(
@@ -672,29 +688,10 @@ fn a_round_pin_becomes_one_cylindrical_face_unless_planar_is_asked_for() {
     let step = std::fs::read_to_string(&output).unwrap();
     assert!(step.contains("CYLINDRICAL_SURFACE('',#"), "{step}");
     assert!(step.contains("CIRCLE('',#"), "{step}");
-
-    let planar = solidify(&["convert", file.to_str().unwrap(), "--overwrite", "--planar"]);
-    assert!(planar.status.success(), "{}", text(&planar.stderr));
-    assert!(
-        text(&planar.stdout).contains("50 faces (50 planar)"),
-        "{}",
-        text(&planar.stdout)
-    );
-    let step = std::fs::read_to_string(&output).unwrap();
-    assert!(!step.contains("CYLINDRICAL_SURFACE"), "{step}");
-
-    // `--shapes` recognises the cylinder too, and only leaves it unaligned.
-    let shapes = solidify(&["convert", file.to_str().unwrap(), "--overwrite", "--shapes"]);
-    assert!(shapes.status.success(), "{}", text(&shapes.stderr));
-    assert!(
-        text(&shapes.stdout).contains("3 faces (2 planar, 1 cylindrical)"),
-        "{}",
-        text(&shapes.stdout)
-    );
 }
 
 #[test]
-fn a_chamfered_pin_has_a_cone_and_a_cylinder_unless_planar_is_asked_for() {
+fn a_chamfered_pin_has_a_cone_and_a_cylinder() {
     // A pin of radius 5 and height 12 with a 45 degree chamfer on its rim.
     let file = write_revolved(
         "chamfer.stl",
@@ -702,7 +699,6 @@ fn a_chamfered_pin_has_a_cone_and_a_cylinder_unless_planar_is_asked_for() {
         48,
     );
     let output = file.with_extension("step");
-    fresh(&output);
     let analytic = solidify(&["convert", file.to_str().unwrap()]);
     assert!(analytic.status.success(), "{}", text(&analytic.stderr));
     assert!(
@@ -713,23 +709,12 @@ fn a_chamfered_pin_has_a_cone_and_a_cylinder_unless_planar_is_asked_for() {
     );
     let step = std::fs::read_to_string(&output).unwrap();
     assert!(step.contains("CONICAL_SURFACE('',#"), "{step}");
-
-    let planar = solidify(&["convert", file.to_str().unwrap(), "--overwrite", "--planar"]);
-    assert!(planar.status.success(), "{}", text(&planar.stderr));
-    assert!(
-        !text(&planar.stdout).contains("conical"),
-        "{}",
-        text(&planar.stdout)
-    );
-    let step = std::fs::read_to_string(&output).unwrap();
-    assert!(!step.contains("CONICAL_SURFACE"), "{step}");
 }
 
 #[test]
 fn the_output_is_a_solid_the_size_of_the_model() {
     // The tetrahedron has 4 faces, 6 edges, 4 vertices.
     let file = write_tetrahedron("counts.stl");
-    fresh(&file.with_extension("step"));
     let out = solidify(&["convert", file.to_str().unwrap()]);
     assert!(
         text(&out.stdout).contains("1 solid(s), 4 faces, 6 edges, 4 vertices"),
@@ -853,7 +838,7 @@ fn write_3mf_with_faces(name: &str, unit: &str, objects: usize, kept: usize) -> 
         ("_rels/.rels", rels.as_bytes()),
         ("3D/3dmodel.model", model.as_bytes()),
     ]);
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let path = private(name);
     std::fs::write(&path, bytes).unwrap();
     path
 }
@@ -861,7 +846,7 @@ fn write_3mf_with_faces(name: &str, unit: &str, objects: usize, kept: usize) -> 
 #[test]
 fn a_3mf_is_converted_in_the_unit_it_declares_and_says_so() {
     let file = write_3mf("declared.3mf", "inch", 1);
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let out = solidify(&["convert", file.to_str().unwrap()]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
@@ -889,7 +874,7 @@ fn a_3mf_is_converted_in_the_unit_it_declares_and_says_so() {
 #[test]
 fn the_unit_option_overrides_the_declared_unit_and_the_tool_says_so() {
     let file = write_3mf("override.3mf", "inch", 1);
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let out = solidify(&["convert", file.to_str().unwrap(), "--unit", "mm"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(
@@ -935,7 +920,7 @@ fn info_shows_the_unit_a_file_declares() {
 #[test]
 fn a_3mf_with_several_objects_is_refused_and_writes_nothing() {
     let file = write_3mf("several.3mf", "millimeter", 3);
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let out = solidify(&["convert", file.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = text(&out.stderr);
@@ -949,7 +934,7 @@ fn a_3mf_with_several_objects_is_refused_and_writes_nothing() {
 
 #[test]
 fn a_file_that_is_not_a_3mf_is_refused_with_the_format_in_the_message() {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("broken.3mf");
+    let path = private("broken.3mf");
     std::fs::write(&path, b"this is not a zip file").unwrap();
     let out = solidify(&["convert", path.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(1));
@@ -1016,7 +1001,7 @@ fn write_obj_with_faces(name: &str, objects: usize, kept: usize) -> PathBuf {
             text += "\n";
         }
     }
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let path = private(name);
     std::fs::write(&path, text).unwrap();
     path
 }
@@ -1024,7 +1009,7 @@ fn write_obj_with_faces(name: &str, objects: usize, kept: usize) -> PathBuf {
 #[test]
 fn an_obj_is_converted_and_the_tool_says_it_declares_no_unit() {
     let file = write_obj("cube.obj", 1);
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let out = solidify(&["convert", file.to_str().unwrap()]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
@@ -1072,7 +1057,7 @@ fn info_describes_an_obj() {
 #[test]
 fn an_obj_with_several_objects_is_refused_and_writes_nothing() {
     let file = write_obj("several.obj", 2);
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let out = solidify(&["convert", file.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = text(&out.stderr);
@@ -1086,7 +1071,7 @@ fn an_obj_with_several_objects_is_refused_and_writes_nothing() {
 
 #[test]
 fn a_binary_file_called_obj_is_refused_with_the_format_in_the_message() {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("compiled.obj");
+    let path = private("compiled.obj");
     std::fs::write(&path, [0x64, 0x86, 3, 0, 0, 0, 0, 0]).unwrap();
     let out = solidify(&["convert", path.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(1));
@@ -1100,7 +1085,7 @@ fn a_binary_file_called_obj_is_refused_with_the_format_in_the_message() {
 #[test]
 fn a_3mf_that_is_not_closed_is_repaired_and_keeps_its_declared_unit() {
     let file = write_3mf_with_faces("repair_unit.3mf", "inch", 1, 5);
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let out = solidify(&["convert", file.to_str().unwrap()]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     let stderr = text(&out.stderr);
@@ -1133,7 +1118,7 @@ fn a_3mf_that_is_not_closed_is_repaired_and_keeps_its_declared_unit() {
 #[test]
 fn an_obj_that_is_not_closed_is_repaired_and_the_notice_is_printed() {
     let file = write_obj_with_faces("repair_notice.obj", 1, 5);
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let out = solidify(&["convert", file.to_str().unwrap()]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(
@@ -1220,7 +1205,7 @@ fn write_ply(name: &str, binary: bool, kept: usize) -> PathBuf {
             );
         }
     }
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let path = private(name);
     std::fs::write(&path, bytes).unwrap();
     path
 }
@@ -1229,7 +1214,7 @@ fn write_ply(name: &str, binary: bool, kept: usize) -> PathBuf {
 fn a_ply_in_text_or_binary_is_converted_and_the_tool_says_it_declares_no_unit() {
     for (name, binary) in [("cube_text.ply", false), ("cube_binary.ply", true)] {
         let file = write_ply(name, binary, 6);
-        let step = fresh(&file.with_extension("step"));
+        let step = file.with_extension("step");
         let out = solidify(&["convert", file.to_str().unwrap()]);
         assert!(out.status.success(), "{name}: {}", text(&out.stderr));
         let stdout = text(&out.stdout);
@@ -1256,7 +1241,7 @@ fn a_ply_in_text_or_binary_is_converted_and_the_tool_says_it_declares_no_unit() 
 #[test]
 fn info_describes_a_ply_and_a_ply_that_is_not_closed_is_repaired() {
     let file = write_ply("repair_notice.ply", true, 5);
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let info = text(&solidify(&["info", file.to_str().unwrap()]).stdout);
     assert!(info.contains("(PLY)"), "{info}");
     assert!(
@@ -1276,7 +1261,7 @@ fn info_describes_a_ply_and_a_ply_that_is_not_closed_is_repaired() {
 
 #[test]
 fn a_ply_that_is_a_point_cloud_or_damaged_is_refused_with_the_format_and_the_place() {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cloud.ply");
+    let path = private("cloud.ply");
     std::fs::write(
         &path,
         "ply\nformat ascii 1.0\nelement vertex 2\nproperty float x\nproperty float y\n\
@@ -1313,8 +1298,8 @@ fn read_report(path: &std::path::Path) -> String {
 #[test]
 fn convert_can_write_a_json_report_of_the_faces_it_wrote() {
     let file = write_cube("report_cube.stl");
-    let step = fresh(&file.with_extension("step"));
-    let report = fresh(&file.with_extension("json"));
+    let step = file.with_extension("step");
+    let report = file.with_extension("json");
     let out = solidify(&[
         "convert",
         file.to_str().unwrap(),
@@ -1360,10 +1345,9 @@ fn convert_can_write_a_json_report_of_the_faces_it_wrote() {
 }
 
 #[test]
-fn the_report_is_in_the_unit_that_was_chosen_and_follows_the_face_mode() {
-    let file = write_cube("report_modes.stl");
-    let report = fresh(&file.with_extension("json"));
-    fresh(&file.with_extension("step"));
+fn the_report_is_in_the_unit_that_was_chosen() {
+    let file = write_cube("report_unit.stl");
+    let report = file.with_extension("json");
     let out = solidify(&[
         "convert",
         file.to_str().unwrap(),
@@ -1371,28 +1355,17 @@ fn the_report_is_in_the_unit_that_was_chosen_and_follows_the_face_mode() {
         report.to_str().unwrap(),
         "--unit",
         "in",
-        "--triangles",
     ]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     let json = read_report(&report);
     assert!(json.contains("\"unit\": \"in\""), "{json}");
-    assert!(json.contains("\"mode\": \"triangles\""), "{json}");
-    // Every triangle is a face of its own: one patch of the twelve, no recognised face.
-    assert!(json.contains("\"faces\": [],"), "{json}");
-    assert!(json.contains("\"patches\": 1,"), "{json}");
-    assert!(
-        text(&out.stdout)
-            .contains("0 recognised faces, 12 triangles in 1 patches were not recognised."),
-        "{}",
-        text(&out.stdout)
-    );
+    assert!(json.contains("\"mode\": \"aligned\""), "{json}");
 }
 
 #[test]
 fn a_csv_report_has_a_header_and_a_row_for_every_face() {
     let file = write_pin("report_pin.stl", 48);
-    let report = fresh(&file.with_extension("csv"));
-    fresh(&file.with_extension("step"));
+    let report = file.with_extension("csv");
     let out = solidify(&[
         "convert",
         file.to_str().unwrap(),
@@ -1431,9 +1404,9 @@ fn a_csv_report_has_a_header_and_a_row_for_every_face() {
 #[test]
 fn info_writes_the_same_report_as_convert_without_converting() {
     let file = write_pin("report_info.stl", 48);
-    let step = fresh(&file.with_extension("step"));
-    let from_convert = fresh(&file.with_extension("convert.json"));
-    let from_info = fresh(&file.with_extension("info.json"));
+    let step = file.with_extension("step");
+    let from_convert = file.with_extension("convert.json");
+    let from_info = file.with_extension("info.json");
     let out = solidify(&[
         "convert",
         file.to_str().unwrap(),
@@ -1467,7 +1440,7 @@ fn info_writes_the_same_report_as_convert_without_converting() {
 fn triangles_that_no_face_took_are_the_leftover_patches_of_the_report() {
     // The faces of a tetrahedron are single triangles: nothing to merge.
     let file = write_tetrahedron("report_tetra.stl");
-    let report = fresh(&file.with_extension("json"));
+    let report = file.with_extension("json");
     let out = solidify(&[
         "info",
         file.to_str().unwrap(),
@@ -1501,8 +1474,8 @@ fn triangles_that_no_face_took_are_the_leftover_patches_of_the_report() {
 #[test]
 fn a_report_is_not_written_over_a_file_unless_overwrite_is_given() {
     let file = write_cube("report_exists.stl");
-    let step = fresh(&file.with_extension("step"));
-    let report = fresh(&file.with_extension("json"));
+    let step = file.with_extension("step");
+    let report = file.with_extension("json");
     std::fs::write(&report, "precious").unwrap();
     let out = solidify(&[
         "convert",
@@ -1541,7 +1514,7 @@ fn a_report_is_not_written_over_a_file_unless_overwrite_is_given() {
 #[test]
 fn a_report_never_replaces_the_model_or_the_converted_file() {
     let file = write_cube("report_clash.stl");
-    let step = fresh(&file.with_extension("step"));
+    let step = file.with_extension("step");
     let before = std::fs::read(&file).unwrap();
     let out = solidify(&[
         "convert",
@@ -1586,7 +1559,7 @@ fn a_report_never_replaces_the_model_or_the_converted_file() {
 #[test]
 fn a_model_that_cannot_be_a_solid_gets_no_report_and_says_why() {
     let file = write_tetrahedron_parts("report_open.stl", 3);
-    let report = fresh(&file.with_extension("json"));
+    let report = file.with_extension("json");
     let out = solidify(&[
         "info",
         file.to_str().unwrap(),
@@ -1638,10 +1611,7 @@ fn the_help_describes_the_report() {
 
 /// A fresh, empty folder for one test of the batch mode.
 fn batch_dir(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("batch-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    own_dir(&format!("batch-{name}"))
 }
 
 /// Copies the file `source` into `dir` as `relative` (folders are made).
@@ -1654,6 +1624,12 @@ fn put(dir: &std::path::Path, relative: &str, source: &std::path::Path) -> PathB
 
 fn s(path: &std::path::Path) -> &str {
     path.to_str().unwrap()
+}
+
+/// The text with `/` in the place of the separators of the paths: the program prints the separator of
+/// the system (`rep\a.report.json` on Windows, and `rep\\a.report.json` inside a JSON file).
+fn slashes(text: &str) -> String {
+    text.replace("\\\\", "/").replace('\\', "/")
 }
 
 /// The row of the table (or the line) that mentions `name`, whole.
@@ -2361,10 +2337,14 @@ fn a_batch_writes_a_face_report_per_converted_model_that_is_the_one_made_alone()
 
     // The summary says where each report is, and that there is none where there is none.
     let json = std::fs::read_to_string(dir.join("sum.json")).unwrap();
-    assert_eq!(json.matches("\"face_report\": \"rep/").count(), 5, "{json}");
+    assert_eq!(
+        slashes(&json).matches("\"face_report\": \"rep/").count(),
+        5,
+        "{json}"
+    );
     assert_eq!(json.matches("\"face_report\": null").count(), 2, "{json}");
     assert!(
-        stdout.contains("-> models/a.step, rep/a.report.json"),
+        slashes(&stdout).contains("-> models/a.step, rep/a.report.json"),
         "{stdout}"
     );
 }
@@ -2457,7 +2437,7 @@ fn a_report_that_exists_is_not_replaced_without_overwrite() {
     );
     assert!(row(&stdout, "a.stl").contains("exists"), "{stdout}");
     assert!(
-        row(&stdout, "a.stl").contains("rep/a.report.json already exists"),
+        slashes(row(&stdout, "a.stl")).contains("rep/a.report.json already exists"),
         "{stdout}"
     );
     assert!(dir.join("models/b.step").is_file() && dir.join("rep/b.report.json").is_file());
@@ -2567,7 +2547,7 @@ fn write_tilted_pin_text(name: &str, digits: usize) -> PathBuf {
         text += " endloop\nendfacet\n";
     }
     text += "endsolid pin\n";
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let path = private(name);
     std::fs::write(&path, text).unwrap();
     path
 }
@@ -2667,9 +2647,9 @@ fn a_closed_pipe_does_not_panic_and_does_not_stop_the_work() {
 fn an_error_of_reading_a_file_names_the_file() {
     // A truncated STL, a file with no triangles, an extension that is not a model: the
     // message used to be only "invalid STL file: ...", with nothing to say which file.
-    let truncated = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("names-truncated.stl");
+    let truncated = private("names-truncated.stl");
     std::fs::write(&truncated, vec![0u8; 100]).unwrap();
-    let wrong = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("names-wrong.dxf");
+    let wrong = private("names-wrong.dxf");
     std::fs::write(&wrong, b"x").unwrap();
     for (command, file) in [
         ("convert", &truncated),
@@ -2903,76 +2883,128 @@ fn a_hollow_part_is_one_solid_with_one_void_and_the_command_line_says_so() {
     );
 }
 
-/// The number of faces that a `convert` line says (`1 solid(s), 91 faces (...)`).
+/// The number of faces that a `convert` line says (`1 solid(s), 91 faces (...)`, or `3 solid(s) and 1 void(s), 91 faces`).
 fn faces_said(stdout: &str) -> usize {
     let line = stdout
         .lines()
-        .find(|l| l.contains("solid(s), "))
+        .find(|l| l.contains("solid(s)"))
         .unwrap_or_else(|| panic!("no result line in {stdout}"));
-    let after = &line[line.find("solid(s), ").unwrap() + "solid(s), ".len()..];
-    after
-        .split_whitespace()
+    let before = &line[..line
+        .find(" faces")
+        .unwrap_or_else(|| panic!("no faces in {line}"))];
+    before
+        .rsplit(' ')
         .next()
         .unwrap()
         .parse()
         .unwrap_or_else(|_| panic!("no number of faces in {line}"))
 }
 
+/// The runs of the program on the mesh `file`, in the folder of the test `key`: a conversion, a batch and a conversion
+/// with a report make the same file, and it has the faces that the library makes with fitting. Returns the faces with
+/// fitting and the faces without it (fitting does not always make fewer: it may find more faces on a model).
+fn the_runs_make_the_complete_recognition_with_fitting(file: &str, key: &str) -> (usize, usize) {
+    use solidify_core::{ExportOptions, FaceMode, OutputFormat, export_with_fit};
+    let tmp = own_dir(key);
+    let fitted = tmp.join("fit-on.step");
+    let on = solidify(&["convert", file, "-o", fitted.to_str().unwrap()]);
+    assert!(on.status.success(), "{file}: {}", text(&on.stderr));
+    // The program says the faces that the library makes with fitting, which is its default.
+    let model = solidify_core::load(std::path::Path::new(file)).unwrap();
+    let model = solidify_core::repair(&model).map_or(model, |done| done.model);
+    let options = ExportOptions {
+        overwrite: true,
+        ..ExportOptions::default()
+    };
+    let library = |fit: bool| {
+        let path = tmp.join(format!("library-{fit}.step"));
+        let made = export_with_fit(
+            &model,
+            OutputFormat::Step,
+            &path,
+            &options,
+            FaceMode::Aligned,
+            fit,
+        );
+        made.unwrap().faces
+    };
+    let (with, without) = (library(true), library(false));
+    assert_eq!(faces_said(&text(&on.stdout)), with, "{file}");
+    // A batch and a conversion with a face report make the file that a single conversion does.
+    let many = tmp.join("fit-batch");
+    let batch = solidify(&["convert", file, "--out-dir", many.to_str().unwrap()]);
+    assert!(batch.status.success(), "{}", text(&batch.stderr));
+    let stem = std::path::Path::new(file).file_stem().unwrap();
+    assert_eq!(
+        step_without_time(&many.join(stem).with_extension("step")),
+        step_without_time(&fitted),
+        "{file}: a batch"
+    );
+    let (report, json) = (tmp.join("fit-report.step"), tmp.join("fit-report.json"));
+    let args = ["convert", file, "-o", report.to_str().unwrap()];
+    let with_report = solidify(&[&args[..], &["--report", json.to_str().unwrap()]].concat());
+    assert!(
+        with_report.status.success(),
+        "{}",
+        text(&with_report.stderr)
+    );
+    assert_eq!(
+        step_without_time(&report),
+        step_without_time(&fitted),
+        "{file}: a report"
+    );
+    (with, without)
+}
+
 #[test]
-fn fitting_is_on_by_default_and_no_fit_turns_it_off_for_every_kind_of_run() {
-    let model_g = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../samples/real-world/model-g.stl");
-    let model_g = model_g.to_str().unwrap();
-    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    let (fitted, plain) = (
-        fresh(&tmp.join("fit-on.step")),
-        fresh(&tmp.join("fit-off.step")),
-    );
-    let on = solidify(&["convert", model_g, "-o", fitted.to_str().unwrap()]);
-    assert!(on.status.success(), "{}", text(&on.stderr));
-    let off = solidify(&["convert", model_g, "-o", plain.to_str().unwrap(), "--no-fit"]);
-    assert!(off.status.success(), "{}", text(&off.stderr));
-    // Fitting finds the fillets and chamfers that no circle leads to: fewer faces than without it.
-    let (a, b) = (
-        faces_said(&text(&off.stdout)),
-        faces_said(&text(&on.stdout)),
-    );
-    assert!(b < a, "{b} faces by default against {a} with --no-fit");
-    // `--help` says how to turn it off.
-    assert!(text(&solidify(&["--help"]).stdout).contains("--no-fit "));
-    // A batch and a conversion with a face report take the switch as a single conversion does.
-    let (many, report) = (tmp.join("fit-batch"), tmp.join("fit-report.step"));
-    for (flag, same_as) in [(Some("--no-fit"), &plain), (None, &fitted)] {
-        let _ = std::fs::remove_dir_all(&many);
-        let mut args = vec!["convert", model_g, "--out-dir", many.to_str().unwrap()];
-        args.extend(flag);
-        let batch = solidify(&args);
-        assert!(batch.status.success(), "{}", text(&batch.stderr));
-        assert_eq!(
-            step_without_time(&many.join("model-g.step")),
-            step_without_time(same_as),
-            "a batch, {flag:?}"
+fn every_kind_of_run_makes_the_complete_recognition_with_fitting() {
+    let cube = write_cube("fit-cube.stl");
+    let (with, without) =
+        the_runs_make_the_complete_recognition_with_fitting(cube.to_str().unwrap(), "fit");
+    assert_eq!((with, without), (6, 6));
+}
+
+#[test]
+#[ignore = "converts the models of the database several times"]
+fn every_kind_of_run_makes_the_complete_recognition_with_fitting_on_the_database() {
+    use solidify_core::{load, prepare, repair};
+    let files = database::files(&database::MESHES).unwrap_or_default();
+    let files = database::keep(files, |path| {
+        let model = load(path).map_err(|e| e.to_string())?;
+        let model = repair(&model).map_or(model, |done| done.model);
+        prepare(&model).map(|_| ()).map_err(|e| e.to_string())
+    });
+    let mut lighter = 0;
+    for (k, file) in files.iter().enumerate() {
+        let (with, without) = the_runs_make_the_complete_recognition_with_fitting(
+            file.to_str().unwrap(),
+            &format!("fit-database-{k}"),
         );
-        fresh(&report);
-        let json = fresh(&tmp.join("fit-report.json"));
-        let mut args = vec!["convert", model_g, "-o", report.to_str().unwrap()];
-        args.extend(["--report", json.to_str().unwrap()]);
-        args.extend(flag);
-        let with_report = solidify(&args);
-        assert!(
-            with_report.status.success(),
-            "{}",
-            text(&with_report.stderr)
-        );
-        assert_eq!(
-            step_without_time(&report),
-            step_without_time(same_as),
-            "a report, {flag:?}"
-        );
+        lighter += usize::from(with < without);
     }
-    // `info` says nothing about faces unless it writes the report.
-    let info = solidify(&["info", model_g, "--no-fit"]);
-    assert_eq!(info.status.code(), Some(2));
-    let gone = solidify(&["convert", model_g, "--fit"]);
-    assert_eq!(gone.status.code(), Some(2), "{}", text(&gone.stderr));
+    println!("fitting makes {lighter} of {} models lighter", files.len());
+}
+
+#[test]
+fn the_options_that_asked_for_less_recognition_are_unknown_options() {
+    let file = write_cube("less_recognition.stl");
+    let (file, step) = (file.to_str().unwrap(), file.with_extension("step"));
+    let help = text(&solidify(&["--help"]).stdout);
+    for flag in ["--shapes", "--planar", "--triangles", "--no-fit", "--fit"] {
+        assert!(!help.contains(flag), "{flag} is in the help");
+        for args in [
+            vec!["convert", file, flag],
+            vec!["info", file, "--report", "r.json", flag],
+            vec![file, flag],
+        ] {
+            let out = solidify(&args);
+            assert_eq!(out.status.code(), Some(2), "{args:?}");
+            let stderr = text(&out.stderr);
+            assert!(
+                stderr.contains(&format!("error: unknown option `{flag}`")),
+                "{args:?}: {stderr}"
+            );
+            assert!(!step.exists(), "{args:?} wrote a file");
+        }
+    }
 }

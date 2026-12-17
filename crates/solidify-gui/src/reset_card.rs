@@ -322,7 +322,7 @@ mod tests {
         Rig, card_texts, elided, key_event, rings, scratch_dir, texts, with_model, write_cube,
     };
     use crate::model_colour::Rgb;
-    use crate::settings::{Surfaces, ThemeChoice};
+    use crate::settings::ThemeChoice;
 
     const BIG: Vec2 = Vec2::new(1100.0, 720.0);
     const SMALL: Vec2 = Vec2::new(860.0, 560.0);
@@ -339,8 +339,8 @@ mod tests {
             let mut rig = Rig::new(app, Theme::Dark, size);
             rig.app.set_theme(&rig.ctx, ThemeChoice::Light);
             rig.app.set_language(&rig.ctx, Lang::Italian);
-            rig.app.set_surfaces(Surfaces::Triangles);
             rig.app.model_colour = Some(Rgb::new(61, 108, 240));
+            rig.app.last_save_dir = Some(PathBuf::from("/models/results"));
             rig.app.recent = vec![PathBuf::from("/models/a.stl")];
             rig.app.save_settings();
             rig
@@ -356,8 +356,8 @@ mod tests {
             path.exists()
                 && self.app.theme == ThemeChoice::Light
                 && self.app.lang == Lang::Italian
-                && self.app.surfaces == Surfaces::Triangles
                 && self.app.model_colour == Some(Rgb::new(61, 108, 240))
+                && self.app.last_save_dir == Some(PathBuf::from("/models/results"))
                 && self.app.recent == [PathBuf::from("/models/a.stl")]
         }
 
@@ -367,8 +367,8 @@ mod tests {
             !path.exists()
                 && self.app.theme == ThemeChoice::Dark
                 && self.app.lang == Lang::English
-                && self.app.surfaces == Surfaces::Aligned
                 && self.app.model_colour.is_none()
+                && self.app.last_save_dir.is_none()
                 && self.app.recent.is_empty()
         }
     }

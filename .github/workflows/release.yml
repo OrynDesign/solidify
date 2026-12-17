@@ -1,0 +1,194 @@
+# Copyright (c) 2026 Edoardo Guerra
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms (GPLv3 section 7): see the file NOTICE.
+
+# What the maintainer starts by hand on `main` (Actions > release > Run workflow, branch `main`, after the merge of a pull
+# request whose checks passed): when Cargo.toml has a version with no tag, no release and no draft on GitHub yet, the
+# release: one package for each system (made by the scripts of the repository, which run on a computer too) checked, and a
+# DRAFT release for the tag v<version> that holds them. Nothing is published: the maintainer
+# publishes the draft, which makes the tag at the commit that was built. The checks of ci.yml run first only if the box
+# `checks` is ticked (they were run on the branch before the merge); with no new version it ends at `check`. Nothing
+# starts it on a pull request or a push, and it refuses any branch but `main`. macOS minutes cost ten times those of Linux
+# (the repository is private): macOS is built here only. The artifacts are replaced when a job runs again (`overwrite`), so
+# that Re-run failed jobs works. See doc/releasing.md.
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      checks:
+        description: "Run the checks of ci.yml again on this commit before the packages (about 73 billed minutes); they were run on the branch before the merge"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Two runs for `main` would race for the same release.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Is there a release to make? Asked before any minute of Windows or macOS is spent (the checks do not wait for it).
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # GitHub shows a draft only to a token that can write: this job needs it to see one, and only reads.
+    permissions:
+      contents: write
+    outputs:
+      new: ${{ steps.info.outputs.new }}
+      tag: ${{ steps.info.outputs.tag }}
+      prerelease: ${{ steps.info.outputs.prerelease }}
+      notes: ${{ steps.info.outputs.notes }}
+    steps:
+      - name: Only from main
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "A release is made from main: choose the branch main in Run workflow." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: info
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/release_check.py release | tee -a "$GITHUB_OUTPUT"
+
+  # The checks, on the commit that is built, when the box `checks` is ticked: then a release is made only from green checks.
+  # They wait for `check`, which refuses a branch that is not `main` before a minute is spent on them. Without the box this job
+  # is skipped and the packages go on.
+  ci:
+    needs: check
+    if: ${{ inputs.checks }}
+    uses: ./.github/workflows/ci.yml
+
+  windows:
+    needs: [check, ci]
+    if: ${{ !cancelled() && needs.check.outputs.new == 'true' && needs.ci.result != 'failure' }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1" # the messages of the script come in order with those of cargo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build and pack
+        run: python scripts/package_windows.py
+      - name: Check the package
+        run: python scripts/release_check.py package --run dist/windows/*.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: solidify-windows
+          path: |
+            dist/windows/*.zip
+            dist/windows/*.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  # A program needs the glibc of the machine that built it: the package is built in an AlmaLinux 8 container
+  # (glibc 2.28), so that it runs on RHEL, Alma and Rocky 8 and 9, Debian 10 and later, Ubuntu 20.04 and later
+  # and Fedora, whatever the image of the runner (GitHub retires its old ones). The same steps are in ci.yml
+  # (package-linux): change both.
+  linux:
+    needs: [check, ci]
+    if: ${{ !cancelled() && needs.check.outputs.new == 'true' && needs.ci.result != 'failure' }}
+    runs-on: ubuntu-24.04
+    container: almalinux:8
+    timeout-minutes: 60
+    steps:
+      # git first: the checkout is then a real clone and the window holds the commit it was built from
+      - name: Packages of the container
+        run: dnf install -y git gcc python3 tar gzip xz curl file gawk
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup show active-toolchain || rustup toolchain install
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Build and pack
+        run: scripts/package-linux.sh --max-glibc 2.28
+      - name: Check the package
+        run: python3 scripts/release_check.py package --run dist/linux/*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: solidify-linux
+          path: |
+            dist/linux/*.tar.gz
+            dist/linux/*.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  # Apple silicon runner; the script builds both architectures and joins them (the universal package).
+  macos:
+    needs: [check, ci]
+    if: ${{ !cancelled() && needs.check.outputs.new == 'true' && needs.ci.result != 'failure' }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build and pack
+        run: scripts/package-macos.sh
+      - name: Check the package
+        run: python3 scripts/release_check.py package --run dist/macos/*.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: solidify-macos
+          path: |
+            dist/macos/*.zip
+            dist/macos/*.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  # The draft release. This is the one job that writes to the repository (`check` can write only to see a draft). It
+  # needs every job before it, so a skipped or failed one (no new version, red checks, a package that failed) makes no draft.
+  release:
+    needs: [check, ci, windows, linux, macos]
+    if: ${{ !cancelled() && needs.check.outputs.new == 'true' && needs.ci.result != 'failure' && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: solidify-*
+          merge-multiple: true
+          path: dist
+      - name: Nothing yet for this version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/release_check.py release --require-new
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.check.outputs.tag }}
+          PRERELEASE: ${{ needs.check.outputs.prerelease }}
+          NOTES: ${{ needs.check.outputs.notes }}
+        run: |
+          cd dist
+          sha256sum -c ./*.sha256
+          # no --verify-tag: the tag does not exist, the draft makes it at this commit when it is published
+          flags=(--draft --target "$GITHUB_SHA" --title "Solidify ${TAG#v}")
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          if [ -n "$NOTES" ]; then flags+=(--notes-file "../$NOTES"); else flags+=(--generate-notes); fi
+          gh release create "$TAG" "${flags[@]}" ./*.zip ./*.tar.gz ./*.sha256

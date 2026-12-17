@@ -10,14 +10,14 @@
 //! **What there is.** A view selector (*Model*, *Deviation*, *Shapes*) colours the model
 //! by how far each vertex is from the result, or by the kind of face each triangle became.
 //! Both come from one [`Analysis`] of the model (`solidify_core::analyse`), the same faces
-//! the conversion writes: when the analysis is there for the surfaces setting in use,
+//! the conversion writes: when the analysis is there for the model,
 //! *Convert* writes the file from it ([`Inspection::analysis_for`]), so what is on screen is
 //! what is in the file.
 //!
 //! **When it runs.** Never until a map is chosen. Choosing one starts a worker thread that
 //! recognises the faces and builds everything the drawing needs (the colours, the triangles
 //! by face, the rows of the list); the window shows "Analysing..." and goes on. The result
-//! stays until the model or the Surfaces setting changes, then it is dropped and, if a map is
+//! stays until the model changes, then it is dropped and, if a map is
 //! on, made again. A frame only draws: nothing is computed per frame.
 //!
 //! **Data for the GPU.** The welded vertex buffer of the plain preview cannot give a vertex
@@ -36,6 +36,10 @@ use solidify_core::inspect::Owner;
 use solidify_core::{Analysis, Error, FaceKind, FaceMode, LoadedModel, analyse};
 
 use crate::app::{Failure, spawn};
+
+/// How the window makes faces, on screen and in the file: always the whole recognition (the shapes
+/// aligned; the search by fitting is on in the library by default). The window has no choice of it.
+pub(crate) const FACES: FaceMode = FaceMode::Aligned;
 
 /// How many rows of a group of faces the list keeps, by each of its two orders.
 pub const LIST_ROWS: usize = 200;
@@ -323,7 +327,7 @@ fn work(model: &Arc<LoadedModel>, faces: FaceMode, id: u64) -> Result<Ready, Err
 }
 
 enum State {
-    /// Nothing is made, or what was made is for another model or other surfaces.
+    /// Nothing is made, or what was made is for another model.
     Idle,
     Working {
         receiver: Receiver<Result<Ready, Error>>,
@@ -418,7 +422,7 @@ impl Inspection {
     }
 
     /// Once a frame, before anything is drawn: forgets what is not about the model and the
-    /// surfaces in use any more, starts the worker when a map is chosen and nothing is
+    /// faces asked for any more, starts the worker when a map is chosen and nothing is
     /// there for it, and takes in what the worker has finished. `exportable` says whether
     /// the model can be a solid at all (when it cannot, there are no faces to colour).
     pub fn sync(
@@ -494,7 +498,7 @@ impl Inspection {
         }
     }
 
-    /// The analysis, if it is there for this model and these surfaces: the conversion
+    /// The analysis, if it is there for this model and these faces: the conversion
     /// writes the file from it instead of recognising the faces again.
     pub fn analysis_for(&self, model: &Arc<LoadedModel>, faces: FaceMode) -> Option<Arc<Analysis>> {
         match &self.state {
@@ -622,7 +626,20 @@ pub(crate) mod samples {
 
     /// The cube `[0, size]^3` with a face of two triangles on each side.
     pub(crate) fn cube(name: &str, size: f32) -> Arc<LoadedModel> {
-        let c = |x: f32, y: f32, z: f32| [x * size, y * size, z * size];
+        model_of(name, &cube_triangles(size, 0.0))
+    }
+
+    /// `count` cubes of side 1, two apart along x: six flat faces each, in as many solids.
+    pub(crate) fn cubes(name: &str, count: usize) -> Arc<LoadedModel> {
+        let triangles: Vec<_> = (0..count)
+            .flat_map(|k| cube_triangles(1.0, 2.0 * k as f32))
+            .collect();
+        model_of(name, &triangles)
+    }
+
+    /// The triangles of the cube `[0, size]^3`, moved by `shift` along x.
+    fn cube_triangles(size: f32, shift: f32) -> Vec<[[f32; 3]; 3]> {
+        let c = |x: f32, y: f32, z: f32| [shift + x * size, y * size, z * size];
         let quads = [
             [c(0., 0., 0.), c(0., 1., 0.), c(1., 1., 0.), c(1., 0., 0.)],
             [c(0., 0., 1.), c(1., 0., 1.), c(1., 1., 1.), c(0., 1., 1.)],
@@ -631,11 +648,10 @@ pub(crate) mod samples {
             [c(0., 0., 0.), c(0., 0., 1.), c(0., 1., 1.), c(0., 1., 0.)],
             [c(1., 0., 0.), c(1., 1., 0.), c(1., 1., 1.), c(1., 0., 1.)],
         ];
-        let triangles: Vec<[[f32; 3]; 3]> = quads
+        quads
             .iter()
             .flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
-            .collect();
-        model_of(name, &triangles)
+            .collect()
     }
 
     /// A closed solid of revolution about the z axis (see the profile in `revolution` of the
@@ -1035,8 +1051,8 @@ mod tests {
         settle(&mut inspection, &model, FaceMode::Aligned);
         let analysis = inspection
             .analysis_for(&model, FaceMode::Aligned)
-            .expect("the analysis is there for this model and these surfaces");
-        // Not for other surfaces, nor for another model.
+            .expect("the analysis is there for this model and these faces");
+        // Not for other faces, nor for another model.
         assert!(inspection.analysis_for(&model, FaceMode::Planar).is_none());
         let other = chamfered_pin("reuse_other");
         assert!(inspection.analysis_for(&other, FaceMode::Aligned).is_none());
@@ -1064,7 +1080,7 @@ mod tests {
     }
 
     #[test]
-    fn another_surfaces_setting_makes_the_analysis_again() {
+    fn another_face_mode_makes_the_analysis_again() {
         let model = chamfered_pin("surfaces");
         let mut inspection = chosen(&model, ViewMode::Shapes);
         settle(&mut inspection, &model, FaceMode::Aligned);

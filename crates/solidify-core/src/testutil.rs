@@ -10,6 +10,40 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::validate::{cross, dot, sub};
 use crate::{InputFormat, LoadedModel, MeshBuilder, analyze};
 
+/// The models database (`SOLIDIFY_MODELS`), the file that the integration tests of `tests/` include too.
+#[path = "../tests/common/mod.rs"]
+pub mod database;
+
+/// A model of the database as the exporter takes it: loaded, and repaired when it needs it.
+pub fn database_model(path: &Path) -> LoadedModel {
+    let model = crate::load(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    crate::repair(&model).map_or(model, |done| done.model)
+}
+
+/// The meshes of the database that make a solid as the exporter takes them (a mesh that cannot be read, is open or
+/// encloses no volume is named in a line that says `skipped`: it has no STEP to check), or none.
+pub fn solids() -> Vec<PathBuf> {
+    let files = database::files(&database::MESHES).unwrap_or_default();
+    database::keep(files, |path| {
+        let model = crate::load(path).map_err(|e| e.to_string())?;
+        let model = crate::repair(&model).map_or(model, |done| done.model);
+        crate::solid::prepare(&model)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// What `check` gives, or the message of the panic with which it stops: the independent reader of the tests stops at a face
+/// it cannot read yet and where an edge is off its surface, and a test over the models of the database says that, model
+/// by model, instead of ending at the first one.
+pub fn or_why_it_stops<T>(check: impl FnOnce() -> T + std::panic::UnwindSafe) -> Result<T, String> {
+    std::panic::catch_unwind(check).map_err(|why| {
+        let text = why.downcast_ref::<String>().cloned();
+        text.or_else(|| why.downcast_ref::<&str>().map(|text| (*text).to_string()))
+            .unwrap_or_else(|| "a panic".into())
+    })
+}
+
 /// A triangle given by its three corners.
 pub type Tri = [[f32; 3]; 3];
 
@@ -259,6 +293,72 @@ pub fn revolution(profile: &[(f64, f64)], sides: usize) -> Vec<Tri> {
     triangles
 }
 
+/// A bend of a pipe: the tube of radius `minor` that follows the circle of radius `major` round the z axis for `sweep`
+/// radians (`rows` rows of `sides` quads, two triangles each, round the tube), and goes on straight for `leg` at both ends,
+/// where a flat disc (a fan of `sides` triangles) closes it: one torus sector between two cylinders.
+pub fn pipe_bend(
+    major: f64,
+    minor: f64,
+    sweep: f64,
+    leg: f64,
+    rows: usize,
+    sides: usize,
+) -> Vec<Tri> {
+    // The point `j` of the ring of the tube at `i` of `rows` along the bend, moved `along` the bend's direction there.
+    let at = |i: usize, j: usize, along: f64| -> [f32; 3] {
+        let (u, v) = (
+            sweep * i as f64 / rows as f64,
+            std::f64::consts::TAU * (j % sides) as f64 / sides as f64,
+        );
+        let ring = major + minor * v.cos();
+        [
+            (ring * u.cos() - along * u.sin()) as f32,
+            (ring * u.sin() + along * u.cos()) as f32,
+            (minor * v.sin()) as f32,
+        ]
+    };
+    let mut triangles = Vec::new();
+    // The bend and the two legs are strips between rings: (ring, move) at the start and at the end of each.
+    let strips = [((0, -leg), (0, 0.0)), ((rows, 0.0), (rows, leg))];
+    let mut quads = |(i, along): (usize, f64), (k, onward): (usize, f64)| {
+        for j in 0..sides {
+            let (a, b, c, d) = (
+                at(i, j, along),
+                at(k, j, onward),
+                at(k, j + 1, onward),
+                at(i, j + 1, along),
+            );
+            triangles.push([a, b, c]);
+            triangles.push([a, c, d]);
+        }
+    };
+    for i in 0..rows {
+        quads((i, 0.0), (i + 1, 0.0));
+    }
+    if leg > 0.0 {
+        for (from, to) in strips {
+            quads(from, to);
+        }
+    }
+    for (i, along, first) in [(0, -leg, true), (rows, leg, false)] {
+        let angle = sweep * i as f64 / rows as f64;
+        let centre = [
+            (major * angle.cos() - along * angle.sin()) as f32,
+            (major * angle.sin() + along * angle.cos()) as f32,
+            0.0,
+        ];
+        for j in 0..sides {
+            let (p, q) = (at(i, j, along), at(i, j + 1, along));
+            triangles.push(if first {
+                [centre, p, q]
+            } else {
+                [centre, q, p]
+            });
+        }
+    }
+    triangles
+}
+
 /// `steps + 1` points of an arc of a circle in the profile plane, from one angle to
 /// another (radians).
 pub fn arc(centre: (f64, f64), radius: f64, from: f64, to: f64, steps: usize) -> Vec<(f64, f64)> {
@@ -338,6 +438,51 @@ pub fn slab_with_top_edge(
             at(j, rows.len() - 1),
         ]);
         for row in 0..rows.len() - 1 {
+            let (a, b, c, d) = (at(i, row), at(j, row), at(j, row + 1), at(i, row + 1));
+            triangles.push([a, b, c]);
+            triangles.push([a, c, d]);
+        }
+    }
+    triangles
+}
+
+/// A prism over a regular polygon of `sides` sides about the origin (`radius` to its corners) and `height` tall, its top
+/// edge rounded by `edge` in `steps` facets: every side of it is a cylinder, a strip of `steps` long thin quads, that ends
+/// against the next at a mitre with an axis that turns by a polygon's angle.
+pub fn polygon_with_rounded_top(
+    sides: usize,
+    radius: f64,
+    height: f64,
+    edge: f64,
+    steps: usize,
+) -> Vec<Tri> {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    // The rows of a side: (how far in from the wall, height); a polygon moves in along the bisector of its corner.
+    let rows: Vec<(f64, f64)> = std::iter::once((0.0, 0.0))
+        .chain((0..=steps).map(|j| {
+            let angle = FRAC_PI_2 * j as f64 / steps as f64;
+            (
+                edge * (1.0 - angle.cos()),
+                height - edge + edge * angle.sin(),
+            )
+        }))
+        .collect();
+    let at = |i: usize, row: usize| -> [f32; 3] {
+        let angle = TAU * (i % sides) as f64 / sides as f64;
+        let reach = radius - rows[row].0 / (PI / sides as f64).cos();
+        [
+            (reach * angle.cos()) as f32,
+            (reach * angle.sin()) as f32,
+            rows[row].1 as f32,
+        ]
+    };
+    let top = rows.len() - 1;
+    let mut triangles = Vec::new();
+    for i in 0..sides {
+        let j = i + 1;
+        triangles.push([[0.0, 0.0, 0.0], at(j, 0), at(i, 0)]);
+        triangles.push([[0.0, 0.0, height as f32], at(i, top), at(j, top)]);
+        for row in 0..top {
             let (a, b, c, d) = (at(i, row), at(j, row), at(j, row + 1), at(i, row + 1));
             triangles.push([a, b, c]);
             triangles.push([a, c, d]);
@@ -441,6 +586,68 @@ pub fn rounded_box((width, depth, height): (f64, f64, f64), radius: f64, steps: 
     triangles
 }
 
+/// A block `width` x `depth` x `height` standing on the origin with its four top edges rounded by
+/// `radius`, each in `steps` facets: where two fillets meet at a corner there is a mitre, an
+/// ellipse that the mesh has as a chain of `steps + 1` corners. Every face is a quad of two
+/// triangles.
+pub fn mitre_block((width, depth, height): (f64, f64, f64), radius: f64, steps: usize) -> Vec<Tri> {
+    use std::f64::consts::FRAC_PI_2;
+    // Row `k` of the fillets: inset from the walls, at height `z`.
+    let rows: Vec<(f64, f64)> = (0..=steps)
+        .map(|k| {
+            let angle = FRAC_PI_2 * k as f64 / steps as f64;
+            let inset = radius * (1.0 - angle.sin());
+            let z = height - radius * (1.0 - angle.cos());
+            (inset, z)
+        })
+        .collect();
+    // Corner `c` of row `k`, going round the block: the corners of the mitres.
+    let corner = |k: usize, c: usize| -> [f64; 3] {
+        let (inset, z) = rows[k];
+        let x = if c == 1 || c == 2 {
+            width - inset
+        } else {
+            inset
+        };
+        let y = if c >= 2 { depth - inset } else { inset };
+        [x, y, z]
+    };
+    let mut quads: Vec<[[f64; 3]; 4]> = Vec::new();
+    for k in 0..steps {
+        for c in 0..4 {
+            let next = (c + 1) % 4;
+            let (a, b) = (corner(k, c), corner(k, next));
+            let (e, f) = (corner(k + 1, next), corner(k + 1, c));
+            quads.push([a, b, e, f]);
+        }
+    }
+    quads.push([corner(0, 0), corner(0, 1), corner(0, 2), corner(0, 3)]);
+    for c in 0..4 {
+        let (a, b) = (corner(steps, c), corner(steps, (c + 1) % 4));
+        quads.push([a, b, [b[0], b[1], 0.0], [a[0], a[1], 0.0]]);
+    }
+    quads.push([
+        [0.0, 0.0, 0.0],
+        [width, 0.0, 0.0],
+        [width, depth, 0.0],
+        [0.0, depth, 0.0],
+    ]);
+    let centre = [width / 2.0, depth / 2.0, height / 2.0];
+    let mut triangles = Vec::new();
+    for mut q in quads {
+        let (a, b, c) = (q[0], q[1], q[2]);
+        let n = cross(sub(b, a), sub(c, a));
+        let middle: [f64; 3] = std::array::from_fn(|i| (q[0][i] + q[2][i]) / 2.0 - centre[i]);
+        if dot(n, middle) < 0.0 {
+            q.reverse();
+        }
+        let at = |p: [f64; 3]| p.map(|x| x as f32);
+        triangles.push([at(q[0]), at(q[1]), at(q[2])]);
+        triangles.push([at(q[0]), at(q[2]), at(q[3])]);
+    }
+    triangles
+}
+
 /// `n` points of an ellipse with half-axes `a` (along x) and `b` about `centre`, counter-clockwise
 /// from the angle `phase`: equal steps of the parameter, so the facets are short where it bends.
 pub fn ellipse(n: usize, a: f64, b: f64, centre: [f64; 2], phase: f64) -> Vec<[f32; 2]> {
@@ -453,6 +660,277 @@ pub fn ellipse(n: usize, a: f64, b: f64, centre: [f64; 2], phase: f64) -> Vec<[f
             ]
         })
         .collect()
+}
+
+/// A slab whose right wall is an S: a cylinder of radius `r1` that turns the wall by `turn` radians, then one of radius `r2`
+/// bending the other way that turns it back (tangent to the first where they meet), between straight walls of length `lead`
+/// that continue the S tangentially at both ends. Both arcs are cut in `steps` facets of one angle, as an exporter that
+/// bounds the angle does: the node on the inflection is on the chord that joins its two neighbours, so the last facet of the
+/// first arc and the first of the second lie in one plane. The caps are strips across the slab, one plane each.
+pub fn s_slab(r1: f64, r2: f64, turn: f64, steps: usize, lead: f64, height: f64) -> Vec<Tri> {
+    // The right wall from below, the way up turning by the angle `theta` from the vertical: to the right, then back.
+    let width = r1 + r2;
+    let mut wall: Vec<[f64; 2]> = vec![[width, -lead], [width, 0.0]];
+    let mut at = [width, 0.0];
+    let mut centre = [width + r1, 0.0];
+    for (radius, sign) in [(r1, 1.0), (r2, -1.0)] {
+        if sign < 0.0 {
+            centre = [at[0] - r2 * turn.cos(), at[1] + r2 * turn.sin()];
+        }
+        let from = if sign > 0.0 { 0.0 } else { turn };
+        for k in 1..=steps {
+            let theta = from + sign * turn * k as f64 / steps as f64;
+            at = [
+                centre[0] - sign * radius * theta.cos(),
+                centre[1] + sign * radius * theta.sin(),
+            ];
+            wall.push(at);
+        }
+    }
+    wall.push([at[0], at[1] + lead]);
+    let (z0, z1) = (0.0f32, height as f32);
+    let v = |p: [f64; 2], z: f32| [p[0] as f32, p[1] as f32, z];
+    // The outline counter-clockwise: the right wall up, then the left wall down through a node at every height.
+    let mut outline = wall.clone();
+    outline.extend(wall.iter().rev().map(|p| [0.0, p[1]]));
+    let mut triangles = Vec::new();
+    for i in 0..outline.len() {
+        let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+        triangles.push([v(a, z0), v(b, z0), v(b, z1)]);
+        triangles.push([v(a, z0), v(b, z1), v(a, z1)]);
+    }
+    for pair in wall.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let quad = |z: f32| [v([0.0, a[1]], z), v(a, z), v(b, z), v([0.0, b[1]], z)];
+        let (top, bottom) = (quad(z1), quad(z0));
+        triangles.push([top[0], top[1], top[2]]);
+        triangles.push([top[0], top[2], top[3]]);
+        triangles.push([bottom[0], bottom[2], bottom[1]]);
+        triangles.push([bottom[0], bottom[3], bottom[2]]);
+    }
+    triangles
+}
+
+/// A pin of `radius` and `height` standing on z = 0 with a rectangular window cut into its wall from the side: `columns`
+/// quads go round it, the window is `2 * half` of them wide (about +x) and runs from `low` to `high` up the wall, and the
+/// pocket behind it is `depth` deep from the wall with a flat floor, top, bottom and sides, the way a CAD exporter writes a
+/// slot in a bore or a pin. The wall is a cylinder that goes all round with a hole of four edges, two arcs and two lines.
+pub fn pin_with_window(
+    (radius, height): (f64, f64),
+    (columns, half): (usize, usize),
+    (low, high): (f64, f64),
+    depth: f64,
+) -> Vec<Tri> {
+    let step = std::f64::consts::TAU / columns as f64;
+    // The node at column `i` (taken round, so that the last column meets the first) and height `z`.
+    let at = |i: isize, z: f64| -> [f32; 3] {
+        let angle = i.rem_euclid(columns as isize) as f64 * step;
+        [
+            (radius * angle.cos()) as f32,
+            (radius * angle.sin()) as f32,
+            z as f32,
+        ]
+    };
+    let half = half as isize;
+    let rows = [0.0, low, high, height];
+    let mut triangles = Vec::new();
+    for band in 0..3 {
+        for i in 0..columns as isize {
+            if band == 1
+                && (-half..half).contains(&((i + half).rem_euclid(columns as isize) - half))
+            {
+                continue; // the window
+            }
+            let [a, b] = [rows[band], rows[band + 1]];
+            let quad = [at(i, a), at(i + 1, a), at(i + 1, b), at(i, b)];
+            triangles.push([quad[0], quad[1], quad[2]]);
+            triangles.push([quad[0], quad[2], quad[3]]);
+        }
+    }
+    for i in 0..columns as isize {
+        triangles.push([[0.0, 0.0, 0.0], at(i + 1, 0.0), at(i, 0.0)]);
+        triangles.push([[0.0, 0.0, height as f32], at(i, height), at(i + 1, height)]);
+    }
+    // The pocket, every face turned into it. The window's corners are nodes of the wall, so that the faces share them.
+    let (near, far) = (at(-half, 0.0), at(half, 0.0));
+    let floor = f64::from(near[0]) - depth;
+    for (z, down) in [(high, true), (low, false)] {
+        // the top of the pocket faces down, its bottom up: a fan from one end of the floor over the arc of the wall
+        let ends = [
+            [floor as f32, near[1], z as f32],
+            [floor as f32, far[1], z as f32],
+        ];
+        let mut outline = vec![ends[0]];
+        outline.extend((-half..=half).map(|i| at(i, z)));
+        outline.push(ends[1]);
+        for k in 1..outline.len() - 1 {
+            let t = [outline[0], outline[k], outline[k + 1]];
+            triangles.push(if down { [t[0], t[2], t[1]] } else { t });
+        }
+    }
+    let corner = |x: f32, y: f32, z: f64| [x, y, z as f32];
+    for (y, node, facing) in [(far[1], far, true), (near[1], near, false)] {
+        // the sides of the pocket: the one at +y faces -y, the other +y
+        let (p, q, r, s) = (
+            corner(floor as f32, y, low),
+            corner(node[0], y, low),
+            corner(node[0], y, high),
+            corner(floor as f32, y, high),
+        );
+        triangles.extend(if facing {
+            [[p, q, r], [p, r, s]]
+        } else {
+            [[p, r, q], [p, s, r]]
+        });
+    }
+    let (p, q, r, s) = (
+        corner(floor as f32, near[1], low),
+        corner(floor as f32, far[1], low),
+        corner(floor as f32, far[1], high),
+        corner(floor as f32, near[1], high),
+    );
+    triangles.extend([[p, q, r], [p, r, s]]);
+    triangles
+}
+
+/// A pin of `radius` and `height` standing on z = 0 with a wedge bitten out of its foot: `columns` quads go round it, the
+/// bite is `2 * half` of them wide (about +x) and `bite` high, between two planes through the axis with a flat roof, open
+/// below. The wall is a cylinder that goes all round, its lower edge running up round the bite (an arc, a line, an arc and a
+/// line) and its upper edge a circle: six faces with the roof, the two sides, the top and the base.
+pub fn pin_with_bite(
+    (radius, height): (f64, f64),
+    (columns, half): (usize, usize),
+    bite: f64,
+) -> Vec<Tri> {
+    let step = std::f64::consts::TAU / columns as f64;
+    let at = |i: isize, z: f64| -> [f32; 3] {
+        let angle = i.rem_euclid(columns as isize) as f64 * step;
+        [
+            (radius * angle.cos()) as f32,
+            (radius * angle.sin()) as f32,
+            z as f32,
+        ]
+    };
+    let axis = |z: f64| [0.0, 0.0, z as f32];
+    let half = half as isize;
+    let in_bite =
+        |i: isize| (-half..half).contains(&((i + half).rem_euclid(columns as isize) - half));
+    let mut triangles = Vec::new();
+    for i in 0..columns as isize {
+        for (low, high) in [(0.0, bite), (bite, height)] {
+            if low == 0.0 && in_bite(i) {
+                continue;
+            }
+            let quad = [at(i, low), at(i + 1, low), at(i + 1, high), at(i, high)];
+            triangles.push([quad[0], quad[1], quad[2]]);
+            triangles.push([quad[0], quad[2], quad[3]]);
+        }
+        triangles.push([axis(height), at(i, height), at(i + 1, height)]);
+        // the base, and in the bite its roof: both face down
+        let z = if in_bite(i) { bite } else { 0.0 };
+        triangles.push([axis(z), at(i + 1, z), at(i, z)]);
+    }
+    // the sides of the bite, which face into it: the one at +half has the material on its far side
+    for (sign, end) in [(true, half), (false, -half)] {
+        let (p, q, r, s) = (axis(0.0), at(end, 0.0), at(end, bite), axis(bite));
+        triangles.extend(if sign {
+            [[p, q, r], [p, r, s]]
+        } else {
+            [[p, r, q], [p, s, r]]
+        });
+    }
+    triangles
+}
+
+/// A pin that goes from `radii.0` at z = 0 to `radii.1` at `height` (a cylinder where they are one, a cone where not) with a
+/// wedge bitten out of its foot, about +x, and another out of its head, `apart` columns round from it, like that of
+/// `pin_with_bite`: `columns` quads go round it, each bite is `2 * half` of them wide and `bite` high. The wall goes all round
+/// and its two loops, a circle that runs up round one bite and one that runs down round the other, have no vertex at the same
+/// azimuth: a seam between vertices of the two is a line of the surface at no azimuth. Nine faces with the two roofs, the four
+/// sides, the top and the base.
+pub fn pin_with_two_bites(
+    (radii, height): ((f64, f64), f64),
+    (columns, half, apart): (usize, usize, usize),
+    bite: f64,
+) -> Vec<Tri> {
+    let step = std::f64::consts::TAU / columns as f64;
+    let at = |i: isize, z: f64| -> [f32; 3] {
+        let angle = i.rem_euclid(columns as isize) as f64 * step;
+        let r = radii.0 + (radii.1 - radii.0) * z / height;
+        [(r * angle.cos()) as f32, (r * angle.sin()) as f32, z as f32]
+    };
+    let axis = |z: f64| [0.0, 0.0, z as f32];
+    let (half, apart, top) = (half as isize, apart as isize, height - bite);
+    let in_bite = |i: isize, centre: isize| {
+        (-half..half).contains(&((i - centre + half).rem_euclid(columns as isize) - half))
+    };
+    let mut triangles = Vec::new();
+    for i in 0..columns as isize {
+        for (low, high, gone) in [
+            (0.0, bite, in_bite(i, 0)),
+            (bite, top, false),
+            (top, height, in_bite(i, apart)),
+        ] {
+            if gone {
+                continue;
+            }
+            let quad = [at(i, low), at(i + 1, low), at(i + 1, high), at(i, high)];
+            triangles.push([quad[0], quad[1], quad[2]]);
+            triangles.push([quad[0], quad[2], quad[3]]);
+        }
+        // the head, and in its bite the roof, face up; the base, and in its bite the roof, face down
+        let z = if in_bite(i, apart) { top } else { height };
+        triangles.push([axis(z), at(i, z), at(i + 1, z)]);
+        let z = if in_bite(i, 0) { bite } else { 0.0 };
+        triangles.push([axis(z), at(i + 1, z), at(i, z)]);
+    }
+    // the sides of each bite, which face into it: the one at the far end has the material on its far side
+    for (centre, low, high) in [(0, 0.0, bite), (apart, top, height)] {
+        for (sign, end) in [(true, centre + half), (false, centre - half)] {
+            let (p, q, r, s) = (axis(low), at(end, low), at(end, high), axis(high));
+            triangles.extend(if sign {
+                [[p, q, r], [p, r, s]]
+            } else {
+                [[p, r, q], [p, s, r]]
+            });
+        }
+    }
+    triangles
+}
+
+/// A pin of `radius` and `height` standing on z = 0 with a V notch down its wall at each of `notches` (degrees about the
+/// axis): the mouth `2 * mouth` degrees wide, the bottom `mouth` wide and four fifths of the radius from the axis, the wall
+/// `sides` flat facets between the notches: a pin that is round all but for the notches, in as many pieces as there are.
+pub fn notched_pin(
+    radius: f64,
+    height: f64,
+    sides: u32,
+    (notches, mouth): (&[f64], f64),
+) -> Vec<Tri> {
+    let at = |degrees: f64, r: f64| {
+        let a = degrees.to_radians().rem_euclid(std::f64::consts::TAU);
+        (a, [(r * a.cos()) as f32, (r * a.sin()) as f32])
+    };
+    let mut corners: Vec<(f64, [f32; 2])> = (0..sides)
+        .map(|k| at(360.0 * f64::from(k) / f64::from(sides), radius))
+        .filter(|(a, _)| {
+            !notches.iter().any(|&n| {
+                let apart = (a.to_degrees() - n + 180.0).rem_euclid(360.0) - 180.0;
+                apart.abs() <= mouth
+            })
+        })
+        .collect();
+    for &n in notches {
+        corners.extend([
+            at(n - mouth, radius),
+            at(n - mouth / 2.0, 0.8 * radius),
+            at(n + mouth / 2.0, 0.8 * radius),
+            at(n + mouth, radius),
+        ]);
+    }
+    corners.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let profile: Vec<[f32; 2]> = corners.into_iter().map(|c| c.1).collect();
+    prism(&profile, 0.0, height as f32)
 }
 
 /// A convex profile (counter-clockwise) extruded from `z0` to `z1`: the caps are
@@ -536,17 +1014,35 @@ pub fn square_with_round_hole(
 /// `f32` as an exporter writes them: flat faces and round holes of a part that lies
 /// in any position, with the noise of the numbers.
 pub fn turned(triangles: &[Tri], angles: [f64; 3], shift: [f64; 3]) -> Vec<Tri> {
-    let [(sx, cx), (sy, cy), (sz, cz)] = angles.map(f64::sin_cos);
-    let turn = |p: [f64; 3]| {
-        let (x, y, z) = (p[0], p[1] * cx - p[2] * sx, p[1] * sx + p[2] * cx);
-        let (x, z) = (x * cy + z * sy, -x * sy + z * cy);
-        let (x, y) = (x * cz - y * sz, x * sz + y * cz);
-        [x + shift[0], y + shift[1], z + shift[2]]
-    };
     triangles
         .iter()
-        .map(|t| t.map(|v| turn(v.map(f64::from)).map(|x| x as f32)))
+        .map(|t| {
+            t.map(|v| {
+                let p = turn_by(angles, v.map(f64::from));
+                std::array::from_fn(|i| (p[i] + shift[i]) as f32)
+            })
+        })
         .collect()
+}
+
+/// A point or a direction turned about the origin by three angles (radians, about the x axis, then
+/// the y axis, then the z axis), as [`turned`] turns the triangles of a part, for the numbers of a
+/// surface that goes with them.
+pub fn turn_by(angles: [f64; 3], v: [f64; 3]) -> [f64; 3] {
+    let [(sx, cx), (sy, cy), (sz, cz)] = angles.map(f64::sin_cos);
+    let (x, y, z) = (v[0], v[1] * cx - v[2] * sx, v[1] * sx + v[2] * cx);
+    let (x, z) = (x * cy + z * sy, -x * sy + z * cy);
+    [x * cz - y * sz, x * sz + y * cz, z]
+}
+
+/// The part moved to where a part sits on a printer's plate, a hundred millimetres from the origin on every axis. A
+/// part centred on the origin has numbers so fine that its tolerance (four units in the last place of its largest
+/// coordinate) is a few millionths of its size, and the corners that an exporter puts on an edge, which are off by a
+/// share of the size, are then more than the 14 tolerances that [`crate::precision::boundary_limit`] allows: that
+/// limit follows the position of the part as the noise does (the tests of the corners on an edge are here). The cap
+/// of the chords of a face that is built does not ([`crate::precision::chord_base`]).
+pub fn on_the_plate(triangles: &[Tri]) -> Vec<Tri> {
+    turned(triangles, [0.0; 3], [100.0; 3])
 }
 
 /// The ways in which a mesh found in the wild is not a closed solid, each as a
@@ -698,6 +1194,49 @@ fn face_outwards(triangles: &mut [Tri], inside: [f64; 3]) {
             t.swap(1, 2);
         }
     }
+}
+
+/// A wedge of a cone (a slice of `angle` radians, its apex `2 * radius` above the origin and its foot a circle of
+/// `radius` on z = 0) cut by the plane `z = height + slope * x`, which is no plane square to the axis: the wall is
+/// a cone that ends against the cut along an arc of an ellipse, and against the two straight sides, planes through
+/// the axis, along lines. `steps` facets of the wall along the arc; each is two coplanar triangles.
+pub fn cone_wedge_cut_by_a_tilted_plane(
+    (radius, angle, height): (f64, f64, f64),
+    slope: f64,
+    steps: usize,
+) -> Vec<Tri> {
+    let apex = 2.0 * radius;
+    let p3 = |x: f64, y: f64, z: f64| -> [f32; 3] { [x as f32, y as f32, z as f32] };
+    // The generator of the cone at angle `t` meets the plane at the height where the radius of the cone
+    // at that height, times the slope, reaches it.
+    let rim = |t: f64| {
+        let c = slope * radius * t.cos();
+        let z = (height + c) / (1.0 + c / apex);
+        let rho = radius * (1.0 - z / apex);
+        p3(rho * t.cos(), rho * t.sin(), z)
+    };
+    let foot = |t: f64| p3(radius * t.cos(), radius * t.sin(), 0.0);
+    let (origin, axis_top) = (p3(0.0, 0.0, 0.0), p3(0.0, 0.0, height));
+    let theta = |k: usize| angle * k as f64 / steps as f64;
+    let mut triangles: Vec<Tri> = Vec::new();
+    for k in 0..steps {
+        let (a, b) = (theta(k), theta(k + 1));
+        triangles.push([origin, foot(a), foot(b)]);
+        triangles.push([axis_top, rim(a), rim(b)]);
+        triangles.push([foot(a), foot(b), rim(b)]);
+        triangles.push([foot(a), rim(b), rim(a)]);
+    }
+    for end in [0.0, angle] {
+        triangles.push([origin, foot(end), rim(end)]);
+        triangles.push([origin, rim(end), axis_top]);
+    }
+    let inside = [
+        0.3 * radius * (angle / 2.0).cos(),
+        0.3 * radius * (angle / 2.0).sin(),
+        height / 3.0,
+    ];
+    face_outwards(&mut triangles, inside);
+    triangles
 }
 
 /// A circular sector (a slice of a disc: its two straight sides meet at the origin, its arc
@@ -963,8 +1502,8 @@ pub fn zigzag_corner_with_creased_foot(dims: (f64, f64, f64), steps: (usize, usi
 /// axis by up to `roughness` (a function of their place, so that a corner shared by several triangles
 /// moves once), which keeps the corners of the wall on its cylinder and those of the flat sides in their
 /// planes, and leaves the triangles of the foot with no plane in common: loose triangles, against which
-/// the arc ends in a chain of edges that run up and down (the foot of a bore against the fillet of the
-/// model E of the real-world models).
+/// the arc ends in a chain of edges that run up and down (the foot of a bore against its fillet, as in a part
+/// with thin fillets).
 pub fn zigzag_corner_with_rough_foot(
     dims: (f64, f64, f64),
     steps: (usize, usize),
@@ -990,8 +1529,8 @@ pub fn zigzag_corner_with_rough_foot(
 /// axis (the wall stays on its cylinder), and the skirt is a ruled strip of quads (two coplanar triangles
 /// each, a flat region of two) through one apex, except where the outer corner is moved by 0.04 and
 /// the quads either side of it are made of two loose triangles: the arc of the wall ends at the foot in a
-/// chain of edges against loose triangles and quads, which is what the foot of a bore of the model E of
-/// the real-world models has. `steps` are the points of the arc at the top and at the foot (the rows
+/// chain of edges against loose triangles and quads, which is what the foot of a bore of a part with thin
+/// fillets has. `steps` are the points of the arc at the top and at the foot (the rows
 /// zigzag); the sides are the two planes through the axis, the top is flat.
 pub fn zigzag_wedge_on_a_skirt(
     radius: f64,
@@ -1758,6 +2297,50 @@ pub fn pin_with_cross_hole(
     triangles
 }
 
+/// The pin of `pin_with_window` sliced by the two planes along the axis through the column lines `cut` columns either side of
+/// the window: a slab whose wall is two patches of the cylinder, the one with the window in it as a loop of its own (and the
+/// pocket behind it) and the other whole, two flat sides and two flat ends. `cut` is more than `half`, and the planes are far
+/// enough from the axis that the flat side is no facet of the cylinder (the patches end at least 30 degrees apart).
+pub fn pin_slab_with_window(
+    (radius, height): (f64, f64),
+    (columns, half, cut): (usize, usize, usize),
+    (low, high): (f64, f64),
+    depth: f64,
+) -> Vec<Tri> {
+    let (n, step) = (columns, std::f64::consts::TAU / columns as f64);
+    assert!(cut > half && std::f64::consts::PI - 2.0 * cut as f64 * step > 0.6);
+    let on_pin = |j: usize, z: f64| -> [f32; 3] {
+        let angle = (j % n) as f64 * step;
+        [
+            (radius * angle.cos()) as f32,
+            (radius * angle.sin()) as f32,
+            z as f32,
+        ]
+    };
+    let half_width = radius * (cut as f64 * step).sin();
+    let mut triangles: Vec<Tri> = pin_with_window((radius, height), (n, half), (low, high), depth)
+        .into_iter()
+        .filter(|t| {
+            t.iter()
+                .all(|v| f64::from(v[1]).abs() <= half_width * (1.0 + 1e-4))
+        })
+        .collect();
+    let inside = [0.0, 0.0, height / 2.0];
+    // The two sides: the plane through the column lines on each side of the pin, a flat end to match them at each end.
+    for (a, b) in [(cut, n / 2 - cut), (n / 2 + cut, n - cut)] {
+        for z in [0.0, height] {
+            let centre = [0.0, 0.0, z as f32];
+            triangles.push(face_away([centre, on_pin(a, z), on_pin(b, z)], inside));
+        }
+        for (z0, z1) in [(0.0, low), (low, high), (high, height)] {
+            let [a0, b0, b1, a1] = [on_pin(a, z0), on_pin(b, z0), on_pin(b, z1), on_pin(a, z1)];
+            triangles.push(face_away([a0, b0, b1], inside));
+            triangles.push(face_away([a0, b1, a1], inside));
+        }
+    }
+    triangles
+}
+
 /// A pin of `radius` standing on z = 0 whose top is cut by a plane that is not perpendicular to
 /// its axis: `z = top + slope x`. The wall is `sides` quads, the cap a fan in the cutting plane.
 pub fn slanted_pin(radius: f64, top: f64, slope: f64, sides: usize) -> Vec<Tri> {
@@ -1825,13 +2408,24 @@ pub fn staggered_ring(
     steps: usize,
     heights: &[f64],
 ) -> Vec<Tri> {
+    staggered_ring_phased(outer, hole, steps, heights, &|j| (0.37 * j as f64).fract())
+}
+
+/// [`staggered_ring`] with the phase of row `j` (the shift of its nodes, in steps) given.
+pub fn staggered_ring_phased(
+    outer: &dyn Fn(f64) -> [f64; 2],
+    hole: Option<&dyn Fn(f64) -> [f64; 2]>,
+    steps: usize,
+    heights: &[f64],
+    phase_of: &dyn Fn(usize) -> f64,
+) -> Vec<Tri> {
     let rows_of = |curve: &dyn Fn(f64) -> [f64; 2], steps: usize| -> Vec<Vec<(f64, [f32; 3])>> {
         heights
             .iter()
             .enumerate()
             .map(|(j, &z)| {
                 let end = j == 0 || j == heights.len() - 1;
-                let phase = if end { 0.0 } else { (0.37 * j as f64).fract() };
+                let phase = if end { 0.0 } else { phase_of(j) };
                 curve_row(curve, steps, phase, z)
             })
             .collect()

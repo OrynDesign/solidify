@@ -66,6 +66,13 @@ const MIN_HEIGHT: f64 = 8.0;
 /// the corners of the outline of the flat face it starts from: that curve has only as many
 /// points as the edge was cut in, and is not as good a copy as the wall's own will be.
 const ON_CURVE: f64 = 64.0;
+/// The curve through the corners of a wall misses the ones it leaves out by this share of the sag of the
+/// chord they lie on, at most, where the outline is smooth: a cubic through points of a smooth curve is
+/// off it by a hundredth of that sag or less (0.03 to 1.3% on plates of three outlines meshed at ten
+/// deflections), and a corner of the outline that turns by 8 to 28% of it is a kink. A corner that the curve
+/// misses by more is left out of the wall, as it was, and makes no node. The walls are the same for any
+/// value from 1.5% to 6%.
+const CUBIC_ERROR: f64 = 0.03;
 /// The normal of a triangle of such a wall leans this much from being at right angles to the
 /// axis, at most (the sine: twenty-three degrees; a wall that is a B-spline surface leans by up to
 /// one and a half degrees where the nodes of neighbouring facets are at different heights, and
@@ -129,10 +136,13 @@ pub(crate) fn candidates(cx: &Context, taken: &[bool]) -> Vec<Found> {
             }
             match grow(cx, seed, link, &used, &mut scratch) {
                 Grown::Wall(group) => {
-                    for &m in &group.members {
-                        used[m as usize] = true;
+                    let made = cylinders_or_wall(cx, *group, &used);
+                    for group in &made {
+                        for &m in &group.members {
+                            used[m as usize] = true;
+                        }
                     }
-                    found.push(*group);
+                    found.extend(made);
                     break;
                 }
                 Grown::No(axis) => {
@@ -148,6 +158,15 @@ pub(crate) fn candidates(cx: &Context, taken: &[bool]) -> Vec<Found> {
         }
     }
     found
+}
+
+/// A wall of facets that are arcs of circles is cylinders, whatever the next surface of the outline is meshed like (the strip
+/// search of [`crate::cylinder`] left it when an end was against loose triangles): the cylinders that are in it replace it and
+/// the rest of its facets, the flat chords between the arcs, are left as the faces they have. `used` marks the regions that
+/// have a surface.
+fn cylinders_or_wall(cx: &Context, wall: Found, used: &[bool]) -> Vec<Found> {
+    let arcs = crate::cylinder::arcs_in(cx, &wall.members, used);
+    if arcs.is_empty() { vec![wall] } else { arcs }
 }
 
 /// A stretch of the boundary of a flat face that a free-form wall may follow: consecutive
@@ -437,8 +456,9 @@ fn made_of_arcs(cx: &Context, cap: u32, run: &Run) -> bool {
 /// What came of looking at one piece of what a march found.
 enum Piece {
     Wall(Box<Found>),
-    /// Units whose corners are not on the curve made through the corners of the piece.
-    Off(Vec<u32>),
+    /// Units whose corners are not on the curve made through the corners of the piece, and the
+    /// corners that it misses by little: the nodes to make it through next time.
+    Off(Vec<u32>, Vec<u32>),
     /// Not a wall.
     No,
 }
@@ -583,18 +603,18 @@ fn march(units: &Units, cap: u32, run: &Run, taken: &[bool]) -> Vec<Found> {
     }
 
     // The wall that a piece of what was found is.
-    let wall_of = |piece: &[u32]| -> Piece {
+    let wall_of = |piece: &[u32], nodes: &HashSet<u32>| -> Piece {
         // Its corners along the curve, one every so often: a corner a hair from the one before is
         // left out (the curve through points that close would wobble by the noise of the numbers
         // times how much closer they are than the rest).
         let mut seen: HashSet<u32> = HashSet::new();
-        let mut stations: Vec<(f64, [f64; 3])> = Vec::new();
+        let mut stations: Vec<(f64, [f64; 3], u32)> = Vec::new();
         for &u in piece {
             units.corners(u, |v| {
                 if seen.insert(v)
-                    && let Some(found) = place.get(&v).copied().flatten()
+                    && let Some((t, p)) = place.get(&v).copied().flatten()
                 {
-                    stations.push(found);
+                    stations.push((t, p, v));
                 }
             });
         }
@@ -608,8 +628,9 @@ fn march(units: &Units, cap: u32, run: &Run, taken: &[bool]) -> Vec<Found> {
         // the edge has, which are as many as it needs.
         let gap = (8.0 * tolerance).max(0.1 * median.max(edge_spacing));
         let mut through: Vec<[f64; 3]> = Vec::new();
-        for &(_, p) in &stations {
-            if through.last().is_none_or(|&q| step(q, p) >= gap) {
+        for &(_, p, v) in &stations {
+            let apart = through.last().map(|&q| step(q, p));
+            if apart.is_none_or(|a| a >= gap || (a > STRICT * tolerance && nodes.contains(&v))) {
                 through.push(p);
             }
         }
@@ -656,6 +677,7 @@ fn march(units: &Units, cap: u32, run: &Run, taken: &[bool]) -> Vec<Found> {
                 0.0
             }
         };
+        let mut sag = vec![0.0; m];
         for k in 0..m - 1 {
             let (a, b) = (through[k], through[k + 1]);
             let length = step(a, b);
@@ -683,6 +705,7 @@ fn march(units: &Units, cap: u32, run: &Run, taken: &[bool]) -> Vec<Found> {
             // The sag of a circular arc that turns by `turn_a + turn_b` over its length (a
             // quarter of the sum of the two turns, times the length, over four) and the noise.
             let allowed = length * (turn_a + turn_b) / 4.0 + 16.0 * tolerance;
+            sag[k] = allowed;
             if norm(sub(middle, mid_chord)) > allowed {
                 return Piece::No;
             }
@@ -691,28 +714,45 @@ fn march(units: &Units, cap: u32, run: &Run, taken: &[bool]) -> Vec<Found> {
             &through,
             &|p| norm(sub(p, dense.closest(p).1)),
             tolerance / 4.0,
+            [None; 2],
         ) else {
             return Piece::No;
         };
 
-        // Every corner must be on it: what is not belongs to something else.
-        let mut off: HashMap<u32, bool> = HashMap::new();
+        // Every corner must be on it: what is not belongs to something else. A corner that the
+        // curve misses by less than `ON_CURVE` (the cubic's own error between the corners it passes
+        // through, which even the curve of the march may have as well) is on the wall, and a node.
+        let mut off: HashMap<u32, f64> = HashMap::new();
         let mut leaves: Vec<u32> = Vec::new();
         for &u in piece {
             let mut ok = true;
             units.corners(u, |v| {
-                let bad = *off.entry(v).or_insert_with(|| {
+                let miss = *off.entry(v).or_insert_with(|| {
                     let p = flat_corner(v);
-                    norm(sub(p, profile.closest(p).1)) > STRICT * tolerance
+                    norm(sub(p, profile.closest(p).1))
                 });
-                ok &= !bad;
+                ok &= miss <= STRICT * tolerance;
             });
             if !ok {
                 leaves.push(u);
             }
         }
         if !leaves.is_empty() {
-            return Piece::Off(leaves);
+            let near: Vec<u32> = off
+                .iter()
+                .filter(|&(v, &miss)| {
+                    miss > STRICT * tolerance && miss <= ON_CURVE * tolerance && !nodes.contains(v)
+                })
+                .map(|(&v, _)| v)
+                .collect();
+            let smooth = near.iter().all(|&v| {
+                let p = flat_corner(v);
+                let k = (0..m)
+                    .min_by(|&i, &j| step(through[i], p).total_cmp(&step(through[j], p)))
+                    .unwrap_or(0);
+                off[&v] <= CUBIC_ERROR * sag[k].max(sag[k.saturating_sub(1)])
+            });
+            return Piece::Off(leaves, if smooth { near } else { Vec::new() });
         }
 
         // Where it ends: two heights, whatever the curves there are like.
@@ -826,9 +866,21 @@ fn march(units: &Units, cap: u32, run: &Run, taken: &[bool]) -> Vec<Found> {
             if piece.len() < MIN_FACETS {
                 continue;
             }
-            match wall_of(&piece) {
+            // Made again through the corners that it missed by little, for as long as that leaves fewer
+            // units off.
+            let (mut nodes, mut fewest) = (HashSet::new(), usize::MAX);
+            let wall = loop {
+                match wall_of(&piece, &nodes) {
+                    Piece::Off(units, near) if units.len() < fewest && !near.is_empty() => {
+                        fewest = units.len();
+                        nodes.extend(near);
+                    }
+                    other => break other,
+                }
+            };
+            match wall {
                 Piece::Wall(found) => walls.push(*found),
-                Piece::Off(units) => left.extend(units),
+                Piece::Off(units, _) => left.extend(units),
                 Piece::No => {}
             }
         }
@@ -1231,7 +1283,7 @@ mod tests {
     use crate::MeshBuilder;
     use crate::curved::Kind;
     use crate::planar::grow as grow_planes;
-    use crate::testutil::{Tri, ellipse, holed_prism, polygon, prism};
+    use crate::testutil::{Tri, ellipse, holed_prism, polygon, prism, turned};
     use crate::topology::Topology;
     use std::f64::consts::FRAC_PI_2;
 
@@ -1522,6 +1574,121 @@ mod tests {
         for x in [0.0, 300.0] {
             assert_eq!(oval_with_a_short_tip(x, true), (94, false), "x = {x}");
         }
+    }
+
+    /// How many free-form walls `outline_walls` finds over a plate made of these triangles.
+    fn outline_walls_over(triangles: &[Tri]) -> usize {
+        let mut builder = MeshBuilder::new();
+        for t in triangles {
+            builder.push_triangle(*t);
+        }
+        let mesh = builder.finish();
+        let topology = Topology::build(&mesh).unwrap();
+        let regions = grow_planes(&mesh, &topology);
+        let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+        let cx = crate::cylinder::build_context(
+            &mesh,
+            &topology,
+            &positions,
+            &regions,
+            regions.tolerance,
+        );
+        let mut taken = vec![false; regions.planes.len() + mesh.triangles.len()];
+        outline_walls(&cx, &mut taken).0.len()
+    }
+
+    /// A plate whose outline is the squircle `|x/14|^4 + |y/10|^4 = 1` times `scale`, with rows of
+    /// nodes at heights of their own shifted by a few hundredths of a step against each other, as
+    /// the nodes of a B-spline wall are in the meshes of OpenCASCADE: some corners lie closer to
+    /// another than the gap that the curve is made through, so they are left out of it.
+    fn squircle_plate(steps: usize, scale: f64) -> Vec<Tri> {
+        let squircle = |t: f64| {
+            let (c, s) = (t.cos(), t.sin());
+            [
+                14.0 * scale * c.signum() * c.abs().sqrt(),
+                10.0 * scale * s.signum() * s.abs().sqrt(),
+            ]
+        };
+        let heights = [0.0, 1.3, 2.9, 4.4, 6.0].map(|h| h * scale);
+        let phase = |row: usize| [0.0, 0.05, 0.08, 0.03][row % 4];
+        crate::testutil::staggered_ring_phased(&squircle, None, steps, &heights, &phase)
+    }
+
+    #[test]
+    fn a_corner_that_is_a_kink_of_the_outline_is_left_out_of_the_wall_and_is_no_node_of_it() {
+        // A polygon of 18 or 24 sides on an ellipse of 0.4 by 0.25, 40 up from the origin so that the
+        // tolerance is that of a part of that size: every corner turns by 15 to 20 degrees between
+        // chords a tenth of a millimetre long, and the nodes of the middle rows are a few hundredths
+        // of a chord from them. The curve through the corners misses those nodes by a good share of the
+        // sag of its chords (a kink), not by the small error of a cubic: they must not become nodes, which
+        // would take the whole outline for one smooth wall and lose it (nothing is found), where leaving
+        // them out finds the walls between the corners.
+        for sides in [18usize, 24] {
+            for shift in [0.01, 0.04] {
+                let corners: Vec<[f64; 2]> = (0..sides)
+                    .map(|k| {
+                        let a = std::f64::consts::TAU * k as f64 / sides as f64;
+                        [0.4 * a.cos(), 0.25 * a.sin()]
+                    })
+                    .collect();
+                let polygon = |t: f64| {
+                    let x = (t / std::f64::consts::TAU).rem_euclid(1.0) * sides as f64;
+                    let (i, f) = (x.floor() as usize % sides, x.fract());
+                    let (p, q) = (corners[i], corners[(i + 1) % sides]);
+                    [p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1])]
+                };
+                let heights = [40.0, 40.1, 40.2, 40.3];
+                let plate = crate::testutil::staggered_ring_phased(
+                    &polygon,
+                    None,
+                    sides,
+                    &heights,
+                    &|_| shift,
+                );
+                assert!(
+                    outline_walls_over(&plate) > 0,
+                    "{sides} sides, nodes shifted by {shift} of a step"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn corners_that_the_curve_through_the_others_misses_by_a_few_tolerances_are_nodes_of_it() {
+        // The cubic through the corners a gap apart is off the ones in between by up to a dozen
+        // tolerances where the outline bends fast: those corners are on the wall, and a wall is
+        // not refused (nor its units taken out, leaving holes) for the error of its own curve.
+        for scale in [0.1, 1.0, 10.0] {
+            for steps in [40, 56, 72] {
+                let plate = squircle_plate(steps, scale);
+                let shift = [4.0 * scale, -3.0 * scale, 2.0 * scale];
+                let moved = turned(&plate, [0.3, -0.5, 0.9], shift);
+                for (label, triangles) in [("as made", plate), ("turned", moved)] {
+                    assert_eq!(
+                        outline_walls_over(&triangles),
+                        1,
+                        "x{scale}, {steps} nodes, {label}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_corner_far_from_the_curve_is_not_made_a_node_of_it() {
+        // One node of the wall pushed out by a hundredth of a millimetre (thousands of
+        // tolerances): another surface, which the wall does not take with it.
+        let mut plate = squircle_plate(56, 1.0);
+        let bump = plate
+            .iter()
+            .flatten()
+            .find(|v| v[2] > 1.0 && v[2] < 5.0)
+            .copied()
+            .unwrap();
+        for corner in plate.iter_mut().flatten().filter(|v| **v == bump) {
+            corner[0] += 0.01 * corner[0].signum();
+        }
+        assert_eq!(outline_walls_over(&plate), 0);
     }
 
     #[test]

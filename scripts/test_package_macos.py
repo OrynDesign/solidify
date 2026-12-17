@@ -32,7 +32,15 @@ TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin")
 # Stand-ins for the tools of the Mac. A program that `lipo -create` joined starts with FAT.
 STUBS = {
     "uname": 'echo Darwin\n',
-    "cargo": 'echo "cargo stand-in: $*" >&2\n',
+    # `cargo metadata` (which scripts/make_third_party_notices.py runs) answers a project with no
+    # crates, or fails when STAND_IN_NO_METADATA is set.
+    "cargo": """\
+echo "cargo stand-in: $*" >&2
+if [ "$1" = metadata ]; then
+  [ -z "$STAND_IN_NO_METADATA" ] || exit 1
+  echo '{"packages": [], "workspace_members": [], "resolve": {"nodes": []}}'
+fi
+""",
     "codesign": 'echo "codesign stand-in: $*" >&2\n',
     # `shasum -a 256 FILE` (no sha256sum: a Mac has not got it).
     "shasum": '"$STAND_IN_PYTHON" -c \'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() + "  " + sys.argv[1])\' "$3"\n',
@@ -63,7 +71,7 @@ case "$1" in
       fi ;;
   -l) n=1; [ $fat = yes ] && n=2
       for i in $(seq $n); do
-        printf 'Load command 9\\n      cmd LC_BUILD_VERSION\\n  cmdsize 32\\n platform 1\\n    minos 11.0\\n      sdk 14.2\\n'
+        printf 'Load command 9\\n      cmd LC_BUILD_VERSION\\n  cmdsize 32\\n platform 1\\n    minos %s\\n      sdk 14.2\\n' "${STAND_IN_MINOS:-11.0}"
       done ;;
 esac
 """,
@@ -108,12 +116,14 @@ class PackageScript(unittest.TestCase):
                 (release / program).write_text(f"#!/bin/sh\necho {program} {target}\n", encoding="utf-8")
                 (release / program).chmod(0o755)
 
-    def package(self, arch, extra_library=""):
+    def package(self, arch, extra_library="", no_metadata="", minos=""):
         env = dict(os.environ)
         env["PATH"] = f"{self.work / 'stubs'}{os.pathsep}{env['PATH']}"
         env["CARGO_TARGET_DIR"] = str(self.target_dir)
         env["STAND_IN_PYTHON"] = os.environ.get("PYTHON", "python3")
         env["STAND_IN_EXTRA_LIBRARY"] = extra_library
+        env["STAND_IN_NO_METADATA"] = no_metadata
+        env["STAND_IN_MINOS"] = minos
         out = self.work / f"out-{arch}"
         done = subprocess.run(
             ["bash", str(SCRIPT), "--no-build", "--arch", arch, "--out", str(out)],
@@ -143,6 +153,7 @@ class PackageScript(unittest.TestCase):
             "bin/solidify",
             "LICENSE",
             "NOTICE",
+            "THIRD-PARTY-NOTICES.txt",
             "README.txt",
         ):
             self.assertIn(f"{name}/{part}", names)
@@ -159,6 +170,24 @@ class PackageScript(unittest.TestCase):
         self.assertIn("WITHOUT ANY WARRANTY", readme)
         self.assertIn(repository, readme)
         self.assertNotIn("Apache", readme)
+        self.assertIn("THIRD-PARTY-NOTICES.txt", readme)
+
+    def test_the_third_party_notices_are_in_the_zip_and_hold_the_licences_of_the_fonts(self):
+        done, out = self.package("arm64")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        with zipfile.ZipFile(out / f"solidify-{self.version()}-macos-arm64.zip") as z:
+            notices = z.read(f"solidify-{self.version()}-macos-arm64/THIRD-PARTY-NOTICES.txt").decode("utf-8")
+        self.assertTrue(notices.startswith("THIRD-PARTY NOTICES OF Solidify"), notices[:80])
+        self.assertIn("SIL OPEN FONT LICENSE", notices.upper())
+
+    def test_no_package_is_made_when_the_notices_cannot_be_written(self):
+        # A package without the licence texts that its binaries need is not one to hand out;
+        # and the next try is not refused for the folder of this one.
+        done, out = self.package("arm64", no_metadata="1")
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn("THIRD-PARTY-NOTICES.txt", done.stdout)
+        self.assertFalse(list(out.glob("*.zip")), "a package was made without the notices")
+        self.assertEqual([p.name for p in out.glob("solidify-*")], [])
 
     def test_the_help_is_the_comment_at_the_top_of_the_script(self):
         done = subprocess.run(
@@ -200,6 +229,16 @@ class PackageScript(unittest.TestCase):
                     done.stdout,
                 )
                 self.assertFalse(list(out.glob("*.zip")), "a package was made of a program that links to a Homebrew library")
+
+    def test_a_slice_built_for_another_macos_than_the_asked_one_is_refused(self):
+        # Both architectures must say 11.0 (the variable of the script), or the file would run on
+        # fewer Macs than Info.plist promises (the Intel default of rustc is 10.12).
+        for arch in ("arm64", "universal"):
+            with self.subTest(arch=arch):
+                done, out = self.package(arch, minos="10.12")
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertIn("built for macOS 10.12, not 11.0", done.stdout)
+                self.assertFalse(list(out.glob("*.zip")), "a package was made of a program built for another macOS")
 
     def test_a_run_that_fails_leaves_nothing_in_the_way_of_the_next_one(self):
         # The first run on a real Mac is the one most likely to stop half way (a tool that

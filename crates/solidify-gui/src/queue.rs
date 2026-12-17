@@ -34,7 +34,7 @@ use crate::app::{App, ConvertState, LoadState, Notice, file_name};
 use crate::dialogs::{Job, Kind};
 use crate::drop::{DropKind, classify, unit_after_reading};
 use crate::i18n::Msg;
-use crate::settings::Surfaces;
+use crate::inspect::FACES;
 
 /// Why a row is not converted, from the start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,8 +157,6 @@ enum Phase {
 pub(crate) struct Settings {
     /// The unit of the models that declare none.
     pub(crate) unit: LengthUnit,
-    /// How the faces are made.
-    pub(crate) surfaces: Surfaces,
 }
 
 /// How the rows ended, in numbers.
@@ -288,7 +286,7 @@ impl Queue {
             .collect();
         let options = Options {
             unit: Some(settings.unit),
-            faces: settings.surfaces.mode(),
+            faces: FACES,
             repair: true,
             overwrite: self.overwrite,
             ..Options::default()
@@ -508,10 +506,7 @@ impl App {
 
     /// *Convert all*.
     pub(crate) fn start_queue(&mut self, ctx: &egui::Context) {
-        let settings = Settings {
-            unit: self.unit,
-            surfaces: self.surfaces,
-        };
+        let settings = Settings { unit: self.unit };
         if let Some(queue) = &mut self.queue {
             let ctx = ctx.clone();
             queue.start(settings, Arc::new(move || ctx.request_repaint()));
@@ -534,7 +529,7 @@ impl App {
             return;
         };
         let mut dialog = rfd::FileDialog::new().set_title(self.lang.t(Msg::QueueFolderDialogTitle));
-        if let Some(folder) = queue.destination_hint().filter(|d| d.is_dir()) {
+        if let Some(folder) = self.results_dialog_start(queue.destination_hint()) {
             dialog = dialog.set_directory(folder);
         }
         self.begin_dialog(ctx, Kind::Destination, Job::Folder(dialog));
@@ -545,7 +540,8 @@ impl App {
         if let Some(queue) = &mut self.queue
             && queue.is_ready()
         {
-            queue.destination = Some(folder);
+            queue.destination = Some(folder.clone());
+            self.remember_save_dir(Some(&folder));
         }
     }
 }
@@ -647,7 +643,6 @@ mod tests {
     fn settings() -> Settings {
         Settings {
             unit: LengthUnit::Millimetre,
-            surfaces: Surfaces::default(),
         }
     }
 
@@ -817,15 +812,14 @@ mod tests {
     #[test]
     fn the_queue_follows_the_default_of_the_library_for_fitting() {
         use solidify_core::{ExportOptions, FaceMode, OutputFormat, export_with, export_with_fit};
-        // A real model that fitting makes lighter: 76 faces with it, 91 without.
-        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../samples/real-world/model-g.stl");
+        // The queue makes the faces that the library makes by default, which are no more than without fitting
+        // (the same on a cube: the model that fitting makes lighter is the library's own test).
         let dir = Dir::new();
-        let file = dir.file("model-g.stl", &std::fs::read(sample).unwrap());
+        let file = dir.file("part.stl", &stl_cube());
         let mut queue = Queue::new(rows(std::slice::from_ref(&file)));
         queue.start(settings(), quiet());
         finish(&mut queue);
-        let State::Done(result) = state_of(&queue, "model-g.stl") else {
+        let State::Done(result) = state_of(&queue, "part.stl") else {
             panic!("not done");
         };
         let faces = result.report.as_ref().expect("converted").faces;
@@ -852,7 +846,7 @@ mod tests {
             false,
         );
         let without = without.unwrap().faces;
-        assert!(faces < without, "{faces} faces against {without}");
+        assert!(faces <= without, "{faces} faces against {without}");
     }
 
     #[test]
@@ -863,7 +857,6 @@ mod tests {
         queue.start(
             Settings {
                 unit: LengthUnit::Inch,
-                surfaces: Surfaces::Triangles,
             },
             quiet(),
         );
@@ -872,8 +865,8 @@ mod tests {
             panic!("not done");
         };
         assert_eq!(result.unit.map(|(unit, _)| unit), Some(LengthUnit::Inch));
-        // The surfaces of the window apply: one face per triangle.
-        assert_eq!(result.report.as_ref().map(|r| r.faces), Some(12));
+        // The faces of the window: the six flat faces of the cube.
+        assert_eq!(result.report.as_ref().map(|r| r.faces), Some(6));
         let step = std::fs::read_to_string(dir.at("a.step")).unwrap();
         assert!(step.contains("INCH"));
     }
@@ -1044,6 +1037,50 @@ mod tests {
         );
         let counts = queue.counts();
         assert_eq!((counts.ended, counts.refused), (2, 2));
+    }
+
+    #[test]
+    fn the_folder_chosen_for_the_results_is_where_the_next_queue_starts_too() {
+        use crate::dialogs::Outcome;
+        let dir = Dir::new();
+        let a = dir.file("a/a.stl", &stl_cube());
+        let b = dir.file("b/b.stl", &stl_cube());
+        let (out, other) = (dir.at("out"), dir.at("other"));
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let file = dir.at("config/settings.txt");
+        let ctx = egui::Context::default();
+        let mut app = App {
+            queue: Some(Queue::new(rows(&[a]))),
+            settings_path: Some(file.clone()),
+            ..App::default()
+        };
+        // Where the dialog of the folder starts, as `pick_destination` asks for it.
+        let start = |app: &App| app.results_dialog_start(app.queue.as_ref()?.destination_hint());
+        let saved = || crate::settings::Settings::load_from(&file).last_save_dir;
+
+        // Nothing chosen yet: the folder of the first model.
+        assert_eq!(start(&app), Some(dir.at("a")));
+        // A cancelled dialog changes nothing; a folder chosen is remembered, on disk too.
+        app.dialog_done(&ctx, Kind::Destination, Outcome::Path(None));
+        assert_eq!((start(&app), saved()), (Some(dir.at("a")), None));
+        app.dialog_done(&ctx, Kind::Destination, Outcome::Path(Some(out.clone())));
+        assert_eq!(
+            (start(&app), saved()),
+            (Some(out.clone()), Some(out.clone()))
+        );
+        // A new queue, with models from elsewhere, starts there and not in their folder; so does
+        // the queue after its own choice was cleared (back to the results beside the models).
+        app.queue = Some(Queue::new(rows(&[b])));
+        assert!(app.queue.as_ref().unwrap().destination.is_none());
+        assert_eq!(start(&app), Some(out.clone()));
+        // The folder cannot be changed while the batch runs, and then nothing is remembered.
+        app.queue
+            .as_mut()
+            .unwrap()
+            .force(Force::Running { cancelling: false });
+        app.dialog_done(&ctx, Kind::Destination, Outcome::Path(Some(other)));
+        assert_eq!((start(&app), saved()), (Some(out.clone()), Some(out)));
     }
 
     #[test]

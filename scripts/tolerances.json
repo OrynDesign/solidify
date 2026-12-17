@@ -1,0 +1,94 @@
+{
+ "format": "solidify-tolerances",
+ "version": 1,
+ "tolerances": {
+  "volume_area_planar": {
+   "value": 1e-5,
+   "why": "relative difference of the volume and of the area from the mesh's when every face is a plane: the result is made of the planes of the mesh and 1e-5 is the noise of its f32 numbers (verify_step.size_limit)"
+  },
+  "volume_area_curved": {
+   "value": 1e-3,
+   "why": "the same with a curved face: room for the chord error, a true cylinder or sphere is rounder than the facets of the mesh it was recognised on; a circle of N segments has less area than the circle by 2 pi^2 / (3 N^2), 1e-3 at 80 segments (verify_step.size_limit)"
+  },
+  "noise_ulps": {
+   "value": 2,
+   "why": "the box of the result may differ from the box of the mesh, and a vertex of the mesh may be beyond the uncertainty that the file declares, by this many units in the last place of an f32 at the largest coordinate of the mesh: the file holds the round decimal, the mesh the nearest f32 (verify_step.NOISE_ULPS)"
+  },
+  "box_relative_floor": {
+   "value": 1.5e-7,
+   "why": "never less than this share of the largest coordinate, which is all that a model near the origin needs (25.4 in the file, 25.3999996 in the f32 mesh); 1.5e-7 is the rounding of a decimal to f32 (verify_step.box_tolerance)"
+  },
+  "box_absolute_floor_mm": {
+   "value": 1e-9,
+   "why": "added to the relative floor so that a model at the origin has a box tolerance above zero (verify_step.box_tolerance)"
+  },
+  "box_curved_sagitta": {
+   "value": 0.00125,
+   "why": "with curved faces the box also gets this share of the largest radius: the sagitta of a facet of 0.1 radian, the usual angular deflection of an exporter, (1 - cos(0.05)) (verify_step.box_tolerance)"
+  },
+  "distance_claim_slack_mm": {
+   "value": 1e-6,
+   "why": "the largest distance of a vertex of the mesh from the faces, measured here, may exceed the larger of what the program prints (`Deviation:`) and what the file declares (its uncertainty) by this much: the rounding of the numbers it prints (check_distance --slack)"
+  },
+  "distance_max_vertices": {
+   "value": 3000,
+   "why": "vertices of the mesh measured against the faces (a random sample, the same every run; 0 = all): the measured largest distance is a lower bound of the true one, so the verdict can only fail, never wrongly pass on what it saw (check_distance --max-vertices)"
+  },
+  "distance_margin_mm": {
+   "value": 0.05,
+   "why": "a vertex is first measured against the faces whose box, grown by this, holds it: exact whenever the distance is shorter than the margin, a search over all faces otherwise (check_distance --margin)"
+  },
+  "distance_budget_s": {
+   "value": 900,
+   "why": "time for the measure of the vertices of one file; the run stops early and says how many it measured (check_distance --budget)"
+  },
+  "declared_ceiling_of_diagonal": {
+   "value": 3e-4,
+   "why": "the uncertainty that the file declares and the largest deviation that the program claims stay under this share of the diagonal of the model, in the default mode (a ceiling that follows the size of the part; check_golden.py rule d)"
+  },
+  "fidelity_fit": {
+   "value": 2.0,
+   "why": "x the residual of a face at the corners of the mesh it owns: the surface is fitted to them, and between two corners it may be as far as they are (check_fidelity.FIT)"
+  },
+  "fidelity_declared": {
+   "value": 0.25,
+   "why": "x the uncertainty the file declares, which Solidify sets at four times the largest distance of a corner from its surfaces (check_fidelity.DECLARED)"
+  },
+  "fidelity_sag": {
+   "value": 2.0,
+   "why": "x the sag of the triangles nearest to a point: a smooth surface through their corners bulges out of the facets; exact for a circle, a hair under for a sphere (check_fidelity.SAG)"
+  },
+  "fidelity_tess": {
+   "value": 1.0,
+   "why": "x the deflection of the tessellation of the face: the points of the mesh are compared with its chords, which lie inside the surface by that much (check_fidelity.TESS)"
+  },
+  "fidelity_noise": {
+   "value": 1.0,
+   "why": "x the noise of the f32 numbers of the mesh at its largest coordinate (check_fidelity.NOISE)"
+  },
+  "fidelity_fit_quantile": {
+   "value": 1.0,
+   "why": "the residual of a face is this share of its corners' distances, from the nearest (0) to the farthest (1) (check_fidelity.FIT_QUANTILE)"
+  },
+  "fidelity_box_sag": {
+   "value": 1.5,
+   "why": "a point of a face that passes the samples may be beyond the box of the mesh by this x the sagitta of the nearest triangle: the chord of a facet on a circle (check_fidelity.BOX_SAG)"
+  },
+  "fidelity_corner": {
+   "value": 8.0,
+   "why": "no corner of the mesh may be farther than this x the larger of the declared uncertainty and 16 units of f32 noise from the face that owns it (check_fidelity.CORNER)"
+  },
+  "truth_min_recovered": {
+   "value": {"fine": 0.9, "medium": 0.5, "other": 0.5},
+   "why": "the share of the true faces of a CAD part that the result has again (truth_bench.py: the same surface to a thousandth of the diagonal and one degree, an area within 10%), by the quality of the mesh (a label of the model, or the quality it was made at); the reference program has all of them on the fine meshes of the starter database and 14 parts of 15 at medium, so 0.9 and 0.5 flag a recognition that is lost, not one that was never there"
+  },
+  "informational_qualities": {
+   "value": ["coarse"],
+   "why": "the meshes with one of these labels are judged on their file and structure (convert, read, valid, solids, voids, surfaces); what they say of box, volume, area, distance, declared, fidelity and the faces recovered is information: a coarse mesh (the facets turn by 0.5 radian) is the limit of what it can say, the true surface lies off its facets by the chord error, 2 pi^2 / (3 N^2) of the area, 1e-2 at 25 segments, where the limits (1e-3, at 80 segments) are not meant to hold"
+  },
+  "convert_timeout_s": {
+   "value": 900,
+   "why": "seconds for one conversion; a conversion that takes longer is a FAIL, not a hang of the whole run"
+  }
+ }
+}

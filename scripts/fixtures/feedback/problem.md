@@ -1,7 +1,7 @@
 <details><summary>Solidify report data</summary>
 
 ```solidify-report
-report-format: 1
+report-format: 2
 kind: problem
 input: stl
 output: step
@@ -9,7 +9,6 @@ system: Windows 11 Pro 23H2 (build 22631.4460), x86_64
 os: windows
 solidify: 0.1.0 (ab12cd3)
 language: it
-surfaces: aligned
 unit: mm
 triangles: 2092
 faces: 60
@@ -34,7 +33,6 @@ Second line.
 
 ### Technical details
 
-- Surfaces: Recognise and align shapes (aligned)
 - Unit: mm (chosen)
 - Model: binary STL, triangles 2092, vertices 1046, shells 1, closed yes, consistently oriented yes
 - Last result: faces 60 (flat 39, cylindrical 7, conical 14), single triangles 0, solids 1, deviation up to 6.8e-5 mm (mean 1.2e-5 mm), file 22.1 KB

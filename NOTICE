@@ -45,15 +45,14 @@ gives you, and nothing depends on it.
 
 Third-party material
 
-  - The models in `samples/` (the files in `samples/real-world/`) were made by other people
-    and come from public sites. They are kept only as test inputs, each one stays under the
-    licence of its author, and they are NOT covered by the GNU General Public License. See
-    `samples/real-world/README.md`.
   - The fonts embedded in the window (Open Sans, Noto Sans SC and Noto Sans JP, and the
     fonts of the egui toolkit) keep their own licences; the licence texts of the first
     three are in `crates/solidify-gui/assets/fonts/`.
   - The Rust crates that Solidify is built with keep their own licences (see
     `doc/licensing.md`).
+  - The file `THIRD-PARTY-NOTICES.txt`, which comes with every package of the program next to
+    this file, holds the licence texts and the copyright lines of the fonts and of the Rust
+    crates that are inside the program (`scripts/make_third_party_notices.py` writes it).
   - The STEP files that Solidify writes carry no copyright and no owner.
 
 

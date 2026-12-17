@@ -40,7 +40,7 @@ use std::collections::{HashMap, HashSet};
 use crate::Mesh;
 use crate::brep::solve3;
 use crate::curved::Curved;
-use crate::planar::Regions;
+use crate::planar::{FREE, Regions};
 use crate::topology::Topology;
 use crate::validate::{cross, dot, norm, sub};
 
@@ -54,6 +54,22 @@ const MIN_FACETS_ARC: usize = 3;
 /// Where an end of an arc is cut by several flat faces (planes that meet in a crease), each has at
 /// least this many edges of the chain.
 const MIN_CUT_EDGES: usize = 3;
+/// Where several flat faces across the end of an arc have fewer edges of the chain than that, they
+/// are not planes that cut the arc but the facets of another surface (the fillet that meets the
+/// arc at a mitre) if they turn away from one another along the chain by at least 60 degrees
+/// (`MIN_ACROSS_TURN_COS`), as the facets of a quarter round do, and crease away from the arc by at
+/// least 50 degrees (`MITRE_CREASE_COS`) somewhere on the chain. At the corner of a block whose top
+/// edges are rounded the facets across a mitre crease by 88 to 90 degrees at the far end; across
+/// the end of a torus or a dome they crease by one facet (12 degrees on a part with tori). Two cases are
+/// left to triangles: a strip that goes on into the next one at a tangent (the arcs of the
+/// a small part with tori: creases under 5 degrees), where taking every chain across 8 flat faces or more took
+/// the strips of a dome and of a torus too (four tests of the repository, 63 more cylinders and 51
+/// more faces on a part with thin fillets); and the mitre at a corner that turns by 45 degrees (the slots of the
+/// a part with slots: 44 degrees), which `brep` takes back (the edge of the mitre has no length where
+/// three surfaces meet) after the arcs have moved the corners by a micron.
+const MIN_ACROSS_TURN_COS: f64 = 0.5;
+/// The cosine of 50 degrees: see [`MIN_ACROSS_TURN_COS`].
+const MITRE_CREASE_COS: f64 = 0.642_787_609_686_539_4;
 /// How far from parallel to the axis the edge between two facets may be (radians).
 pub(crate) const AXIS_ANGLE: f64 = 5e-3;
 /// How far from perpendicular or parallel to the axis an end plane may be (radians).
@@ -160,6 +176,7 @@ pub(crate) struct Ring {
 
 /// What was found: the regions of a curved surface (and the triangles that were in
 /// no region, for a surface whose facets are not coplanar in pairs) and the surface.
+#[derive(Clone)]
 pub(crate) struct Found {
     pub members: Vec<u32>,
     /// Triangles that were not part of any region.
@@ -256,18 +273,43 @@ pub(crate) fn candidates_and_trims(
     already: &[bool],
 ) -> (Vec<Found>, Vec<Trim>) {
     let planar = cx.regions.planes.len();
-    let mut trims: Vec<Trim> = Vec::new();
     let mut taken = vec![false; planar];
     for (t, &a) in taken.iter_mut().zip(already) {
         *t = a;
     }
+    strips(cx, vertices, taken, 0..planar as u32, false)
+}
+
+/// The cylinders among the facets `members` (flat regions) that are arcs of one, whose ends may also be against loose
+/// triangles that leave the circle ([`Edges::LooseArc`]): the strip search over those facets alone. `taken` marks the
+/// regions that have a surface.
+pub(crate) fn arcs_in(cx: &Context, members: &[u32], taken: &[bool]) -> Vec<Found> {
+    let mut out_of_reach = vec![true; cx.regions.planes.len()];
+    for &m in members {
+        out_of_reach[m as usize] = taken[m as usize];
+    }
+    let vertices = cx.positions.len();
+    strips(cx, vertices, out_of_reach, members.iter().copied(), true).0
+}
+
+/// The strips of facets that are cylinders, grown from the `seeds` among the regions that are not `taken`.
+fn strips(
+    cx: &Context,
+    vertices: usize,
+    mut taken: Vec<bool>,
+    seeds: impl Iterator<Item = u32>,
+    loose: bool,
+) -> (Vec<Found>, Vec<Trim>) {
+    let planar = cx.regions.planes.len();
+    let mut trims: Vec<Trim> = Vec::new();
     // Bit k of `tried[r]`: the k-th link of `r` lies in a strip that was grown
     // and rejected, growing it again from there would find the same.
     let mut tried = vec![0u8; planar];
     let mut found: Vec<Found> = Vec::new();
     let mut scratch = Scratch::new(planar, vertices);
+    scratch.loose = loose;
     // The narrowest facets first.
-    let mut order: Vec<(f64, u32)> = (0..planar as u32)
+    let mut order: Vec<(f64, u32)> = seeds
         .filter(|&r| !cx.links[r as usize].is_empty())
         .map(|r| (facet_width(cx, r, cx.links[r as usize][0].dir), r))
         .collect();
@@ -473,6 +515,8 @@ struct Scratch {
     uneven: Vec<u32>,
     /// What the last group that was found asks to have taken out of the regions beside it.
     trims: Vec<Trim>,
+    /// An arc may end against loose triangles that leave its circle ([`Edges::LooseArc`]).
+    loose: bool,
 }
 
 impl Scratch {
@@ -487,6 +531,7 @@ impl Scratch {
             epoch: 0,
             uneven: Vec::new(),
             trims: Vec::new(),
+            loose: false,
         }
     }
 
@@ -949,7 +994,13 @@ fn grow_group(
         let r = cx.regions.region_of[t as usize];
         (r as usize) < planar && in_group[r as usize]
     };
-    let edges = if ring { Edges::Cylinder } else { Edges::Arc };
+    let edges = if ring {
+        Edges::Cylinder
+    } else if scratch.loose {
+        Edges::LooseArc
+    } else {
+        Edges::Arc
+    };
     // Only a ring that goes all round has curves of its own to end in; an arc ends in lines
     // along its axis and nothing else.
     let mut slanted: Vec<u32> = Vec::new();
@@ -1130,6 +1181,10 @@ pub(crate) enum Edges {
     /// As `Cylinder` for a part of a ring, which ends along the axis: its end must be a line
     /// along the axis with a flat face across, not any edge that has a triangle across.
     Arc,
+    /// As `Arc`, and the end may also be against loose triangles that leave the circle of the group (its corner off the circle
+    /// by more than four tolerances): the surface does not go on there, as it does where the next triangles are on the
+    /// circle. The fillet of another radius that an arc runs into is meshed so (see [`arcs_in`]).
+    LooseArc,
     /// As `Cylinder`, but the chords of a ring need not lie on a circle about the axis: the
     /// wall of a free-form outline, which ends at two heights in curves of any shape.
     Wall,
@@ -1141,6 +1196,9 @@ pub(crate) enum Edges {
     /// chamfer of the straight wall that follows it at an angle (the intersection of
     /// a cone and a plane is a conic, which the mesh has as a short chain of chords).
     Cone,
+    /// As `Cone`, and where the faces are allowed chords it may also end against loose triangles along any edge, as a
+    /// torus does: for a cone that `Cone` does not take (see `bands`).
+    LooseCone,
     /// As `Band`, and a flat face parallel to the axis may be across any edge, not only across
     /// one along the profile: the wall of the slot that opens a bore, whose edge with a wall of
     /// zigzag triangles runs a little slantwise because the rows of nodes are not at the same
@@ -1151,6 +1209,9 @@ pub(crate) enum Edges {
     /// to the axis (against a plane parallel to it, or against another wall), whatever the
     /// triangle across leans like.
     Outline,
+    /// As `Cone` for a torus, which with chords may also end against loose triangles along any edge: the wall of a
+    /// hole that cuts it.
+    Torus,
     /// Anything: a patch of a sphere is bounded by arcs of circles that have no
     /// common axis.
     Free,
@@ -1163,9 +1224,14 @@ pub(crate) struct Ends {
     /// The triangle across every other edge that is not a tangent plane's line,
     /// with the middle of that edge.
     pub sides: Vec<(u32, [f64; 3])>,
+    /// The part of `sides` that only a torus may have: the loose triangles across the edges that are not along its
+    /// profile, with the middle of each edge (see [`Edges::Torus`]).
+    pub walls: Vec<(u32, [f64; 3])>,
     /// The edges that are neither a chord of a ring nor anything the kind of group allows
     /// (only when the caller asked for them: see [`boundary`]).
     pub cuts: Vec<Cut>,
+    /// The chords that make each ring (the two corners of every one), in the order of `rings`.
+    pub ring_chords: Vec<Vec<[u32; 2]>>,
 }
 
 /// An edge of the boundary of a group of facets that is not a chord of a ring: a straight edge
@@ -1342,6 +1408,62 @@ pub(crate) fn analyse_cuts(
     Some(loops)
 }
 
+/// The ends of a group that are no ledge: its rings that are not the edge of a flat face square to the axis, and the
+/// loops and chains that go round it or end it.
+fn real_ends(rings: &[Ring], loops: &Loops) -> usize {
+    rings.iter().filter(|r| !r.plane_across).count() + loops.winding + loops.chains
+}
+
+/// Does a wall that has `ends` ends in all have too many or too few of them? A wall has two ends (more where a rib or a
+/// step cuts it: a ring at every height it is cut at, each against a flat face), and at most two that are no ledge. One
+/// that has nothing but flat faces round it is the pieces of two walls that a step separates (a bore through a plate and
+/// the part above it), which are two faces.
+pub(crate) fn wrong_ends(ends: usize, rings: &[Ring], loops: &Loops) -> bool {
+    let real = real_ends(rings, loops);
+    ends < 2 || real > 2 || ends > 2 && real == 0
+}
+
+/// The smallest cosine of the angle between a triangle across a cut of `chain` and the triangle of
+/// the group on the other side of the same edge: 1 where the two surfaces are smooth, the cosine
+/// of the crease where they are not.
+fn crease_along(cx: &Context, cuts: &[Cut], chain: &[usize]) -> f64 {
+    let mut least = 1.0f64;
+    for &k in chain {
+        let Cut { across, ends, .. } = cuts[k];
+        let key = [ends[0].min(ends[1]), ends[0].max(ends[1])];
+        let edge = cx.topology.sides[across as usize]
+            .iter()
+            .map(|side| side.0 as usize)
+            .find(|&e| cx.topology.edges[e] == key);
+        if let Some(e) = edge {
+            let [x, y] = cx.topology.edge_triangles[e];
+            let own = if x == across { y } else { x };
+            let (a, b) = (cx.triangle_normal(across), cx.triangle_normal(own));
+            least = least.min(dot(a, b));
+        }
+    }
+    least
+}
+
+/// Are the flat regions across the end of an arc (`regions`, each with how many edges of `chain`
+/// it has) the facets of another surface that meets the arc at a mitre? See
+/// [`MIN_ACROSS_TURN_COS`].
+fn is_another_surface_across(
+    cx: &Context,
+    cuts: &[Cut],
+    chain: &[usize],
+    regions: &[(u32, usize)],
+) -> bool {
+    let normals: Vec<[f64; 3]> = regions
+        .iter()
+        .map(|&(r, _)| cx.regions.planes[r as usize].normal)
+        .collect();
+    let turn = normals
+        .iter()
+        .any(|&a| normals.iter().any(|&b| dot(a, b) < MIN_ACROSS_TURN_COS));
+    turn && crease_along(cx, cuts, chain) < MITRE_CREASE_COS
+}
+
 /// What the cuts of an ARC make: the ends where it is cut by a surface that does not meet it in a
 /// circle, an arc of an ellipse where a tilted plane cuts it, the curve where another surface does.
 ///
@@ -1358,7 +1480,9 @@ pub(crate) fn analyse_cuts(
 /// where several meet, a closed loop (a hole in the arc: an arc is refused with one), and an end
 /// whose neighbours are several flat faces or flat faces and other triangles. The facets of a
 /// sphere beside one of its strips are flat regions of their own, one beside another: a strip of
-/// them is no cylinder, and what lies across its ends says so.
+/// them is no cylinder, and what lies across its ends says so. Flat regions that turn away from one
+/// another and crease away from the arc, as the facets of the next fillet do at a mitre, are
+/// `chain_sides` all the same (see [`MIN_ACROSS_TURN_COS`]).
 pub(crate) fn analyse_arc_cuts(
     cx: &Context,
     cuts: &[Cut],
@@ -1442,23 +1566,29 @@ pub(crate) fn analyse_arc_cuts(
                 let mut regions: Vec<u32> =
                     flats.iter().map(|&t| flat(t)).collect::<Option<_>>()?;
                 regions.sort_unstable();
-                let mut cuts: Vec<(u32, usize)> = Vec::new();
+                let mut runs: Vec<(u32, usize)> = Vec::new();
                 for &region in &regions {
-                    match cuts.last_mut() {
+                    match runs.last_mut() {
                         Some((r, n)) if *r == region => *n += 1,
-                        _ => cuts.push((region, 1)),
+                        _ => runs.push((region, 1)),
                     }
                 }
-                if cuts.len() > 1 && cuts.iter().any(|&(_, n)| n < MIN_CUT_EDGES) {
-                    return None;
+                if runs.len() > 1 && runs.iter().any(|&(_, n)| n < MIN_CUT_EDGES) {
+                    // Unless they are the facets of another surface that meets the arc here (the
+                    // mitre of two fillets), which is found as a surface of its own.
+                    if !is_another_surface_across(cx, cuts, &chain, &runs) {
+                        return None;
+                    }
+                    loops.chain_sides.extend(across);
+                    continue;
                 }
-                for &(region, _) in &cuts {
+                for &(region, _) in &runs {
                     let along = dot(cx.regions.planes[region as usize].normal, axis).abs();
                     // A plane along the axis is a line, never the end of a chain. One across it
                     // is a ring and stays one (`boundary`), except as a stretch of a chain that
                     // goes on into a tilted plane (a chamfer that ends half way along the arc: a
                     // circle and an ellipse that meet at a node).
-                    if along <= parallel || (along >= perpendicular && cuts.len() == 1) {
+                    if along <= parallel || (along >= perpendicular && runs.len() == 1) {
                         return None;
                     }
                 }
@@ -1558,6 +1688,8 @@ fn boundary_with(
     mut slanted: Option<&mut Vec<u32>>,
 ) -> Option<Ends> {
     let (perpendicular, parallel) = (PLANE_ANGLE.cos(), PLANE_ANGLE.sin());
+    // Four times the noise of the numbers: `cx.tolerance` is units in the last place of the largest coordinate (see
+    // `planar::tolerance`), a limit that the data give and no length in millimetres.
     let gap = 4.0 * cx.tolerance;
     let (u, v) = frame_of(axis);
     let rho = |p: [f64; 3]| {
@@ -1572,6 +1704,7 @@ fn boundary_with(
     // (height, distance from the axis, triangle across, is it a plane perpendicular, the ends)
     let mut chords: Vec<(f64, f64, u32, bool, [u32; 2])> = Vec::new();
     let mut sides: Vec<(u32, [f64; 3])> = Vec::new();
+    let mut walls: Vec<(u32, [f64; 3])> = Vec::new();
     let mut cut_list: Vec<Cut> = Vec::new();
     for &t in tris {
         for side in 0..3 {
@@ -1599,19 +1732,27 @@ fn boundary_with(
             }
             let middle = std::array::from_fn(|i| (pa[i] + pb[i]) / 2.0);
             match edges {
-                Edges::Cylinder | Edges::Wall | Edges::Arc => {
+                Edges::Cylinder | Edges::Wall | Edges::Arc | Edges::LooseArc => {
                     // A tangent plane is a flat face that touches along a line of the surface,
                     // along the axis. At the end of an arc nothing else will do: a loose
                     // triangle across, or an edge that slants (the fan of triangles round an
                     // opening), is where the surface goes on, and the arc is part of a larger
-                    // group that has not been found whole.
+                    // group that has not been found whole; unless the loose triangles leave the
+                    // circle of the arc (`LooseArc`): the surface ends there.
                     let tangent = c <= parallel
-                        && (edges != Edges::Arc || {
+                        && (!matches!(edges, Edges::Arc | Edges::LooseArc) || {
                             let turn = (azimuth(pa) - azimuth(pb)).abs();
                             let turn = turn.min(std::f64::consts::TAU - turn);
                             let flat = (cx.regions.region_of[other as usize] as usize)
                                 < cx.regions.planes.len();
-                            flat && rho(pa).max(rho(pb)) * turn <= gap
+                            let leaves = edges == Edges::LooseArc
+                                && cx.triangles[other as usize]
+                                    .into_iter()
+                                    .find(|&v| v != a && v != b)
+                                    .is_some_and(|v| {
+                                        (rho(cx.positions[v as usize]) - rho(pa)).abs() > gap
+                                    });
+                            (flat || leaves) && rho(pa).max(rho(pb)) * turn <= gap
                         });
                     if !tangent {
                         if cuts {
@@ -1636,16 +1777,21 @@ fn boundary_with(
                         });
                     }
                 }
-                Edges::Band | Edges::Cone | Edges::Strip => {
+                Edges::Band | Edges::Cone | Edges::LooseCone | Edges::Torus | Edges::Strip => {
                     // A chord of the profile: both ends at one angle round the axis.
                     let turn = (azimuth(pa) - azimuth(pb)).abs();
                     let turn = turn.min(std::f64::consts::TAU - turn);
                     let along_profile = rho(pa).max(rho(pb)) * turn <= gap;
-                    // A cone may also end against a flat face along any straight edge.
+                    // A cone may also end against a flat face along any straight edge, and a torus (or a cone that
+                    // `Edges::LooseCone` asks for) against loose triangles too.
                     let flat =
                         (cx.regions.region_of[other as usize] as usize) < cx.regions.planes.len();
+                    let loose = matches!(edges, Edges::Torus | Edges::LooseCone)
+                        && cx.regions.region_of[other as usize] == FREE;
                     let beside_a_wall = edges == Edges::Strip && flat && c <= parallel;
-                    if !(along_profile || edges == Edges::Cone && flat || beside_a_wall) {
+                    let on_a_face =
+                        matches!(edges, Edges::Cone | Edges::LooseCone | Edges::Torus) && flat;
+                    if !(along_profile || on_a_face || loose || beside_a_wall) {
                         if cuts {
                             cut_list.push(Cut {
                                 across: other,
@@ -1664,6 +1810,9 @@ fn boundary_with(
                         });
                     }
                     sides.push((other, middle));
+                    if loose && !along_profile {
+                        walls.push((other, middle));
+                    }
                 }
                 Edges::Outline => {
                     let turn = (azimuth(pa) - azimuth(pb)).abs();
@@ -1694,7 +1843,16 @@ fn boundary_with(
     for (k, &(h, rho, across, plane, _)) in chords.iter().enumerate() {
         match rings.last_mut() {
             Some(ring) if (h - ring.height).abs() <= gap => {
-                if !matches!(edges, Edges::Wall | Edges::Outline) && (rho - ring.rho).abs() > gap {
+                // The corners of a ring of a cone sit on the curve where two surfaces meet, which an exporter writes as its own
+                // approximation of it (a few thousandths of a millimetre off both): the march of `bands` lets them be
+                // `boundary_tolerance` off the cone (its `edge_limit`), so the ring is one circle to that, not to four tolerances.
+                let apart = if matches!(edges, Edges::Cone | Edges::LooseCone) {
+                    cx.regions.boundary_tolerance.max(gap)
+                } else {
+                    gap
+                };
+                if !matches!(edges, Edges::Wall | Edges::Outline) && (rho - ring.rho).abs() > apart
+                {
                     return None; // not one circle
                 }
                 ring.height = (ring.height * count as f64 + h) / (count + 1) as f64;
@@ -1767,11 +1925,126 @@ fn boundary_with(
     }
     sides.sort_by_key(|&(t, _)| t);
     sides.dedup_by_key(|&mut (t, _)| t);
+    let ring_chords = made_of
+        .iter()
+        .map(|range| chords[range.clone()].iter().map(|c| c.4).collect())
+        .collect();
     Some(Ends {
         rings,
         sides,
+        walls,
         cuts: cut_list,
+        ring_chords,
     })
+}
+
+/// The rings of a wall as they count for its ends. Rings that the straight edges along the axis join (the cuts that are
+/// `fine`) into one closed loop that goes once round the axis are one end, as a ring that goes all round is: the top of a
+/// peg with a notch is an arc at one height and an arc at another, joined by the two walls of the step, and the peg
+/// has two ends, not three. A loop that does not go round (the arcs at the top and at the foot of a wall that a flat
+/// face cuts, joined by its two edges) is no such end, and its rings stay as they are. Each joined loop is given as
+/// one ring that is a ledge only if all of its rings are.
+pub(crate) fn counted_rings(
+    positions: &[[f64; 3]],
+    (axis, origin): ([f64; 3], [f64; 3]),
+    ends: &Ends,
+) -> Vec<Ring> {
+    let lines: Vec<[u32; 2]> = ends
+        .cuts
+        .iter()
+        .filter(|c| c.fine)
+        .map(|c| c.ends)
+        .collect();
+    if lines.is_empty() || ends.rings.len() < 2 {
+        return ends.rings.clone();
+    }
+    // The graph of the chords of every ring and the lines: edge `k` is a chord of ring `owner[k]`, or a line.
+    let mut edges: Vec<[u32; 2]> = Vec::new();
+    let mut owner: Vec<Option<usize>> = Vec::new();
+    for (ring, chords) in ends.ring_chords.iter().enumerate() {
+        for &chord in chords {
+            edges.push(chord);
+            owner.push(Some(ring));
+        }
+    }
+    for &line in &lines {
+        edges.push(line);
+        owner.push(None);
+    }
+    let mut at: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (k, edge) in edges.iter().enumerate() {
+        for v in *edge {
+            at.entry(v).or_default().push(k);
+        }
+    }
+    let (u, v) = frame_of(axis);
+    let angle = |vertex: u32| {
+        let r = sub(positions[vertex as usize], origin);
+        dot(r, v).atan2(dot(r, u))
+    };
+    let mut seen = vec![false; edges.len()];
+    let mut joined: Vec<Vec<usize>> = Vec::new();
+    for first in 0..edges.len() {
+        if seen[first] || owner[first].is_none() {
+            continue;
+        }
+        // Walk the loop from this chord: every corner of it has two edges, or it is no closed loop.
+        let (mut k, mut vertex) = (first, edges[first][0]);
+        let (mut turned, mut rings, mut closed) = (0.0, Vec::new(), true);
+        loop {
+            seen[k] = true;
+            if let Some(ring) = owner[k] {
+                rings.push(ring);
+            }
+            let [a, b] = edges[k];
+            let next_vertex = if a == vertex { b } else { a };
+            let mut step = angle(next_vertex) - angle(vertex);
+            if step > std::f64::consts::PI {
+                step -= std::f64::consts::TAU;
+            } else if step <= -std::f64::consts::PI {
+                step += std::f64::consts::TAU;
+            }
+            turned += step;
+            vertex = next_vertex;
+            let around = &at[&vertex];
+            if around.len() != 2 {
+                closed = false;
+                break;
+            }
+            let next = if around[0] == k { around[1] } else { around[0] };
+            if next == first {
+                break;
+            }
+            if seen[next] {
+                closed = false;
+                break;
+            }
+            k = next;
+        }
+        rings.sort_unstable();
+        rings.dedup();
+        if closed && rings.len() >= 2 && (turned / std::f64::consts::TAU).round().abs() == 1.0 {
+            joined.push(rings);
+        }
+    }
+    let mut counted: Vec<Ring> = Vec::new();
+    let mut taken = vec![false; ends.rings.len()];
+    for group in &joined {
+        let mut ring = ends.rings[group[0]].clone();
+        ring.plane_across = group.iter().all(|&r| ends.rings[r].plane_across);
+        counted.push(ring);
+        for &r in group {
+            taken[r] = true;
+        }
+    }
+    counted.extend(
+        ends.rings
+            .iter()
+            .enumerate()
+            .filter(|&(r, _)| !taken[r])
+            .map(|(_, ring)| ring.clone()),
+    );
+    counted
 }
 
 /// The origin goes to the lower end of the axis, and the axis, the centre and the
@@ -1815,6 +2088,33 @@ mod tests {
     use crate::testutil::{
         Tri, holed_prism, polygon, prism, rounded_square, square_with_round_hole, uv_sphere,
     };
+
+    #[test]
+    fn a_wall_has_two_ends_and_a_ledge_for_every_flat_face_that_cuts_it() {
+        let ring = |height: f64, flat: bool| Ring {
+            height,
+            rho: 1.0,
+            neighbours: Vec::new(),
+            plane_across: flat,
+        };
+        let loops = Loops::default();
+        // The wall of a bore between two flat faces has two ends...
+        assert!(!wrong_ends(2, &[ring(0.0, true), ring(9.0, true)], &loops));
+        // ...a wall with a fillet at its foot and a flat face at its top has them too, and a rib across
+        // the foot is a third one at its own height against a flat face (the top of the rib)...
+        let foot = [ring(0.0, false), ring(4.0, true), ring(9.0, true)];
+        assert!(!wrong_ends(3, &foot, &loops));
+        // ...but a wall with nothing round it but flat faces at three heights is two walls that a step
+        // separates, and one with more than two ends that are no ledge is the fragments of several.
+        assert!(wrong_ends(
+            3,
+            &[ring(0.0, true), ring(3.0, true), ring(9.0, true)],
+            &loops
+        ));
+        let fragments = [ring(0.0, false), ring(4.0, false), ring(9.0, false)];
+        assert!(wrong_ends(3, &fragments, &loops));
+        assert!(wrong_ends(1, &[ring(0.0, true)], &loops));
+    }
 
     /// The `k`-th curved surface, which the test knows is a cylinder.
     fn cylinder_at(regions: &Regions, k: usize) -> Cylinder {
@@ -1975,6 +2275,44 @@ mod tests {
     fn a_sphere_has_no_cylinder() {
         // Its bands are flat quads in rings, but they end against tilted planes.
         assert!(regions_of(&uv_sphere(24, 36, 10.0)).curved.is_empty());
+    }
+
+    /// How many of the surfaces found are cylinders.
+    fn cylinders_in(regions: &Regions) -> usize {
+        let is_cylinder = |c: &&Curved| matches!(c, Curved::Cylinder(_));
+        regions.curved.iter().filter(is_cylinder).count()
+    }
+
+    #[test]
+    fn the_fillets_of_a_block_meet_at_mitres_that_end_the_arcs_even_when_the_facets_are_coarse() {
+        use crate::testutil::mitre_block;
+        // The flat regions across the end of an arc are the facets of the next fillet, one or two
+        // edges of the chain each, and the facets turn away from the arc by up to ninety degrees.
+        for steps in [4, 5, 8, 12] {
+            let regions = regions_of(&mitre_block((50.0, 60.0, 10.0), 3.0, steps));
+            assert_eq!(cylinders_in(&regions), 4, "{steps} facets to a fillet");
+        }
+    }
+
+    #[test]
+    fn the_coarse_facets_of_a_dome_or_a_torus_beside_a_strip_are_no_mitre() {
+        use crate::testutil::{arc, revolution};
+        use std::f64::consts::FRAC_PI_2;
+        // A pin with a dome on it, and a pin with a rounded rim, their profiles in three facets
+        // (a part with tori has such ones): the facets across the end of a strip crease by one facet.
+        let mut dome = vec![(0.0, 0.0), (6.0, 0.0)];
+        dome.extend(arc((0.0, 14.0), 6.0, 0.0, FRAC_PI_2, 3));
+        let mut rim = vec![(0.0, 0.0), (5.0, 0.0)];
+        rim.extend(arc((3.5, 10.5), 1.5, 0.0, FRAC_PI_2, 3));
+        rim.push((0.0, 12.0));
+        for profile in [dome, rim] {
+            let regions = regions_of(&revolution(&profile, 48));
+            assert_eq!(
+                cylinders_in(&regions),
+                1,
+                "the wall of the pin and nothing else"
+            );
+        }
     }
 
     #[test]
@@ -2153,6 +2491,73 @@ mod tests {
         });
     }
 
+    /// A half pin of radius 5 `scale` (12 facets of 15 degrees), closed by two sides that leave the circle where it ends,
+    /// each side two triangles that are not in one plane: the arc is flat regions, what it ends against is loose triangles.
+    fn half_pin_with_loose_sides(scale: f64) -> Vec<Tri> {
+        use crate::testutil::arc;
+        let mut profile: Vec<[f32; 2]> = arc((0.0, 0.0), 5.0, 0.0, std::f64::consts::PI, 12)
+            .iter()
+            .map(|p| [(p.0 * scale) as f32, (p.1 * scale) as f32])
+            .collect();
+        for p in [[-4.7, -4.0], [4.7, -4.0]] {
+            profile.push([(p[0] * scale) as f32, (p[1] * scale) as f32]);
+        }
+        let top = (10.0 * scale) as f32;
+        let mut triangles = prism(&profile, 0.0, top);
+        // The far top corner of each side moves away from its plane (and not from the plane of the caps).
+        let (low, high) = (profile.len() - 2, profile.len() - 1);
+        let away = (0.8 * scale) as f32;
+        for v in triangles.iter_mut().flatten().filter(|v| v[2] == top) {
+            if v[..2] == profile[low] {
+                v[0] -= away;
+            } else if v[..2] == profile[high] {
+                v[0] += away;
+            }
+        }
+        triangles
+    }
+
+    #[test]
+    fn an_arc_ending_against_loose_triangles_that_leave_its_circle_is_a_cylinder() {
+        use crate::testutil::turned;
+        for scale in [0.1, 1.0, 10.0] {
+            for (angles, shift) in [([0.0; 3], [0.0; 3]), ([0.4, -0.7, 1.1], [3.0, -2.0, 5.0])] {
+                let mut builder = MeshBuilder::new();
+                for t in turned(&half_pin_with_loose_sides(scale), angles, shift) {
+                    builder.push_triangle(t);
+                }
+                let mesh = builder.finish();
+                let topology = Topology::build(&mesh).unwrap();
+                let regions = grow_planes(&mesh, &topology);
+                let positions: Vec<[f64; 3]> =
+                    mesh.vertices.iter().map(|v| v.map(f64::from)).collect();
+                let cx = build_context(&mesh, &topology, &positions, &regions, regions.tolerance);
+                let planar = regions.planes.len();
+                // The strip search leaves the arc where it ends against loose triangles that leave its circle...
+                assert!(
+                    candidates(&cx, mesh.vertices.len()).is_empty(),
+                    "scale {scale}"
+                );
+                // ...and over the facets of a wall that no cylinder took (the flat regions of two triangles: the 12 facets
+                // of the arc and the flat side) they are one cylinder.
+                let facets: Vec<u32> = (0..planar as u32)
+                    .filter(|&r| cx.tris_of(r).len() == 2)
+                    .collect();
+                let found = arcs_in(&cx, &facets, &vec![false; planar]);
+                assert_eq!(found.len(), 1, "scale {scale}");
+                let Curved::Cylinder(c) = found[0].surface else {
+                    panic!("not a cylinder");
+                };
+                assert!(
+                    (c.radius - 5.0 * scale).abs() < 1e-3 * scale,
+                    "{}",
+                    c.radius
+                );
+                assert_eq!(found[0].members.len(), 12, "scale {scale}");
+            }
+        }
+    }
+
     #[test]
     fn design_values_are_recovered() {
         assert_eq!(design(3.2000001, 1e-6), 3.2);
@@ -2262,5 +2667,220 @@ mod tests {
                 assert!(slivers_of(cx, &[r], &[highest(cx, r)]).is_none());
             }
         });
+    }
+
+    /// The corners of a peg of radius 5 whose top is cut into a step: `n` corners round the foot, and round the top
+    /// the first half at the height 12 and the second at 7, turned and scaled; with the chords of each ring, the
+    /// two lines of the step (the cuts along the axis) and the rings as `Ends` has them.
+    fn stepped_top(n: usize, scale: f64, angles: [f64; 3], lines: bool) -> (Vec<[f64; 3]>, Ends) {
+        use crate::testutil::turn_by;
+        let mut positions: Vec<[f64; 3]> = Vec::new();
+        let mut at = |angle: f64, z: f64| -> u32 {
+            let p = turn_by(
+                angles,
+                [
+                    5.0 * scale * angle.cos(),
+                    5.0 * scale * angle.sin(),
+                    z * scale,
+                ],
+            );
+            positions.push(p);
+            positions.len() as u32 - 1
+        };
+        let step = std::f64::consts::TAU / n as f64;
+        let foot: Vec<u32> = (0..n).map(|k| at(step * k as f64, 0.0)).collect();
+        // The first half of the top, from angle 0 to pi, at 12; the second, from pi round to 2 pi, at 7.
+        let high: Vec<u32> = (0..=n / 2).map(|k| at(step * k as f64, 12.0)).collect();
+        let low: Vec<u32> = (n / 2..=n).map(|k| at(step * k as f64, 7.0)).collect();
+        let chords = |points: &[u32], closed: bool| -> Vec<[u32; 2]> {
+            let mut c: Vec<[u32; 2]> = points.windows(2).map(|w| [w[0], w[1]]).collect();
+            if closed {
+                c.push([points[points.len() - 1], points[0]]);
+            }
+            c
+        };
+        let ring = |height: f64| Ring {
+            height: height * scale,
+            rho: 5.0 * scale,
+            neighbours: Vec::new(),
+            plane_across: true,
+        };
+        let cuts: Vec<Cut> = if lines {
+            // The two walls of the step, where the top changes height: at angle 0 (end of `low`, start of `high`) and pi.
+            vec![
+                Cut {
+                    across: 0,
+                    ends: [high[0], low[low.len() - 1]],
+                    fine: true,
+                },
+                Cut {
+                    across: 0,
+                    ends: [high[n / 2], low[0]],
+                    fine: true,
+                },
+            ]
+        } else {
+            Vec::new()
+        };
+        let ends = Ends {
+            rings: vec![ring(0.0), ring(7.0), ring(12.0)],
+            sides: Vec::new(),
+            walls: Vec::new(),
+            cuts,
+            ring_chords: vec![
+                chords(&foot, true),
+                chords(&low, false),
+                chords(&high, false),
+            ],
+        };
+        (positions, ends)
+    }
+
+    #[test]
+    fn the_arcs_that_the_walls_of_a_step_join_into_one_loop_round_the_axis_are_one_end() {
+        // A peg whose top is a half at one height and a half at another, joined by the two walls of the step, has two
+        // ends (its foot and its top), not three; without the walls the three rings stay three, and the arcs of a
+        // wall that a flat face cuts (joined by the edges of the flat, which do not go round) stay two. The same at a
+        // tenth of the size, ten times it, turned, and with coarser and finer rings.
+        for (scale, angles) in [
+            (1.0, [0.0; 3]),
+            (0.1, [0.0; 3]),
+            (10.0, [0.0; 3]),
+            (1.0, [0.5, -0.9, 1.3]),
+        ] {
+            for n in [16, 48, 96] {
+                let (positions, stepped) = stepped_top(n, scale, angles, true);
+                let axis = {
+                    let z = crate::testutil::turn_by(angles, [0.0, 0.0, 1.0]);
+                    let o = crate::testutil::turn_by(angles, [0.0; 3]);
+                    std::array::from_fn(|i| z[i] - o[i])
+                };
+                let origin = crate::testutil::turn_by(angles, [0.0; 3]);
+                let counted = counted_rings(&positions, (axis, origin), &stepped);
+                assert_eq!(
+                    counted.len(),
+                    2,
+                    "x{scale} {angles:?} {n}: a step joins two of three rings"
+                );
+                let (positions, plain) = stepped_top(n, scale, angles, false);
+                assert_eq!(
+                    counted_rings(&positions, (axis, origin), &plain).len(),
+                    3,
+                    "x{scale} {angles:?} {n}: no walls, no join"
+                );
+                // The wall of a cylinder cut by a flat face: an arc at the top and one at the foot over the same
+                // three quarters of the circle, joined by the two edges of the flat: that loop goes up and comes
+                // back, it does not go round, and the two arcs are two ends.
+                let step = std::f64::consts::TAU / n as f64;
+                let m = 3 * n / 4;
+                let mut points: Vec<[f64; 3]> = Vec::new();
+                let mut arc = |z: f64| -> Vec<u32> {
+                    (0..=m)
+                        .map(|k| {
+                            let a = step * k as f64;
+                            points.push(crate::testutil::turn_by(
+                                angles,
+                                [5.0 * scale * a.cos(), 5.0 * scale * a.sin(), z * scale],
+                            ));
+                            points.len() as u32 - 1
+                        })
+                        .collect()
+                };
+                let (top, foot) = (arc(12.0), arc(0.0));
+                let chain =
+                    |p: &[u32]| -> Vec<[u32; 2]> { p.windows(2).map(|w| [w[0], w[1]]).collect() };
+                let ring = |height: f64| Ring {
+                    height: height * scale,
+                    rho: 5.0 * scale,
+                    neighbours: Vec::new(),
+                    plane_across: true,
+                };
+                let flat = Ends {
+                    rings: vec![ring(0.0), ring(12.0)],
+                    sides: Vec::new(),
+                    walls: Vec::new(),
+                    cuts: vec![
+                        Cut {
+                            across: 0,
+                            ends: [top[0], foot[0]],
+                            fine: true,
+                        },
+                        Cut {
+                            across: 0,
+                            ends: [top[m], foot[m]],
+                            fine: true,
+                        },
+                    ],
+                    ring_chords: vec![chain(&foot), chain(&top)],
+                };
+                assert_eq!(
+                    counted_rings(&points, (axis, origin), &flat).len(),
+                    2,
+                    "x{scale} {angles:?} {n}: a flat cut keeps its two ends"
+                );
+            }
+        }
+    }
+
+    /// A peg of radius 5 and height 12 whose top is a half at height 12 and a half at height 7, meshed in `n` facets round
+    /// and closed (the high facets are cut at the height of the low ones, so that no edge ends on another), at `scale`.
+    fn peg_with_a_step(n: usize, scale: f64) -> Vec<Tri> {
+        let (radius, high, low) = (5.0 * scale, 12.0 * scale, 7.0 * scale);
+        let at = |k: usize, z: f64| {
+            let angle = std::f64::consts::TAU * (k % n) as f64 / n as f64;
+            [
+                (radius * angle.cos()) as f32,
+                (radius * angle.sin()) as f32,
+                z as f32,
+            ]
+        };
+        let mut triangles: Vec<Tri> = Vec::new();
+        for k in 0..n {
+            let top = if k < n / 2 { high } else { low };
+            let levels: &[f64] = if k < n / 2 {
+                &[0.0, low, high]
+            } else {
+                &[0.0, low]
+            };
+            for w in levels.windows(2) {
+                triangles.push([at(k, w[0]), at(k + 1, w[0]), at(k + 1, w[1])]);
+                triangles.push([at(k, w[0]), at(k + 1, w[1]), at(k, w[1])]);
+            }
+            triangles.push([[0.0, 0.0, top as f32], at(k, top), at(k + 1, top)]);
+            triangles.push([[0.0; 3], at(k + 1, 0.0), at(k, 0.0)]);
+        }
+        // The two walls of the step, in the plane through the axis, at the angle 0 and at the angle pi.
+        let axis = |z: f64| [0.0, 0.0, z as f32];
+        for (k, flip) in [(0, false), (n / 2, true)] {
+            let (a, b, c, d) = (axis(low), at(k, low), at(k, high), axis(high));
+            if flip {
+                triangles.extend([[a, d, c], [a, c, b]]);
+            } else {
+                triangles.extend([[a, c, d], [a, b, c]]);
+            }
+        }
+        triangles
+    }
+
+    #[test]
+    fn a_peg_whose_top_is_cut_into_a_step_is_one_cylinder_and_four_flat_faces() {
+        // Its wall goes once round the axis, with an arc at the foot and, at the top, an arc at one height and an arc at
+        // the other that the two walls of the step join: two ends, not three, and a cylinder. Meshed in 24, 48 and 96
+        // facets, at a tenth and ten times the size, and turned about a skew axis. (Without `counted_rings` the peg
+        // is a facet per facet of flat faces: 28, 52 and 100.)
+        for scale in [1.0, 0.1, 10.0] {
+            for angles in [[0.0; 3], [0.4, -0.7, 1.1]] {
+                for n in [24, 48, 96] {
+                    let peg = crate::testutil::turned(&peg_with_a_step(n, scale), angles, [0.0; 3]);
+                    let solid = crate::solid::prepare(&crate::testutil::model_of(&peg)).unwrap();
+                    let brep = solid.brep_chords(true, true, true, true, true).unwrap();
+                    assert_eq!(
+                        (brep.cylindrical_faces, brep.faces.len()),
+                        (1, 5),
+                        "x{scale} {angles:?} {n}: the wall is one cylinder; the foot, two tops and the step are four flat faces"
+                    );
+                }
+            }
+        }
     }
 }

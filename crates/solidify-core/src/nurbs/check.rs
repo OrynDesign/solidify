@@ -62,6 +62,10 @@ pub struct Checks {
     /// that bends with radius `r`, so a fraction of a tenth means a surface that turns by about
     /// a radian over one facet (a very coarse mesh); more means that the surface wanders.
     pub off_mesh: f64,
+    /// The largest of the distances of the two kinds as a multiple of what is allowed at the point
+    /// (`allowed`, one number for each triangle of the patch, in `check_at_the_knots`): 1 or less
+    /// when none is farther than it may be; 0 when nothing was allowed to be measured against.
+    pub over_allowed: f64,
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -152,6 +156,97 @@ pub(crate) fn check(
     vertex_distances: &[f64],
     samples_per_edge: usize,
 ) -> Checks {
+    check_by(
+        surface,
+        Data {
+            uv,
+            positions,
+            triangles,
+        },
+        vertex_distances,
+        samples_per_edge,
+        false,
+        &[],
+    )
+}
+
+/// The two largest numbers of [`check`] (`off_mesh` and `over_allowed` of [`Checks`], in that order), with at least
+/// `samples_per_edge` points to a side and more where the surface has its knots close together
+/// ([`BSplineSurface::points_to_a_side`]): a surface with many control points for the data it follows can have a dip
+/// between the points that the mesh alone would put there. `allowed` is how far the surface may be from each triangle of
+/// the patch (see [`Checks::over_allowed`]). The distances of the points are not kept, so that the points that cannot
+/// raise either number are not searched for their nearest point of the surface at all.
+pub(crate) fn check_at_the_knots(
+    surface: &BSplineSurface,
+    uv: &[[f64; 2]],
+    positions: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    samples_per_edge: usize,
+    allowed: &[f64],
+) -> (f64, f64) {
+    let worst = check_by(
+        surface,
+        Data {
+            uv,
+            positions,
+            triangles,
+        },
+        &[],
+        samples_per_edge,
+        true,
+        allowed,
+    );
+    (worst.off_mesh, worst.over_allowed)
+}
+
+/// What a check looks at of a patch: the parameters of its vertices, their positions and its triangles.
+struct Data<'a> {
+    uv: &'a [[f64; 2]],
+    positions: &'a [[f64; 3]],
+    triangles: &'a [[u32; 3]],
+}
+
+/// Does a point of the check leave `off_mesh` and `over_allowed`, its two largest numbers, as they are? Said from what is
+/// known of the point before it is looked at closely: its distance from the surface is at most `to`, its distance from the
+/// nearest triangle at most `best`, its own triangle allows `own` and the nearest one at least `near` (`INFINITY` where only
+/// `to` is in question). What the point gives to the two numbers goes up with the distances and down with what is allowed,
+/// and a quotient is never smaller for a larger dividend or a smaller divisor, so where the bounds cannot raise the numbers
+/// the true values cannot. A bound that is not a number says it can.
+fn cannot_raise(
+    to: f64,
+    best: f64,
+    longest: f64,
+    own: f64,
+    near: f64,
+    off_mesh: f64,
+    over_allowed: f64,
+) -> bool {
+    (longest <= 0.0 || longest.is_nan() || to.max(best) / longest <= off_mesh)
+        && to / own <= over_allowed
+        && best / near <= over_allowed
+}
+
+/// The least that any triangle of `ring` allows (what the nearest one of them does, at least), kept off zero.
+fn least_allowed(ring: &[u32], allowed: &[f64]) -> f64 {
+    ring.iter()
+        .filter_map(|&o| allowed.get(o as usize))
+        .fold(f64::INFINITY, |least, a| {
+            least.min(a.max(f64::MIN_POSITIVE))
+        })
+}
+
+fn check_by(
+    surface: &BSplineSurface,
+    Data {
+        uv,
+        positions,
+        triangles,
+    }: Data,
+    vertex_distances: &[f64],
+    samples_per_edge: usize,
+    at_the_knots: bool,
+    allowed: &[f64],
+) -> Checks {
     // The triangles round every vertex, to look through for the nearest to a point of the surface.
     let mut start = vec![0u32; positions.len() + 1];
     for t in triangles {
@@ -170,10 +265,13 @@ pub(crate) fn check(
             cursor[c as usize] += 1;
         }
     }
-    let weights = samples(samples_per_edge.max(1));
-    let mut to_surface = Vec::with_capacity(weights.len() * triangles.len());
-    let mut to_mesh = Vec::with_capacity(weights.len() * triangles.len());
+    let least = samples_per_edge.max(1);
+    let mut weights_of: std::collections::BTreeMap<usize, Vec<[f64; 3]>> =
+        std::collections::BTreeMap::new();
+    let mut to_surface = Vec::with_capacity(triangles.len() * samples(least).len());
+    let mut to_mesh = Vec::with_capacity(triangles.len() * samples(least).len());
     let mut off_mesh: f64 = 0.0;
+    let mut over_allowed: f64 = 0.0;
     let mut ring: Vec<u32> = Vec::new();
     for (index, &[a, b, c]) in triangles.iter().enumerate() {
         let corners = [a as usize, b as usize, c as usize];
@@ -194,7 +292,22 @@ pub(crate) fn check(
                 .max(length(at(1), at(2)))
                 .max(length(at(2), at(0)))
         };
-        for w in &weights {
+        // What the nearest triangle of a point may allow, at least: the smallest of the ring. Where `allowed` has no number
+        // for some triangle, `own_allowed` is none and nothing is left out of the ring.
+        let complete = allowed.len() == triangles.len();
+        let own_allowed = if complete {
+            allowed.get(index).map(|a| a.max(f64::MIN_POSITIVE))
+        } else {
+            None
+        };
+        let near_floor = least_allowed(&ring, allowed);
+        let each = if at_the_knots {
+            surface.points_to_a_side(corners.map(|c| uv[c]), least)
+        } else {
+            least
+        };
+        let weights = weights_of.entry(each).or_insert_with(|| samples(each));
+        for w in weights.iter() {
             let mut x = [0.0; 3];
             let mut p = [0.0; 2];
             for (k, &v) in corners.iter().enumerate() {
@@ -204,10 +317,39 @@ pub(crate) fn check(
                 p[0] += w[k] * uv[v][0];
                 p[1] += w[k] * uv[v][1];
             }
-            let to = surface.nearest(x, p[0], p[1]).2;
-            to_surface.push(to);
-            let s = surface.point(p[0], p[1]);
+            // Where the two largest numbers are all that is asked for, the search for the nearest point of the surface
+            // starts from the point at the parameters and ends no farther from `x` than that (the distance only goes
+            // down), so it is made only where that could raise one of them.
+            let (searched, s) = if at_the_knots {
+                let (s, reach) = surface.start_from(x, p[0], p[1]);
+                (Err(reach), s)
+            } else {
+                let (_, _, to, s) = surface.nearest_from(x, p[0], p[1]);
+                (Ok(to), s)
+            };
+            // The nearest triangle is no farther from the point than the triangle it is a point of: where that and `reach`
+            // cannot raise either number, the other triangles of the ring need not be looked through.
+            if let (Err(reach), Some(own)) = (searched, own_allowed) {
+                let own_distance = point_triangle_distance(
+                    s,
+                    positions[corners[0]],
+                    positions[corners[1]],
+                    positions[corners[2]],
+                );
+                if cannot_raise(
+                    reach,
+                    own_distance,
+                    longest,
+                    own,
+                    near_floor,
+                    off_mesh,
+                    over_allowed,
+                ) {
+                    continue;
+                }
+            }
             let mut best = f64::INFINITY;
+            let mut nearest = index;
             for &other in &ring {
                 let [oa, ob, oc] = triangles[other as usize];
                 let d = point_triangle_distance(
@@ -216,11 +358,43 @@ pub(crate) fn check(
                     positions[ob as usize],
                     positions[oc as usize],
                 );
-                best = best.min(d);
+                if d < best {
+                    (best, nearest) = (d, other as usize);
+                }
             }
-            to_mesh.push(best);
+            let limits = allowed.get(index).zip(allowed.get(nearest));
+            let to = match searched {
+                Ok(to) => to,
+                Err(reach) => {
+                    let own = limits.map_or(f64::INFINITY, |(&own, _)| own.max(f64::MIN_POSITIVE));
+                    if cannot_raise(
+                        reach,
+                        best,
+                        longest,
+                        own,
+                        f64::INFINITY,
+                        off_mesh,
+                        over_allowed,
+                    ) {
+                        reach
+                    } else {
+                        surface.nearest(x, p[0], p[1]).2
+                    }
+                }
+            };
+            if !at_the_knots {
+                to_surface.push(to);
+                to_mesh.push(best);
+            }
             if longest > 0.0 {
                 off_mesh = off_mesh.max(to.max(best) / longest);
+            }
+            // the mesh point against what its own triangle allows, the point of the surface against what the triangle
+            // nearest to it does
+            if let Some((&own, &near)) = limits {
+                over_allowed = over_allowed
+                    .max(to / own.max(f64::MIN_POSITIVE))
+                    .max(best / near.max(f64::MIN_POSITIVE));
             }
         }
     }
@@ -229,6 +403,7 @@ pub(crate) fn check(
         mesh_to_surface: Distances::of(&to_surface),
         surface_to_mesh: Distances::of(&to_mesh),
         off_mesh,
+        over_allowed,
     }
 }
 
@@ -247,6 +422,194 @@ mod tests {
         assert!((close([1.0, -2.0, 0.0]) - 2.0).abs() < 1e-12); // beside the edge ab
         assert!((close([-3.0, 1.0, 0.0]) - 3.0).abs() < 1e-12); // beside the edge ac
         assert!((close([2.0, 2.0, 0.0]) - 2f64.sqrt()).abs() < 1e-12); // beside the edge bc
+    }
+
+    #[test]
+    fn the_two_largest_numbers_do_not_depend_on_the_searches_that_are_left_out() {
+        use super::super::surface::clamped_uniform;
+        // A bump turned about an axis of no particular direction and scaled; a mesh of its own parameters whose
+        // vertices are off it by a little, and a different limit for every triangle.
+        let (n, cells) = (8, 6);
+        let knots = clamped_uniform(n, 0.0, 1.0);
+        let (c, s) = (0.9f64.cos(), 0.9f64.sin());
+        let mut seed = 5u64;
+        let mut random = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for size in [0.1, 1.0, 10.0] {
+            let turned = |p: [f64; 3]| {
+                let (x, z) = (c * p[0] + s * p[2], c * p[2] - s * p[0]);
+                [
+                    size * x,
+                    size * (c * p[1] - s * z),
+                    size * (c * z + s * p[1]),
+                ]
+            };
+            let points: Vec<[f64; 3]> = (0..n * n)
+                .map(|k| {
+                    let (x, y) = ((k / n) as f64 / 7.0, (k % n) as f64 / 7.0);
+                    turned([x, y, 0.4 * (3.0 * x).sin() * (2.0 * y).cos()])
+                })
+                .collect();
+            let surface = BSplineSurface::new(knots.clone(), knots.clone(), n, n, points);
+            let mut uv = Vec::new();
+            for i in 0..=cells {
+                for j in 0..=cells {
+                    uv.push([
+                        0.05 + 0.9 * i as f64 / cells as f64,
+                        0.05 + 0.9 * j as f64 / cells as f64,
+                    ]);
+                }
+            }
+            let mut triangles = Vec::new();
+            for i in 0..cells {
+                for j in 0..cells {
+                    let at = |a: usize, b: usize| (a * (cells + 1) + b) as u32;
+                    triangles.push([at(i, j), at(i + 1, j), at(i, j + 1)]);
+                    triangles.push([at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]);
+                }
+            }
+            for t in &triangles {
+                let corners = t.map(|v| uv[v as usize]);
+                assert_eq!(
+                    surface.points_to_a_side(corners, 5),
+                    5,
+                    "the same points for both"
+                );
+            }
+            // Many draws, so that the largest numbers are reached at every point of the way: a mesh that is off the
+            // surface by more or less, and limits that differ from one triangle to the next by orders of magnitude
+            // (the numbers are set by the nearest triangle of a point as well as by its own) or by a little.
+            for draw in 0..16 {
+                let off = 0.002 * size * f64::from(1 + draw % 4);
+                // The mesh is where the surface is at parameters a fraction of a triangle off its own, in half of the
+                // draws: the point of the surface at the parameters of a point of the mesh is then across an edge, in
+                // a triangle that allows something else, and it is that triangle that sets the second number.
+                let shift = if draw % 8 >= 4 { 0.04 } else { 0.0 };
+                let mut positions: Vec<[f64; 3]> = uv
+                    .iter()
+                    .map(|p| {
+                        surface
+                            .point(p[0] + shift, p[1] - 0.5 * shift)
+                            .map(|x| x + off * (random() - 0.5))
+                    })
+                    .collect();
+                let mut allowed: Vec<f64> = triangles
+                    .iter()
+                    .map(|_| {
+                        if draw % 2 == 0 {
+                            size * 10f64.powf(-0.5 - 3.0 * (random() + 0.5))
+                        } else {
+                            size * 0.01 * (0.5 + random())
+                        }
+                    })
+                    .collect();
+                if draw % 4 >= 2 {
+                    // One corner far off the surface, in triangles that are allowed anything: its points set the first
+                    // number for good, and what is left is for the second.
+                    positions[0][2] += 0.5 * size;
+                    for (t, limit) in triangles.iter().zip(&mut allowed) {
+                        if t.contains(&0) {
+                            *limit = 1e3 * size;
+                        }
+                    }
+                }
+                let data = || Data {
+                    uv: &uv,
+                    positions: &positions,
+                    triangles: &triangles,
+                };
+                let all = check_by(&surface, data(), &[], 5, false, &allowed);
+                let (off_mesh, over_allowed) =
+                    check_at_the_knots(&surface, &uv, &positions, &triangles, 5, &allowed);
+                assert!(all.off_mesh > 0.0 && all.over_allowed > 0.0);
+                assert_eq!(
+                    off_mesh.to_bits(),
+                    all.off_mesh.to_bits(),
+                    "size {size}, draw {draw}"
+                );
+                assert_eq!(
+                    over_allowed.to_bits(),
+                    all.over_allowed.to_bits(),
+                    "size {size}, draw {draw}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_point_that_the_bounds_cannot_raise_is_one_the_true_values_cannot() {
+        let mut seed = 9u64;
+        let mut random = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let magnitude = |r: f64| 10f64.powf(12.0 * r - 6.0);
+        let (mut cannot, mut could) = (0, 0);
+        for _ in 0..200_000 {
+            let (reach, own_distance, own, near_floor) = (
+                magnitude(random()),
+                magnitude(random()),
+                magnitude(random()),
+                magnitude(random()),
+            );
+            let longest = if random() < 0.05 {
+                0.0
+            } else {
+                magnitude(random())
+            };
+            // The largest numbers so far, a little above or below what the bounds would give.
+            let mut around = |ratio: f64| ratio * 10f64.powf(2.0 * random() - 1.0);
+            let off_mesh = around(reach.max(own_distance) / longest.max(f64::MIN_POSITIVE));
+            let over_allowed = around((reach / own).max(own_distance / near_floor));
+            // What the point gives is within its bounds.
+            let (to, best) = (reach * random(), own_distance * random());
+            let near = near_floor * (1.0 + 9.0 * random());
+            let off = if longest > 0.0 {
+                off_mesh.max(to.max(best) / longest)
+            } else {
+                off_mesh
+            };
+            let over = over_allowed.max(to / own).max(best / near);
+            let raised =
+                off.to_bits() != off_mesh.to_bits() || over.to_bits() != over_allowed.to_bits();
+            if cannot_raise(
+                reach,
+                own_distance,
+                longest,
+                own,
+                near_floor,
+                off_mesh,
+                over_allowed,
+            ) {
+                cannot += 1;
+                assert!(
+                    !raised,
+                    "{reach} {own_distance} {longest} {own} {near_floor} {off_mesh} {over_allowed}"
+                );
+            } else {
+                could += 1;
+            }
+        }
+        assert!(cannot > 20_000 && could > 20_000, "{cannot} {could}");
+    }
+
+    #[test]
+    fn what_the_nearest_triangle_allows_is_at_least_the_least_of_the_ring() {
+        let allowed = [5.0, 0.25, 3.0, 0.0, 9.0];
+        // the ring is every triangle it names, whichever the nearest is
+        for nearest in [0, 1, 2, 4] {
+            assert!(least_allowed(&[0, 1, 2, 4], &allowed) <= allowed[nearest]);
+        }
+        assert_eq!(least_allowed(&[0, 1, 2, 4], &allowed), 0.25);
+        assert_eq!(least_allowed(&[0, 2], &allowed), 3.0);
+        // nothing allowed is kept off zero
+        assert_eq!(least_allowed(&[3, 4], &allowed), f64::MIN_POSITIVE);
     }
 
     #[test]

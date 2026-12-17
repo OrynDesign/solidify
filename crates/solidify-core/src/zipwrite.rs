@@ -733,6 +733,7 @@ mod tests {
     #[ignore = "writes a file; run with SOLIDIFY_ZIP_OUT set"]
     fn writes_an_archive_for_other_tools() {
         let Some(path) = std::env::var_os("SOLIDIFY_ZIP_OUT").map(PathBuf::from) else {
+            println!("skipped: SOLIDIFY_ZIP_OUT not set");
             return;
         };
         let entries = [

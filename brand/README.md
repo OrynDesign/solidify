@@ -23,7 +23,7 @@ The logo of Solidify, from the maintainer's GitHub organisation. The mark is cop
 
 ## How the lockups were made
 
-`python scripts/make_lockups.py UPSTREAM_LIGHT.svg UPSTREAM_DARK.svg` (the two upstream files; `--check` writes nothing and says whether `brand/` is what they give). Each file goes through exactly these steps, and nothing else of it changes (the mark, the gradients, the wordmark and its two diamonds stay byte for byte):
+`venv/bin/python scripts/make_lockups.py UPSTREAM_LIGHT.svg UPSTREAM_DARK.svg` (the two upstream files; `--check` writes nothing and says whether `brand/` is what they give). Each file goes through exactly these steps, and nothing else of it changes (the mark, the gradients, the wordmark and its two diamonds stay byte for byte):
 
 1. The upstream file must be the one the script was written for (its git blob id, in the table above).
 2. The line is found by its structure: the last element of the file, a `<path>` filled with one flat colour (the body-text colour of the brand: `#565B63` light, `#869196` dark) that follows the wordmark (a `<path>` filled with the gradient `ink`) and its two diamonds (two `<polygon>` filled with `ogh`). It is deleted.

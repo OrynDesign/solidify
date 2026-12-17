@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn a_model_far_from_its_origin_is_centred_on_a_round_number() {
-        // The model F of the real-world samples: x 574..604, y -248..-239, z 12..23.
+        // A small part far from the origin: x 574..604, y -248..-239, z 12..23.
         let centre = round_centre([574.0, -248.0, 12.0], [604.0, -239.0, 23.0]);
         // A power of ten of the size of the part (30 gives 10): 589 rounds to 590 and -243.5
         // to -240; z, 12..23, is not far (23 is less than twice 30) and stays as it is.

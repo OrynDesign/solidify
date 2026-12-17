@@ -2,11 +2,10 @@
 
 Part of the [Solidify documentation](../README.md#documentation).
 
-Requires [Rust](https://rustup.rs): the version used (1.92.0) is pinned in
-`rust-toolchain.toml`, so rustup picks it up inside the repository. On Windows,
-Rust also needs the MSVC linker, i.e. the *Visual Studio Build Tools* with the
-"Desktop development with C++" workload (the setup script below takes care of
-all of this); on Linux a C linker (`cc`), on a Mac Xcode or its Command Line Tools.
+Requires [Rust](https://rustup.rs): the version used (1.92.0) is pinned in `rust-toolchain.toml`, so rustup picks it up inside the
+repository. On Windows, Rust also needs the MSVC linker, i.e. the *Visual Studio Build Tools* with the "Desktop development with
+C++" workload (the setup script below takes care of all of this); on Linux a C linker (`cc`), on a Mac Xcode or its Command Line
+Tools.
 
 ```text
 cargo build --release -p solidify-cli     # command line  -> target/release/solidify
@@ -15,169 +14,257 @@ cargo test                                # core, view and command-line tests
 cargo test --workspace                    # and the window's tests (they need no display)
 ```
 
-`default-members` leave the window out, so a plain `cargo build` or `cargo test` never builds
-its ~170 crates. The core has two small dependencies, `miniz_oxide` and `quick-xml`, both only
-for reading 3MF (a ZIP package of XML); the OBJ and PLY readers are written by hand, and the view
-crate and the command line have none.
+No test needs a model file: each builds its own shapes, so a clone builds and tests with nothing else. The tests that read models are
+`#[ignore]` and run on request against a models database of yours: `SOLIDIFY_MODELS=FOLDER cargo test --release -p solidify-core -p
+solidify-cli -- --ignored` (with no database they print `skipped: SOLIDIFY_MODELS not set` and pass; the variable names a folder, not a
+git URL, so clone a private repository first; `SOLIDIFY_MODEL=text` keeps the models whose path holds `text`; [models](models.md)).
 
-On Windows the C runtime is linked statically (see `.cargo/config.toml`) so the
-executables are meant to run on a clean PC without the Visual C++
-Redistributable. The icon and the version information of `solidify-gui.exe` are
-put in by the Windows SDK's resource compiler (`rc.exe`, part of the Build Tools
-workload above) through a build script; without it the build still works and
-only the icon is missing. The same script of the window runs `git` to say which commit is being built
-(`0.1.0 (ab12cd3)` in the version line of the Help menu's report; `-dirty` when tracked files have changed;
-just `0.1.0` when there is no `git`, no checkout, or the folder is inside another project's checkout: a tarball
-unpacked at the root of another repository would name that repository's commit); it never fails the build.
+`default-members` leave the window out, so a plain `cargo build` or `cargo test` never builds its ~170 crates. The core has two small
+dependencies, `miniz_oxide` and `quick-xml`, both only for reading 3MF; the view crate and the command line have none.
 
-The logo is the mark of the brand, `brand/solidify-mark.svg` (a verbatim copy; `brand/README.md`
-says where it comes from). `scripts/make_icons.py` (Pillow, and Edge or Chrome, or `rsvg-convert`
-with `--renderer rsvg`) derives the simplified drawings the icons are made from (the two in `crates/solidify-gui/assets/icons/`; the mark itself serves for the large sizes) and turns them into `solidify.ico`
-and the window icon; `--check` verifies the drawings without a renderer. Every asset, and how to make it
-again, is listed in [visual-identity.md](visual-identity.md#regenerating-every-asset). The fonts are
-rebuilt with `scripts/make_latin_fonts.py` and
-`scripts/make_cjk_fonts.py` (fonttools) and checked with `scripts/check_fonts.py`,
-see [Fonts in the window](../README.md#fonts-in-the-window).
+The command-line tests (`crates/solidify-cli/tests/cli.rs`) each work in a folder of their own, `target/tmp/own/<name>`, new and empty at every run, so that they run in
+parallel and again in the same target folder (`cube.stl` and `cube.obj` both give a `cube.step` next to them). A name belongs to one test: a second test that uses it fails at once.
+
+On Windows the C runtime is linked statically (`.cargo/config.toml`), so the executables are meant to run on a clean PC without the
+Visual C++ Redistributable (never tried on one; `scripts/package_windows.py` checks that the programs import neither
+`vcruntime140.dll` nor `msvcp140.dll`). The icon and the version information of `solidify-gui.exe` are put in by the Windows
+SDK's resource compiler (`rc.exe`, part of the Build Tools workload) through a build script; without it the build still works and only
+the icon is missing. The same script runs `git` to say which commit is being built (`0.1.0 (<hash>)` in the version line of the Help
+report; `-dirty` when tracked files have changed; just `0.1.0` when there is no `git`, no checkout, or the folder is inside another
+project's checkout: a tarball unpacked at the root of another repository would name that repository's commit); it never fails the
+build.
+
+```text
+python scripts\package_windows.py                # build, check, pack -> dist\windows\solidify-<version>-windows-x86_64.zip (+ .sha256)
+python scripts\package_windows.py --no-build     # pack what is already built
+python scripts\package_windows.py --check-only EXE...   only the checks, on files
+```
+
+The zip holds `solidify-gui.exe`, `solidify.exe`, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt` (as for Linux, so `cargo fetch` runs
+first) and a `README.txt` that says how to open a program that SmartScreen stops (the programs are not signed). The script builds
+with the folders of the machine mapped away, as the other two do, and refuses a program that holds one or needs the Visual C++
+runtime. `venv/bin/python scripts/release_check.py package --run FILE` judges any of the three packages
+([Making a release](releasing.md)). Run on Windows only by the workflow of GitHub; its tests use stand-in programs
+(`python scripts/test_package_windows.py`).
+
+The logo is the mark of the brand, `brand/solidify-mark.svg` (a verbatim copy; `brand/README.md` says where it comes from). Every
+asset, and how to make it again (icons, lockups, status pictures, contrast table), is in
+[visual-identity.md](visual-identity.md#regenerating-every-asset). The fonts are rebuilt with `scripts/make_latin_fonts.py` and
+`scripts/make_cjk_fonts.py` (fonttools) and checked with `scripts/check_fonts.py`; their licences are in
+[Fonts in the window](../README.md#fonts-in-the-window).
 
 ## Linux
 
-The window builds on Linux with no development package at all: the libraries of X11, Wayland,
-OpenGL and D-Bus are opened when the program runs, so building needs no `libx11-dev`, `libgl-dev`
-or `pkg-config` (the build was repeated with `pkg-config` made blind). The test binary links
-only to glibc. `cargo test --workspace` works on a machine with no display: the window is laid
-out in memory, and everything that needs a display (the OpenGL drawing, the dialogs, drops, the
-file manager) has no test. **The window itself has never been run on Linux**; the hand tests are in
-the [Linux study](design/linux-port-study.md).
-
-To pack a tarball:
+The window builds on Linux with no development package at all: the libraries of X11, Wayland, OpenGL and D-Bus are opened when the
+program runs, so building needs no `libx11-dev`, `libgl-dev` or `pkg-config`. `cargo test --workspace` works on a machine with no
+display: the window is laid out in memory, and everything that needs a display (the OpenGL drawing, the dialogs, drops, the file
+manager) has no test. On Linux (AlmaLinux 8) `cargo test --workspace` gave 1,198 passed, 0 failed and 28 ignored (2026-11-22, when some of the tests read the maintainer's models). **The
+window was run by the maintainer on Ubuntu 24.04** over a remote desktop session and works (start, drag and drop, preview, dialogs,
+Convert and Show in folder, settings, theme, `install.sh`, the maps, the queue, the Help menu); not tried on other distributions or a
+real GPU. The hand tests are in the [Linux study](design/linux-port-study.md).
 
 ```text
 scripts/package-linux.sh                       # build, check, pack -> dist/linux/solidify-<version>-linux-<arch>.tar.gz (+ .sha256)
 scripts/package-linux.sh --no-build            # pack what is already built
-scripts/package-linux.sh --check-only BINARY...   only the two checks, on files (a file that is missing or not an ELF file is refused; options go before the files)
+scripts/package-linux.sh --check-only BINARY...   only the two checks, on files (options go before the files)
 ```
 
-- **Build it on an old machine.** A program needs the glibc of the machine that built it (and any
-  newer one). The script refuses a binary that needs a glibc newer than `--max-glibc` (2.28 by
-  default: RHEL, Alma and Rocky 8, Debian 10, Ubuntu 20.04 and later) and one that links to a
-  library other than glibc's and `libgcc_s` (`--allow-newer-glibc` lifts the first check). Use an
-  AlmaLinux or Rocky 8 host or container, or a `manylinux_2_28` image;
-  `cargo zigbuild --target x86_64-unknown-linux-gnu.2.28` is the other way and has not been tried.
-  A static musl program cannot open the libraries the window needs at run time, so the window has no
-  static build; the command line could be one (not tried).
-- **What is in it:** `bin/solidify`, `bin/solidify-gui`, `share/applications/solidify.desktop`, the
-  logo as the scalable icon and 64, 128 and 256 pixel PNGs (cut out of `solidify.ico` with
-  Python 3), `LICENSE` and `NOTICE` (no third-party notices yet: see the [roadmap](roadmap.md#before-any-release-third-party-notices)),
-  a `README.txt` with what the desktop has to provide and `install.sh`, which
-  adds the entry and the icons under `~/.local/share` for the current user (the `Exec` line holds
-  the whole path of the program, so do not move the folder afterwards; the line passes `%F`, so a file
-  manager's *Open with* can give the window several files) and `./install.sh --remove`
-  takes them away. Nothing is system-wide.
-- **Needs:** bash, `cargo` (unless `--no-build`), `objdump` and `readelf`, `tar`, `gzip`,
-  `sha256sum`, and Python 3 for the PNG icons (without it the icon is the SVG only).
-- **Not done:** the script was checked in part (`bash -n`, `--help`, the checks on a debug test
-  binary, the extraction of the icons, `install.sh` with and without `--remove` on dummy files) and, since the
-  review of 2026-11-13, by `scripts/test_linux_scripts.sh` (16 checks on dummy files in a temporary folder: `--check-only`
-  refuses a missing or non-ELF file, accepts a program that needs only glibc and refuses it below the limit;
-  `install.sh` works in a folder whose name has a space, an ampersand, a bar or a percent sign and refuses one with a
-  double quote, a backtick, a dollar sign or a backslash). It **has never been run to the end**: no package has
-  been made. The sizes and the glibc version
-  quoted in the study are those of a debug test binary, not of a release build.
+- **Build it on an old machine.** A program needs the glibc of the machine that built it (and any newer one). The script refuses a
+  binary that needs a glibc newer than `--max-glibc` (2.28 by default: RHEL, Alma and Rocky 8, Debian 10, Ubuntu 20.04 and later) and
+  one that links to a library other than glibc's and `libgcc_s` (`--allow-newer-glibc` lifts the first check). Use an AlmaLinux or
+  Rocky 8 host or container, or a `manylinux_2_28` image; `cargo zigbuild --target x86_64-unknown-linux-gnu.2.28` is the other way and
+  has not been tried. The release is made in an `almalinux:8` container ([Making a release](releasing.md)). A static musl
+  program cannot open the libraries the window needs at run time, so the window has no static build.
+- **No folder of the build machine in the program.** Both package scripts map the folder of the sources, the cargo home and the home of the user to `.`, `~/.cargo` and `~` while they build (`--remap-path-prefix`; the `RUSTFLAGS` already set are kept), and `package-linux.sh` refuses a program that still holds the first two, in `--no-build` and `--check-only` too.
+- **What is in the tarball:** `bin/solidify`, `bin/solidify-gui`, `share/applications/solidify.desktop`, the logo as the scalable icon
+  and 64, 128 and 256 pixel PNGs, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt` (written by the script from the licence files of the crates, so `cargo fetch` runs first and
+  the first time needs the network; see the [roadmap](roadmap.md#before-any-release-third-party-notices)), a `README.txt` and `install.sh`, which adds the entry and the icons
+  under `~/.local/share` for the current user (the `Exec` line holds the whole path of the program, so do not move the folder
+  afterwards; it passes `%F`, so a file manager's *Open with* can give the window several files); `./install.sh --remove` takes them
+  away. Nothing is system-wide.
+- **Needs:** bash, `cargo` (unless `--no-build`), `objdump` and `readelf`, `tar`, `gzip`, `sha256sum`, and Python 3 for the PNG icons.
+- **State:** the script built the tarball on glibc 2.28 (its checks passed) and the maintainer started it from the extracted folder on
+  Ubuntu 24.04: `install.sh` created the menu entry with the icon. Not tried on other distributions. `scripts/test_linux_scripts.sh`
+  checks both scripts on dummy files (`install.sh` works in a folder whose name has a space, an ampersand, a bar or a percent sign and
+  refuses one with a double quote, a backtick, a dollar sign or a backslash).
 
 ## macOS
 
 ```text
 xcode-select --install                    # once: the linker, the SDK, lipo, codesign
-rustup target add aarch64-apple-darwin x86_64-apple-darwin   # the Rust version is pinned in rust-toolchain.toml
-cargo test --workspace --locked           # optional: the window's tests need no display
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
 scripts/package-macos.sh                  # universal (Apple silicon and Intel), ad hoc signature -> dist/macos/*.zip
 scripts/package-macos.sh --arch arm64     # one architecture, a smaller file
 scripts/package-macos.sh --check-bundle PATH/Solidify.app   # anywhere: only the structure of a bundle
-python3 scripts/make_icns.py              # rebuilds the icon from the logo (needs rsvg-convert and Pillow)
+venv/bin/python scripts/make_icns.py              # rebuilds the icon from the logo (needs rsvg-convert and Pillow)
 ```
 
-- **What it makes:** `solidify-<version>-macos-<arch>.zip` (and its `.sha256`) holding
-  `Solidify.app` (the window; `Contents/MacOS/Solidify`, `Info.plist`, `PkgInfo` and the icon
-  `solidify.icns`), `bin/solidify` (the command line, outside the bundle because the two names differ
-  only in case), `LICENSE` and `NOTICE` (no third-party notices yet: see the [roadmap](roadmap.md#before-any-release-third-party-notices))
-  and a `README.txt`. It builds both targets with
-  `MACOSX_DEPLOYMENT_TARGET=11.0`, joins them with `lipo`, refuses a program that links to
-  anything but the system's libraries, makes the bundle with `scripts/make_macos_bundle.py`
-  (standard library only; `--check` reads a bundle back), signs it **ad hoc** (`codesign --sign -`)
+- **What it makes:** `solidify-<version>-macos-<arch>.zip` (and its `.sha256`) holding `Solidify.app` (the window), `bin/solidify` (the
+  command line, outside the bundle because the two names differ only in case), `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt` (as for Linux) and a
+  `README.txt`. It builds both targets with `MACOSX_DEPLOYMENT_TARGET=11.0`, joins them with `lipo`, refuses a program that links to
+  anything but the system's libraries, makes the bundle with `scripts/make_macos_bundle.py`, signs it **ad hoc** (`codesign --sign -`)
   and zips it with `ditto`. The zip is the only format.
-- **Signing.** The project is free and has no Apple Developer account, so the package is not
-  signed with a Developer ID and not notarised: a downloaded copy is stopped once by Gatekeeper
-  and the user allows it (see [Usage](usage.md#the-window-on-linux-and-macos)). `--sign IDENTITY`
-  and `--notarize PROFILE` exist for someone with a certificate of their own and are not planned
-  for the project.
-- **When something changes:** after a change of the logo, run `scripts/make_icns.py` (and
-  `scripts/make_icons.py` for the Windows icon) and commit `solidify.icns`; when a format is
-  added to the program, add its extension and type to
-  `crates/solidify-gui/assets/macos/Info.plist.in` (a test names the formats that are missing).
-- **Not done:** a Mac is needed (the SDK, `lipo`, `codesign` and `ditto` run nowhere else). The
-  window compiles and lints for both targets on Linux (clippy, no linker); the script was checked
-  with `bash -n`, `--help` and its refusals, the bundle with a stand-in program, and the whole script,
-  from its first line to its last, with stand-ins for Apple's tools that print what the real ones print
-  (`python3 scripts/test_package_macos.py`: that found a bug in the default universal build, fixed). It
-  **has never been run with the real tools**, and not under the bash 3.2 and the BSD tools of macOS.
-  The details, the hand tests and the risks are in the [macOS study](design/macos-port-study.md).
+- **Signing.** The project has no Apple Developer account, so the package is not signed with a Developer ID and not notarised: a
+  downloaded copy is stopped once by Gatekeeper and the user allows it ([Usage](usage.md#the-window-on-linux-and-macos)). `--sign
+  IDENTITY` and `--notarize PROFILE` exist for someone with a certificate of their own and are not planned for the project.
+- **When something changes:** after a change of the logo, run `scripts/make_icns.py` (and `scripts/make_icons.py` for the Windows icon)
+  and commit `solidify.icns`; when a format is added, add its extension and type to `crates/solidify-gui/assets/macos/Info.plist.in`
+  (a test names the formats that are missing).
+- **Trying a package without a Mac:** Actions, `macos-check`, Run workflow. It builds the Apple silicon package, checks the bundle,
+  converts models with the command line, starts the app and opens a model with the app closed, open and marked as downloaded, on macOS
+  15 and 26. It runs by hand only (macOS minutes cost ten times those of Linux); `scripts/macos_app_check.py` says what it looks at.
+- **State:** a Mac is needed (the SDK, `lipo`, `codesign` and `ditto` run nowhere else). The window compiles and lints for both targets
+  on Linux, and the script runs with stand-ins for Apple's tools (`venv/bin/python scripts/test_package_macos.py`: that found a bug in the
+  default universal build, fixed). It has also run with the real tools on a GitHub runner (Apple silicon, `--arch arm64`, the bash 3.2 and
+  the BSD tools of the system): the package was made, its checks passed, and the app started and loaded a model on macOS 15.8 and 26.7.
+  **Not tried:** the universal build, an Intel Mac, a real Mac and a real double click in Finder ([macOS study](design/macos-port-study.md)).
 
 ## Tools in `scripts/`
+
+The scripts need **Python 3.8 or later**: the `python3` of an older distribution (3.6 on AlmaLinux 8) fails on `math.dist` and
+`statistics.quantiles`. They run in a virtual environment, made once with
+`python3 -m venv venv && venv/bin/pip install cadquery-ocp numpy fonttools` (with a `python3` that is 3.8 or later, or name one such as
+`python3.11`; no compiler needed; `venv/` is not committed; on Windows the interpreter is `venv\Scripts\python`), and are launched as
+`venv/bin/python scripts/NAME.py`: every command of these pages that starts with `venv/bin/python` means that.
+`cadquery-ocp` and `numpy` are for the scripts that use OpenCASCADE, `fonttools` for `check_fonts.py` and `make_wordmark.py`; the
+others use only the standard library. Every Python script has a `test_*.py` and `venv/bin/python -m unittest discover -s scripts`
+runs them (the `verify_step.py` tests need OpenCASCADE and skip without it).
 
 | Script | What it does | Needs |
 |---|---|---|
 | `setup-windows.cmd`, `setup-windows.ps1` | Set up a Windows machine (below) | Windows, `winget` |
-| `package-linux.sh`, `install-linux-user.sh`, `test_linux_scripts.sh` | The Linux tarball, its user-level installer and the tests of both on dummy files | see Linux; the test needs bash and `readelf` |
-| `package-macos.sh`, `make_macos_bundle.py`, `make_icns.py`, `test_package_macos.py`, `test_make_macos_bundle.py` | The macOS zip, the bundle and the icon, and their tests (the packaging script runs with stand-ins for Apple's tools, on any system with bash) | see macOS; the tests need only Python 3 and bash |
-| `check_shaders.py` | Compiles, links and draws the two OpenGL programs of the window on Mesa with no display (an offscreen EGL context, a software renderer; the plain preview and the colour maps; every uniform and attribute the Rust code asks for; four kinds of pixel against what the Rust says): 80 checks (the colour of each look, six colours a person may choose in Settings > Model colour, a back face, the colour maps). It says SKIPPED and exits 0 where there is no `libEGL.so.1` (2 with `--require`). It cannot say how a real GPU or driver behaves | Linux with Mesa's EGL, Python 3.6 or later |
-| `collect_feedback.py`, `test_collect_feedback.py`, `fixtures/feedback/` | Sum up the reports that the Help menu of the window writes and that come in as GitHub issues: a CSV and a Markdown digest (below); the tests (37) read the golden reports that the window's tests also read | Python 3.6 or later, standard library only; no token |
-| `make_status.py`, `readme_images.py`, `test_make_status.py` | Build the Status section of the README, `doc/status.md` and the pictures from `doc/status.json` and the palette of the window; `--check` fails when they are out of date; `python3 -m unittest discover -s scripts` runs the tests of all the Python scripts (192 on Python 3.6.8, counted on 2026-11-16 after the 3MF audit: 67 for the status, 37 for the collector, 6 and 5 for the macOS packaging, 41 for `verify_step.py`, 17 for `make_3mf_slicers.py`, 15 for `step_stats.py`, 4 for `real_world_report.py`; 9 of them skip where OpenCASCADE is not installed (8) or where there is no program to try (1), see below) | Python 3.6 or later, standard library only |
-| `make_wordmark.py` (writes `wordmark.json`) | The outlines of the digits of the progress bars of the README, from the window's fonts | `fonttools`; only when a digit changes |
-| `make_parts.py`, `verify_step.py`, `test_verify_step.py` | CAD-like test parts (among them the ones with crossing holes, with free-form walls and with cavities: `hollow`, `hollow2`, `captive`, `thin`, `nested`, `knife`), and the check of a STEP file against its STL in OpenCASCADE (the volume of free-form walls from a fine tessellation; `--aligned` holds planes, cylinders, cones and tori to 1e-11 and judges the axes of free-form walls, which are left as fitted, apart, at 1e-6; `--solids N` and `--voids N` count the solids and their cavities; `--timing` prints the time of each stage and the peak memory on the standard error). **It judges a result of about 190,000 faces** (it did not finish on one before 2026-11-16): the model A takes 204 s and 3.4 GB, the model E of 76,637 faces 82 s and 1.6 GB, so run it through a wrapper that limits the load on a shared machine. The one comparison that grows with the square of the number of faces, how exactly the directions of the faces are parallel or perpendicular (`--aligned`), is exact up to about 31,000 distinct directions and is **skipped, and says so**, above that. 41 tests (`scripts/test_verify_step.py`): all of them run with OpenCASCADE (`venv/bin/python -m unittest discover -s scripts -p test_verify_step.py`, Python 3.12), 8 skip without it | `cadquery-ocp` (and `numpy`) |
-| `real_world_report.py`, `test_real_world_report.py` | Measure the recognition on the seven real models of `samples/real-world/` (see [its README](../samples/real-world/README.md), which holds the table): the faces by kind, the triangles that no surface took, the planar faces of exactly two triangles (the facets of curved surfaces), the share of the triangles in a real face, the size of the STEP file, the time and the memory, in one table. `--step` converts as well, `--json FILE` keeps the numbers, `--compare FILE` shows what changed since an earlier run, `--bin FILE` names the program; a model that cannot be converted is listed with its reason. Run it after any change to the recognition or to the writer; 4 tests | Python 3.6 or later, standard library only, a built `solidify` |
-| `step_stats.py`, `test_step_stats.py` | Where the bytes of a STEP file go: the entities and bytes of each type, what the bytes are made of (numbers, type names, references, real numbers, text, white space), how many entities repeat another one, and what a few ways of writing the same file smaller would save. It reads any STEP file, memory-mapped, one statement at a time (a 150 MB file takes about two minutes and a few hundred MB); 15 tests | Python 3.6 or later, standard library only |
-| `make_3mf.py`, `make_obj.py`, `make_ply.py` | Write an STL as a 3MF, an OBJ or a PLY in many variants, to try the readers | Python 3 and `numpy` |
-| `make_3mf_slicers.py`, `test_make_3mf_slicers.py` | Write 14 synthetic 3MF packages in the layouts of the programs that write 3MF for 3D printing (the layout of the real Bambu Studio file, the production extension, OrcaSlicer parts, PrusaSlicer volumes, Cura's y-up frame, mirrors, copies, items that are not printable), each with a promise of what a reader must do: `python scripts/make_3mf_slicers.py OUT_DIR --check path/to/solidify` runs `solidify info` over them and compares the box, the triangles, the verdict and the words of a refusal with the promise (exit 1 if any differs); `--list` names the cases, `--stl MODEL.stl` uses any model as the part. The only real slicer file is the Bambu Studio one of the samples; the others follow the programs' sources and documentation ([the audit](design/3mf-audit.md)); 17 tests, one of which runs the check when the environment variable `SOLIDIFY` names the program (it was run with the binary of the lead's gate of 2026-11-16: all 14 packages keep their promise) | Python 3.6 or later, standard library only; a built `solidify` for `--check` |
-| `make_batch.py` | Builds a mixed folder of models in the four input formats (damaged, refused, text files with few digits, free-form walls), converts it in one batch and checks the results with OpenCASCADE; `python make_batch.py WORKDIR [--solidify PATH]` | `cadquery-ocp`, `numpy`, a built `solidify` |
-| `make_icons.py`, `test_make_icons.py`, `make_latin_fonts.py`, `make_cjk_fonts.py`, `check_fonts.py` | The icons of the window, derived from the brand mark (`--renderer {browser,rsvg}`, `--check`), the fonts of the window and the check that every text can be drawn | Pillow (icons), `fonttools` (fonts); a browser or `rsvg-convert` to render the icons |
-| `make_lockups.py`, `test_brand.py` | The lockups of `brand/`, made from the upstream ones without the line under the wordmark (`--check` compares), and the tests of the brand files | Python 3.6 or later, standard library only |
-| `contrast_table.py`, `test_contrast_table.py` | The contrast of every pair of colours of the window, read from `theme.rs`, as the table of [visual-identity.md](visual-identity.md) (`--check` and `--write`) | Python 3.6 or later, standard library only |
+| `package-linux.sh`, `install-linux-user.sh`, `test_linux_scripts.sh` | The Linux tarball, its user-level installer and the tests of both | see Linux |
+| `package-macos.sh`, `make_macos_bundle.py`, `make_icns.py` | The macOS zip, the bundle and the icon (the tests run the script with stand-ins for Apple's tools) | see macOS |
+| `package_windows.py`, `release_check.py` | The Windows zip, and the checks of a release: whether the version of the workspace is a new one and has its notes, that no file of a model is in the repository (`no-models`: the extension of a model, in any case, fails), and the packages of the three systems (hash, files, version everywhere, the command line started) | see Windows above; [releasing](releasing.md) |
+| `check_shaders.py` | Compiles, links and draws the two OpenGL programs of the window on Mesa with no display (80 checks: the colour of each look, six model colours, a back face, the colour maps). It says SKIPPED and exits 0 where there is no `libEGL.so.1` (2 with `--require`), and cannot say how a real GPU or driver behaves | Linux with Mesa's EGL |
+| `make_status.py`, `readme_images.py`, `make_wordmark.py` | Build the Status section of the README, `doc/status.md` and the pictures from `doc/status.json`; `--check` fails when they are out of date. `make_wordmark.py` writes `wordmark.json` (the outlines of the digits), only when a digit changes | standard library; `fonttools` for the wordmark |
+| `make_roadmap.py` | Draw the timeline of the README's Roadmap section (`doc/roadmap/timeline-light.svg` and `timeline-dark.svg`) from the stages written at the top of the script, with the palette of the window; `--check` fails when a picture is out of date, and a phrase that does not fit its column is refused | standard library |
+| `make_parts.py`, `verify_step.py` | CAD-like test parts (crossing holes, free-form walls, cavities: `hollow`, `hollow2`, `captive`, `thin`, `nested`, `knife`), and the check of a STEP file against its STL in OpenCASCADE: `--aligned` holds planes, cylinders, cones and tori to 1e-11 (the axes of free-form walls, left as fitted, at 1e-6); `--solids N` and `--voids N`; `--timing`. It judges about 190,000 faces (the organic hull model: 204 s and 3.4 GB, the large filleted part 82 s and 1.6 GB), so run it under `nice` on a shared machine; the comparison of how exactly the directions are parallel or perpendicular grows with the square of the number of faces and is **skipped, and says so**, above about 31,000 distinct directions | `cadquery-ocp`, `numpy` |
+| `models_db.py` | The database of reference models: a folder of yours, or a private git repository (an URL is cloned with `--depth 1` into `$SOLIDIFY_MODELS_CACHE` or `~/.cache/solidify-models`, with your own git credentials; `--refresh` updates it), never part of this repository. It finds CAD parts (`.step`, `.stp`) and meshes (`.stl`, `.3mf`, `.obj`, `.ply`) by extension, pairs a part with the mesh of the same name, and reads an optional `models.json` (unit, `dev`/`test` half, `sha256`, tags). `list [--kind cad\|mesh] [--set dev\|test]` and `check` (hashes, missing files, pairs). The library of every other script that reads models | standard library |
+| `real_world_report.py` | Measure the recognition on the mesh models of the database (`--models` or `$SOLIDIFY_MODELS`; `--set dev\|test`; or the files named on the command line, with no database): faces by kind, loose triangles, the share of triangles in a real face, STEP size, time and memory. `--step` converts as well, `--json FILE` keeps the numbers, `--compare FILE` shows what changed, `--bin FILE` names the program | standard library |
+| `check_golden.py` | The golden rule: measures the meshes of the database (`--models`, `--set dev\|test\|all`, `--only` for a few, `--jobs N`; or files named on the command line) and judges a run against an earlier `--out` file (`--compare`) by the rule of 2026-11-23: a check of `verify_step.py` that fails and did not is WORSE (one that failed already is `known`); the faces and the STEP bytes of a model may rise by 10% at most and fall as they like; from 20 models on the median of faces now over faces before must not be above 1.00; in the default mode the declared uncertainty and the largest deviation stay under 3e-4 of the diagonal. What a model needs is in the tags of its `models.json` entry: `solids=N`, `voids=N`, `clean`, `clean=circle`, `nurbs`. `--nurbs` measures the opt-in path with a baseline of its own. The baseline is yours: keep it outside the repository | the Python with `cadquery-ocp` |
+| `check_step.py` | The process that `check_golden.py` starts for each STEP file: it reads the file once (a third to a half of what the checks of a big file cost) and runs `verify_step.py`, `check_fidelity.py`, `check_exactness.py` and `probe_edit.py --clean` each in a child of its own, as the script would run alone, from the shape as it was read: the same numbers, and a crash or a timeout of one check ends one child. Not for use by hand | `cadquery-ocp`, `numpy` |
+| `check_exactness.py` | How exact a STEP file is for a CAD kernel, as INFORMATION: the share of the corners that are more than a micron from the surfaces around them and the angle at the joints of tangent edges (what decided a 1 mm fillet in Fusion: 85% where the corners were within 1e-6 mm, 43% above 1e-5 mm). It also counts the faces that are tangent in the design (normals within a degree along their edge, plane against plane left out) whose normals differ by more than 1e-5 degrees, by pair of surfaces: the angle that Press/Pull of a face beside them fails over (97% where it is exact, 65% where it is not). It is a column of `check_golden.py` (`off%/joint/tan`, `--no-exactness` skips it) and never makes a run worse | `cadquery-ocp` |
+| `check_invariance.py` | Does the same part give the same result wherever it sits, turned or in another unit? Converts it as it is and turned (two angles), times 0.1, 10 and 25.4, moved far from the origin (listed apart, a known gap) and, for a file rounded to a lattice, re-rounded, and says per variant the faces, bytes, largest deviation, declared uncertainty and the verdict of `verify_step.py`, as a ratio to the original: faces outside 0.9 to 1.1 are an ANOMALY (exit 1). With `--bin old=A --bin new=B` it measures both and lists what the second makes worse | `cadquery-ocp`, `numpy` |
+| `probe_edit.py` | Chamfers and fillets of 1 and 0.2 mm on the edges of a STEP file, one at a time, in OpenCASCADE: which work and why not (the tangent chain, the faces, how a circle sits on its face); `--clean` counts the clean edges | `cadquery-ocp` |
+| `edit_kpi.py` | The editability of a STEP file as a number: the share of its candidate edges (two faces, 2 mm, 20 degrees) that a chamfer of 1 mm and of 0.2 mm goes through in OpenCASCADE, in all and by class of edge and of the two faces (`plane-cylinder`, `triangle`, ...), with why the rest fails (a triangle next to, along or at the ends of the chain, a face narrower than twice the chamfer, a chain cut in pieces); in parallel (`--workers`), sampled by `--seed`. `--unify` measures again after `ShapeUpgrade_UnifySameDomain`, the ceiling of merging the faces and edges of one surface: on the clamp-like part, the small bracket, the rounded-corner part and the thin-slit part it moves the 1 mm rate by one point at most (the clamp-like part 0% before and after) and on the dev corpus by 0 points in the median (15 on the best of 16 models). Read the rate against the original CAD parts: 46 printer parts from open 3D-printer repositories reach 30% at 1 mm and 79% at 0.2 mm (64% of their edges touch a face narrower than 1 mm); where the faces are wide enough our files chamfer like them (73% against 65% at 1 mm, 81% against 82% at 0.2 mm). The count of `probe_edit.py --clean` does not predict the rate (a whole cylinder has three edges and counts as a triangle) | `cadquery-ocp` |
+| `fusion_compare.py` | What a report of the Fusion probe says about the DIFFERENCE between the original STEP and ours (tests that the probe skipped are left out, a hang of Fusion counts as a failure apart): it pairs the edges and faces of `NAME__original.step` and `NAME__ours.step` by place and counts, per test, both worked, only ours failed, only the original failed (a limit of Fusion), both failed; for a failure of ours alone it says what differs (the tangent chain of another length, a loose triangle, a face with many more edges). On the second kit (9 parts): the 30 faces of Press/Pull that are the same in both files behave the same, and the 9 fillets of 1 mm that fail only on ours all have a chain of another length | stdlib |
+| `fusion_survey.py` | What a report of the probe 1.4 says per part about ours, the original and the B-spline variant (`PART__ours`, `__original`, `__nurbs`): the matrix of the API, faces by surface type, tangent chains of faces and edges as Fusion sees them (`--faces` pairs ours and the original by place and counts the curved faces that are alone in ours and in a chain in the original), volume and area against the original, the fidelity that Fusion measured, the round trip through STEP, how often each test worked and the seconds. A `stesso riferimento: falso` is not always ours: Fusion applies the placement that a SolidWorks Y-up STEP lists in its shape representation (the original of CAD part 1 comes in turned by a quarter, OpenCASCADE and our files do not), so the 10 to 35 mm of that part with the same volume say nothing about ours | standard library |
+| `fusion_pairs.py` | The one command to read the report of any kit run: the edge and face tests of every program's file (`NAME__PROGRAM.step`, `ours` first, otherwise the first by name) against the original, and of the others against the first, paired by the place id that every target has in its `why` (`@E12`, `@F3`; the report keeps the `why`, so the pairing is by content and `--targets KIT/targets` stops if a target is not the kit's), per stratum and part, with the pairs where only the variant fails (a defect of ours) and Wilson at 95%; then the survey (`fusion_survey.py`), the fidelity per variant, the battery, the blocks and the slow tests | standard library |
+| `fusion_classes.py`, `class_shares.py` | The class of the flat and cylindrical faces of our STEP file for Press/Pull, from the file and the original alone: `S` (neither of the others), `X` (a joint that should be tangent is off by 1e-5 degrees or more, with a cone, torus or sphere near) or `F` (a facet of a curved face of the original, or next to one). In the fifth round of the probe Press/Pull worked on 91% of the faces of `S`, 73% of `X` where the worst joint is under 0.01 degrees (`Xs`) and 12% from there up (`Xb`, `--list Xb`), and 19% of `F`: `class_shares.py OURS.step ORIGINAL.step ...` gives the shares and the success rate that follows (`expected`) WITHOUT running Fusion, and `fusion_compare.py --kit DIR` the classes of the faces of a report | `cadquery-ocp`, `numpy` |
+| `kit_targets.py` | The faces and edges that the Fusion probe should try, as its TARGETS (one JSON per STEP file, with the point of each face or edge in the file's own frame): `census` draws them over many parts by class and structure (every Xb, Xs and S blend corners, S as a control, cylinders by the number of flat faces around, F by subtype; `--same-files` and `--strata`, a fixed `--seed`, files of up to 3,500 faces) and `OLD.step NEW.step ORIGINAL.step` the places where two versions of a part differ (class, joint or surface moved, face only in one, and the edges along their tangent chains); `edges OURS.step ORIGINAL.step ...` the sharp edges of our files by stratum (a chain of chords where the original has one edge, a B-spline, a blend, straight, arc), each with the edge of the original at the same place, and `check-edges KIT [--role NAME]` that every edge target lands on an edge of its file (the program `NAME` of the kit, `ours` by default); `config KIT --profile smoke\|survey-all\|full` the `config.json` of a kit for the probe 1.4 and the `pair` of each file | `cadquery-ocp`, `numpy` |
+| `kit/build_kit.py` | Builds a kit for the Fusion probe from a database of parts ([kits](kits.md)): the CAD of each part and the file that each `--program NAME=PATH` writes from its mesh, the same places to try in every file, `config.json`, `manifest.json`, `KIT.md`, and the checks of the kit | `cadquery-ocp`, `numpy` |
+| `kit/fake_run.py` | Runs the probe against the stand-in for Fusion on a kit folder (a rehearsal: it validates `config.json` and the targets and counts the tests; the outcomes are invented). `build_kit.py` runs it as its last check | `cadquery-ocp` |
+| `fusion_metrics.py` | The metrics that predict a failure in Fusion, for our STEP files and their originals WITHOUT running Fusion (what the probe's rounds 4 to 6 found: the structure around a face, the flat faces around a curved one, a curved face found in part, straight edges written as chords): the classes `S`/`Xs`/`Xb`/`F` and how many are blend corners, the curved faces by fan-out of flat faces and by how much of the original's they cover, the chords, and an EXPECTED share of Press/Pull, of the 0.2 mm chamfer and of the 1 mm fillet from the shares the probe measured ([the estimate](design/rounds-design.md#judging-a-change-without-fusion-fusion_metricspy)). `fusion_metrics.py [--json F] [--jobs N] OURS.step ORIGINAL.step ...`, and `--compare OLD_DIR NEW_DIR --originals DIR` for the difference of every metric between two folders of `NAME.step` (the gate of a change of recognition or of writing) | `cadquery-ocp`, `numpy` |
+| `fetch_models.py` | Fills your database from a manifest of your own (`--manifest FILE --dir FOLDER`): each entry names a public repository, a commit, a path, a size and a SHA-256, and the file is fetched from `raw.githubusercontent.com` (or taken from a local clone with `--clones`) and refused unless it is the file of the manifest; `--max-gb` (default 5) limits the folder, `--offline` forbids the network. The repository holds no manifest | standard library |
+| `truth_bench.py` | The truth bench: the CAD parts (`.step`) of the database are meshed by OpenCASCADE at three qualities (fractions of the diagonal of the part; a fourth, `repo`, is the mesh that sits next to the part in the database), converted by the `solidify` that `--bin` names and compared with the TRUE faces and edges of the STEP file: per face recovered, in pieces, merged, loose triangles; per edge one or a chain; the chamfers of 1 and 0.2 mm that still work. `run --bin SOLIDIFY --work FOLDER [--models SPEC] [--parts ID\|GLOB ...] [--set dev\|test]`, then `report --work FOLDER`; `features` counts what each part is made of | the Python with `cadquery-ocp` and numpy |
+| `make_starter_db.py` | The models database that the repository makes for itself: 15 parts of our own (a plate with holes, pins and bushings, countersinks, fillets, chamfers, a ring, a spherical cap, a T-slot, a thin wall, a solid of revolution, free-form walls, a cavity, three solids, a domed pin, a bracket), each a STEP file made with OpenCASCADE (the right answer) and three STL meshes of it (the qualities of `truth_bench.py`: coarse, medium, fine), with a `models.json` that says which mesh is of which part (tag `of:PART`) and the sha256 of every file. The same bytes on every run. `--only GLOB` for some parts, `--list` to see them. It is a models database as `models_db.py` reads it, and the one to try `check_suite.py` on | `cadquery-ocp`, `numpy` |
+| `check_suite.py` | The automatic check of a result, with OpenCASCADE: converts every model of a database (`--models FOLDER_OR_GIT_URL`) with the program (`--bin`) and judges every STEP file: the program ends well, OpenCASCADE reads it and finds it valid, the solids and cavities are those of the mesh, every face lies on a known surface, the box, volume and area are the mesh's, no vertex of the mesh is farther from the faces than the program says, the uncertainty that the file declares stays under a share of the diagonal, `check_fidelity.py` agrees in both directions, and, for a CAD part, the share of its true faces that the result has again (`truth_bench.py`) is above a limit. Each check is PASS, FAIL, INFO (said, not judged) or SKIP; a table by model and check, `--json OUT`, `--jobs N`, `--only GLOB`, `--set dev\|test`, `--qualities` for the meshes of a CAD part that has none; exit status 1 when a check fails, 2 with no database or no OpenCASCADE. It gives the verdict of ONE run; the comparison with an earlier run (nothing is WORSE) is `check_golden.py`'s | `cadquery-ocp`, `numpy` |
+| `tolerances.json` | The limits of `check_suite.py`, each with the reason for its value and the script it was taken from (`verify_step.py`, `check_distance.py`, `check_fidelity.py`, `check_golden.py`, `truth_bench.py`); `--tolerances FILE` replaces the ones it names | read by `check_suite.py` |
+| `fusion/SolidifyProbe/` | A script of Autodesk Fusion, not of Python: tries chamfer, fillet and Press/Pull on the STEP files of a folder and writes a report ([below](#fusion-probe)). Its tests, `test_fusion_probe_logic.py` and `test_fusion_probe_flow.py` (against a fake `adsk`), run anywhere | Fusion; Python 3 for the tests |
+| `check_distance.py` | The distance of the STL vertices from the faces of the STEP, measured again by OpenCASCADE and compared with the `Deviation:` line of the converter (sampled on big models) | `cadquery-ocp`, `numpy` |
+| `check_fidelity.py` | A STEP file against its STL in both directions, between the corners too, with the face to blame: every point of every face (tessellated at a quarter of the declared uncertainty, on the surface) against the nearest triangle of the mesh, every corner, edge middle and triangle centre of the mesh against the result, the box, the volume, the area, the validity and a torus face that crosses its own axis. The limits are multiples of what the data give (the declared uncertainty, the noise of the f32 numbers, the residual of the face at its corners, the sag of the facets read from the turn of the mesh), never millimetres, and the mesh may be any STL (a fine tessellation of the original CAD part gives the distance from the true surfaces). It sees what the deviation of the vertices and `verify_step.py` cannot: a surface that leaves the mesh between corners that lie on it (the `--nurbs` B-spline faces of the clamp-like part and the thin-slit part do, by 0.3 and 0.45 mm; the facets cannot say whether that is wrong, so on a B-spline face it is information). `venv/bin/python scripts/check_fidelity.py model.stl model.step [--json F] [--all]`, or `fidelity(stl, step)`; exit 1 on FAIL; 200,000 points against 80,000 triangles in 8 s | `cadquery-ocp`, `numpy` |
+| `step_stats.py` | Where the bytes of a STEP file go (entities and bytes by type, what the bytes are made of, how many entities repeat another). A 150 MB file takes about two minutes | standard library |
+| `make_3mf.py`, `make_obj.py`, `make_ply.py` | Write an STL as a 3MF, an OBJ or a PLY in many variants, to try the readers | Python 3, `numpy` |
+| `make_3mf_slicers.py` | Write 14 synthetic 3MF packages in the layouts of PrusaSlicer, Bambu Studio, OrcaSlicer and Cura (modifiers, mirrors, copies, items not printable), each with a promise of what a reader must do: `venv/bin/python scripts/make_3mf_slicers.py OUT_DIR --check path/to/solidify` runs `solidify info` over them and exits 1 if any differs; `--list`, `--stl MODEL.stl`. The only real slicer file is the Bambu Studio one of the samples ([the audit](design/3mf-audit.md)) | standard library; a built `solidify` for `--check` |
+| `make_batch.py` | Builds a mixed folder of models in the four input formats (damaged, refused, text with few digits, free-form walls), converts it in one batch and checks the results with OpenCASCADE: `python make_batch.py WORKDIR [--solidify PATH]` | `cadquery-ocp`, `numpy`, a built `solidify` |
+| `make_icons.py`, `make_latin_fonts.py`, `make_cjk_fonts.py`, `check_fonts.py`, `make_lockups.py`, `contrast_table.py` | The icons, fonts, lockups and contrast table ([visual-identity.md](visual-identity.md#regenerating-every-asset)) | Pillow, `fonttools`, a browser or `rsvg-convert` |
+| `collect_feedback.py` | Sum up the Help-menu reports that come in as GitHub issues (below) | standard library; no token |
+| `license_headers.py`, `make_third_party_notices.py` | Check or add the licence headers of the source files; write `THIRD-PARTY-NOTICES.txt` ([licensing](licensing.md)) | standard library |
+
+## Fusion probe
+
+`scripts/fusion/SolidifyProbe/` does what the maintainer did by hand in Fusion. Install it with **Utilities > Scripts and Add-Ins >
+Scripts > + > add existing** (the folder `SolidifyProbe`), run it and choose the folder with the STEP files. It first builds a block
+with a hole and chamfers it (if that fails the script is wrong, not the models, and it says so); then, for each `*.step` and
+`*.stp`, it imports the file into a new document that is never saved, counts faces by surface type and tangent chains, and tries
+chamfer (1, 0.2, 0.05 mm), fillet (1, 0.2 mm) and Press/Pull (+-0.1 mm) on the same fixed sample of edges and faces every time,
+undoing each. Nothing is saved or sent. The reports end in `~/SolidifyProbe/`: `fusion_report.md` to read, `fusion_report.json` to
+send, `fusion_progress.jsonl` with a line before each operation (the last line says where Fusion hung). Folders, the limit of
+120 s per model and the sample size are in `config.json` beside the script (a `config.json` inside the folder of the STEP files replaces it, so that a kit brings its own settings; its `files` key gives the settings of the files whose name starts with a prefix, so that one kit mixes the import only, the full probe and a census of faces). **It has never run in Fusion**: the names were checked
+against the API reference and the flow against a stand-in for `adsk`.
+
+Press/Pull on a file of thousands of faces can take from seconds to 1,142 s (one of 21,121 tests of rounds 4 to 6), and in round 6 Fusion
+hung for good inside one call, losing the last file of the kit. Neither can be foretold from the face (its edges and area do not matter;
+the size of the file does), so the script accounts for them:
+
+- **After a block** (Fusion stops answering and is closed by hand, or by `SolidifyWatch.ps1`): reopen Fusion, run the script again and
+  choose the same folders. It finds the unfinished run in the report folder (`status` `in_corso`, same folder, same files, each of the
+  size it had: a file replaced by another of the same name is another kit) and asks "Riprendere la prova interrotta?", yes by default
+  (`"resume": true` or `false` in `config.json` answers in advance). Starting again over an unfinished report (the answer No, `false`,
+  another kit) does not wipe it: `fusion_report.json`, `.md` and `fusion_progress.jsonl` are renamed to `NAME.old-YYYYMMDD-HHMMSS` and
+  the new report says so. The test that Fusion did not return from becomes `{"ok": false, "hang": true}`, what is done is not
+  done again, the model is imported again and goes on with the next test; the top of `fusion_report.md` counts the blocks and says where.
+  This works because the plan (the sample and the targets) is in the report before the first test of a model and the report is saved
+  after every test (at most every ten times its own cost; a rename that fails for a moment, as it does on Windows when something
+  has the file, is tried three times). A stop outside a test (import, scan) ends that model as `parziale` and the run goes on with
+  the next one.
+- **Slow tests**: a test longer than `slow_s` (10 s) leaves the other tests of the same face or edge as `{"skipped": "lenta"}`; an operation that has used `op_budget_s` (240 s,
+  blocks not counted) in a file is skipped for the rest of THAT file, so ours and the original get the same seconds (1.4's `slow_max` cut a file after 3 slow tests: 1,303 tests of round 9,
+  the original of a pair before ours). A block is the file's own too: a check or battery test that hung is skipped only there. Both keys can be set per file (`files`); `seconds` is the time of creating the feature, not of its undo.
+- **Targets**: instead of the random sample, the kit says which faces and edges to try. For `NAME.step` the script reads `targets/NAME.json`
+  beside `config.json` if it exists and tries only those; the entry of `files` can name another file (`"targets"`, a path relative to
+  the kit) or ask for the random sample too (`"targets_only": false`). The file is `{"schema": "solidify-probe-targets", "version": 1,
+  "faces": [{"point_mm": [x, y, z], "kind": "plane|cylinder|cone|torus|sphere|bspline|other|any", "area_mm2": 12.3, "why": "..."}], "edges": [{"mid_mm": [x, y, z], "length_mm": 4.2,
+  "kind": "line|circle|arc|bspline|other|any"}]}` with the coordinates of the STEP file (the point is tried as it is and turned, since Fusion
+  turns a file whose axis up is Y). Each target is found by the component's `findBRepUsingPoint` within 1e-4 of the diagonal, its kind is checked (`any` takes
+  whatever type Fusion gives it: it reads a B-spline that follows a conic back as an arc or an ellipse, in round 7 14 of the 16 spline edges
+  of two parts, so `kit_targets.py` writes `any` for them), and it goes in `sample.faces` or `sample.edges` with `target` (`found`,
+  `declared` kind, `why`, `asked_mm` (the length in mm or the area in mm2 that the list asked for, next to the `length_mm` or `area_mm2` found: the one
+  nearest in size is taken and none is ever refused, so the analysis can drop the doubtful ones), and `reason` if not found; the type found is the `curve` of an edge and the `class` of a face); `targets` of each model says where the list came from
+  and how many were found. A list that is missing or does not read, or a search that fails with an error on every target, gives a warning
+  and the random sample.
+- **A big file is not a block**: during the scan and the search for the targets the window changes its text ("scansione: facce 12000 di
+  16599, spigoli ...", "bersagli: leggo gli spigoli 4000 di 13594", "cerco il bersaglio 3 di 8") and `fusion_progress.jsonl` gets a
+  `scan_progress` line every 5 s or so, a `target_index` line the same way while the edges or faces of a list are read (only the kind that
+  the list has targets of; the tempId of an edge costs about 11 ms on a big file and the scan has read one edge in every `ceil(edges / max_scan_edges)`, so only the others are read: 27,188 edges, 313 s of round 8 become about 157 s, expected and not yet measured), and for each target a `target_search_start` line before the search (so that a Fusion that stops inside it leaves
+  it as the last line) and a `target_search` line after (k of N, seconds, found); round 7: a file of 16,599 faces gave 257 s without a line
+  and was closed as a block. The report is also written before the search for the targets, so that a block there loses neither the import
+  nor the geometry read. Every record of an edge or a face that was found has `geometry_type`, the API class of its geometry
+  (`adsk::core::NurbsCurve3D`, `Ellipse3D`...), so that an `altro` says what it is; a target that was not found has none.
+- **`SolidifyWatch.ps1`** (Windows PowerShell 5.1, nothing to install; **not tried on Windows**): every 30 s it reads the last line of
+  `fusion_progress.jsonl` and, if it is the start of a test and its text has not changed for 240 s (it keeps its own clock: the date
+  that Windows shows for a file that Fusion has open can lag), writes `watchdog_kill` and closes Fusion (all of it), so that the run can be
+  resumed. It never reopens Fusion or starts the script: neither can be done reliably from outside. Two limits: `-Progress` must be the
+  real progress file of the run (with another `output_dir` than the default it watches nothing), and a block in an import or a scan is
+  not seen. 240 s would have closed the one test of 1,142 s of rounds 4 to 6 and no other; in round 8 (edges) three fillets of 1 mm out of
+  891 took 217 s and 648 s (closed by hand) and 348 s (it came back with `ASM_ACIS_EXCEPTION_ACCESS_VIOLATION`: 240 s would cut it; the next
+  slowest took 64 s), all on one piece of OUR chains of chords whose neighbours join it at under 4 degrees (Fusion reads it as a chain of
+  one): 3 of the 21 such pieces, while 16 of those 21 fail or work in under a second. That pattern is all that was found (the radius of
+  curvature against the 1 mm, the length, the size of the faces and of the neighbours separate nothing: about twenty features, 3 events), so
+  no test is skipped or moved on it; OpenCASCADE fails all three in a second without hanging. Run the watcher with a kit that fillets chains.
+- **1.4: the survey, the fidelity and the battery** (off unless `config.json` lists them; **none of it has run in Fusion**: the first run partly finds out the API, and the table "Matrice delle API" at the top of the report says for each check and test `ok`, `api_missing: Class.name` or the error text). `survey` lists the checks that only read the model, in the order they run (a block loses the last first): `census` (faces by surface type, edges by curve, the 20 smallest, slivers by fraction of the area), `chains` (`tangentiallyConnectedFaces` and `Edges` over ALL faces and edges, a row per face to pair ours and the original by place), `physical`, `booleans`, `interference` and `hausdorff` (they need the twin file, `"pair": "NAME__original.step"` in the `files` entry of ours: it is brought into the same document, `TemporaryBRepManager` gives the volumes of the intersection and the differences, `measureMinimumDistance` the distance from `hausdorff_points` places of each body to the other, p50/p95/max both ways), `roundtrip` (STEP out, in again), `sections` and `projection` (a sketch made and taken back). `battery` lists `shell`, `draft`, `split_face`, `hole`, `move_face` (on the first `battery_targets` faces of the plan, fewer over `battery_big_faces`) and `scale`, `mirror`, `split_body`, `combine_cut`, `combine_join`, `combine_intersect` (once, on the body), each taken back like Press/Pull. A block inside one of them is that check or test: the resume records it and does not try it again in the run.
+- **1.5** (repairs from round 9, **not tried in Fusion**): `chains` asks `tangentiallyConnectedFaces` once per chain (the list is the whole chain, 10,000 of 10,000 faces: reading it for every face cost 286 s on 2,036), compares every `chains_check_every`-th face (20) and stops at `chains_limit_s` (300 s) as `partial`; a block loses no test (`op_end` carries its record, `recovered_tests`); `interference` None, a twin that is an assembly and a face without area are answered; `move_face` is not run (parametric design moves bodies only), `shell` and `draft` only with `battery_v2` (their 1.4 calls failed on the original too), and the report names the battery tests that fail on over 30% of the originals. `fillet_skip_after_chamfer_fail` (off) skips the fillet of an edge shorter than its radius and sharper than 60 degrees where every chamfer failed: on round 9 14 of the 16 blocks (1,430 of 1,704 slow seconds) for 25 of 1,196 working fillets, calibrated on 17 events. The API has no way to stop an operation from a script (only `TrimFeatureInput.cancel`, before `add`): `SolidifyWatch.ps1` is the way.
+- **1.6** (`shell_chain`): the shell takes the tangent chain of the face with it (`[true]`, the default: the call and the ids of 1.5), the face alone (`[false]`, id `shell0.5_single`) or both, also per file in `files`; an older copy of the script ignores the key with a warning in the report, and the version is the only way to tell it. The face alone has not run in Fusion yet.
+- **Writing a kit**: `scripts/kit/build_kit.py` builds the whole kit from a database ([kits](kits.md)); `kit_targets.py config KIT --profile smoke|survey-all|full`. First `smoke` (the 2 smallest parts, every check, under 20 minutes) to read the matrix and mend the names; then `survey-all` (no operation) or `full` (hours): run `SolidifyWatch.ps1 -StallSeconds 900` beside it (not tried on Windows) and read the report with `fusion_survey.py REPORT.json [--faces]`. A kit of several variants of each part (`NAME__ours`, `__nurbs`, `__blends`, `__original`) puts the same place in the `why` of every file's target (`@E7`, `@F3`: one draw per part, from a seed of the part, so that the unchanged parts keep their targets); `config --profile full --battery-parts A,B` gives the battery to those parts only, and a file whose targets have faces takes only them; read the report with `fusion_pairs.py REPORT.json --targets KIT/targets`.
 
 ## Collecting the reports (feedback)
 
-**Help > Report a problem...** and **Help > Send a request or feedback...** in the window write a report that the person files as a
-GitHub issue ([Usage](usage.md#reporting-a-problem-or-sending-feedback)). The repository carries what receives them:
+**Help > Report a problem...** and **Help > Send a request or feedback...** write a report that the person files as a GitHub issue
+([Usage](usage.md#reporting-a-problem-or-sending-feedback)). The repository carries what receives them:
 
 - `.github/ISSUE_TEMPLATE/`: `bug_report.md` (title `[Problem] `, label `bug`) and `feature_request.md` (title `[Request] `, label
-  `enhancement`), with the same block and the same headings as the window's report, and `config.yml` with
-  `blank_issues_enabled: true` (the address that the window opens is a blank issue with a text) and a link to the documentation.
-- **`scripts/collect_feedback.py`**, which reads the issues and writes a **CSV** (UTF-8 with a byte order mark, for a spreadsheet: number,
-  date, state, kind, input, output, system, version, language, surfaces, what was attached, labels, title, address) and a **Markdown digest**
-  (counts by kind, by format and by system, the open problems, requests and feedback, what is left to triage and what could not be read).
-  Standard library only, **Python 3.6 or later**, **no token: it never asks for one, reads one or stores one**.
+  `enhancement`), with the same block and headings as the window's report, and `config.yml` with `blank_issues_enabled: true` (the
+  address that the window opens is a blank issue with a text).
+- **`scripts/collect_feedback.py`** reads the issues and writes a **CSV** (UTF-8 with a byte order mark, for a spreadsheet) and a
+  **Markdown digest** (counts by kind, format and system, the open problems, requests and feedback, what is left to triage and what
+  could not be read). Standard library only, **no token: it never asks for one, reads one or stores one**.
 
 ```text
-python3 scripts/collect_feedback.py --issues issues.json --md digest.md --csv digest.csv
-python3 scripts/collect_feedback.py --repo OrynDesign/Solidify --state open --since 2026-11-01 --md digest.md   (a public repository)
-python3 scripts/collect_feedback.py --reports folder-of-zips-and-md-files --csv digest.csv --force
+venv/bin/python scripts/collect_feedback.py --issues issues.json --md digest.md --csv digest.csv
+venv/bin/python scripts/collect_feedback.py --repo OrynDesign/Solidify --state open --since 2026-11-01 --md digest.md   (a public repository)
+venv/bin/python scripts/collect_feedback.py --reports folder-of-zips-and-md-files --csv digest.csv --force
 ```
 
-The reports come from the GitHub REST API (a public repository, without a token: 60 requests an hour; the script says when the limit is
-reached, and when the pages asked for were all full), from files saved with the GitHub command line (`gh api --paginate
-repos/OrynDesign/Solidify/issues -f state=all > issues.json`, which has its own login: **the way to read a private repository, which
-this is for now**) or from a folder of `.zip` and `.md` files that came by e-mail (`--reports`). **A file written by Windows PowerShell
-5.1 with `>` is UTF-16 with a byte order mark: the script reads it as it is.** A report is read from its `solidify-report` block, else from
-the bullet lines of its details, else from the prefix of its title, else from its labels; what none of them explains is listed as "not
-parsed". The CSV and the digest are written **only to a file that does not exist yet, or to one that exists when `--force` is given**, never
-over an input file, and a cell that starts with `=`, `+`, `-` or `@` gets an apostrophe, so that a title written by anybody cannot run in a
-spreadsheet. Tried for this page on the two golden reports of `scripts/fixtures/feedback/`: the digest and the CSV come out as described
-and a second run without `--force` writes nothing and says so (exit 1). Not tried by the author against the real API, a rate limit or the
-private repository (a reviewer ran it against a public repository and it parsed 40 issues); the triage by hand and the labels to create are in
-[the design note](design/feedback-design.md#7-the-receiving-side-d3).
-
-The tests of the script run with the others: `python3 -m unittest discover -s scripts` (`test_collect_feedback.py`, 37 tests on fixture JSON
-written in the shape of the API and on every hostile case the review found; nothing touches the network). They pass on Python 3.6.8 (the
-server's system Python) and 3.12.
+The reports come from the GitHub REST API (a public repository, without a token: 60 requests an hour), from files saved with the GitHub
+command line (`gh api --paginate repos/OrynDesign/Solidify/issues -f state=all > issues.json`, which has its own login: **the way to
+read a private repository, which this is for now**) or from a folder of `.zip` and `.md` files that came by e-mail (`--reports`).
+**A file written by Windows PowerShell 5.1 with `>` is UTF-16 with a byte order mark: the script reads it as it is.** A report is read
+from its `solidify-report` block, else from the bullet lines of its details, else from the prefix of its title, else from its labels;
+what none of them explains is listed as "not parsed". The CSV and the digest are written **only to a file that does not exist yet, or
+with `--force`**, never over an input file, and a cell that starts with `=`, `+`, `-` or `@` gets an apostrophe, so that a title
+written by anybody cannot run in a spreadsheet. Not tried against the private repository; the triage by hand and the labels to create
+are in [the design note](design/feedback-design.md).
 
 ## Setting up a Windows machine
 
@@ -188,20 +275,14 @@ scripts\setup-windows.cmd -Check    only report what is missing
 scripts\setup-windows.cmd           install what is missing, then test and build the GUI
 ```
 
-It looks for Git, rustup (with the Rust version from `rust-toolchain.toml`) and
-the Visual Studio Build Tools, installs whatever is missing through `winget`,
-checks again, and ends with a smoke test (`cargo test` and a debug build of the
-GUI). Rust libraries are downloaded by Cargo on the first build, so nothing else
-is needed. Good to know:
+It looks for Git, rustup (with the Rust version from `rust-toolchain.toml`) and the Visual Studio Build Tools, installs whatever is
+missing through `winget`, checks again, and ends with a smoke test (`cargo test` and a debug build of the GUI). Rust libraries are
+downloaded by Cargo on the first build. Good to know:
 
-- The Build Tools are several GB and the Visual Studio installer asks for
-  administrator rights. If the PC belongs to a company, check the licence terms
-  of the Build Tools first.
+- The Build Tools are several GB and the Visual Studio installer asks for administrator rights. If the PC belongs to a company, check
+  the licence terms of the Build Tools first.
 - If `winget` is missing, the script prints where to download each tool.
-- It has been run on a Windows 11 PC and installed Rust and the Build Tools. A
-  terminal (or VS Code) that was open before the installation does not see
-  `cargo` yet: close it and open it again, or refresh `PATH` in that terminal.
-  `-Check` is a good first step.
-- For the first run of the GUI use `cargo run -p solidify-gui`: that debug build
-  keeps a console window where start-up errors are printed, which the release
-  build does not have.
+- It has been run on a Windows 11 PC and installed Rust and the Build Tools. A terminal (or VS Code) that was open before the
+  installation does not see `cargo` yet: close it and open it again, or refresh `PATH`. `-Check` is a good first step.
+- For the first run of the GUI use `cargo run -p solidify-gui`: that debug build keeps a console window where start-up errors are
+  printed, which the release build does not have.

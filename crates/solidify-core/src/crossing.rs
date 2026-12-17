@@ -16,8 +16,8 @@
 //! them are at right angles to it) and the fit is refined on the distances (Gauss-Newton over
 //! the axis, a point on it and the radius). The wall grows from there over the triangles whose
 //! corners are on the cylinder and whose facets agree with it, and it is a surface of its own
-//! only if it ends the way [`crate::cylinder`] demands: two rings, or two curves that go round
-//! it (its rims, which are the cuts of the other surface).
+//! only if it ends the way [`crate::cylinder`] demands: two rings or curves that go round it at
+//! least (its rims, which are the cuts of the other surface; more where a ledge cuts the wall).
 
 use std::collections::HashSet;
 
@@ -25,7 +25,7 @@ use crate::bands::{MAX_SAG, MIN_UNITS, Units, wide_facets};
 use crate::curved::Curved;
 use crate::cylinder::{
     Context, Cylinder, Edges, Found, ROUGH, STRICT, analyse_cuts, axis_of, boundary, finish,
-    fit_circle, frame_of,
+    fit_circle, frame_of, wrong_ends,
 };
 use crate::planar::smallest_eigenvector;
 use crate::validate::{dot, norm, sub};
@@ -399,7 +399,7 @@ fn wall_across(units: &Units, component: &[u32], taken: &[bool]) -> Option<Found
     let owned = |t: u32| taken[units.of(t) as usize];
     let loops = analyse_cuts(cx, &ends.cuts, axis, origin, &owned)?;
     let mut rings = ends.rings;
-    if rings.len() + loops.winding != 2 {
+    if wrong_ends(rings.len() + loops.winding, &rings, &loops) {
         return None;
     }
     let lowest = rings.first().map_or(0.0, |r| r.height);

@@ -72,6 +72,7 @@ SKIP_BY_EXTENSION = {
     ".md": "a document: the copyright lives in the source code and in the About window",
     ".txt": "a plain text file (the licence texts of the fonts, which are third-party)",
     ".json": "JSON has no comments",
+    ".manifest": "JSON has no comments (the manifest of the Fusion script)",
     ".svg": (
         "an image: the logo and icon artwork (input of scripts/make_icons.py) or a picture "
         "that scripts/make_status.py and scripts/readme_images.py generate"
@@ -80,8 +81,8 @@ SKIP_BY_EXTENSION = {
     ".icns": "an image (binary)",
     ".rgba": "an image (binary)",
     ".ttf": "a font (binary, third-party: SIL OFL 1.1)",
-    ".stl": "a model (data); the models in samples/ are third-party",
-    ".3mf": "a model (data); the models in samples/ are third-party",
+    ".stl": "a model (data)",
+    ".3mf": "a model (data)",
     ".lock": "Cargo.lock, written by Cargo",
     ".in": "Info.plist.in: XML, its copyright is NSHumanReadableCopyright",
 }
@@ -96,7 +97,7 @@ SKIP_BY_PATH = {
 SKIP_BY_NAME = {
     "LICENSE": "the text of the GNU GPL v3, verbatim",
     "NOTICE": "a legal notice, not code",
-    "SHA256SUMS": "checksums of the sample models (data)",
+    "SHA256SUMS": "checksums of a set of files (data)",
     ".gitignore": "a list of patterns, no creative content",
     ".gitattributes": "a list of patterns, no creative content",
 }

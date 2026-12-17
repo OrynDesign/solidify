@@ -138,7 +138,8 @@ fn unit_normal(surface: &BSplineSurface, u: f64, v: f64) -> Option<[f64; 3]> {
 /// The largest distance from the surface of the points of the chords of a run (eight to an edge).
 fn chord_distance(surface: &BSplineSurface, run: &[[f64; 3]], uv: &[[f64; 2]]) -> f64 {
     let mut worst: f64 = 0.0;
-    let mut at = |x: [f64; 3], h: [f64; 2]| worst = worst.max(surface.nearest(x, h[0], h[1]).2);
+    let mut at =
+        |x: [f64; 3], h: [f64; 2]| worst = worst.max(surface.nearest_beyond(x, h[0], h[1], worst));
     // Between the eighths that a fit to the chords is made at, not at them.
     for (p, h) in run.windows(2).zip(uv.windows(2)) {
         for j in 0..8 {
@@ -324,7 +325,7 @@ pub(crate) fn cut_run(
         for k in 0..samples.len() - 1 {
             let c = curve.point(0.5 * (t[k] + t[k + 1]));
             let h = lerp2(samples[k].uv, samples[k + 1].uv, 0.5);
-            if surface.nearest(c, h[0], h[1]).2 > tolerance / 10.0 {
+            if surface.nearest_beyond(c, h[0], h[1], tolerance / 10.0) > tolerance / 10.0 {
                 match cut_point(surface, plane, c, h, reach, tolerance) {
                     Some((x, uv)) => more.push((k + 1, Sample { x, uv })),
                     None => return kept(Kept::NoCut),
@@ -345,12 +346,12 @@ pub(crate) fn cut_run(
             let s = f64::from(j) / 4.0;
             let c = curve.point(t[k] + s * (t[k + 1] - t[k]));
             let h = lerp2(samples[k].uv, samples[k + 1].uv, s);
-            to_surface = to_surface.max(surface.nearest(c, h[0], h[1]).2);
+            to_surface = to_surface.max(surface.nearest_beyond(c, h[0], h[1], to_surface));
             to_plane = to_plane.max(plane.distance(c).abs());
         }
     }
     let end = samples[samples.len() - 1];
-    to_surface = to_surface.max(surface.nearest(end.x, end.uv[0], end.uv[1]).2);
+    to_surface = to_surface.max(surface.nearest_beyond(end.x, end.uv[0], end.uv[1], to_surface));
     to_plane = to_plane.max(plane.distance(end.x).abs());
     // The ends are the vertices: a curve that is not clearly better than the chords is not worth its points.
     if to_surface.max(to_plane) > 0.5 * chords {

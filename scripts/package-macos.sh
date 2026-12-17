@@ -9,12 +9,14 @@
 #     solidify-<version>-macos-<arch>/
 #       Solidify.app             the window, signed ad hoc (see --sign)
 #       bin/solidify             the command line
-#       README.txt  LICENSE  NOTICE
+#       README.txt  LICENSE  NOTICE  THIRD-PARTY-NOTICES.txt
 #
 # <arch> is `universal` (Apple silicon and Intel in one file, the default), `arm64` or
 # `x86_64`. A Mac is needed: the macOS SDK, `lipo`, `codesign`, `ditto` and the linker of
 # Apple come with Xcode or its Command Line Tools, and none of them runs anywhere else.
 # A Mac on Apple silicon builds both architectures (the SDK has both).
+# THIRD-PARTY-NOTICES.txt is written from the licence files of the crates of all targets, so
+# `cargo fetch` runs first (the first time that needs the network).
 #
 # Nothing is published. The result goes to --out (default dist/macos, which git ignores).
 #
@@ -85,6 +87,16 @@ repository=$(sed -n 's/^repository = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 [ -n "$repository" ] || die "cannot read the repository from Cargo.toml"
 name="solidify-$version-macos-$arch"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+
+# Keep the folders of this machine out of the programs (rustc writes them into panic messages and debug
+# information): the sources, the cargo home and the home of the person who builds. The last mapping that
+# matches wins, so the narrowest comes last. The flags go through CARGO_ENCODED_RUSTFLAGS (separated by the
+# character 0x1f) so that a folder name with spaces stays in one piece; the RUSTFLAGS already set are kept.
+sep=$'\037'
+rf=${RUSTFLAGS:-}
+flags=${CARGO_ENCODED_RUSTFLAGS:-${rf// /$sep}}
+export CARGO_ENCODED_RUSTFLAGS="${flags:+$flags$sep}--remap-path-prefix=$HOME=~${sep}--remap-path-prefix=$cargo_home=~/.cargo${sep}--remap-path-prefix=$root=."
 
 if [ "$build" = yes ]; then
     for t in $targets; do
@@ -130,8 +142,11 @@ check_program() {
     # "file:" for a program of one architecture, and one "file (architecture arm64):"
     # for each architecture of a universal one.
     done < <(otool -L "$file" | awk '/^[ \t]/ {print $1}')
-    # The deployment target of every slice (LC_BUILD_VERSION: minos).
-    otool -l "$file" | awk '/LC_BUILD_VERSION/ {f=1} f && /minos/ {print "  minos", $2; f=0}'
+    # The deployment target of every slice (LC_BUILD_VERSION: minos): the one that was asked for, in both.
+    while read -r minos; do
+        echo "  minos $minos"
+        [ "$minos" = "$MACOSX_DEPLOYMENT_TARGET" ] || { echo "  built for macOS $minos, not $MACOSX_DEPLOYMENT_TARGET" >&2; bad=1; }
+    done < <(otool -l "$file" | awk '/LC_BUILD_VERSION/ {f=1} f && /minos/ {print $2; f=0}')
     return $bad
 }
 echo "Checking the programs:"
@@ -142,6 +157,11 @@ python3 "$root/scripts/make_macos_bundle.py" --gui "$out/work/solidify-gui" --ou
 install -m 755 "$out/work/solidify" "$stage/bin/solidify"
 install -m 644 LICENSE "$stage/LICENSE"
 install -m 644 NOTICE "$stage/NOTICE"
+# The licence texts that the binaries need to travel with them (the same file for every system).
+cargo fetch --locked
+python3 scripts/make_third_party_notices.py --out "$stage/THIRD-PARTY-NOTICES.txt" ||
+    die "cannot write THIRD-PARTY-NOTICES.txt (see above); the programs are built, so --no-build tries again"
+chmod 644 "$stage/THIRD-PARTY-NOTICES.txt"
 cat > "$stage/README.txt" <<EOF
 Solidify $version for macOS ($arch, macOS 11 Big Sur or later)
 
@@ -156,9 +176,10 @@ has only the ad hoc signature that Apple silicon requires), so a copy that you d
 (or got by AirDrop or Mail) is stopped once by macOS, which says it cannot check the
 app for malicious software. That is expected. To allow it:
 
-  1. Open Solidify.app once and close the message.
+  1. Open Solidify.app once and close the message (Done or OK).
   2. Open System Settings > Privacy & Security and scroll down to the message that
-     says "Solidify" was blocked. Press "Open Anyway", enter your password, press Open.
+     says "Solidify" was blocked. Press "Open Anyway" and enter your password (or use
+     Touch ID); if macOS asks once more, press "Open".
      (On macOS 14 and earlier you can instead Control-click Solidify.app and choose Open.)
 
 Or do it in Terminal, for the app and for the command line, once:
@@ -175,7 +196,8 @@ Finder hands over.
 
 Solidify is free software: you can redistribute it and modify it under the terms of the
 GNU General Public License, version 3 or (at your option) any later version. It comes
-WITHOUT ANY WARRANTY. See LICENSE and NOTICE.
+WITHOUT ANY WARRANTY. See LICENSE and NOTICE; THIRD-PARTY-NOTICES.txt has the licences of
+the code and the fonts of other people that are inside the program.
 
 Copyright (c) 2026 Edoardo Guerra. The source code of this version is at
 $repository

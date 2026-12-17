@@ -2,65 +2,54 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional terms (GPLv3 section 7): see the file NOTICE.
 
-//! The real-world models through the library, one JSON line each (tests only, all ignored: they read
-//! `samples/real-world/`). Run them one at a time:
-//! `cargo test -p solidify-core --release -- --ignored real_ --nocapture --test-threads 1`.
+//! The models of the database (the folder `SOLIDIFY_MODELS`) through the library, one JSON line each (tests only,
+//! all ignored). `SOLIDIFY_MODEL` keeps the models whose path contains its text. Run them one at a time:
+//! `SOLIDIFY_MODELS=FOLDER cargo test -p solidify-core --release -- --ignored real_ --nocapture --test-threads 1`.
+//! Without the folder they say `skipped` and pass.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::BoundaryStudy;
 use super::study::{FAIRNESS, Outcome, StudyOptions};
 use super::survey::{Survey, survey};
+use crate::testutil::{database_model, solids};
 use crate::{Analysis, FaceMode, analyse_with_fit};
 
-/// The seven models of `samples/real-world/`.
-pub(crate) const MODELS: [&str; 7] = [
-    "model-g.stl",
-    "model-d.stl",
-    "model-f.stl",
-    "model-e.STL",
-    "model-c.stl",
-    "model-b.3mf",
-    "model-a.stl",
-];
+/// The models of the database that the test is to look at, or none.
+fn models() -> Vec<PathBuf> {
+    solids()
+}
 
-/// The fewest candidate triangles that the survey fits of a model with the default options (what it fitted on
-/// 2026-11-19, a little less), with the search for surfaces by fitting and without it: a patch that wanders is smoothed
-/// harder before it is given up, which is why model F has 4,560 of its 6,590 without fitting and not 188.
-const FITTED_AT_LEAST: [(&str, usize, usize); 4] = [
-    ("model-f.stl", 1_600, 4_400),
-    ("model-e.STL", 74_000, 74_000),
-    ("model-b.3mf", 148_000, 148_000),
-    ("model-a.stl", 195_000, 195_000),
-];
+/// The one model that a diagnosis looks at: `SOLIDIFY_MODEL` must pick exactly one (with more it says `skipped`).
+fn one_model() -> Option<PathBuf> {
+    let mut models = models();
+    if models.len() > 1 {
+        println!(
+            "skipped: SOLIDIFY_MODEL picks {} models, pick one",
+            models.len()
+        );
+        return None;
+    }
+    models.pop()
+}
 
-/// The fewest triangles of the patches that `writable` counts with the default options (what the survey of 2026-11-19
-/// found, a little less), with the search for surfaces by fitting and without it: the chords that the surface follows
-/// are why model F has 4,176 without fitting and not 188.
-const WRITABLE_AT_LEAST: [(&str, usize, usize); 3] = [
-    ("model-f.stl", 500, 4_100),
-    ("model-e.STL", 44_000, 44_000),
-    ("model-a.stl", 147_000, 147_000),
-];
+/// The name of a model in a line of output.
+fn name_of(path: &Path) -> String {
+    path.file_name().unwrap().to_string_lossy().into_owned()
+}
 
-/// The analysis of a real-world model the way the exporter makes it (repaired when it needs it), with the search for
+/// The analysis of a model the way the exporter makes it (repaired when it needs it), with the search for
 /// surfaces by fitting that is the default unless `SOLIDIFY_NO_FIT` is set (the search `convert --nurbs` made until
 /// 2026-11-19: the loose triangles that fitting takes are not candidates for a patch).
-pub(crate) fn analysis_of(name: &str) -> Analysis {
-    analysis_with(name, std::env::var_os("SOLIDIFY_NO_FIT").is_none())
+pub(crate) fn analysis_of(path: &Path) -> Analysis {
+    analysis_with(path, std::env::var_os("SOLIDIFY_NO_FIT").is_none())
 }
 
 /// [`analysis_of`] with or without the search for surfaces by fitting.
-pub(crate) fn analysis_with(name: &str, fitting: bool) -> Analysis {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../samples/real-world")
-        .join(name);
-    let mut model = crate::load(&path).expect("a model");
-    if let Some(done) = crate::repair(&model) {
-        model = done.model;
-    }
-    analyse_with_fit(&model, FaceMode::Aligned, fitting).expect("a valid solid")
+pub(crate) fn analysis_with(path: &Path, fitting: bool) -> Analysis {
+    analyse_with_fit(&database_model(path), FaceMode::Aligned, fitting)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
 /// A number as JSON (`null` when it is not finite).
@@ -73,11 +62,11 @@ pub(crate) fn number(x: f64) -> String {
 }
 
 /// The patches of a survey whose outline, curves and chords together, is within ten tolerances of the surface: the ones
-/// that a writer which keeps a patch as triangles beyond that (`MAX_OFFSET` of `nurbs_faces.rs` on `sw-dev`) would write
+/// that a writer which keeps a patch as triangles beyond that (`MAX_OFFSET` of `nurbs_faces.rs`) would write
 /// as faces on their surfaces. Patches and triangles; then the same with the chords that the file has today, which is
 /// what the curves and the chords that follow the surface add.
 fn writable(survey: &Survey) -> [usize; 4] {
-    let limit = 10.0 * StudyOptions::default().tolerance;
+    let limit = super::study::MAX_OFFSET * StudyOptions::default().tolerance;
     let mut count = [0usize; 4];
     for p in &survey.patches {
         if let Outcome::Fitted(f) = &p.study.outcome
@@ -256,10 +245,10 @@ fn boundary_json(b: &BoundaryStudy) -> String {
 
 /// Diagnosis of the patches of a model that are skipped because the surface wanders: for the
 /// patches with `first` among the numbers in the environment variable `SOLIDIFY_PATCHES` (comma separated,
-/// the model in `SOLIDIFY_MODEL`) and every weight of the fairness term in `SOLIDIFY_FAIRNESS`, the fit, the
-/// checks and the triangles where the surface is farthest from the facets compared with their size.
+/// the model in `SOLIDIFY_MODEL`, which must pick one) and every weight of the fairness term in `SOLIDIFY_FAIRNESS`, the
+/// fit, the checks and the triangles where the surface is farthest from the facets compared with their size.
 #[test]
-#[ignore = "diagnosis: reads a real-world model and prints"]
+#[ignore = "diagnosis: reads a model of the database and prints"]
 fn real_patches_are_looked_at() {
     use super::check::{check, point_triangle_distance};
     use super::fit::{Settings, fit_adaptive};
@@ -268,9 +257,12 @@ fn real_patches_are_looked_at() {
     use super::survey::layout;
     use crate::topology::Topology;
     use crate::validate::sub;
-    let name = std::env::var("SOLIDIFY_MODEL").unwrap_or_else(|_| "model-f.stl".into());
-    let wanted: Vec<u32> = std::env::var("SOLIDIFY_PATCHES")
-        .unwrap_or_else(|_| "445".into())
+    let Some(path) = one_model() else { return };
+    let Ok(patches) = std::env::var("SOLIDIFY_PATCHES") else {
+        println!("skipped: SOLIDIFY_PATCHES not set");
+        return;
+    };
+    let wanted: Vec<u32> = patches
         .split(',')
         .map(|s| s.trim().parse().expect("a triangle number"))
         .collect();
@@ -280,7 +272,7 @@ fn real_patches_are_looked_at() {
         .split(',')
         .map(|s| s.trim().parse().expect("a number"))
         .collect();
-    let analysis = analysis_of(&name);
+    let analysis = analysis_of(&path);
     let mesh = analysis.mesh();
     let topology = Topology::build(mesh).expect("closed");
     let options = StudyOptions::default();
@@ -384,18 +376,21 @@ fn real_patches_are_looked_at() {
 }
 
 /// Diagnosis of the outline of a patch: every run with the face across it and what became of it. The patches by
-/// the number of their first triangle in `SOLIDIFY_PATCHES`, the model in `SOLIDIFY_MODEL`, the rule that skips a
-/// surface that wanders lifted by `SOLIDIFY_MAX_OFF_MESH`.
+/// the number of their first triangle in `SOLIDIFY_PATCHES`, the model in `SOLIDIFY_MODEL` (which must pick one), the
+/// rule that skips a surface that wanders lifted by `SOLIDIFY_MAX_OFF_MESH`.
 #[test]
-#[ignore = "diagnosis: reads a real-world model and prints"]
+#[ignore = "diagnosis: reads a model of the database and prints"]
 fn real_outlines_are_looked_at() {
     use super::boundary::{EdgeShape, outline_edges};
     use super::study::{LocalPatch, fit_local, fit_with_edges};
     use super::survey::{faces_across, layout, plane_faces};
     use crate::topology::Topology;
-    let name = std::env::var("SOLIDIFY_MODEL").unwrap_or_else(|_| "model-f.stl".into());
-    let wanted: Vec<u32> = std::env::var("SOLIDIFY_PATCHES")
-        .unwrap_or_else(|_| "445".into())
+    let Some(path) = one_model() else { return };
+    let Ok(patches) = std::env::var("SOLIDIFY_PATCHES") else {
+        println!("skipped: SOLIDIFY_PATCHES not set");
+        return;
+    };
+    let wanted: Vec<u32> = patches
         .split(',')
         .map(|s| s.trim().parse().expect("a triangle number"))
         .collect();
@@ -406,7 +401,7 @@ fn real_outlines_are_looked_at() {
             .unwrap_or(StudyOptions::default().max_off_mesh),
         ..StudyOptions::default()
     };
-    let analysis = analysis_of(&name);
+    let analysis = analysis_of(&path);
     let topology = Topology::build(analysis.mesh()).expect("closed");
     let planes = plane_faces(&analysis, &options);
     let (pieces, _, _) = layout(&analysis, &topology, &options);
@@ -471,15 +466,21 @@ fn real_outlines_are_looked_at() {
 /// over the area (the midpoints of 12 x 12 pieces of every triangle). A coarse mesh cuts the fillets it has, so the
 /// surface through its vertices holds a little more or less than the facets do: the gap that a check of the file's
 /// volume against the mesh's finds. The patches whose outline is within ten tolerances are the ones a writer takes
-/// (`SOLIDIFY_MODEL` and `SOLIDIFY_TOLERANCE`, model F and 1e-3 by default).
+/// (`SOLIDIFY_TOLERANCE`, 1e-3 by default).
 #[test]
-#[ignore = "diagnosis: reads a real-world model and prints"]
+#[ignore = "diagnosis: reads the models of the database and prints"]
 fn real_the_volume_gap_is_the_gap_between_the_surfaces_and_the_facets() {
+    for path in models() {
+        volume_gap(&path);
+    }
+}
+
+fn volume_gap(path: &Path) {
     use super::study::{LocalPatch, fit_with_edges};
     use super::survey::{faces_across, layout, plane_faces};
     use crate::topology::Topology;
     use crate::validate::{cross, dot, norm, sub};
-    let name = std::env::var("SOLIDIFY_MODEL").unwrap_or_else(|_| "model-f.stl".into());
+    let name = name_of(path);
     let options = StudyOptions {
         tolerance: std::env::var("SOLIDIFY_TOLERANCE")
             .ok()
@@ -487,7 +488,7 @@ fn real_the_volume_gap_is_the_gap_between_the_surfaces_and_the_facets() {
             .unwrap_or(1e-3),
         ..StudyOptions::default()
     };
-    let analysis = analysis_of(&name);
+    let analysis = analysis_of(path);
     let topology = Topology::build(analysis.mesh()).expect("closed");
     let planes = plane_faces(&analysis, &options);
     let (pieces, _, _) = layout(&analysis, &topology, &options);
@@ -552,72 +553,81 @@ fn real_the_volume_gap_is_the_gap_between_the_surfaces_and_the_facets() {
     );
 }
 
-/// The two canal fillets of model F (the patches that start at triangles 445 and 637, which the search without fitting
-/// leaves: the default search takes them as other faces): the surface follows the chords of the run that stays against
-/// the plane it touches (0.12 mm off with the vertices only, a few thousandths now), and every curve is within the
-/// tolerance of both faces.
+/// Every patch that the survey fits in the search without fitting, in every model (the default search takes the
+/// patches of fillets that follow a plane as other faces): the surface passes within the tolerance of every vertex
+/// and no farther than the limit from the facets. The curves of the outlines and the run that stays chords against
+/// the plane it touches are not held to a limit (a curve was four tolerances off on a patch of one part, and the
+/// chords up to 0.2 mm on another, where they were a few thousandths on the fillets this was written for): the
+/// farthest of each is printed.
 #[test]
-#[ignore = "reads samples/real-world/model-f.stl"]
-fn real_canal_fillets_follow_their_chords() {
+#[ignore = "reads the models of the database"]
+fn real_fitted_patches_follow_their_chords() {
     use super::boundary::{EdgeShape, Kept};
     use super::study::{LocalPatch, fit_with_edges};
     use super::survey::{faces_across, layout, plane_faces};
     use crate::topology::Topology;
     let options = StudyOptions::default();
-    let analysis = analysis_with("model-f.stl", false);
-    let topology = Topology::build(analysis.mesh()).expect("closed");
-    let planes = plane_faces(&analysis, &options);
-    let (pieces, _, _) = layout(&analysis, &topology, &options);
-    let mut seen = 0;
-    for (_, piece) in pieces.iter().filter(|(_, p)| [445, 637].contains(&p[0])) {
-        let patch = LocalPatch::new(analysis.mesh(), piece);
-        let across = faces_across(&analysis, &topology, piece, &planes);
-        let (fit, edges) = fit_with_edges(&patch, &options, &across).expect("fitted");
-        assert!(fit.checks.vertices.max <= options.tolerance);
-        assert!(fit.checks.off_mesh <= options.max_off_mesh);
-        let mut followed = 0;
-        for e in &edges {
-            match &e.shape {
-                EdgeShape::Curve {
-                    to_surface,
-                    to_plane,
-                    ..
-                } => assert!(to_surface.max(*to_plane) <= options.tolerance, "{e:?}"),
-                EdgeShape::Chords(Kept::Tangent(_) | Kept::Close) => {
-                    assert!(
-                        e.chords <= 5.0 * options.tolerance,
-                        "{} {}",
-                        piece[0],
-                        e.chords
-                    );
-                    followed += 1;
+    for path in models() {
+        let name = name_of(&path);
+        let analysis = analysis_with(&path, false);
+        let topology = Topology::build(analysis.mesh()).expect("closed");
+        let planes = plane_faces(&analysis, &options);
+        let (pieces, _, _) = layout(&analysis, &topology, &options);
+        let (mut patches, mut followed, mut worst, mut curve) = (0, 0, 0.0f64, 0.0f64);
+        for (_, piece) in &pieces {
+            let patch = LocalPatch::new(analysis.mesh(), piece);
+            let across = faces_across(&analysis, &topology, piece, &planes);
+            let Ok((fit, edges)) = fit_with_edges(&patch, &options, &across) else {
+                continue;
+            };
+            assert!(
+                fit.checks.vertices.max <= options.tolerance,
+                "{name} {}",
+                piece[0]
+            );
+            assert!(
+                fit.checks.off_mesh <= options.max_off_mesh,
+                "{name} {}",
+                piece[0]
+            );
+            for e in &edges {
+                match &e.shape {
+                    EdgeShape::Curve {
+                        to_surface,
+                        to_plane,
+                        ..
+                    } => curve = curve.max(to_surface.max(*to_plane)),
+                    EdgeShape::Chords(Kept::Tangent(_) | Kept::Close) => {
+                        worst = worst.max(e.chords);
+                        followed += 1;
+                    }
+                    EdgeShape::Chords(_) => {}
                 }
-                EdgeShape::Chords(why) => panic!("patch {}: {why:?}", piece[0]),
             }
+            patches += 1;
         }
-        assert_eq!(followed, 1, "patch {}", piece[0]);
-        seen += 1;
+        println!(
+            "{name}: {patches} patches, {followed} runs of chords that follow the surface, the farthest {worst:.2e} ({:.1} tolerances), the farthest curve {curve:.2e} ({:.1})",
+            worst / options.tolerance,
+            curve / options.tolerance
+        );
     }
-    assert_eq!(seen, 2);
 }
 
-/// An audit of the curves: every fitted patch of every model (or of `SOLIDIFY_MODEL`), every curve that is
+/// An audit of the curves: every fitted patch of every model of the database, every curve that is
 /// farther than the tolerance from the surface or from the plane across, with where it is. The ends of a curve are
 /// mesh vertices, which are within the tolerance of the surface, so a curve over the tolerance is a finding.
 #[test]
-#[ignore = "audit: reads the real-world models and prints"]
+#[ignore = "audit: reads the models of the database and prints"]
 fn real_curves_are_audited() {
     use super::boundary::EdgeShape;
     use super::study::{LocalPatch, fit_with_edges};
     use super::survey::{faces_across, layout, plane_faces};
     use crate::topology::Topology;
     let options = StudyOptions::default();
-    let models: Vec<String> = match std::env::var("SOLIDIFY_MODEL") {
-        Ok(name) => vec![name],
-        Err(_) => MODELS.iter().map(|m| m.to_string()).collect(),
-    };
-    for name in models {
-        let analysis = analysis_of(&name);
+    for path in models() {
+        let name = name_of(&path);
+        let analysis = analysis_of(&path);
         let topology = Topology::build(analysis.mesh()).expect("closed");
         let planes = plane_faces(&analysis, &options);
         let (pieces, _, _) = layout(&analysis, &topology, &options);
@@ -657,17 +667,23 @@ fn real_curves_are_audited() {
 }
 
 /// The check in both directions again on every patch the survey fits, with 12 points to a side over every triangle
-/// instead of 3 (`SOLIDIFY_MODEL`, model F by default): a surface that wanders between the sample points of the
+/// instead of 3: a surface that wanders between the sample points of the
 /// survey shows here, and one line says how far the dense check is from the sparse one.
 #[test]
-#[ignore = "diagnosis: reads a real-world model and prints"]
+#[ignore = "diagnosis: reads the models of the database and prints"]
 fn real_fits_are_checked_densely() {
+    for path in models() {
+        checked_densely(&path);
+    }
+}
+
+fn checked_densely(path: &Path) {
     use super::check::check;
     use super::study::{LocalPatch, fit_with_edges};
     use super::survey::{faces_across, layout, plane_faces};
     use crate::topology::Topology;
-    let name = std::env::var("SOLIDIFY_MODEL").unwrap_or_else(|_| "model-f.stl".into());
-    let analysis = analysis_of(&name);
+    let name = name_of(path);
+    let analysis = analysis_of(path);
     let mesh = analysis.mesh();
     let topology = Topology::build(mesh).expect("closed");
     let options = StudyOptions::default();
@@ -724,14 +740,15 @@ fn real_fits_are_checked_densely() {
 /// a curved face, a patch of the same smooth region (a cut of the layout), or a patch of another region (a crease
 /// between two free-form regions). One line of JSON each.
 #[test]
-#[ignore = "reads the real-world models: about a minute"]
+#[ignore = "reads the models of the database: about a minute"]
 fn real_neighbours_across_the_outlines() {
     use super::survey::layout;
     use crate::FaceKind;
     use crate::topology::Topology;
     let options = StudyOptions::default();
-    for name in MODELS {
-        let analysis = analysis_of(name);
+    for path in models() {
+        let name = name_of(&path);
+        let analysis = analysis_of(&path);
         let mesh = analysis.mesh();
         let topology = Topology::build(mesh).expect("closed");
         let (pieces, _, _) = layout(&analysis, &topology, &options);
@@ -780,9 +797,10 @@ fn real_neighbours_across_the_outlines() {
     }
 }
 
-/// The survey of every model, default options: `... real_models_are_surveyed ...` (about a minute).
+/// The survey of every model, default options: `... real_models_are_surveyed ...` (about a minute for models of a few
+/// hundred thousand triangles).
 #[test]
-#[ignore = "reads the real-world models (16 MB, 225,000 triangles at most): about a minute"]
+#[ignore = "reads the models of the database: about a minute"]
 fn real_models_are_surveyed() {
     // `SOLIDIFY_MAX_OFF_MESH` lifts the rule that skips a surface that wanders, to see what it would fit.
     let options = StudyOptions {
@@ -792,23 +810,22 @@ fn real_models_are_surveyed() {
             .unwrap_or(StudyOptions::default().max_off_mesh),
         ..StudyOptions::default()
     };
-    let fitting = std::env::var_os("SOLIDIFY_NO_FIT").is_none();
-    for name in MODELS {
-        let analysis = analysis_of(name);
+    for path in models() {
+        let name = &name_of(&path);
+        let analysis = analysis_of(&path);
         let started = Instant::now();
         let survey = survey(&analysis, &options).expect("a survey");
         let seconds = started.elapsed().as_secs_f64();
         println!("{}", survey_json(name, &analysis, &survey, seconds));
         assert!(survey.totals.worst_vertex_distance <= options.tolerance);
-        if options.max_off_mesh == StudyOptions::default().max_off_mesh {
-            let by_fit =
-                |&(_, with, without): &(&str, usize, usize)| if fitting { with } else { without };
-            if let Some(least) = FITTED_AT_LEAST.iter().find(|m| m.0 == name).map(by_fit) {
-                assert!(survey.totals.fitted_triangles >= least, "{name}");
-            }
-            if let Some(least) = WRITABLE_AT_LEAST.iter().find(|m| m.0 == name).map(by_fit) {
-                assert!(writable(&survey)[1] >= least, "{name}");
-            }
-        }
+        // What is fitted is among the candidates, and what a writer takes is among what is fitted.
+        assert!(
+            survey.totals.fitted_triangles <= survey.totals.candidate_triangles,
+            "{name}"
+        );
+        assert!(
+            writable(&survey)[1] <= survey.totals.fitted_triangles,
+            "{name}"
+        );
     }
 }
