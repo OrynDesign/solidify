@@ -48,11 +48,14 @@ checked by `models_db.py check`; `tags` are read by the scripts that name them.
   takes (open, or enclosing no volume) is skipped with a line that says why. For every model they check what holds for any model:
   the conversion is written, makes no more faces than the mesh has triangles, lies within a hundredth of the size of the part from
   the mesh, and a second run gives the same bytes (the line with the time apart); the solids and voids written are the ones found;
-  the independent reader of the tests gets the volume of the mesh back (where it stops at a face it cannot read yet, the message is
-  printed and the test does not fail); every face on a B-spline surface of a `--nurbs` file is within the declared uncertainty of its
-  surface; the 3MF files are read with a finite box; the command line, a batch and a conversion with a report write the same file.
-  Fitting and the search without it are compared and the totals printed, with no limit (fitting is not always lighter). The
-  `real_*` tests of the `nurbs` module print one line of JSON per model: `-- --ignored real_ --nocapture --test-threads 1`. A plain
+  the 3MF files are read with a finite box; the command line, a batch and a conversion with a report write the same file. The
+  independent reader of the tests reads the file back, and one line per model says why it stops (it does not read every face the
+  writer makes yet) or how far the volume of the file is from the mesh's, with a total: those are printed, not asserted. In a
+  `--nurbs` file the faces on B-spline surfaces, their uncertainty and their area are checked; a conversion where an edge lies
+  farther from its surface than the file declares is printed and counted, not asserted. Fitting and the search without it are
+  compared and the totals printed, with no limit (fitting is not always lighter). The `real_*` tests of the `nurbs` module print
+  their lines (`-- --ignored real_ --nocapture --test-threads 4`); the two diagnoses of patches need `SOLIDIFY_MODEL` to pick one
+  model and with more they say `skipped`. All of them on a database of forty models take about 35 minutes with `--test-threads 4`. A plain
   `cargo test` builds its own shapes (a cube, a disc, a plate with holes) and needs no database; the tests that need one are
   `#[ignore]`, and run with no database they print `skipped: SOLIDIFY_MODELS not set` and pass.
 - **With no database** every script ends with code 2 and the message *No models database: give --models
