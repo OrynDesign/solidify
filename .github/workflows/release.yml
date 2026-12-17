@@ -3,10 +3,11 @@
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
 # What the maintainer starts by hand on `main` (Actions > release > Run workflow, branch `main`, after the merge of a pull
-# request whose checks passed): the checks of ci.yml on that commit and, when Cargo.toml has a version with no tag, no release
-# and no draft on GitHub yet, the release: one package for each system (made by the scripts of the repository, which run on a
-# computer too) checked, and a DRAFT release for the tag v<version> that holds them. Nothing is published: the maintainer
-# publishes the draft, which makes the tag at the commit that was built. With no new version it ends after the checks. Nothing
+# request whose checks passed): when Cargo.toml has a version with no tag, no release and no draft on GitHub yet, the
+# release: one package for each system (made by the scripts of the repository, which run on a computer too) checked, and a
+# DRAFT release for the tag v<version> that holds them. Nothing is published: the maintainer
+# publishes the draft, which makes the tag at the commit that was built. The checks of ci.yml run first only if the box
+# `checks` is ticked (they were run on the branch before the merge); with no new version it ends at `check`. Nothing
 # starts it on a pull request or a push, and it refuses any branch but `main`. macOS minutes cost ten times those of Linux
 # (the repository is private): macOS is built here only. The artifacts are replaced when a job runs again (`overwrite`), so
 # that Re-run failed jobs works. See doc/releasing.md.
@@ -14,6 +15,11 @@ name: release
 
 on:
   workflow_dispatch:
+    inputs:
+      checks:
+        description: "Run the checks of ci.yml again on this commit before the packages (about 73 billed minutes); they were run on the branch before the merge"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -54,15 +60,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: python3 scripts/release_check.py release | tee -a "$GITHUB_OUTPUT"
 
-  # The checks, on the commit that is built, every time: a release is made only from green checks. They wait for `check`, which
-  # refuses a branch that is not `main` before a minute is spent on them.
+  # The checks, on the commit that is built, when the box `checks` is ticked: then a release is made only from green checks.
+  # They wait for `check`, which refuses a branch that is not `main` before a minute is spent on them. Without the box this job
+  # is skipped and the packages go on.
   ci:
     needs: check
+    if: ${{ inputs.checks }}
     uses: ./.github/workflows/ci.yml
 
   windows:
     needs: [check, ci]
-    if: needs.check.outputs.new == 'true'
+    if: ${{ !cancelled() && needs.check.outputs.new == 'true' && needs.ci.result != 'failure' }}
     runs-on: windows-2025
     timeout-minutes: 90
     env:
@@ -92,7 +100,7 @@ jobs:
   # (package-linux): change both.
   linux:
     needs: [check, ci]
-    if: needs.check.outputs.new == 'true'
+    if: ${{ !cancelled() && needs.check.outputs.new == 'true' && needs.ci.result != 'failure' }}
     runs-on: ubuntu-24.04
     container: almalinux:8
     timeout-minutes: 60
@@ -125,7 +133,7 @@ jobs:
   # Apple silicon runner; the script builds both architectures and joins them (the universal package).
   macos:
     needs: [check, ci]
-    if: needs.check.outputs.new == 'true'
+    if: ${{ !cancelled() && needs.check.outputs.new == 'true' && needs.ci.result != 'failure' }}
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -152,7 +160,7 @@ jobs:
   # needs every job before it, so a skipped or failed one (no new version, red checks, a package that failed) makes no draft.
   release:
     needs: [check, ci, windows, linux, macos]
-    if: needs.check.outputs.new == 'true'
+    if: ${{ !cancelled() && needs.check.outputs.new == 'true' && needs.ci.result != 'failure' && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

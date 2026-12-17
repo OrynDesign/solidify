@@ -18,14 +18,14 @@ GitHub itself (`checkout`, `upload-artifact`, `download-artifact`), each pinned 
 **The checks and the release start only by hand, by the maintainer:** nothing starts a workflow on a pull request, on a push
 or on a tag, so that anybody can open a pull request without a run being paid for. When a pull request has been reviewed
 and looks fit for `main`, the maintainer runs the checks on its branch (Actions > ci > Run workflow); when they pass, the
-pull request is merged, and the maintainer runs the release on `main` (Actions > release > Run workflow, branch `main`): it
-runs the checks again on the merged commit and, when the version has no tag, release or draft yet, builds the packages and
-makes the draft. **A release is made by running it on a `main` whose version has none yet.**
+pull request is merged, and the maintainer runs the release on `main` (Actions > release > Run workflow, branch `main`): when
+the version has no tag, release or draft yet, it builds the packages and makes the draft (the box `checks` runs the checks again
+on the merged commit first; it is off, since they ran on the branch). **A release is made by running it on a `main` whose version has none yet.**
 
 | Workflow | Starts on | What it does |
 |---|---|---|
 | `ci.yml` | by hand (Actions > ci > Run workflow, on the branch to try), and the call of `release.yml` | the checks below |
-| `release.yml` | by hand (Actions > release > Run workflow, branch `main`; it refuses another branch) | the checks of `ci.yml` on that commit and, for a new version, the draft release |
+| `release.yml` | by hand (Actions > release > Run workflow, branch `main`; it refuses another branch) | for a new version, the packages and the draft release; the checks of `ci.yml` on that commit only if the box `checks` is ticked |
 | `macos-check.yml` | by hand (Actions > macos-check > Run workflow) | tries the macOS package and the app on runners of GitHub |
 
 - **`.github/workflows/ci.yml`** runs every job every time it is started or called. `lint`: format, licence headers, that no model file is in the repository (`release_check.py no-models`) and the
@@ -36,7 +36,7 @@ makes the draft. **A release is made by running it on a `main` whose version has
   artifacts for a day). macOS is not here: its minutes cost ten times those of Linux while the repository is private.
 - **`.github/workflows/release.yml`**, run by hand on `main`: `check` refuses any other branch, takes `v<version>` of `Cargo.toml` as the tag; if that
   tag, a release or a draft release exists, there is *nothing to release*, otherwise it checks the notes. `ci` is the whole
-  of `ci.yml` on that commit and runs every time, after `check` (a release is made only from green checks); the jobs that follow
+  of `ci.yml` on that commit and runs only if the box `checks` is ticked, after `check` (then a release is made only from green checks); the jobs that follow
   run only for a version to release: `windows`, `linux` and `macos` build, check and keep the three packages for 14 days; and `release`, the last job and the
   only one that writes to the repository, checks the hashes and makes the release as a **draft** with the packages and
   the text of `doc/releases/<version>.md` (a version with a suffix such as `0.2.0-rc1` makes a pre-release). The draft
@@ -57,8 +57,8 @@ makes the draft. **A release is made by running it on a `main` whose version has
    change may go into `main`. Open a pull request into `main` and merge it only when that run is green.
 4. Merge it with a **merge commit**, not with *Squash and merge* nor *Rebase and merge*: the commits of `sw-dev` reach
    `main` as they are. The merge starts nothing.
-5. Run the release: Actions > release > Run workflow, branch `main`. It runs the checks again on the merged commit and
-   builds the packages. Wait for it (Actions > release). Then open the draft (Releases), check the three packages and the text, try
+5. Run the release: Actions > release > Run workflow, branch `main`. It builds the packages (tick `checks` to run the checks
+   again on the merged commit first; they already passed on the branch). Wait for it (Actions > release). Then open the draft (Releases), check the three packages and the text, try
    at least the Windows zip on a Windows PC as a user would (below), and press *Publish release*. The repository is
    private until then: a release of a private repository can be downloaded only by people who can open the repository.
 6. A published version is never replaced: a mistake in it means a new version.
@@ -155,5 +155,5 @@ release that fails leaves `main` as it is and says which check failed: mend it w
 - `release.yml` has never made a draft: the packages and the checks ran in an earlier form, started by a branch, and
   the draft was never made. The first release is the first time it does.
 - Minutes of a private repository: Windows counts double and macOS ten times. A run of `ci.yml` bills about 73 minutes
-  (measured on one run of its jobs); a release run does it again and adds the three packages (the universal macOS build
-  compiles twice with LTO; its time on the runner is not measured yet).
+  (measured on one run of its jobs); a release run bills the three packages (the universal macOS build compiles twice with
+  LTO; its time on the runner is not measured yet) and, if the box `checks` is ticked, the checks again.
