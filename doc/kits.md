@@ -11,7 +11,7 @@ You need Python 3.8 or later with OpenCASCADE and numpy (`pip install cadquery-o
 (`.step`/`.stp`, with the meshes that an exporter wrote for them if you have them) and the program to try (a `solidify` executable).
 
 ```
-python3 scripts/kit/build_kit.py --models FOLDER_OR_GIT_URL --out kit \
+venv/bin/python scripts/kit/build_kit.py --models FOLDER_OR_GIT_URL --out kit \
     --program ours=/path/to/solidify [--program old=/path/to/the-one-of-before]
 ```
 
@@ -41,7 +41,7 @@ folder, and wait; after a block of Fusion run it again with the same folders and
 ## Read the report
 
 ```
-python3 scripts/fusion_pairs.py fusion_report.json --targets kit/targets
+venv/bin/python scripts/fusion_pairs.py fusion_report.json --targets kit/targets
 ```
 
 pairs each program's tests with the CAD's by place and counts the places where only the program fails (with a 95% interval, by kind of place and by part);
