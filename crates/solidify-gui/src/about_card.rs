@@ -410,7 +410,7 @@ mod tests {
         for text in &wanted {
             assert!(painted.contains(text), "{text:?} is not painted");
         }
-        assert!(painted.iter().any(|t| t.starts_with("Solidify 0.1.0")));
+        assert!(painted.iter().any(|t| t.starts_with(&format!("Solidify {}", env!("CARGO_PKG_VERSION")))));
         assert!(painted.iter().any(|t| t.contains("WITHOUT ANY WARRANTY")));
         // The keyboard is in the card, on its button, and the ring says so.
         assert!(rig.focused().is_some());
