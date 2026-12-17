@@ -733,9 +733,9 @@ Windows 11 PC, where it installed Rust and the Build Tools.
 (on Linux, AlmaLinux 8, no display, 1,198 passed, 0 failed and 28 ignored on 2026-11-22, when some of them read the maintainer's models). The ignored ones that read models are run on
 request against a models database ([models](models.md)): `SOLIDIFY_MODELS=FOLDER cargo test -p solidify-core --release -- --ignored`; without the variable they print
 `skipped: SOLIDIFY_MODELS not set` and pass. They check what holds for any model: the solids and voids written and read back by the independent reader (model C and model A
-as `BREP_WITH_VOIDS` among the models they were first run on), the 3MF files of a slicer, the survey of the free-form regions and the B-spline patches
+as `BREP_WITH_VOIDS` among the models they were first run on), the 3MF files read with a finite box, the survey of the free-form regions and the B-spline patches, and the same file from the command line, a batch and a conversion with a report
 (`-- --ignored real_ --nocapture --test-threads 1` for the diagnoses of `nurbs`). The scripts have
-their own tests (`python3 -m unittest discover -s scripts`; the `verify_step.py` ones need OpenCASCADE and are skipped without it),
+their own tests (`venv/bin/python -m unittest discover -s scripts`; the `verify_step.py` ones need OpenCASCADE and are skipped without it),
 `scripts/test_linux_scripts.sh` checks the Linux scripts on dummy files and `scripts/check_shaders.py` draws both OpenGL programs
 on Mesa with no display. The tests are unit tests next to the code, with these tools:
 

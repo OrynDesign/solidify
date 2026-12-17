@@ -40,12 +40,15 @@ too.
    cargo fmt --all -- --check
    cargo clippy --workspace --all-targets -- -D warnings
    cargo test --workspace
-   python3 -m unittest discover -s scripts
-   python3 scripts/license_headers.py --check
+   venv/bin/python -m unittest discover -s scripts
+   venv/bin/python scripts/license_headers.py --check
    ```
 
-   Then check the result of the program on models, with OpenCASCADE (`python3 -m venv venv && venv/bin/pip install
-   cadquery-ocp numpy`) and a database of your own, or the starter one that the repository makes from nothing:
+   The scripts need Python 3.8 or later, in a virtual environment made once (`python3 -m venv venv && venv/bin/pip install
+   cadquery-ocp numpy fonttools`, with a `python3` of 3.8 or later: [doc/building.md](doc/building.md#tools-in-scripts)); `venv/`
+   is ignored by git. Then check the result of the program on models, with OpenCASCADE and a database of your own, or the
+   starter one that the repository makes from nothing (with the program as it is two of its checks fail, see
+   [doc/models.md](doc/models.md#the-starter-database)):
 
    ```
    venv/bin/python scripts/make_starter_db.py DIR        # once, if you have no database
@@ -57,14 +60,14 @@ too.
    ```
 
    `check_suite.py` judges every result within the tolerances of `scripts/tolerances.json`; `check_golden.py` says what got
-   worse than before (keep `before.json` outside the repository). A kit for the Fusion probe, built from the same database,
+   worse than before (`before.json` holds the names of your models: git ignores it in the root of the repository, and it is never committed). A kit for the Fusion probe, built from the same database,
    is in [doc/kits.md](doc/kits.md). All of it in [doc/models.md](doc/models.md).
 
    The window crate (`solidify-gui`) is also linted for Windows and macOS with `cargo clippy -p
    solidify-gui --all-targets --target <T> -- -D warnings` (the four targets are in
    [doc/git-workflow.md](doc/git-workflow.md)).
 4. A new source file starts with the three lines of the licence header (copyright, SPDX
-   identifier, and the line that points to `NOTICE`; `python3 scripts/license_headers.py --apply`
+   identifier, and the line that points to `NOTICE`; `venv/bin/python scripts/license_headers.py --apply`
    adds them).
 5. Commit messages: a tag first (`core:`, `cli:`, `gui:`, `build:`, `test:`, `doc:`, `chore:`),
    English, infinitive mood, a short subject, the detail in the body. One commit per topic.
@@ -76,7 +79,7 @@ too.
 
 - The texts of the window are in 17 languages, written by a machine and not reviewed by native
   speakers; corrections are welcome. A new text needs glyphs that the embedded fonts have
-  (`python3 scripts/check_fonts.py` checks it).
+  (`venv/bin/python scripts/check_fonts.py` checks it; it needs `fonttools`).
 - Say what you ran and on which system; a change to the window is judged by tests that draw it
   without a display, so say if you saw it on a screen.
 - The STEP files that the program writes carry no copyright and no owner. Please keep it so.

@@ -45,8 +45,8 @@ The first line says whose work it is; the second is an [SPDX](https://spdx.dev/)
 `scripts/license_headers.py` keeps them in place. It takes its list of files from `git ls-files`:
 
 ```
-python3 scripts/license_headers.py --check     # list the files without the header; exit 1 if any
-python3 scripts/license_headers.py --apply     # add the header where it is missing (safe to repeat)
+venv/bin/python scripts/license_headers.py --check     # list the files without the header; exit 1 if any
+venv/bin/python scripts/license_headers.py --apply     # add the header where it is missing (safe to repeat)
 ```
 
 Run `--check` before a merge (it is cheap), and `--apply` after adding a file. A file type that

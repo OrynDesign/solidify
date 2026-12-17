@@ -54,7 +54,7 @@ Rules that came out of it, each with its test:
 
 Method: WCAG 2.x, the relative luminance of the colours in sRGB; a translucent colour is first laid over what is behind it (a panel over the stage, over the model lit and in the shadow the shader gives it, a wash over a panel). Limits: **4.5 : 1** for text and for status colours read as text; **3 : 1** for faint text, for marks, lines, the knob and the edge of a control; hairlines and the strokes of panels are decoration and are not held to a limit.
 
-The table is made by `python scripts/contrast_table.py --write doc/visual-identity.md` from `theme.rs` (it is checked by `scripts/test_contrast_table.py`, so it cannot fall behind the palette); each cell is the weakest case of that kind of pair and the surface it happens on.
+The table is made by `venv/bin/python scripts/contrast_table.py --write doc/visual-identity.md` from `theme.rs` (it is checked by `scripts/test_contrast_table.py`, so it cannot fall behind the palette); each cell is the weakest case of that kind of pair and the surface it happens on.
 
 <!-- contrast:begin -->
 | Pair (the weakest case) | Limit | Dark | Light |
@@ -116,19 +116,19 @@ What keeps it so:
 
 ## Regenerating every asset
 
-From the root of the repository, with Python 3 and Pillow (the scratch environment of the server has both; any `python3 -m venv` with `pip install pillow fonttools` does):
+From the root of the repository, with Python 3.8 or later and Pillow (a virtual environment does: `python3 -m venv venv && venv/bin/pip install pillow fonttools`):
 
 ```text
-python scripts/make_icons.py --renderer rsvg       # drawings, solidify.ico, window-64.rgba  (--renderer browser: Edge or Chrome)
-python scripts/make_icns.py --rsvg rsvg-convert    # solidify.icns
-python scripts/make_lockups.py UP/solidify-lockup-light.svg UP/solidify-lockup-dark.svg   # UP: the upstream files (brand/README.md)
-python scripts/make_status.py                      # doc/status/*.svg and the status block of README.md
-python scripts/make_roadmap.py                     # doc/roadmap/*.svg, the timeline of the Roadmap section (--check: fails when out of date)
-python scripts/make_wordmark.py                    # scripts/wordmark.json, only when a digit or the font changes (fonttools)
-python scripts/contrast_table.py --write doc/visual-identity.md
+venv/bin/python scripts/make_icons.py --renderer rsvg       # drawings, solidify.ico, window-64.rgba  (--renderer browser: Edge or Chrome)
+venv/bin/python scripts/make_icns.py --rsvg rsvg-convert    # solidify.icns
+venv/bin/python scripts/make_lockups.py UP/solidify-lockup-light.svg UP/solidify-lockup-dark.svg   # UP: the upstream files (brand/README.md)
+venv/bin/python scripts/make_status.py                      # doc/status/*.svg and the status block of README.md
+venv/bin/python scripts/make_roadmap.py                     # doc/roadmap/*.svg, the timeline of the Roadmap section (--check: fails when out of date)
+venv/bin/python scripts/make_wordmark.py                    # scripts/wordmark.json, only when a digit or the font changes (fonttools)
+venv/bin/python scripts/contrast_table.py --write doc/visual-identity.md
 ```
 
-Checks that need no renderer: `python scripts/make_icons.py --check`, `python scripts/make_lockups.py --check UP/...`, `python scripts/make_status.py --check`, `python scripts/contrast_table.py --check doc/visual-identity.md`, `python -m unittest discover -s scripts`, and `cargo test -p solidify-gui` (the tests of the mark, the palette and the contrast of every text). The software pictures of the window (`SOLIDIFY_PREVIEW_DIR=<folder> cargo test -p solidify-gui render_previews -- --ignored`, and `render_logo` for the mark alone) are for looking at, never committed.
+Checks that need no renderer: `venv/bin/python scripts/make_icons.py --check`, `venv/bin/python scripts/make_lockups.py --check UP/...`, `venv/bin/python scripts/make_status.py --check`, `venv/bin/python scripts/contrast_table.py --check doc/visual-identity.md`, `python -m unittest discover -s scripts`, and `cargo test -p solidify-gui` (the tests of the mark, the palette and the contrast of every text). The software pictures of the window (`SOLIDIFY_PREVIEW_DIR=<folder> cargo test -p solidify-gui render_previews -- --ignored`, and `render_logo` for the mark alone) are for looking at, never committed.
 
 ## What was not verified
 

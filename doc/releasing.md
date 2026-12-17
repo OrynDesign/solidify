@@ -84,9 +84,9 @@ When a run fails or the draft is not wanted:
 - **On a computer:** `python scripts\package_windows.py` (Windows), `scripts/package-linux.sh`, `scripts/package-macos.sh`;
   the package is in `dist/<system>/`. The Linux script refuses a machine with a glibc newer than 2.28 (use AlmaLinux or
   Rocky 8, or a container of one, as the workflow does). Then
-  `python3 scripts/release_check.py package --run dist/linux/solidify-<version>-linux-x86_64.tar.gz`, which also checks a
+  `venv/bin/python scripts/release_check.py package --run dist/linux/solidify-<version>-linux-x86_64.tar.gz`, which also checks a
   package downloaded from the draft.
-- **The notes before the pull request:** `python3 scripts/release_check.py release` says whether the version is new and
+- **The notes before the pull request:** `venv/bin/python scripts/release_check.py release` says whether the version is new and
   what is wrong with its notes (it asks GitHub through `git` and `gh`, which must be logged in).
 - **On a Mac you do not have:** Actions > `macos-check` > Run workflow ([macOS](building.md#macos)).
 - **On a clean Windows PC**, as a user: download the zip (the browser marks it as coming from the internet), compare
