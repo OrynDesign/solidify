@@ -112,7 +112,7 @@ venv/bin/python scripts/make_icns.py              # rebuilds the icon from the l
   (a test names the formats that are missing).
 - **Trying a package without a Mac:** Actions, `macos-check`, Run workflow. It builds the Apple silicon package, checks the bundle,
   converts models with the command line, starts the app and opens a model with the app closed, open and marked as downloaded, on macOS
-  15 and 26. It runs by hand only (macOS minutes cost ten times those of Linux); `scripts/macos_app_check.py` says what it looks at.
+  15 and 26. It runs by hand only (on a private repository macOS minutes cost ten times those of Linux); `scripts/macos_app_check.py` says what it looks at.
 - **State:** a Mac is needed (the SDK, `lipo`, `codesign` and `ditto` run nowhere else). The window compiles and lints for both targets
   on Linux, and the script runs with stand-ins for Apple's tools (`venv/bin/python scripts/test_package_macos.py`: that found a bug in the
   default universal build, fixed). It has also run with the real tools on a GitHub runner (Apple silicon, `--arch arm64`, the bash 3.2 and
