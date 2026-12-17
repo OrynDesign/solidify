@@ -14,7 +14,9 @@ What is in the folder is found by its extension (links are followed, folders are
 `.step` and `.stp` are CAD parts (the original, the right answer); `.stl`, `.3mf`, `.obj` and `.ply` are meshes. The identifier
 of a file is its path under the folder without the extension, with `/`. A mesh with the same identifier as a CAD part is the
 mesh that an exporter wrote for that part (it becomes the `mesh` of the part, and takes its `set` and `unit`; `mesh` in
-models.json names another one).
+models.json names another one). A mesh with the tag `of:ID` is a mesh of the part with that identifier too, whatever its name
+(a database may hold several qualities of a part): when the part has no mesh of its own name the `mesh` of the part is the one of
+them tagged `medium`, else the first by identifier; the meshes tagged `of:ID` keep their own `set` and `unit`.
 
 An optional `models.json` in the folder adds to or corrects what is found:
 
@@ -27,6 +29,7 @@ Only `file` is needed; the rest takes what the extension and the defaults say (`
 
     python3 scripts/models_db.py [--models SPEC] [--refresh] list [--kind cad|mesh] [--set dev|test]
     python3 scripts/models_db.py [--models SPEC] [--refresh] check     (sha256 of models.json, missing files, CAD and mesh pairs)
+(`--models` and `--refresh` may also come after `list` or `check`.)
 
 From another script (Python 3.6 or later, standard library only): `root, entries = models_db.load(args.models, args.refresh)`
 after `models_db.add_arguments(parser)`, or `require`, `resolve`, `discover` and `select` one by one. With no database
@@ -56,9 +59,11 @@ class ModelsError(Exception):
     """The database cannot be used: a folder that is not there, a git failure, a models.json that is wrong."""
 
 
-def add_arguments(parser):
-    parser.add_argument("--models", metavar="SPEC", help="folder or git URL of the database (default: $SOLIDIFY_MODELS)")
-    parser.add_argument("--refresh", action="store_true", help="update the clone of a git URL")
+def add_arguments(parser, after_command=False):
+    """`--models` and `--refresh` on `parser`; on a sub-parser (`after_command`) what is not given leaves what the main parser read."""
+    keep = {"default": argparse.SUPPRESS} if after_command else {}
+    parser.add_argument("--models", metavar="SPEC", help="folder or git URL of the database (default: $SOLIDIFY_MODELS)", **keep)
+    parser.add_argument("--refresh", action="store_true", help="update the clone of a git URL", **keep)
 
 
 def _git(*args):
@@ -194,10 +199,13 @@ def discover(root):
         explicit.add(p)
         if rec.get("mesh"):
             mesh_of[p] = _rel(root, rec["mesh"], "mesh")
-    meshes = {}
+    meshes, of = {}, {}  # the meshes by identifier, and by the part that their tag `of:ID` names
     for e in ents.values():
         if e["kind"] == "mesh":
             meshes.setdefault(e["id"], e)
+            for t in e["tags"]:
+                if t.startswith("of:"):
+                    of.setdefault(t[3:], []).append(e)
     for p, e in ents.items():
         if e["kind"] == "cad":
             m = mesh_of.get(p)
@@ -205,6 +213,8 @@ def discover(root):
                 m = meshes[e["id"]]["path"]
                 if m not in explicit:
                     ents[m].update(set=e["set"], unit=e["unit"])
+            if m is None and e["id"] in of:
+                m = min(of[e["id"]], key=lambda x: ("medium" not in x["tags"], x["id"]))["path"]
             e["mesh"] = m
     return sorted((Entry(**e) for e in ents.values()), key=lambda e: (e.id, e.kind))
 
@@ -242,9 +252,10 @@ def main(argv=None):
     add_arguments(ap)
     sub = ap.add_subparsers(dest="cmd")
     ls = sub.add_parser("list", help="the entries: id, kind, set, unit, file, mesh (tab separated)")
+    add_arguments(ls, True)
     ls.add_argument("--kind", choices=("cad", "mesh"))
     ls.add_argument("--set", choices=("dev", "test"))
-    sub.add_parser("check", help="sha256 of models.json, missing files, CAD and mesh pairs")
+    add_arguments(sub.add_parser("check", help="sha256 of models.json, missing files, CAD and mesh pairs"), True)
     args = ap.parse_args(argv)
     if args.cmd is None:
         ap.error("give list or check")

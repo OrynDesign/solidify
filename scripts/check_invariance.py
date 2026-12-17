@@ -24,8 +24,8 @@ A variant whose faces are outside `--band` (0.9 to 1.1 by default) of the origin
 when there is one. With several `--bin NAME=PATH` (an old and a new binary) every binary is measured and `WORSE` lines say
 what a later one makes worse than the first (faces, bytes, deviation, uncertainty, a new check of OpenCASCADE failing).
 
-Usage (numpy, and the interpreter with `cadquery-ocp` for the verdict, see `doc/building.md`; on a shared machine put the
-team's `heavy` wrapper in front, the conversions of big models are slow). Files are made in the temporary folder
+Usage (numpy, and the interpreter with `cadquery-ocp` for the verdict, see `doc/building.md`; on a shared machine put
+`nice` in front, the conversions of big models are slow). Files are made in the temporary folder
 (`TMPDIR`) and removed as soon as a variant is measured:
 
     venv/bin/python scripts/check_invariance.py model.stl ...                      # target/release/solidify
