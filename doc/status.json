@@ -14,16 +14,16 @@
     {
       "name": "3MF",
       "direction": "in",
-      "detail": "one object per file",
+      "detail": "several objects: the command line only",
       "level": "occ",
-      "today": "Reads one object (several are refused, with their number); the declared unit preselects the unit; modifiers, supports and items not printable are left out and counted. Checked in OpenCASCADE with files made by the project's scripts (14 slicer layouts). The one real 3MF tried (Bambu Studio, by the maintainer on 2026-11-14) was refused for a small closed void and converts now (not tried in Fusion)."
+      "today": "Reads every item of the build as an object: the command line writes the objects as the solids of one STEP file or as a file each, and the window refuses several, with their number; the declared unit preselects the unit; modifiers, supports and items not printable are left out and counted. Checked in OpenCASCADE with files made by the project's scripts (14 slicer layouts). The one real 3MF tried (Bambu Studio, by the maintainer on 2026-11-14) was refused for a small closed void and converts now (not tried in Fusion)."
     },
     {
       "name": "OBJ",
       "direction": "in",
       "detail": "polygons cut into triangles; on hold, never tried with a real file",
       "level": "occ",
-      "today": "On hold since 2026-11-16 (the maintainer's decision): nobody works on it and nobody has tried a real OBJ file. One object per file, polygons cut into triangles, free-form surfaces refused, you say the unit. Checked in OpenCASCADE only with files made by the project's scripts, none from a slicer or CAD program."
+      "today": "On hold since 2026-11-16 (the maintainer's decision): nobody works on it and nobody has tried a real OBJ file. Each `o` block is an object (the command line only), polygons cut into triangles, free-form surfaces refused, you say the unit. Checked in OpenCASCADE only with files made by the project's scripts, none from a slicer or CAD program."
     },
     {
       "name": "PLY",

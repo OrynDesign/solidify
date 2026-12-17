@@ -168,6 +168,7 @@ solidify convert model.stl --blends       like --nurbs, but only the strips that
 solidify convert model.stl --no-compact   write a LINE for every straight edge and a reference direction for every plane
 solidify convert model.stl --report faces.json   also write what every face became (JSON, or CSV)
 solidify convert a.stl b.3mf models/ -r   several files and folders: a batch (see below)
+solidify convert plate.3mf --objects separate   a file of several objects: a file for each (see Files with several objects)
 ```
 
 - **`--nurbs`** is opt-in, one model at a time, no `--report`. A smooth top of 1,000 triangles becomes one face: an
@@ -250,16 +251,17 @@ STEP file are the same. The numbers are never scaled.
 | What it is | Triangles, binary or ASCII | A ZIP package of XML parts (the 3D printing format) | Wavefront text: vertices and faces | What scanners and mesh tools write: ASCII or binary |
 | Unit | None: you say which (millimetres if not) | Declared by the file; it preselects the unit | None | None |
 | Faces | Triangles | Triangles | Triangles, quads and polygons (cut into triangles) | Triangles and polygons (cut into triangles) |
-| Objects | One mesh | **One object** per file | **One object** per file | No objects: unconnected pieces are shells, as in an STL |
+| Objects | One mesh; an ASCII file has an object for each `solid` | One object for each item of the build | One object for each `o` block | No objects: unconnected pieces are shells, as in an STL |
 
 - **3MF.** The model is found through the package's relationships and the items of the `<build>` are followed with their
   components and transforms (a mirror turns the triangles round); the production extension (`p:path`) that Bambu Studio and
-  OrcaSlicer write is read. Colours, materials, textures, names and thumbnails are ignored. **What a slicer says is not the
-  shape is left out, and a notice says how many**: supports and surfaces, modifiers, support blockers and enforcers, and
+  OrcaSlicer write is read. Colours, materials, textures and thumbnails are ignored; the names are kept as the names of
+  the objects. **Each item of the build is an object** ([several objects](#files-with-several-objects)): an item made of
+  components is one object of several shells, and two placements of one object are two objects. **What a slicer says is not
+  the shape is left out, and a notice says how many**: supports and surfaces, modifiers, support blockers and enforcers, and
   items marked not printable (`warning: objects that are not part of the model (supports, surfaces, helpers) were left
-  out: 1`). **Refused**, with the reason: a **negative volume**; a file that places several objects (merging is not
-  supported yet, and must never happen silently: the number found is said; one item with three components counts as three;
-  two copies or two instances of an object are several objects too); a package that requires an extension that would change
+  out: 1`), and objects with no triangles. **Refused**, with the reason: a **negative volume**; more than 1,000 objects; a
+  package that requires an extension that would change
   the solid (beam lattice, slices, boolean operations, displacement, volumetric data, encryption); parts in different
   units; anything that is not a valid package. Units: micron, millimetre, centimetre, metre, inch and foot. The reader is
   written for hostile files (sizes and offsets checked, no entry inflates beyond what the directory says or 4 GiB,
@@ -267,10 +269,12 @@ STEP file are the same. The numbers are never scaled.
   unescaped, so `id="&#49;"` is refused.
 - **OBJ** (on hold: never tried with a real file). Only `v`, `f` (three or more corners, `v`, `v/vt`, `v//vn` or `v/vt/vn`;
   negative indices count back; a backslash continues a line) and `o` are read; `g`, `s`, `usemtl`, `mtllib`, `vn`, `vt`,
-  `l` and `p` are skipped, so colours, materials and normals are ignored. Equal positions become one vertex. A polygon is
+  `l` and `p` are skipped, so colours, materials and normals are ignored. Equal positions become one vertex, inside an
+  `o` block only: each block is an object ([several objects](#files-with-several-objects)). A polygon is
   cut into triangles by clipping ears in its own plane (a concave face is cut correctly; a convex quad along its shorter
-  diagonal). **Refused**: a free-form surface (`surf`), faces in more than one object, a vertex index of 0 or beyond what is
-  defined, a number that is not finite, a face with fewer than three or more than 1000 corners, and a file with zero bytes
+  diagonal). **Refused**: a free-form surface (`surf`), a vertex index of 0 or beyond what is
+  defined, a number that is not finite, a face with fewer than three or more than 1000 corners, more than 1,000 objects,
+  and a file with zero bytes
   in its first 4 KiB (a compiled `.obj`). The numbers are read as `f32`, so a part far from the origin loses what `f32`
   cannot hold (500000.123 is written as 500000.13).
 - **PLY.** ASCII, binary little-endian or big-endian, all eight number types. The `x`, `y`, `z` of `vertex` and the
@@ -293,6 +297,56 @@ has been tried (the Bambu Studio 3MF of the maintainer, a sculpted figure: 4 sol
 void); what is said about PrusaSlicer, Cura and the other Bambu Studio and OrcaSlicer parts comes from the programs' sources
 and documentation, and the real files that would settle it are listed in [the audit](design/3mf-audit.md). No file from a
 scanner, a CAD program or a mesh program has been tried, and none has been opened in Fusion through 3MF, OBJ or PLY.
+
+## Files with several objects
+
+A 3MF whose build has several items (a slicer's plate, with copies and instances), an OBJ with several `o` blocks and an
+ASCII STL with several `solid` blocks hold several **objects**. Each is checked, repaired and recognised **on its own**,
+wherever it stands, so the result of an object is the one it would be in a file of its own. `solidify info` lists them
+(`Object        : 2 of 4, bracket`, and the measurements and the verdict of each). The window still refuses a 3MF or an OBJ of
+several objects, with the number it holds, and reads the `solid` blocks of an ASCII STL as one mesh.
+
+```text
+$ solidify convert bed.3mf
+Read bed.3mf: 4 objects, 1296 triangles, closed solids
+Wrote bed.step: 4 solid(s), 72 faces (40 planar, 16 cylindrical, 16 conical), 160 edges, 96 vertices, 52.1 KB
+Deviation: 2.8e-6 mm at most, 5.2e-7 mm on average (distance from the vertices of the 3MF to the result).
+Objects: 4 objects written together as 4 solid(s) in one file; `--objects separate` writes one file for each.
+Units: millimetres (declared by the file; use --unit to change it).
+```
+
+`--objects together|separate` chooses what is written:
+
+- **`together`** (the default): one STEP file, `<model>.step`, with one product and a solid for each object, named after
+  the object (`<model>-<number>` when the file gives none; the copies of one object are `gear`, `gear-2`, ...; inside a
+  file case tells names apart). **All or nothing**: an object that cannot be written (it is no solid even after the repair)
+  stops the file, and the message names it. The declared uncertainty is that of the least exact object. No face report is
+  written (`--report` is refused, `--report-dir` writes none for the file); `--nurbs` and `--blends` are refused.
+- **`separate`**: one STEP file for each object, `<model>-<object>.step`, in the folder of the model or in `--out-dir`;
+  an object with no name is called by its number. It is an option of a batch (`-o` and `--report` are refused for it, with
+  the way to `--out-dir` and `--report-dir`), and the table has a row for each object. An object that
+  cannot be written does not stop the others: its row is *refused* with the reason, the others are converted, the model is
+  *partial* in the totals (`1 partial`) and the exit code is 1. A result that exists is left alone for that object only.
+  `--report-dir` writes a face report for each object, `<model>-<object>.report.json`, whose `model` also has `object`,
+  `object_number` and `objects`.
+- **A file of one object** is converted as it always was, whatever `--objects` says: the same name, the same bytes.
+
+The name of an object in a file name has what a file system does not take (`< > : " / \ | ? *`, control characters,
+invisible characters) replaced by `_`, no blank or dot at its ends, a `_` before a Windows device name (`con`), and at most
+80 characters; two names that are one without regard to case are told apart by `-2`, `-3`, never by a name another object
+really has. The batch table has an *Object* column (`all 4` for a file written together) only when a file of several
+objects is in it. The summary has three more columns at the end: `object` (its name) and `object_number`, empty unless the
+row is an object of a file written as a file each, and `objects` (how many the file holds), empty for a file of one
+object; its totals say `partial` and `results` (a row for each object).
+
+**3MF.** The objects are the items of the build, in order. **OBJ.** The objects are the `o` blocks, and the faces that
+come before the first one; the vertices of a block are welded among themselves, so two blocks that touch stay two shells.
+**ASCII STL.** The objects are the `solid` blocks that have facets, named by the text after `solid`, in the one frame of the
+file; a file with one block, a binary file and a file of more than 1,000 blocks are one model as before. A block that is
+no solid alone (one `o` or `solid` for each material or face of a solid) is joined with the other blocks that are none,
+by position, **only if the union is a solid**: it is then one object, named after the first of them. **PLY** has no
+objects. A 3MF or OBJ of more than 1,000 objects is refused, with the number found. **Not done:** an assembly (one
+product with parts placed in it) is not written; the window and `--nurbs` do not take several objects.
 
 ## Converting several models
 
@@ -321,6 +375,7 @@ solidify models/                                  the shorthand takes folders an
 | `-j`, `--jobs N` | models converted at a time, 1 to 64 (default: the number of cores divided by two, at most 4) |
 | `--summary FILE` | also write the results as a `.json` or `.csv` file |
 | `-q`, `--quiet` | no line per model while it runs; the table stays |
+| `--objects MODE` | for a file of [several objects](#files-with-several-objects): `together` (default), one file with a solid for each object, or `separate`, a file for each |
 | `--report-dir DIR`, `--report-csv` | also write the [face report](#inspecting-the-result) of every converted model there, named after its result (`part-stl.report.json`); `--report FILE` is for a single model |
 | `--no-repair` | as for a single conversion, for every model |
 
@@ -353,7 +408,7 @@ File                  Result     Faces  Loose  Deviation  Time  Reason
 models/box.stl        converted      6      0  0 mm       0.0s
 models/box_open.stl   converted      6      0  0 mm       0.0s
 models/tilted-6g.stl  converted     17      0  7.7e-4 mm  0.2s
-models/two.3mf        refused        -      -  -          0.0s  this 3MF file holds 2 objects; Solidify converts a single object per file and does not support several yet
+models/curved.obj     refused        -      -  -          0.0s  this OBJ file uses a free-form surface (line 5), which is not supported yet
 
 Notices:
   models/box_open.stl: repair: 1 holes closed with 2 triangles

@@ -5,6 +5,15 @@
 One short entry per result, newest first: what is new for whoever uses the program. How well each part is verified is
 in the [status](status.md); what is planned is in the [roadmap](roadmap.md#roadmap).
 
+## 2026-12-17
+
+- **A file of several objects converts in the command line.** A 3MF (each item of the build), an OBJ (each `o` block) and an ASCII STL (each `solid` block) is written as one STEP
+  file with a solid for each object (`--objects together`, the default) or as a file for each object (`--objects separate`); each object is checked, repaired and recognised on its own,
+  wherever it stands. A file of one object is written as before, byte for byte after the header (checked on 101 files made from synthetic parts, in STL, 3MF, OBJ and PLY, with and without `--nurbs`);
+  one 3MF item made of components, which was refused, is one object of several shells now. Checked in OpenCASCADE with files made by the project's scripts: the solids of the STEP file are
+  the objects of the file. Not done: the window still refuses a 3MF or an OBJ of several objects, an assembly is not written, and nothing was opened in Fusion. See
+  [several objects](usage.md#files-with-several-objects).
+
 ## 2026-12-16
 
 - **On macOS, a model opened from the Finder while Solidify is closed now loads.** Opening a model with `open -a Solidify.app model.stl` (the

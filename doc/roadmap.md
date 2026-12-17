@@ -7,7 +7,7 @@ Part of the [Solidify documentation](../README.md#documentation). How well each 
 
 | Area | State |
 |---|---|
-| **Input:** STL (binary and ASCII), 3MF, OBJ, PLY, told by the extension | Working in the command line and the window. One object per file for 3MF and OBJ (several are refused with their number); the unit a 3MF declares preselects the unit; polygons are cut into triangles; colours and materials are ignored; a PLY may be ASCII or binary in either byte order and a point cloud is refused. What a slicer says is not the shape (modifiers, support blockers and enforcers, items marked not printable) is left out and counted; a negative volume is refused by name ([the audit](design/3mf-audit.md)). Checked with files made by the project's scripts and one real Bambu Studio 3MF; no real OBJ or PLY was tried and OBJ is on hold (the maintainer's decision) |
+| **Input:** STL (binary and ASCII), 3MF, OBJ, PLY, told by the extension | Working in the command line and the window. A 3MF, an OBJ or an ASCII STL that holds several objects (build items, `o` blocks, `solid` blocks) is written by the command line as one STEP with a solid for each object or as a file for each (`--objects`); the window refuses a 3MF or OBJ of several with their number and reads an ASCII STL as one mesh; the unit a 3MF declares preselects the unit; polygons are cut into triangles; colours and materials are ignored; a PLY may be ASCII or binary in either byte order and a point cloud is refused. What a slicer says is not the shape (modifiers, support blockers and enforcers, items marked not printable) is left out and counted; a negative volume is refused by name ([the audit](design/3mf-audit.md)). Checked with files made by the project's scripts and one real Bambu Studio 3MF; no real OBJ or PLY was tried and OBJ is on hold (the maintainer's decision) |
 | **Mesh check and repair:** holes, flipped, repeated and zero-area triangles, cracks, the caps of a T-junction, pieces that face inwards, with a note for each kind | Working (`--no-repair` refuses the model instead; `info` says what would be done). Not repaired: edges shared by more than two triangles, holes of more than 256 corners, a gap wider than the weld tolerance (two solids), an island of open triangles (refused). A hole is closed with flat triangles between its corners: a guess at the surface |
 | **Solids with voids:** a closed piece that faces inwards inside one that faces outwards becomes a void of the solid (`BREP_WITH_VOIDS`); a piece inside a cavity is one more solid | Working, in the command line (`1 solid(s) and 1 void(s)`), the window and the Help report. A cavity that touches, crosses or overlaps another shell is refused with the reason. A hollow block opens in Fusion as one body with the cavity; the thin-slit part does not (see the status). Design: [voids](design/voids-design.md) |
 | **STEP export** (AP214), units um/mm/cm/m/in/ft | Working; opened in Fusion by the maintainer. A face costs about 800 bytes before the polyline edges, which are the default |
@@ -30,8 +30,8 @@ alone take 14 s).
 
 Known limits of the input: STL, OBJ and PLY carry **no unit** (3MF does), so sizes are reported without one; free-form
 surfaces that are no extrusion are stored as flat triangles; a mesh with noise (a scan) has no exact surface to recover; OBJ and
-the `float`s of a binary PLY are read as `f32`; several objects in one 3MF or OBJ are refused (a slicer's plate is one such
-file); a repaired model can still be wrong in the ways listed in [How it works](how-it-works.md).
+the `float`s of a binary PLY are read as `f32`; several objects in one 3MF or OBJ are refused by the window (the command line writes them together or apart);
+a repaired model can still be wrong in the ways listed in [How it works](how-it-works.md).
 
 ## Not recognised yet, and what can go wrong
 
@@ -60,8 +60,8 @@ Gaps of the recognition: the file is still a valid solid (flat triangles where n
 6. **Very different sizes in one file.** A slab 1e6 wide with a 10 mm cube loses the cube silently (the note says only that
    triangles with no area were removed, exit code 0; at 1e5 it is refused). The smallest uncertainty written is 1e-7 in the
    unit, so a part of about 1e-6 units is an invalid solid in OpenCASCADE. This is the one silent loss known.
-7. **Not done at all:** the corner where three fillets meet when it is not a sphere, fillets of variable radius, several
-   objects in one file, snapping to angles other than 0 and 90 degrees, equal distances between faces, and organic surfaces
+7. **Not done at all:** the corner where three fillets meet when it is not a sphere, fillets of variable radius,
+   snapping to angles other than 0 and 90 degrees, equal distances between faces, and organic surfaces
    by default (the opt-in `--nurbs` writes the patches that fit; the sculpted figure stays 98% triangles).
 
 Where nothing is found the triangles stay as flat faces, and the *Loose* column of a batch, `--report` and the Shapes view
@@ -138,8 +138,8 @@ above, such as several objects and more formats, are decided; how to reach them 
   build stays. The arm64 package was built, checked and started on Apple silicon with macOS 15 and 26 by `macos-check.yml`, a workflow started
   by hand; the universal file (`release.yml` will build it) and its Intel half have never been run. A "portable mode" (a `settings.txt` next to
   the program wins) is not built.
-- **Readers and repair:** several objects of a 3MF or OBJ (a slicer's plate is refused today; two study notes exist on the
-  branch `multi-obj-dev`, which is not part of `sw-dev`: ask the maintainer); split the shells at non-manifold edges so that an assembly of
+- **Readers and repair:** several objects of a 3MF or OBJ in the window (the command line has them: see [usage](usage.md#files-with-several-objects)),
+  the pieces of an STL or PLY as objects, and an assembly as output; split the shells at non-manifold edges so that an assembly of
   touching bodies in one STL is not refused; the digits of the numbers of a 3MF; take out islands of open triangles and bridge
   wide gaps with a notice; new input formats (OFF, glTF, Collada, AMF, 3DS, VRML or X3D, STEP); mutation tests of the readers.
 - **Command line and batch:** `--dry-run` and a memory estimate from the number of triangles; `info --json`; clean-up on

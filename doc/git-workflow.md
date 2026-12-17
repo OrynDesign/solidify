@@ -22,7 +22,7 @@
 | `main` | the maintainer | The stable line, what GitHub shows first. Nothing is merged into it unless the maintainer says so. |
 | `sw-dev` | the maintainer | The development branch: every change flows into it, never out of it. |
 | `<topic>` | the contributor | A working branch started from `sw-dev`, one per topic, in your fork or in a worktree of its own. |
-| `multi-obj-dev` | the maintainer | Work kept apart: the study notes on several objects in one file (no code). It goes into `sw-dev` only when the maintainer says so. |
+| `multi-obj-dev` | the maintainer | Work kept apart: several objects in one file (the code and tests of the command line and the batch, with the study notes). It goes into `sw-dev` only when the maintainer says so. |
 
 ## Merging
 

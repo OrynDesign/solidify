@@ -31,7 +31,7 @@ words a `Failed(Error)` in its own language; the command line prints the English
 - **Units.** Every file is converted on its own: its own repair, unit and result. The unit is the one the file declares (3MF), else
   `--unit`, else millimetres. (In the single mode `--unit` overrides a declared unit with a warning; for a batch it only fills in where
   a file says nothing, because one unit cannot be right for files that declare their own.)
-- **Failures** (a refused model, several objects, a damaged or missing file, a result that exists) are a row of the summary and the next
+- **Failures** (a refused model, a damaged or missing file, a result that exists) are a row of the summary and the next
   file is converted. **Exit code:** 0 when every file was converted; 1 when any was refused, damaged, missing, or not converted because its
   result exists; 2 for a wrong command line. Ctrl-C ends the process (nothing can be done without a dependency).
 - **The summary** is a table in the order of the inputs (file, result, faces, *loose*, deviation, time, reason), then the notices per
