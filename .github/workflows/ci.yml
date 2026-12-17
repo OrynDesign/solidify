@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms (GPLv3 section 7): see the file NOTICE.
 
-# The checks of the repository, run on the commit that a merge (or a push) put on `main`: release.yml calls this workflow
-# on every push to `main`, and nothing else starts it, so no pull request ever pays for a run. On Linux: format, licence
+# The checks of the repository. They start only by hand: the maintainer runs this workflow (Actions > ci > Run workflow) on the
+# branch to try, when a pull request has been reviewed and looks fit for `main`; release.yml calls it too, and the maintainer
+# starts that by hand as well. Nothing starts it on a pull request or a push, so that anybody can open a pull request without
+# a run being paid for. On Linux: format, licence
 # headers, no model file in the repository, the tests of the scripts; clippy (warnings are errors) and the tests on Linux
 # and Windows; whether both write the same STEP files (from models that a script writes, no model is in the repository);
 # the Linux and Windows packages, built and checked as the release builds them. macOS is not here: its minutes cost ten
@@ -13,6 +15,7 @@ name: ci
 
 on:
   workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
