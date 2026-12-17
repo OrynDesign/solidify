@@ -177,7 +177,7 @@ def ply(triangles):
 
 
 def three_mf(triangles, unit):
-    """A 3MF package of one object in `unit`; stored, with the date of the entries fixed, so the bytes do not depend on the system."""
+    """A 3MF package of one object in `unit`; stored, with the date and the system of the entries fixed, so the bytes do not depend on the system."""
     vertices, faces = indexed(triangles)
     core = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
     model = '<?xml version="1.0" encoding="UTF-8"?>\n<model unit="%s" xml:lang="en-US" xmlns="%s"><resources><object id="1" type="model"><mesh><vertices>' % (unit, core)
@@ -193,7 +193,7 @@ def three_mf(triangles, unit):
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as z:
         for name, text in (("[Content_Types].xml", types), ("_rels/.rels", rels), ("3D/3dmodel.model", model)):
             info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-            info.compress_type, info.external_attr = zipfile.ZIP_STORED, 0o644 << 16
+            info.compress_type, info.external_attr, info.create_system = zipfile.ZIP_STORED, 0o644 << 16, 3
             z.writestr(info, text.encode("utf-8"))
     return buffer.getvalue()
 

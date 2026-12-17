@@ -171,6 +171,14 @@ class Check(unittest.TestCase):
             self.assertEqual(z.namelist(), ["[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model"])
             self.assertIn('unit="inch"', z.read("3D/3dmodel.model").decode())
 
+    def test_the_3mf_is_the_same_bytes_on_every_system(self):
+        # zipfile writes the system that made an entry (0 on Windows, 3 elsewhere) into the file
+        with mock.patch.object(sys, "platform", "win32"):
+            on_windows = cc.models()["turned-inch.3mf"]
+        with mock.patch.object(sys, "platform", "linux"):
+            on_linux = cc.models()["turned-inch.3mf"]
+        self.assertEqual(on_windows, on_linux)
+
     def test_the_inputs_can_be_written_alone(self):
         folder = self.work / "only"
         with mock.patch.object(sys, "argv", ["crossos_check.py", "inputs", "--out", str(folder)]), contextlib.redirect_stdout(io.StringIO()) as printed:
