@@ -26,14 +26,15 @@ on the merged commit first; it is off, since they ran on the branch). **A releas
 |---|---|---|
 | `ci.yml` | by hand (Actions > ci > Run workflow, on the branch to try), and the call of `release.yml` | the checks below |
 | `release.yml` | by hand (Actions > release > Run workflow, branch `main`; it refuses another branch) | for a new version, the packages and the draft release; the checks of `ci.yml` on that commit only if the box `checks` is ticked |
-| `macos-check.yml` | by hand (Actions > macos-check > Run workflow) | tries the macOS package and the app on runners of GitHub |
+| `macos-check.yml` | by hand (Actions > macos-check > Run workflow) | tries the macOS package and also starts the app, on a runner of GitHub |
 
 - **`.github/workflows/ci.yml`** runs every job every time it is started or called. `lint`: format, licence headers, that no model file is in the repository (`release_check.py no-models`) and the
-  tests of the scripts. `test`: clippy (warnings are errors) and the tests, on Linux and
-  Windows; the window's tests need no display. `crossos` and `crossos-compare`: each system builds the command line and
-  `scripts/crossos_check.py` converts six small models that it writes itself (the same bytes on every system), then the files of Windows are compared with those of Linux.
-  `package-linux` and `package-windows`: the packages of the release, built and checked as the release does (kept as
-  artifacts for a day). macOS is not here: its minutes cost ten times those of Linux while the repository is private.
+  tests of the scripts. `test`: clippy (warnings are errors) and the tests, on Linux,
+  Windows and macOS; the window's tests need no display. `crossos` and `crossos-compare`: each system builds the command line and
+  `scripts/crossos_check.py` converts six small models that it writes itself (the same bytes on every system), then the files of Windows and macOS are compared with those of Linux.
+  `package-linux`, `package-windows` and `package-macos`: the packages of the release, built and checked as the release does (kept as
+  artifacts for a day). On a private repository the minutes of macOS cost ten times those of Linux; on a public one the
+  runners of GitHub cost nothing.
 - **`.github/workflows/release.yml`**, run by hand on `main`: `check` refuses any other branch, takes `v<version>` of `Cargo.toml` as the tag; if that
   tag, a release or a draft release exists, there is *nothing to release*, otherwise it checks the notes. `ci` is the whole
   of `ci.yml` on that commit and runs only if the box `checks` is ticked, after `check` (then a release is made only from green checks); the jobs that follow
@@ -147,13 +148,15 @@ release that fails leaves `main` as it is and says which check failed: mend it w
   stop the first start, and each README says how to go on. Notarisation was declined.
 - The macOS package has been built and run only on the runner of GitHub, never on a Mac of the developer's; its Intel half
   is built, joined to the other and checked for the minimum system version, but never started (the runner is Apple silicon).
-- macOS is built only in the run of the release, which is started after the merge: a failure there leaves `main`
-  without a release (mend it with a pull request, or *Re-run failed jobs* when the cause was the runner). Run `macos-check`
-  by hand before a release that touches what the Mac needs.
+- macOS is built and tried by `ci.yml` on the branch, before the merge, as the other systems are; a failure in the run of the
+  release leaves `main` without a release (mend it with a pull request, or *Re-run failed jobs* when the cause was the
+  runner). Run `macos-check` by hand before a release that touches what the Mac needs: `ci.yml` builds the package and checks
+  it but does not start the app.
 - The Linux package asks for glibc 2.28 or newer (RHEL, Alma and Rocky 8 and 9, Debian 10 and later, Ubuntu 20.04 and later,
   Fedora): an older system builds it from the source.
 - `release.yml` has never made a draft: the packages and the checks ran in an earlier form, started by a branch, and
   the draft was never made. The first release is the first time it does.
-- Minutes of a private repository: Windows counts double and macOS ten times. A run of `ci.yml` bills about 73 minutes
-  (measured on one run of its jobs); a release run bills the three packages (the universal macOS build compiles twice with
-  LTO; its time on the runner is not measured yet) and, if the box `checks` is ticked, the checks again.
+- Minutes of a private repository: Windows counts double and macOS ten times. A run of `ci.yml` without the macOS jobs
+  billed about 73 minutes (measured on one run of its jobs); the macOS jobs are not measured yet. A release run bills the
+  three packages (the universal macOS build compiles twice with LTO) and, if the box `checks` is ticked, the checks again.
+  On a public repository none of it is billed.
