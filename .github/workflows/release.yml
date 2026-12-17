@@ -8,16 +8,15 @@
 # DRAFT release for the tag v<version> that holds them. Nothing is published: the maintainer
 # publishes the draft, which makes the tag at the commit that was built. The checks of ci.yml run first only if the box
 # `checks` is ticked (they were run on the branch before the merge); with no new version it ends at `check`. Nothing
-# starts it on a pull request or a push, and it refuses any branch but `main`. macOS minutes cost ten times those of Linux
-# (the repository is private): macOS is built here only. The artifacts are replaced when a job runs again (`overwrite`), so
-# that Re-run failed jobs works. See doc/releasing.md.
+# starts it on a pull request or a push, and it refuses any branch but `main`. The artifacts are replaced when a job runs
+# again (`overwrite`), so that Re-run failed jobs works. See doc/releasing.md.
 name: release
 
 on:
   workflow_dispatch:
     inputs:
       checks:
-        description: "Run the checks of ci.yml again on this commit before the packages (about 73 billed minutes); they were run on the branch before the merge"
+        description: "Run the checks of ci.yml again on this commit before the packages; they were run on the branch before the merge"
         type: boolean
         default: false
 

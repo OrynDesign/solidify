@@ -8,9 +8,9 @@
 # app is marked as downloaded. The STEP files that the packed command line writes are kept for the comparison
 # with Linux and Windows. The zip is then tried again on the newest macOS, without building.
 # scripts/macos_app_check.py says what is looked at and what cannot be.
-# Run it by hand (Actions, macos-check, Run workflow): macOS minutes cost ten times those of Linux (the
-# repository is private), so one run at a time, and only when someone asks for it. Every step that measures
-# goes on whatever the others did.
+# Run it by hand (Actions, macos-check, Run workflow): on a private repository macOS minutes cost ten times
+# those of Linux, so one run at a time, and only when someone asks for it. The package is built and checked by
+# ci.yml as well; this one adds the start of the app. Every step that measures goes on whatever the others did.
 name: macos-check
 
 on:

@@ -6,11 +6,12 @@
 # branch to try, when a pull request has been reviewed and looks fit for `main`; release.yml calls it too, and the maintainer
 # starts that by hand as well. Nothing starts it on a pull request or a push, so that anybody can open a pull request without
 # a run being paid for. On Linux: format, licence
-# headers, no model file in the repository, the tests of the scripts; clippy (warnings are errors) and the tests on Linux
-# and Windows; whether both write the same STEP files (from models that a script writes, no model is in the repository);
-# the Linux and Windows packages, built and checked as the release builds them. macOS is not here: its minutes cost ten
-# times those of Linux (the repository is private); release.yml builds and checks its package and `macos-check` tries it
-# by hand. The toolchain is the one of rust-toolchain.toml. See doc/releasing.md.
+# headers, no model file in the repository, the tests of the scripts; clippy (warnings are errors) and the tests on Linux,
+# Windows and macOS; whether the three write the same STEP files (from models that a script writes, no model is in the
+# repository); the packages of the three systems, built and checked as the release builds them. On a private repository
+# the minutes of macOS cost ten times those of Linux and those of Windows twice; on a public one the runners of GitHub
+# cost nothing. `macos-check` (by hand) also starts the app. The toolchain is the one of rust-toolchain.toml. See
+# doc/releasing.md.
 name: ci
 
 on:
@@ -57,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: [ubuntu-24.04, windows-2025, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -76,12 +77,12 @@ jobs:
 
   # Do the systems write the same STEP files? Each builds the command line (as it is shipped) and converts
   # a few models that scripts/crossos_check.py writes (the same bytes on every system); `crossos-compare` then compares what
-  # they wrote, Linux first; only if the script is there.
+  # they wrote with what Linux wrote; only if the script is there.
   crossos:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: [ubuntu-24.04, windows-2025, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -121,9 +122,8 @@ jobs:
         if: hashFiles('scripts/crossos_check.py') != ''
         run: python3 scripts/crossos_check.py compare crossos/crossos-Linux $(ls -d crossos/crossos-* | grep -v crossos-Linux)
 
-  # The packages of the release, built and checked by the same steps as in release.yml (change both). macOS is not
-  # built here (its minutes cost ten times): release.yml does. The artifacts are not named as those of release.yml
-  # (`solidify-*`), which the release downloads from this same run.
+  # The packages of the release, built and checked by the same steps as in release.yml (change both). The artifacts are
+  # not named as those of release.yml (`solidify-*`), which the release downloads from this same run.
   package-linux:
     runs-on: ubuntu-24.04
     container: almalinux:8
@@ -174,6 +174,30 @@ jobs:
           path: |
             dist/windows/*.zip
             dist/windows/*.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  # Apple silicon runner; the script builds both architectures and joins them (the universal package).
+  package-macos:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build and pack
+        run: scripts/package-macos.sh
+      - name: Check the package
+        run: python3 scripts/release_check.py package --run dist/macos/*.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-macos
+          path: |
+            dist/macos/*.zip
+            dist/macos/*.sha256
           if-no-files-found: error
           overwrite: true
           retention-days: 1
