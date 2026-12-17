@@ -35,10 +35,10 @@ use crate::{regular, shapes};
 /// tighter; the base of the chords of those faces rises with it (`chord_base`: the wide build of them is
 /// given up whole when it declares more than that). One share, the first value (the knee of 27 cylinders of
 /// nine parts that a curved surface cuts), sent back whole the fillets that meet along chords that sag by
-/// 1.7 to 2 shares. Of the 46 parts of the truth bench eleven change at the medium mesh, all by fewer
-/// faces (0.9 to 47%: the part-33 2,036 against 1,322); of the 33 models of the dev corpus five, three
+/// 1.7 to 2 shares. Of the reference CAD parts eleven change at the medium mesh, all by fewer
+/// faces (0.9 to 47%: one part 2,036 against 1,322); of 33 more reference models five, three
 /// by 4.5 to 14% fewer and two by 2.7 and 7% more (thin faces that the larger declared deviation sends back);
-/// of the seven real models the model E, by 0.25% more. It declares at most four times this, 2.6e-4 of the
+/// of seven more reference models one, by 0.25% more. It declares at most four times this, 2.6e-4 of the
 /// size, where the rule of the project stops at 3e-4.
 pub(crate) const FIT_BUDGET_SHARES: f64 = crate::chords::CHORD_CAP_OVER_BOUNDARY;
 
@@ -87,15 +87,15 @@ const FLAT_VOLUME: f64 = 1e-12;
 /// A mesh whose numbers lie on a lattice (they were rounded before they were written, see
 /// [`precision::lattice_step`]) and that has more triangles than this is not looked at a second time with
 /// the coarser tolerance of that lattice. A free-form surface sampled with the noise of the rounding (the
-/// model A: 225,000 triangles, a hull of 158,000) takes 3.6 s to search again at the coarse tolerance
+/// model of 225,000 triangles, a hull of 158,000) takes 3.6 s to search again at the coarse tolerance
 /// against 0.3 s the first time, and what comes out is polygons that the check of the distances refuses; a
 /// mesh below this size is looked at in a second, whatever comes out.
 const LATTICE_PASS_LIMIT: usize = 60_000;
 
 /// A mesh with more triangles than this does not have the pieces of one surface that fitting found apart made one
 /// (`exactly`, below): that is one more build of the faces and one made exact, each as long as the first, and it takes
-/// few faces off a big file (the model E, 92,898 triangles: a fifth of its time for 50 faces of 72,180; of the four
-/// files of the corpus above this size it helped one, by 2 faces of 954). It is the size of the second look at a
+/// few faces off a big file (a part of 92,898 triangles: a fifth of its time for 50 faces of 72,180; of the four
+/// reference files above this size it helped one, by 2 faces of 954). It is the size of the second look at a
 /// lattice, for the same reason: another pass over a mesh this big costs more than it brings back.
 const MERGE_PASS_LIMIT: usize = LATTICE_PASS_LIMIT;
 
@@ -1857,14 +1857,14 @@ mod tests {
     #[test]
     fn a_big_mesh_on_a_lattice_is_not_searched_twice_but_a_text_file_always_is() {
         assert!(second_look(false, 10_000_000));
-        assert!(second_look(true, 60_000));
-        assert!(!second_look(true, 225_154)); // the model A
+        assert!(second_look(true, LATTICE_PASS_LIMIT));
+        assert!(!second_look(true, LATTICE_PASS_LIMIT + 1));
     }
 
     #[test]
     fn the_pieces_of_a_surface_are_not_made_one_in_a_big_mesh() {
-        assert!(merge_pass(60_000));
-        assert!(!merge_pass(92_898)); // the model E
+        assert!(merge_pass(MERGE_PASS_LIMIT));
+        assert!(!merge_pass(MERGE_PASS_LIMIT + 1));
     }
 
     fn reasons(model: &LoadedModel) -> String {

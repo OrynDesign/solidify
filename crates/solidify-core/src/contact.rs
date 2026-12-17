@@ -1067,7 +1067,7 @@ enum Need {
 /// axis of a cylinder; the three coordinates of the apex of a cone).
 type Slide = (usize, usize);
 
-/// The most rows of a group that [`slide_group`] solves together (the largest in the 46 parts has 133), and the most gaps it gives
+/// The most rows of a group that [`slide_group`] solves together (the largest in the reference CAD parts has 133), and the most gaps it gives
 /// up for the rest to close (the worst first).
 const MOST_SLIDE_ROWS: usize = 400;
 const MOST_GIVEN_UP: usize = 16;

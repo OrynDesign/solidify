@@ -10,6 +10,40 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::validate::{cross, dot, sub};
 use crate::{InputFormat, LoadedModel, MeshBuilder, analyze};
 
+/// The models database (`SOLIDIFY_MODELS`), the file that the integration tests of `tests/` include too.
+#[path = "../tests/common/mod.rs"]
+pub mod database;
+
+/// A model of the database as the exporter takes it: loaded, and repaired when it needs it.
+pub fn database_model(path: &Path) -> LoadedModel {
+    let model = crate::load(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    crate::repair(&model).map_or(model, |done| done.model)
+}
+
+/// The meshes of the database that make a solid as the exporter takes them (a mesh that cannot be read, is open or
+/// encloses no volume is named in a line that says `skipped`: it has no STEP to check), or none.
+pub fn solids() -> Vec<PathBuf> {
+    let files = database::files(&database::MESHES).unwrap_or_default();
+    database::keep(files, |path| {
+        let model = crate::load(path).map_err(|e| e.to_string())?;
+        let model = crate::repair(&model).map_or(model, |done| done.model);
+        crate::solid::prepare(&model)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// What `check` gives, or the message of the panic with which it stops: the independent reader of the tests stops at a face
+/// it cannot read yet and where an edge is off its surface, and a test over the models of the database says that, model
+/// by model, instead of ending at the first one.
+pub fn or_why_it_stops<T>(check: impl FnOnce() -> T + std::panic::UnwindSafe) -> Result<T, String> {
+    std::panic::catch_unwind(check).map_err(|why| {
+        let text = why.downcast_ref::<String>().cloned();
+        text.or_else(|| why.downcast_ref::<&str>().map(|text| (*text).to_string()))
+            .unwrap_or_else(|| "a panic".into())
+    })
+}
+
 /// A triangle given by its three corners.
 pub type Tri = [[f32; 3]; 3];
 
@@ -1468,8 +1502,8 @@ pub fn zigzag_corner_with_creased_foot(dims: (f64, f64, f64), steps: (usize, usi
 /// axis by up to `roughness` (a function of their place, so that a corner shared by several triangles
 /// moves once), which keeps the corners of the wall on its cylinder and those of the flat sides in their
 /// planes, and leaves the triangles of the foot with no plane in common: loose triangles, against which
-/// the arc ends in a chain of edges that run up and down (the foot of a bore against the fillet of the
-/// model E of the real-world models).
+/// the arc ends in a chain of edges that run up and down (the foot of a bore against its fillet, as in a part
+/// with thin fillets).
 pub fn zigzag_corner_with_rough_foot(
     dims: (f64, f64, f64),
     steps: (usize, usize),
@@ -1495,8 +1529,8 @@ pub fn zigzag_corner_with_rough_foot(
 /// axis (the wall stays on its cylinder), and the skirt is a ruled strip of quads (two coplanar triangles
 /// each, a flat region of two) through one apex, except where the outer corner is moved by 0.04 and
 /// the quads either side of it are made of two loose triangles: the arc of the wall ends at the foot in a
-/// chain of edges against loose triangles and quads, which is what the foot of a bore of the model E of
-/// the real-world models has. `steps` are the points of the arc at the top and at the foot (the rows
+/// chain of edges against loose triangles and quads, which is what the foot of a bore of a part with thin
+/// fillets has. `steps` are the points of the arc at the top and at the foot (the rows
 /// zigzag); the sides are the two planes through the axis, the top is flat.
 pub fn zigzag_wedge_on_a_skirt(
     radius: f64,

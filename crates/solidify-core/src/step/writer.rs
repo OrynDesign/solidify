@@ -97,7 +97,7 @@ pub struct StepOptions {
 pub struct Compact {
     /// A straight edge is a `POLYLINE` through its two end points instead of a `LINE` with a
     /// `VECTOR` and a `DIRECTION` of its own (about 18% of the bytes of the models of
-    /// `samples/real-world`). OpenCASCADE reads such an edge as a B-spline of degree 1.
+    /// the reference set). OpenCASCADE reads such an edge as a B-spline of degree 1.
     pub polyline_edges: bool,
     /// The placement of a plane has no reference direction (`$`: the standard makes it optional
     /// and the reader chooses one, which a plane does not care about). It saves a `DIRECTION` per
@@ -178,9 +178,9 @@ pub struct StepStats {
 }
 
 /// The uncertainty that the digits of a file with chords are chosen for at most, as a fraction of the diagonal of
-/// the part: a thin triangle rounded too coarsely is no longer a valid face (three of the model E, 3.3 mm long
+/// the part: a thin triangle rounded too coarsely is no longer a valid face (three of a part with thin fillets, 3.3 mm long
 /// and 0.04 wide, are not), and what is thin is thin in proportion to the part. 3e-6 gives seven decimals to the
-/// parts of 29 to 290 mm (every real model with chords), eight to a smaller one and six to a larger one.
+/// parts of 29 to 290 mm (every reference model with chords), eight to a smaller one and six to a larger one.
 const CHORD_POSITION_UNCERTAINTY: f64 = 3e-6;
 
 /// How the writer says things: the variants asked for and the digits of the positions it computed.
@@ -218,7 +218,7 @@ fn diagonal(points: &[[f64; 3]]) -> f64 {
 /// The largest distance of an end vertex of a circle or a free-form curve from its curve. A line is
 /// written from vertex to vertex and has none; [`Brep::deviation`] is the distance of a vertex from
 /// the surfaces of its faces and does not say how well the circle of a ring passes through the
-/// corners that the surfaces put on it (the model C of the real-world models has one 2.9e-4 mm off
+/// corners that the surfaces put on it (a part with tori has one 2.9e-4 mm off
 /// against the 2.7e-4 that four times the deviation declared).
 pub(crate) fn edge_mismatch(brep: &Brep) -> f64 {
     let mut worst = 0.0f64;
@@ -281,8 +281,7 @@ pub(crate) fn write_brep_with<W: Write>(
     let uncertainty = MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * brep.deviation.max(mismatch));
     // The digits of the coordinates follow what the placed corners are known to, not the chords
     // that widen the uncertainty, and a file with chords keeps seven decimals at least: a thin
-    // triangle rounded to a micron is no longer a valid face (three of the model E of the
-    // real-world models, 3.3 mm long and 0.04 wide, are not).
+    // triangle rounded to a micron is no longer a valid face (three of a part with thin fillets, 3.3 mm long and 0.04 wide, are not).
     let mut exact = MIN_UNCERTAINTY
         .max(UNCERTAINTY_MARGIN * brep.exact_deviation.max(edge_mismatch(brep)))
         .min(uncertainty);
@@ -1696,7 +1695,7 @@ mod tests {
     fn a_countersink_that_cuts_the_wall_of_a_counterbore_is_two_faces_that_meet_along_a_curve() {
         use crate::testutil::counterbore_beside_countersink;
         // The part sits 150 mm from the origin, as the real ones do: its tolerance is then a few
-        // times the noise of an exporter's curve, which is what the real models have.
+        // times the noise of an exporter's curve, which is what the reference models have.
         let part = |noise: f64| {
             turned(
                 &counterbore_beside_countersink(noise),
@@ -2627,7 +2626,7 @@ mod tests {
             );
         }
         // a part in a generic position: its corners are computed, and a B-rep that declares an
-        // uncertainty of 2e-5 (as the real models do) gets them to 8 decimals
+        // uncertainty of 2e-5 (as the reference models do) gets them to 8 decimals
         let (outer, inner) = square_with_round_hole(20.0, 16, 6.0);
         let part = turned(
             &holed_prism(&outer, &inner, 0.0, 8.0),
@@ -2796,7 +2795,7 @@ mod tests {
 
     #[test]
     fn chords_widen_the_uncertainty_but_not_the_rounding_of_the_corners() {
-        // A thin triangle of the model E of the real-world models (3.3 long, 0.04 wide) is no longer a
+        // A thin triangle of a part with thin fillets (3.3 long, 0.04 wide) is no longer a
         // valid face for OpenCASCADE when its corners are rounded to a micron, as the chords of a model
         // that declare an uncertainty of 7e-3 would have them: the digits follow the placed corners.
         let options = fixed_time();
@@ -2836,7 +2835,7 @@ mod tests {
         let file = StepFile::parse(&String::from_utf8(out).unwrap());
         assert_eq!(most_decimals(&file), 6, "without chords the corners decide");
         // The corners that fitting moved onto the surfaces it found are the same: faces as thin as a
-        // few microns exist beside them (model F, with fitting on, had a sliver 0.4 micron wide that
+        // few microns exist beside them (a small part with tori, with fitting on, had a sliver 0.4 micron wide that
         // three decimals turned inside out), so a file made with fitting keeps seven decimals too.
         brep.fitted = true;
         let mut out = Vec::new();
@@ -2910,34 +2909,26 @@ mod tests {
         );
     }
 
-    /// The models named by `SOLIDIFY_MODELS` (paths separated by `:`): the uncertainty each declares,
-    /// what it was before the vertices of circles and curves counted, and what the B-rep says.
+    /// The models of the database (the folder `SOLIDIFY_MODELS`, `SOLIDIFY_MODEL` picks some): the uncertainty each
+    /// declares, what it was before the vertices of circles and curves counted, and what the B-rep says.
     ///
-    /// `SOLIDIFY_MODELS=a.stl:b.3mf cargo test --release -p solidify-core declared_uncertainty_of_models
+    /// `SOLIDIFY_MODELS=FOLDER cargo test --release -p solidify-core declared_uncertainty_of_models
     /// -- --ignored --nocapture`
     #[test]
-    #[ignore = "converts the models named by SOLIDIFY_MODELS"]
+    #[ignore = "converts the models of the database"]
     fn declared_uncertainty_of_models() {
-        let models = std::env::var("SOLIDIFY_MODELS").expect("set SOLIDIFY_MODELS");
         println!(
             "{:<28} {:>12} {:>12} {:>12} {:>12}",
             "model", "deviation", "mismatch", "declared was", "declared now"
         );
-        for path in models.split(':').filter(|p| !p.is_empty()) {
-            let model = crate::load(std::path::Path::new(path)).expect("a model");
-            let model = match crate::repair(&model) {
-                Some(done) => done.model,
-                None => model,
-            };
+        for path in crate::testutil::solids() {
+            let model = crate::testutil::database_model(&path);
             let solid = prepare(&model).expect("a solid");
             let brep = solid.brep(true, true, true).expect("a B-rep");
             let (deviation, mismatch) = (brep.deviation, edge_mismatch(&brep));
             let was = MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * deviation);
             let now = MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * deviation.max(mismatch));
-            let name = std::path::Path::new(path)
-                .file_name()
-                .unwrap()
-                .to_string_lossy();
+            let name = path.file_name().unwrap().to_string_lossy();
             println!("{name:<28} {deviation:>12.3e} {mismatch:>12.3e} {was:>12.3e} {now:>12.3e}");
         }
     }

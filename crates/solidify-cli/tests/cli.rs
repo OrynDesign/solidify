@@ -9,6 +9,10 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::{Mutex, PoisonError};
 
+/// The models database of the tests (`SOLIDIFY_MODELS`), the file that the tests of the core include too.
+#[path = "../../solidify-core/tests/common/mod.rs"]
+mod database;
+
 /// A folder of its own for one test, new and empty at every call: the test finds nothing that an earlier run or
 /// another test left, so the tests can run in parallel and be repeated in the same target folder. A `key` belongs to
 /// one test, a second use of it is refused (two tests in one folder would erase each other's files).
@@ -2879,34 +2883,35 @@ fn a_hollow_part_is_one_solid_with_one_void_and_the_command_line_says_so() {
     );
 }
 
-/// The number of faces that a `convert` line says (`1 solid(s), 91 faces (...)`).
+/// The number of faces that a `convert` line says (`1 solid(s), 91 faces (...)`, or `3 solid(s) and 1 void(s), 91 faces`).
 fn faces_said(stdout: &str) -> usize {
     let line = stdout
         .lines()
-        .find(|l| l.contains("solid(s), "))
+        .find(|l| l.contains("solid(s)"))
         .unwrap_or_else(|| panic!("no result line in {stdout}"));
-    let after = &line[line.find("solid(s), ").unwrap() + "solid(s), ".len()..];
-    after
-        .split_whitespace()
+    let before = &line[..line
+        .find(" faces")
+        .unwrap_or_else(|| panic!("no faces in {line}"))];
+    before
+        .rsplit(' ')
         .next()
         .unwrap()
         .parse()
         .unwrap_or_else(|_| panic!("no number of faces in {line}"))
 }
 
-#[test]
-fn every_kind_of_run_makes_the_complete_recognition_with_fitting() {
+/// The runs of the program on the mesh `file`, in the folder of the test `key`: a conversion, a batch and a conversion
+/// with a report make the same file, and it has the faces that the library makes with fitting. Returns the faces with
+/// fitting and the faces without it (fitting does not always make fewer: it may find more faces on a model).
+fn the_runs_make_the_complete_recognition_with_fitting(file: &str, key: &str) -> (usize, usize) {
     use solidify_core::{ExportOptions, FaceMode, OutputFormat, export_with_fit};
-    let model_g = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../samples/real-world/model-g.stl");
-    let model_g = model_g.to_str().unwrap();
-    let tmp = own_dir("fit");
+    let tmp = own_dir(key);
     let fitted = tmp.join("fit-on.step");
-    let on = solidify(&["convert", model_g, "-o", fitted.to_str().unwrap()]);
-    assert!(on.status.success(), "{}", text(&on.stderr));
-    // Fitting finds the fillets and chamfers that no circle leads to: the program says the faces of the
-    // library with it, which are fewer than without it.
-    let model = solidify_core::load(std::path::Path::new(model_g)).unwrap();
+    let on = solidify(&["convert", file, "-o", fitted.to_str().unwrap()]);
+    assert!(on.status.success(), "{file}: {}", text(&on.stderr));
+    // The program says the faces that the library makes with fitting, which is its default.
+    let model = solidify_core::load(std::path::Path::new(file)).unwrap();
+    let model = solidify_core::repair(&model).map_or(model, |done| done.model);
     let options = ExportOptions {
         overwrite: true,
         ..ExportOptions::default()
@@ -2924,22 +2929,19 @@ fn every_kind_of_run_makes_the_complete_recognition_with_fitting() {
         made.unwrap().faces
     };
     let (with, without) = (library(true), library(false));
-    assert!(
-        with < without,
-        "{with} faces with fitting, {without} without"
-    );
-    assert_eq!(faces_said(&text(&on.stdout)), with);
+    assert_eq!(faces_said(&text(&on.stdout)), with, "{file}");
     // A batch and a conversion with a face report make the file that a single conversion does.
     let many = tmp.join("fit-batch");
-    let batch = solidify(&["convert", model_g, "--out-dir", many.to_str().unwrap()]);
+    let batch = solidify(&["convert", file, "--out-dir", many.to_str().unwrap()]);
     assert!(batch.status.success(), "{}", text(&batch.stderr));
+    let stem = std::path::Path::new(file).file_stem().unwrap();
     assert_eq!(
-        step_without_time(&many.join("model-g.step")),
+        step_without_time(&many.join(stem).with_extension("step")),
         step_without_time(&fitted),
-        "a batch"
+        "{file}: a batch"
     );
     let (report, json) = (tmp.join("fit-report.step"), tmp.join("fit-report.json"));
-    let args = ["convert", model_g, "-o", report.to_str().unwrap()];
+    let args = ["convert", file, "-o", report.to_str().unwrap()];
     let with_report = solidify(&[&args[..], &["--report", json.to_str().unwrap()]].concat());
     assert!(
         with_report.status.success(),
@@ -2949,8 +2951,38 @@ fn every_kind_of_run_makes_the_complete_recognition_with_fitting() {
     assert_eq!(
         step_without_time(&report),
         step_without_time(&fitted),
-        "a report"
+        "{file}: a report"
     );
+    (with, without)
+}
+
+#[test]
+fn every_kind_of_run_makes_the_complete_recognition_with_fitting() {
+    let cube = write_cube("fit-cube.stl");
+    let (with, without) =
+        the_runs_make_the_complete_recognition_with_fitting(cube.to_str().unwrap(), "fit");
+    assert_eq!((with, without), (6, 6));
+}
+
+#[test]
+#[ignore = "converts the models of the database several times"]
+fn every_kind_of_run_makes_the_complete_recognition_with_fitting_on_the_database() {
+    use solidify_core::{load, prepare, repair};
+    let files = database::files(&database::MESHES).unwrap_or_default();
+    let files = database::keep(files, |path| {
+        let model = load(path).map_err(|e| e.to_string())?;
+        let model = repair(&model).map_or(model, |done| done.model);
+        prepare(&model).map(|_| ()).map_err(|e| e.to_string())
+    });
+    let mut lighter = 0;
+    for (k, file) in files.iter().enumerate() {
+        let (with, without) = the_runs_make_the_complete_recognition_with_fitting(
+            file.to_str().unwrap(),
+            &format!("fit-database-{k}"),
+        );
+        lighter += usize::from(with < without);
+    }
+    println!("fitting makes {lighter} of {} models lighter", files.len());
 }
 
 #[test]

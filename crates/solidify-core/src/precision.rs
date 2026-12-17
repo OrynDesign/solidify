@@ -224,7 +224,7 @@ const LATTICE_MISSES: f64 = 1e-3;
 /// before it wrote them, so that every vertex is off the surface it came from by up to half a step on
 /// each axis, however fine the `f32` numbers are. Of a mesh that was not rounded, no more than a few
 /// per cent of the numbers lie on a lattice of a thousandth (the round numbers of the design); of the
-/// model A all of them.
+/// large boat-like model all of them.
 pub(crate) fn lattice_step(vertices: &[[f32; 3]]) -> f64 {
     if 3 * vertices.len() < MIN_NUMBERS {
         return 0.0;
@@ -271,19 +271,19 @@ pub(crate) const RESOLUTION_MARGIN: f64 = 2.0;
 /// The most that a corner on the boundary of a surface may be off it (see [`boundary_limit`]), as a
 /// fraction of the size of the model (its diameter, see [`diameter`]). It has no unit: the corners that an exporter
 /// puts on its chords are off their surface by what its mesh deviates, and a mesh of the same part in another
-/// unit or of another size deviates by as much, in proportion. Measured on the real models: model G (58 mm across)
-/// 1.3e-4 to 3.6e-4, that is 2e-6 to 6e-6 of the size; the model F (33 mm) 5e-4 to 8.6e-4, 1.5e-5 to 2.6e-5;
-/// the thin fillets of the model E (63 mm) up to 1e-3, 1.6e-5. 3.3e-5 is above the largest of them by a quarter.
+/// unit or of another size deviates by as much, in proportion. Measured on the reference models: part A (58 mm across)
+/// 1.3e-4 to 3.6e-4, that is 2e-6 to 6e-6 of the size; part B (33 mm) 5e-4 to 8.6e-4, 1.5e-5 to 2.6e-5;
+/// the thin fillets of part C (63 mm) up to 1e-3, 1.6e-5. 3.3e-5 is above the largest of them by a quarter.
 pub(crate) const BOUNDARY_RELATIVE: f64 = 3.3e-5;
 /// ...and never more than this many tolerances of the noise of the numbers. A part of 84 or 220 mm has a limit
 /// of 2.8e-3 or 7.2e-3 by the share of its size, and its corners are no farther off than the thousandth of a
-/// millimetre that the corners of every real model are under: what the larger limit lets in is not an exporter's
-/// chord but another surface (corpus-44 gets seven rings of cones 0.05 to 0.17 mm wide and a cone of 0.014 mm2 whose
-/// wire crosses itself, and is no valid solid; corpus-42 loses 24 of its 30 cylinders). This is the ceiling of 1e-3 mm
-/// that the limit had, as a number of tolerances instead of millimetres (model G: 14 of its 8.4e-5 are 1.2e-3 mm), and
-/// it follows the unit of the part as the tolerance does. 14 is the middle of a window measured on 44 models
-/// (each as it is, turned, times 0.1 and times 10, for K from 6 to 40 and without a cap): corpus-42 has 1.47 times
-/// the faces of the old rule for 6 and 8, 0.89 for 10, 1.01 for 14, 0.90 for 20 and 1.35 for 28; corpus-44 1.00 up
+/// millimetre that the corners of every reference model are under: what the larger limit lets in is not an exporter's
+/// chord but another surface (model D gets seven rings of cones 0.05 to 0.17 mm wide and a cone of 0.014 mm2 whose
+/// wire crosses itself, and is no valid solid; model E loses 24 of its 30 cylinders). This is the ceiling of 1e-3 mm
+/// that the limit had, as a number of tolerances instead of millimetres (part A: 14 of its 8.4e-5 are 1.2e-3 mm), and
+/// it follows the unit of the part as the tolerance does. 14 is the middle of a window measured on 44 reference models
+/// (each as it is, turned, times 0.1 and times 10, for K from 6 to 40 and without a cap): model E has 1.47 times
+/// the faces of the old rule for 6 and 8, 0.89 for 10, 1.01 for 14, 0.90 for 20 and 1.35 for 28; model D 1.00 up
 /// to 16, 0.97 for 20, 0.86 for 28; the window is 10.5 to 20, its geometric middle 14.5. Twelve parts of
 /// `scripts/truth_bench.py`, which did not choose it, do not worsen with it: their right faces are 75.8, 81.1 and
 /// 78.8% (coarse, medium, fine) against 74.8, 79.8 and 78.8% with the old rule; 6 gives 75.2, 79.3 and 78.8%, 40
@@ -297,7 +297,7 @@ pub(crate) const BOUNDARY_TOLERANCES: f64 = 14.0;
 /// on the curve where two of them cross, as against a corner inside the surface, which is judged by
 /// the tolerance. The exporter puts the nodes of such an edge on its chords: off both surfaces by the
 /// deviation of its own mesh, a property of the model and not of the position of the part or of the
-/// noise of its numbers (model G: the same corners 1.3e-4 off at its place and at 100 mm further, while the
+/// noise of its numbers (part A: the same corners 1.3e-4 off at its place and at 100 mm further, while the
 /// tolerance goes from 8e-5 to 5e-5). So the limit is a share of the size of the model,
 /// [`BOUNDARY_RELATIVE`], but no more than [`BOUNDARY_TOLERANCES`] tolerances, and never less than the
 /// tolerance of the interior or than the tolerance of a file that was rounded to a step (`resolution`, the
@@ -471,10 +471,10 @@ mod tests {
     #[test]
     fn the_limit_of_a_boundary_corner_is_a_share_of_the_model_capped_in_tolerances_and_never_below_the_tolerance()
      {
-        // model F, 33.5 mm across, tolerance 2.9e-4: the share of its size (1.1e-3) holds, and the torus corners
+        // part B, 33.5 mm across, tolerance 2.9e-4: the share of its size (1.1e-3) holds, and the torus corners
         // that are off by 8.6e-4 are within it.
         assert!((boundary_limit(2.9e-4, 33.5, 0.0) - 1.1055e-3).abs() < 1e-12);
-        // model G, 57.6 mm across, tolerance 8.4e-5: 14 of them (1.18e-3) come before the share of its size (1.9e-3), and the
+        // part A, 57.6 mm across, tolerance 8.4e-5: 14 of them (1.18e-3) come before the share of its size (1.9e-3), and the
         // corners that are off by 3.6e-4 are within it.
         assert!((boundary_limit(8.4e-5, 57.6, 0.0) - 1.176e-3).abs() < 1e-12);
         // The same part in another unit has the limit of its size and of its tolerance: ten times as big, ten times the limit.

@@ -1640,7 +1640,7 @@ mod tests {
 
     #[test]
     fn a_profile_circle_a_hair_off_the_axis_is_a_sphere_and_no_spindle() {
-        // The rounded end of a rod of the model E of the real-world models: a circle of radius 0.3
+        // The rounded end of a rod of a part with thin fillets: a circle of radius 0.3
         // whose centre is 9e-5 off the axis, found at a limit of 7e-5, is no torus (a spindle of a
         // major radius of 9e-5 that a CAD kernel finds self-intersecting).
         assert!(on_the_axis(9e-5, 7e-5));

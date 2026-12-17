@@ -16,13 +16,13 @@
 //!
 //! That is only so far a face may be trusted: the vertices of a mesh that lie on an edge are
 //! put there by the exporter on its own approximation of the curve, and are off the surfaces
-//! by more than the vertices inside a face (the model E has fillets of 0.3 mm whose vertices are
+//! by more than the vertices inside a face (a part with fillets of 0.3 mm has vertices that are
 //! nearly all on an edge, off by up to 1e-3). `Regions::boundary_tolerance` is how far, and a
 //! chord ([`chord_limit`]) or a corner beyond it sends the face back to its triangles.
 
 /// How far from its surfaces a chord may be, as a multiple of the boundary limit and never more than this,
 /// however coarse the facets of the surfaces are: a fillet of a few facets is better left as triangles than
-/// declared with an uncertainty that large. 2 is the ratio at which the model F, the coarsest of the real
+/// declared with an uncertainty that large. 2 is the ratio at which a small part with tori, the coarsest of the reference
 /// models, keeps its fillets (the cap at 1 time the limit leaves it 8,332 faces instead of 1,834, at 1.5
 /// times 5,018: its chords are off 2.1 times the limit), and it is the same ratio at every size, so that
 /// the part in another unit gets the same faces (a cap in millimetres let a part of 6 mm have chords
