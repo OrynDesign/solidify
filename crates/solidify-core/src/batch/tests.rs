@@ -733,7 +733,7 @@ fn a_unit_that_was_asked_for_and_not_used_is_said_for_that_model() {
     let json = to_json(std::slice::from_ref(&result));
     assert!(json.contains(&format!(r#""notes": "{said}""#)), "{json}");
     let csv = to_csv(std::slice::from_ref(&result));
-    assert!(csv.trim_end().ends_with(&format!(",{said}")), "{csv}");
+    assert!(csv.trim_end().ends_with(&format!(",{said},,,")), "{csv}");
 
     // The notices of the repair keep their place before it.
     let mut with_repair = result.clone();
@@ -933,7 +933,9 @@ fn a_mixed_batch_ends_with_one_result_per_file_in_order_and_nothing_stops_it() {
             exists: 1,
             refused: 1,
             failed: 1,
-            cancelled: 0
+            cancelled: 0,
+            partial: 0,
+            results: 8
         }
     );
     assert_eq!(sum.files(), 8);
@@ -1363,7 +1365,7 @@ fn the_json_summary_is_json_with_every_column_and_the_totals() {
     assert!(json.contains(r#""faces": 6"#));
     assert!(json.contains(r#""faces": null"#));
     assert!(json.contains(
-        r#""totals": {"files": 3, "converted": 1, "exists": 0, "refused": 2, "failed": 0, "cancelled": 0}"#
+        r#""totals": {"files": 3, "converted": 1, "exists": 0, "refused": 2, "failed": 0, "cancelled": 0, "partial": 0, "results": 3}"#
     ));
     assert_json(&to_json(&[]));
 }
@@ -1680,4 +1682,258 @@ fn a_batch_with_reports_writes_one_per_converted_model_and_the_summary_says_wher
     assert!(json.contains("\"face_report\": \""));
     assert!(json.contains("\"face_report\": null"));
     assert_json(&json);
+}
+
+// --- Files of several objects --------------------------------------------------------------
+
+fn objects_as(objects: Objects) -> Options {
+    Options {
+        objects,
+        ..Options::default()
+    }
+}
+
+#[test]
+fn separate_writes_a_file_for_each_object_next_to_one_another() {
+    let dir = Dir::new();
+    let model = dir.file("plate.obj", obj_cubes(3).as_bytes());
+    let output = dir.at("out/plate.step");
+    let result = convert_file(&model, &output, &objects_as(Objects::Separate));
+    assert_eq!(result.verdict(), Verdict::Converted, "{}", result.reason());
+    assert_eq!((result.objects, result.parts.len()), (3, 3));
+    assert!(
+        !output.exists(),
+        "the file of the model itself is not written"
+    );
+    for (k, part) in result.rows().into_iter().enumerate() {
+        let name = format!("plate-cube{k}.step");
+        assert_eq!(part.output, dir.at(&format!("out/{name}")));
+        assert!(part.output.is_file(), "{name}");
+        assert_eq!(part.verdict(), Verdict::Converted);
+        assert_eq!(
+            part.object.as_ref().map(|o| (o.number, o.count)),
+            Some((k + 1, 3))
+        );
+        assert_eq!(
+            (
+                part.report.as_ref().map(|r| (r.solids, r.faces)),
+                part.triangles
+            ),
+            (Some((1, 6)), 12)
+        );
+        assert_eq!(part.label(), format!("{} (cube{k})", model.display()));
+    }
+    assert_eq!(result.triangles, 36);
+    assert!(
+        result
+            .notices()
+            .iter()
+            .any(|n| n.contains("3 objects written as separate files")),
+        "{:?}",
+        result.notices()
+    );
+    let sum = totals(std::slice::from_ref(&result));
+    assert_eq!(
+        (sum.files(), sum.converted, sum.partial, sum.results),
+        (1, 1, 0, 3)
+    );
+    assert!(sum.all_converted());
+}
+
+#[test]
+fn one_object_that_cannot_be_written_does_not_stop_the_others_and_the_file_is_partial() {
+    let dir = Dir::new();
+    // The second cube lacks its top face: not a solid, and nothing repairs it here.
+    let text = obj_cubes(3).replace("f 13 14 15 16\n", "");
+    let model = dir.file("plate.obj", text.as_bytes());
+    let options = Options {
+        repair: false,
+        ..objects_as(Objects::Separate)
+    };
+    let result = convert_file(&model, &dir.at("plate.step"), &options);
+    let verdicts: Vec<Verdict> = result.parts.iter().map(FileResult::verdict).collect();
+    assert_eq!(
+        verdicts,
+        [Verdict::Converted, Verdict::Refused, Verdict::Converted]
+    );
+    assert!(dir.at("plate-cube0.step").is_file() && dir.at("plate-cube2.step").is_file());
+    assert!(!dir.at("plate-cube1.step").exists());
+    assert!(result.is_partial());
+    assert_eq!(
+        result.verdict(),
+        Verdict::Refused,
+        "the file ends as its first object that did not"
+    );
+    assert!(
+        result
+            .notices()
+            .iter()
+            .any(|n| n.contains("3 objects, 2 written")),
+        "{:?}",
+        result.notices()
+    );
+    let sum = totals(std::slice::from_ref(&result));
+    assert_eq!(
+        (
+            sum.files(),
+            sum.converted,
+            sum.refused,
+            sum.partial,
+            sum.results
+        ),
+        (1, 0, 0, 1, 3)
+    );
+    assert!(!sum.all_converted());
+
+    // The summary has a row for each object, the new columns last.
+    let json = to_json(std::slice::from_ref(&result));
+    assert_eq!(json.matches("\"object_number\"").count(), 3, "{json}");
+    assert!(
+        json.contains(r#""object": "cube1", "object_number": 2, "objects": 3}"#),
+        "{json}"
+    );
+    assert!(json.contains(r#""partial": 1, "results": 3}"#), "{json}");
+    let csv = to_csv(std::slice::from_ref(&result));
+    assert_eq!(csv.lines().count(), 4);
+    assert!(
+        csv.lines()
+            .next()
+            .unwrap()
+            .ends_with(",object,object_number,objects")
+    );
+    assert!(csv.lines().nth(2).unwrap().ends_with(",cube1,2,3"), "{csv}");
+}
+
+#[test]
+fn an_object_whose_result_exists_is_left_and_the_others_are_written() {
+    let dir = Dir::new();
+    let model = dir.file("plate.obj", obj_cubes(2).as_bytes());
+    dir.file("plate-cube0.step", b"precious");
+    let output = dir.at("plate.step");
+    let result = convert_file(&model, &output, &objects_as(Objects::Separate));
+    let verdicts: Vec<Verdict> = result.parts.iter().map(FileResult::verdict).collect();
+    assert_eq!(verdicts, [Verdict::Exists, Verdict::Converted]);
+    assert_eq!(fs::read(dir.at("plate-cube0.step")).unwrap(), b"precious");
+    assert!(result.is_partial());
+    assert_eq!(result.existing_path(), dir.at("plate-cube0.step"));
+    let replaced = convert_file(
+        &model,
+        &output,
+        &Options {
+            overwrite: true,
+            ..objects_as(Objects::Separate)
+        },
+    );
+    assert_eq!(
+        replaced.verdict(),
+        Verdict::Converted,
+        "{}",
+        replaced.reason()
+    );
+    assert_ne!(fs::read(dir.at("plate-cube0.step")).unwrap(), b"precious");
+}
+
+#[test]
+fn separate_gives_a_face_report_to_each_object() {
+    let dir = Dir::new();
+    let model = dir.file("plate.obj", obj_cubes(2).as_bytes());
+    let job = Job {
+        input: model,
+        output: dir.at("plate.step"),
+        report: Some(dir.at("reports/plate.report.csv")),
+    };
+    let result = convert_job(&job, &objects_as(Objects::Separate));
+    assert_eq!(result.verdict(), Verdict::Converted, "{}", result.reason());
+    for k in 0..2 {
+        let report = dir.at(&format!("reports/plate-cube{k}.report.csv"));
+        assert!(report.is_file(), "{}", report.display());
+        assert_eq!(
+            result.parts[k].face_report.as_deref(),
+            Some(report.as_path())
+        );
+        // A report of the object holds its faces: a cube has six.
+        assert_eq!(fs::read_to_string(report).unwrap().lines().count(), 7);
+    }
+}
+
+#[test]
+fn together_writes_one_file_with_a_solid_for_each_object_and_says_so() {
+    let dir = Dir::new();
+    let model = dir.file("plate.obj", obj_cubes(3).as_bytes());
+    let output = dir.at("plate.step");
+    let result = convert_file(&model, &output, &objects_as(Objects::Together));
+    assert_eq!(result.verdict(), Verdict::Converted, "{}", result.reason());
+    assert_eq!(
+        (result.objects, result.parts.len(), result.rows().len()),
+        (3, 0, 1)
+    );
+    let report = result.report.as_ref().unwrap();
+    assert_eq!((report.solids, report.faces), (3, 18));
+    assert!(result.warnings.contains(&Warning::ObjectsTogether {
+        objects: 3,
+        solids: 3
+    }));
+    let text = fs::read_to_string(&output).unwrap();
+    assert_eq!(text.matches("MANIFOLD_SOLID_BREP(").count(), 3);
+    assert!(text.contains("MANIFOLD_SOLID_BREP('cube1',"));
+    // The row says how many objects the file holds, and none of them in particular.
+    let csv = to_csv(std::slice::from_ref(&result));
+    assert!(csv.lines().nth(1).unwrap().ends_with(",,,3"), "{csv}");
+}
+
+#[test]
+fn together_is_all_or_nothing_and_names_the_object_that_stops_it() {
+    let dir = Dir::new();
+    let text = obj_cubes(3).replace("f 13 14 15 16\n", "");
+    let model = dir.file("plate.obj", text.as_bytes());
+    let options = Options {
+        repair: false,
+        ..objects_as(Objects::Together)
+    };
+    let result = convert_file(&model, &dir.at("plate.step"), &options);
+    assert_eq!(result.verdict(), Verdict::Refused);
+    assert!(result.reason().contains("cube1: "), "{}", result.reason());
+    assert!(!dir.at("plate.step").exists());
+    // With the repair the missing face is added and all three are written.
+    let repaired = convert_file(
+        &model,
+        &dir.at("plate.step"),
+        &objects_as(Objects::Together),
+    );
+    assert_eq!(
+        repaired.verdict(),
+        Verdict::Converted,
+        "{}",
+        repaired.reason()
+    );
+    assert!(
+        repaired
+            .notices()
+            .iter()
+            .any(|n| n.starts_with("cube1: repair: 1 holes closed")),
+        "{:?}",
+        repaired.notices()
+    );
+}
+
+#[test]
+fn a_file_of_one_object_is_converted_as_before_whatever_is_asked_for_the_objects() {
+    for objects in [Objects::One, Objects::Together, Objects::Separate] {
+        let dir = Dir::new();
+        let model = dir.file("cube.obj", obj_cubes(1).as_bytes());
+        let result = convert_file(&model, &dir.at("cube.step"), &objects_as(objects));
+        assert_eq!(
+            result.verdict(),
+            Verdict::Converted,
+            "{objects:?}: {}",
+            result.reason()
+        );
+        assert_eq!(
+            (result.objects, result.parts.len(), result.object.is_none()),
+            (0, 0, true)
+        );
+        assert_eq!(result.output, dir.at("cube.step"));
+        assert!(dir.at("cube.step").is_file(), "{objects:?}");
+        assert!(result.notes.is_empty(), "{objects:?}");
+    }
 }

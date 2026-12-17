@@ -151,6 +151,7 @@ pub fn repair(model: &LoadedModel) -> Option<Repaired> {
                 mesh,
                 report,
                 warnings,
+                object: model.object.clone(),
             },
             repairs,
         })
@@ -1318,6 +1319,7 @@ mod tests {
             mesh,
             report,
             warnings: Vec::new(),
+            object: None,
         })
     }
 

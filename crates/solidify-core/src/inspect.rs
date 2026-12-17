@@ -36,12 +36,13 @@ use std::path::{Path, PathBuf};
 use crate::brep::{Brep, Curve, Surface};
 use crate::convert::{
     ExportOptions, ExportReport, FaceMode, check_output, part_name, recognition, report_of,
-    solid_warnings, step_options, write_atomically,
+    solid_warnings, step_options, write_atomically, write_together,
 };
 use crate::curved::{Curved, Kind};
 use crate::nesting::Role;
 use crate::nurbs::{StudyOptions, survey};
 use crate::nurbs_faces::{NurbsReport, with_nurbs};
+use crate::objects::{ObjectInfo, object_label, solid_names};
 use crate::solid::{Solid, prepare};
 use crate::step::write_brep;
 use crate::unit::LengthUnit;
@@ -284,6 +285,8 @@ impl Totals {
 #[derive(Debug)]
 pub struct Analysis {
     path: PathBuf,
+    /// Which object of its file the model is, when the file holds several.
+    object: Option<ObjectInfo>,
     mode: FaceMode,
     mesh: Mesh,
     flipped: bool,
@@ -373,7 +376,7 @@ fn analysed(
         ..
     } = solid;
     let patch_of = leftover_patches(&brep, &topology);
-    Ok(Analysis::new(
+    let mut analysis = Analysis::new(
         model.path.clone(),
         faces,
         mesh,
@@ -381,7 +384,9 @@ fn analysed(
         dropped_triangles,
         brep,
         &patch_of,
-    ))
+    );
+    analysis.object.clone_from(&model.object);
+    Ok(analysis)
 }
 
 /// The patch of every triangle that no recognised face took (`u32::MAX` for the others):
@@ -629,6 +634,7 @@ impl Analysis {
         let deviation = deviation_of(&brep);
         Analysis {
             path,
+            object: None,
             mode,
             mesh,
             flipped,
@@ -718,6 +724,20 @@ impl Analysis {
         &self.path
     }
 
+    /// Which object of its file the model is, when the file holds several.
+    pub fn object(&self) -> Option<&ObjectInfo> {
+        self.object.as_ref()
+    }
+
+    /// The name of the product of the STEP file of this model and of its solids: the file's name,
+    /// or the object's own (see [`export_together`](crate::export_together)).
+    fn product(&self) -> String {
+        self.object.as_ref().map_or_else(
+            || part_name(&self.path),
+            |info| object_label(&self.path, info),
+        )
+    }
+
     /// The name of the model's file, as the reports give it.
     fn file_name(&self) -> String {
         self.path.file_name().map_or_else(
@@ -755,10 +775,50 @@ impl Analysis {
     /// model's own file, or it cannot be written.
     pub fn export(&self, output: &Path, options: &ExportOptions) -> Result<ExportReport> {
         check_output(&self.path, output, options)?;
-        let name = part_name(&self.path);
-        let step = step_options(&name, output, options, self.mode);
+        let step = step_options(&self.product(), output, options, self.mode);
         let stats = write_atomically(output, |writer| write_brep(&self.brep, &step, writer))?;
         Ok(report_of(&stats, output, self.warnings()))
+    }
+
+    /// Writes the STEP file of the objects of one file from their analyses, like
+    /// [`export_together`](crate::export_together) does from the models, without recognising
+    /// again: the same file. The analyses are those of the objects of one file, in its order.
+    ///
+    /// # Errors
+    /// As [`Analysis::export`]. Panics if `analyses` is empty.
+    pub fn export_together(
+        analyses: &[Analysis],
+        output: &Path,
+        options: &ExportOptions,
+    ) -> Result<ExportReport> {
+        let first = &analyses[0];
+        if let [only] = analyses {
+            return only.export(output, options);
+        }
+        check_output(&first.path, output, options)?;
+        let mut warnings = Vec::new();
+        for warning in analyses.iter().flat_map(Analysis::warnings) {
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
+        let names = solid_names(
+            analyses
+                .iter()
+                .map(|a| {
+                    (
+                        a.product(),
+                        a.object.as_ref().is_some_and(|o| o.name.is_some()),
+                    )
+                })
+                .collect(),
+        );
+        let parts: Vec<_> = analyses
+            .iter()
+            .zip(&names)
+            .map(|(a, name)| (&a.brep, name.as_str()))
+            .collect();
+        write_together(&parts, &first.path, output, options, first.mode, warnings)
     }
 
     /// Writes the STEP file like [`Analysis::export`], but with the free-form patches that
@@ -779,8 +839,7 @@ impl Analysis {
         let survey = survey(self, study)
             .map_err(|reason| Error::Unsuitable(vec![crate::Blocker::Topology(reason)]))?;
         let (brep, patches) = with_nurbs(&self.brep, self, &survey, study);
-        let name = part_name(&self.path);
-        let step = step_options(&name, output, options, self.mode);
+        let step = step_options(&self.product(), output, options, self.mode);
         let stats = write_atomically(output, |writer| write_brep(&brep, &step, writer))?;
         Ok((report_of(&stats, output, self.warnings()), patches))
     }
@@ -937,7 +996,8 @@ impl Analysis {
     /// model are in, as the user says it).
     ///
     /// Keys, in order: `format`, `version`, `model` (`file`, `unit`, `triangles`,
-    /// `vertices`, `mode`), `totals` (`faces`, `triangles`, `area`, `kinds`, `patches`,
+    /// `vertices`, `mode`, and for an object of a file that holds several `object` (its name,
+    /// `null` if it has none), `object_number` and `objects`), `totals` (`faces`, `triangles`, `area`, `kinds`, `patches`,
     /// `edges`), `deviation` (`vertices`, `max`, `mean`, `p95`, `p99`), `faces`, `patches`.
     /// A face has `id`, `kind`, `triangles`, `area`, `bounds`, `deviation`, `edges` and
     /// `geometry` (the numbers of its kind; a patch has none).
@@ -953,7 +1013,18 @@ impl Analysis {
         let _ = writeln!(out, "    \"unit\": {},", quoted(unit.symbol()));
         let _ = writeln!(out, "    \"triangles\": {},", t.triangles);
         let _ = writeln!(out, "    \"vertices\": {},", self.mesh.vertices.len());
-        let _ = writeln!(out, "    \"mode\": {}", quoted(mode_key(self.mode)));
+        let _ = writeln!(
+            out,
+            "    \"mode\": {}{}",
+            quoted(mode_key(self.mode)),
+            if self.object.is_some() { "," } else { "" }
+        );
+        if let Some(info) = &self.object {
+            let name = info.name.as_deref().map_or("null".into(), quoted);
+            let _ = writeln!(out, "    \"object\": {name},");
+            let _ = writeln!(out, "    \"object_number\": {},", info.number);
+            let _ = writeln!(out, "    \"objects\": {}", info.count);
+        }
         out.push_str("  },\n");
         out.push_str("  \"totals\": {\n");
         let _ = writeln!(out, "    \"faces\": {},", t.faces);
@@ -2770,6 +2841,91 @@ mod tests {
     /// `cargo test --release -- --ignored --nocapture memory_of_an_analysis` measures what an
     /// analysis holds for a model of about 200,000 triangles. Run it alone: the highest
     /// resident size is the one of the whole process.
+    fn objects_of(file: &TempFile) -> Vec<LoadedModel> {
+        crate::load_objects(file.path()).unwrap().objects
+    }
+
+    #[test]
+    fn the_report_of_an_object_says_which_it_is_and_that_of_a_file_of_one_object_is_as_it_was() {
+        use crate::testutil::boxes;
+        let several = TempFile::new(
+            "plate.obj",
+            boxes(&[
+                (Some("base"), [0.0; 3], [1.0; 3]),
+                (Some(""), [4.0, 0.0, 0.0], [1.0, 2.0, 3.0]),
+            ])
+            .as_bytes(),
+        );
+        let models = objects_of(&several);
+        let named = analyse(&models[0], FaceMode::Aligned).unwrap();
+        let unnamed = analyse(&models[1], FaceMode::Aligned).unwrap();
+        let (named, unnamed) = (
+            named.report_json(LengthUnit::Millimetre),
+            unnamed.report_json(LengthUnit::Millimetre),
+        );
+        // The new keys end the `model` object: after `mode`, and nothing else moved.
+        assert!(
+            named.contains("\"mode\": \"aligned\",\n    \"object\": \"base\",\n    \"object_number\": 1,\n    \"objects\": 2\n  },"),
+            "{named}"
+        );
+        assert!(
+            unnamed.contains("\"object\": null,\n    \"object_number\": 2,"),
+            "{unnamed}"
+        );
+
+        let alone = TempFile::new(
+            "one.obj",
+            boxes(&[(Some("base"), [0.0; 3], [1.0; 3])]).as_bytes(),
+        );
+        let model = objects_of(&alone).remove(0);
+        let json = analyse(&model, FaceMode::Aligned)
+            .unwrap()
+            .report_json(LengthUnit::Millimetre);
+        assert!(json.contains("\"mode\": \"aligned\"\n  },"), "{json}");
+        assert!(!json.contains("object"), "{json}");
+    }
+
+    #[test]
+    fn the_objects_written_from_their_analyses_are_the_file_that_the_models_give() {
+        use crate::testutil::boxes;
+        let file = TempFile::new(
+            "plate.obj",
+            boxes(&[
+                (Some("base"), [0.0; 3], [1.0; 3]),
+                (Some("lid"), [4.0, 0.0, 0.0], [1.0, 2.0, 3.0]),
+            ])
+            .as_bytes(),
+        );
+        let models = objects_of(&file);
+        let options = ExportOptions::default();
+        let (from_models, from_analyses) = (
+            file.path().with_extension("a.step"),
+            file.path().with_extension("b.step"),
+        );
+        let made = crate::export_together(
+            &models,
+            OutputFormat::Step,
+            &from_models,
+            &options,
+            FaceMode::Aligned,
+            true,
+        )
+        .unwrap();
+        let analyses: Vec<Analysis> = models
+            .iter()
+            .map(|m| analyse_with_fit(m, FaceMode::Aligned, true).unwrap())
+            .collect();
+        let joined = Analysis::export_together(&analyses, &from_analyses, &options).unwrap();
+        assert_eq!((made.solids, made.faces), (joined.solids, joined.faces));
+        assert_eq!(made.warnings, joined.warnings);
+        // The same bytes but for the file name and the time that the header holds.
+        let without_header = |path: &Path| {
+            let text = fs::read_to_string(path).unwrap();
+            text.split_once("FILE_SCHEMA").unwrap().1.to_string()
+        };
+        assert_eq!(without_header(&from_models), without_header(&from_analyses));
+    }
+
     #[test]
     #[ignore = "a measurement, not a check"]
     #[cfg(target_os = "linux")]

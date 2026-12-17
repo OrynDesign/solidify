@@ -11,6 +11,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::objects::{MAX_OBJECTS, ParsedObjects, ReadObject, join_open_blocks, kept_name};
 use crate::precision::Digits;
 use crate::{Error, InputFormat, Mesh, MeshBuilder, Result, Warning, position};
 
@@ -219,14 +220,35 @@ fn parse_binary(bytes: &[u8], count: usize) -> Result<Mesh> {
     Ok(builder.finish())
 }
 
+/// What the text of an ASCII STL says.
+struct Ascii {
+    /// The corners of every facet, three to a facet, in the file's own numbers.
+    corners: Vec<[f64; 3]>,
+    /// Where in `corners` each `solid` starts, and the name after it.
+    solids: Vec<(usize, Option<String>)>,
+    /// How the numbers were written.
+    digits: Digits,
+}
+
 /// Reads the triangles of an ASCII STL. The numbers are text, so they are kept as `f64` until the
 /// whole file has been read: a model that stands far from its origin has a round centre taken off
 /// before they are rounded to `f32` (see `position.rs`) and keeps it in [`Mesh::offset`]; any
 /// other is rounded as it is, as before.
 fn parse_ascii(bytes: &[u8]) -> Result<Mesh> {
+    let ascii = read_ascii(bytes)?;
+    Ok(mesh_of(
+        &ascii.corners,
+        centre_of(&ascii.corners),
+        &ascii.digits,
+    ))
+}
+
+/// The text of an ASCII STL as the numbers it holds and where its `solid`s start.
+fn read_ascii(bytes: &[u8]) -> Result<Ascii> {
     // Lossy keeps odd bytes in solid names harmless and copies nothing for valid UTF-8.
     let text = String::from_utf8_lossy(bytes);
     let mut all: Vec<[f64; 3]> = Vec::new();
+    let mut solids = Vec::new();
     let mut corners = [[0f64; 3]; 3];
     let mut filled = 0;
     let mut digits = Digits::default();
@@ -239,6 +261,11 @@ fn parse_ascii(bytes: &[u8]) -> Result<Mesh> {
         let mut words = line.split_ascii_whitespace();
         match words.next() {
             Some(word) if word.eq_ignore_ascii_case("vertex") => {}
+            Some(word) if word.eq_ignore_ascii_case("solid") => {
+                let name = line.trim_start_matches(|c: char| c.is_ascii_whitespace());
+                solids.push((all.len(), kept_name(&name[word.len()..])));
+                continue;
+            }
             _ => continue,
         }
         for slot in &mut corners[filled] {
@@ -266,16 +293,29 @@ fn parse_ascii(bytes: &[u8]) -> Result<Mesh> {
     if filled != 0 {
         return Err(invalid("the number of vertices is not a multiple of three"));
     }
-    let centre = position::bounds(all.iter().copied())
-        .map_or([0.0; 3], |(low, high)| position::round_centre(low, high));
+    Ok(Ascii {
+        corners: all,
+        solids,
+        digits,
+    })
+}
+
+/// The centre taken off the numbers of a file whose model stands far from its origin.
+fn centre_of(corners: &[[f64; 3]]) -> [f64; 3] {
+    position::bounds(corners.iter().copied())
+        .map_or([0.0; 3], |(low, high)| position::round_centre(low, high))
+}
+
+/// The mesh of facets read from a text, `centre` taken off their numbers.
+fn mesh_of(corners: &[[f64; 3]], centre: [f64; 3], digits: &Digits) -> Mesh {
     // The largest coordinate in the file's own numbers, for the digits (the step of the text is
     // worked out at the size of the numbers it was written for).
-    let largest = all
+    let largest = corners
         .iter()
         .flatten()
         .fold(0.0_f64, |largest, c| largest.max(c.abs()));
-    let mut builder = MeshBuilder::with_capacity(all.len() / 3);
-    for triangle in all.chunks_exact(3) {
+    let mut builder = MeshBuilder::with_capacity(corners.len() / 3);
+    for triangle in corners.chunks_exact(3) {
         let narrow =
             |p: &[f64; 3]| -> [f32; 3] { std::array::from_fn(|i| (p[i] - centre[i]) as f32) };
         builder.push_triangle([
@@ -287,7 +327,85 @@ fn parse_ascii(bytes: &[u8]) -> Result<Mesh> {
     let mut mesh = builder.finish();
     mesh.offset = centre;
     mesh.resolution = digits.step(largest);
-    Ok(mesh)
+    mesh
+}
+
+/// What an STL holds (see [`parse_objects`]).
+#[derive(Debug)]
+pub enum Found {
+    /// One mesh, as [`parse`] gives it.
+    One(ParsedStl),
+    /// The `solid`s of an ASCII file, two or more.
+    Several(ParsedObjects),
+}
+
+/// Parses STL data held in memory as the objects it holds: the `solid`s of an ASCII file that have
+/// facets, each with the name after its `solid`, in the file's own frame and not welded to one
+/// another. A binary file, an ASCII file of one `solid` and one of more than [`MAX_OBJECTS`] are
+/// one mesh, as [`parse`] reads them; `solid`s that are no solid alone but are one together are
+/// one object (as the `o` blocks of an OBJ are).
+///
+/// # Errors
+/// As [`parse`].
+pub fn parse_objects(bytes: &[u8]) -> Result<Found> {
+    let mut warnings = Vec::new();
+    if !matches!(detect(bytes, &mut warnings)?, Detected::Ascii) {
+        return parse(bytes).map(Found::One);
+    }
+    let ascii = read_ascii(bytes)?;
+    let centre = centre_of(&ascii.corners);
+    // Where each block of facets starts: before the first `solid` there may be facets too.
+    let mut starts = Vec::new();
+    if ascii.solids.first().is_none_or(|(at, _)| *at > 0) {
+        starts.push((0, None));
+    }
+    starts.extend(ascii.solids.iter().cloned());
+    let ends = starts
+        .iter()
+        .skip(1)
+        .map(|(at, _)| *at)
+        .chain([ascii.corners.len()]);
+    let ranges: Vec<_> = starts
+        .iter()
+        .zip(ends)
+        .filter(|((from, _), to)| to > from)
+        .map(|((from, name), to)| (name, *from..to))
+        .collect();
+    // A file of more `solid`s than that (one for each facet or each face of the surface is not
+    // unheard of) is no list of objects: it is not taken apart, whatever they would make.
+    if (2..=MAX_OBJECTS).contains(&ranges.len()) {
+        let blocks = ranges
+            .into_iter()
+            .map(|(name, range)| {
+                let mesh = mesh_of(&ascii.corners[range], centre, &ascii.digits);
+                (name.clone(), mesh)
+            })
+            .collect();
+        let joined = join_open_blocks(blocks);
+        if joined.len() > 1 {
+            return Ok(Found::Several(ParsedObjects {
+                objects: joined
+                    .into_iter()
+                    .map(|(name, mesh)| ReadObject {
+                        mesh,
+                        name,
+                        part_number: None,
+                    })
+                    .collect(),
+                unit: None,
+                warnings,
+            }));
+        }
+    }
+    let mesh = mesh_of(&ascii.corners, centre, &ascii.digits);
+    if mesh.triangle_count() == 0 {
+        return Err(invalid("the file contains no triangles"));
+    }
+    Ok(Found::One(ParsedStl {
+        mesh,
+        kind: StlKind::Ascii,
+        warnings,
+    }))
 }
 
 #[cfg(test)]

@@ -17,13 +17,16 @@
 //!    each object in a file of its own);
 //! 3. follows the items of the `<build>` and the components inside objects,
 //!    collecting every mesh that is placed, with the transform that places it;
-//! 4. **accepts exactly one**: a file that places several objects is refused, with
-//!    the number found, because merging them is not supported yet (and must never
-//!    happen silently); objects that are not part of the model (supports,
-//!    surfaces), items marked as not printable and the parts of an object that a
-//!    slicer says are only modifiers or supports (see `slicer.rs`) are left out and
-//!    said so; a negative volume (a cut that the slicer applies when it slices) is
-//!    refused by name;
+//! 4. [`parse`] **accepts exactly one**: a file that places several objects is refused,
+//!    with the number found (and must never be merged silently); [`parse_objects`]
+//!    hands over each build item as an object of its own, with its name and part
+//!    number (an item whose object is made of components is one object of several
+//!    shells, the meshes of its components not welded to one another; the same
+//!    object placed twice is two objects). Objects that are not part of the model
+//!    (supports, surfaces), items marked as not printable and the parts of an object
+//!    that a slicer says are only modifiers or supports (see `slicer.rs`) are left out
+//!    and said so; so are objects with no triangles; a negative volume (a cut that
+//!    the slicer applies when it slices) is refused by name;
 //! 5. applies the transform in `f64`, turns the winding round if the transform is
 //!    a mirror, and hands over a [`Mesh`](crate::Mesh) and the declared unit.
 //!
@@ -40,6 +43,7 @@ pub(crate) mod zip;
 use std::fs;
 use std::path::Path;
 
+use crate::objects::{MAX_OBJECTS, ParsedObjects, ReadObject, too_many};
 use crate::{Error, InputFormat, LengthUnit, Mesh, MeshBuilder, Result, Warning, position};
 use model::{Budget, Content, IDENTITY, Part, Transform, apply, determinant, then};
 use slicer::{Hints, Kind, LeftOut};
@@ -80,58 +84,12 @@ pub fn read_file(path: &Path) -> Result<Parsed3mf> {
 /// Parses 3MF data held in memory.
 pub fn parse(bytes: &[u8]) -> Result<Parsed3mf> {
     let archive = Archive::open(bytes).map_err(invalid)?;
-    let root = root_part(&archive)?;
-    let mut package = Package {
-        archive: &archive,
-        parts: Vec::new(),
-        names: Vec::new(),
-        budget: Budget::default(),
-        visits: 0,
-        hints: Hints::of(&archive),
-    };
-    package.load(&root)?;
+    let (package, placed, mut skipped) = read_build(&archive)?;
     let unit = package.parts[0].unit;
 
-    let mut instances = Vec::new();
-    let mut skipped = 0;
-    let items: Vec<_> = package.parts[0]
-        .items
-        .iter()
-        .map(|item| {
-            (
-                item.object,
-                item.path.clone(),
-                item.transform,
-                item.printable,
-            )
-        })
-        .collect();
-    if items.is_empty() {
-        return Err(invalid(
-            "the `<build>` has no items, so there is nothing to convert",
-        ));
-    }
-    for (object, path, transform, printable) in items {
-        // What a slicer keeps on the plate but does not print is not the model.
-        if !printable {
-            skipped += 1;
-            continue;
-        }
-        let part = match path {
-            Some(path) => package.load(&path)?,
-            None => 0,
-        };
-        package.collect(part, object, transform, 0, &mut instances, &mut skipped)?;
-    }
-
+    let instances: Vec<Instance> = placed.iter().flat_map(|p| p.instances.clone()).collect();
     let instance = match instances.len() {
-        0 if skipped > 0 => {
-            return Err(invalid(
-                "the build holds only supports, helper objects and items that are not printable, \
-                 no object of the model",
-            ));
-        }
-        0 => return Err(invalid("the file contains no triangles")),
+        0 => return Err(nothing_placed(skipped)),
         1 => &instances[0],
         found => {
             return Err(Error::SeveralObjects {
@@ -143,34 +101,174 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed3mf> {
 
     // PrusaSlicer's volumes that are modifiers or supports are triangles of the mesh of the
     // object (a cut is no use to a reader that does not slice).
-    let left_out = match &package.parts[instance.part].objects[&instance.object].content {
-        Content::Mesh(data) if instance.part == 0 => package
-            .hints
-            .left_out(instance.object, data.triangles.len()),
-        _ => LeftOut::default(),
-    };
+    let left_out = package.left_out_of(instance);
     if left_out.has_cut {
         return Err(cut());
     }
-    skipped += left_out.volumes;
+    let volumes = left_out.volumes;
+    skipped += volumes;
     let mut warnings = Vec::new();
     if skipped > 0 {
         warnings.push(Warning::SkippedObjects(skipped));
     }
 
-    let mesh = package.mesh_of(instance, &left_out)?;
+    let mesh = package.mesh_of(std::slice::from_ref(instance), &[left_out])?;
     if mesh.triangle_count() == 0 {
-        return Err(invalid(if left_out.volumes > 0 {
-            "the file contains no triangles once its modifiers and supports are left out"
-        } else {
-            "the file contains no triangles"
-        }));
+        return Err(invalid(no_triangles(volumes)));
     }
     Ok(Parsed3mf {
         mesh,
         unit: Some(unit),
         warnings,
     })
+}
+
+/// Reads the 3MF file at `path` as the objects it places (see [`parse_objects`]).
+pub fn read_objects(path: &Path) -> Result<ParsedObjects> {
+    let bytes = fs::read(path).map_err(|e| Error::io(path, e))?;
+    parse_objects(&bytes)
+}
+
+/// Parses 3MF data held in memory as the objects the build places: one for each build item that
+/// is part of the model, in the order of the build, each with the name and the part number it has
+/// in the file. An item whose object is made of components is one object whose meshes (one for
+/// each component, however deep) are shells of its own, not welded to one another. An object with
+/// no triangles is left out and counted in a warning; so are the ones that are not part of the
+/// model (see [`parse`]). At most [`MAX_OBJECTS`] are read.
+///
+/// # Errors
+/// What [`parse`] refuses, but for several objects; more than [`MAX_OBJECTS`] objects.
+pub fn parse_objects(bytes: &[u8]) -> Result<ParsedObjects> {
+    let archive = Archive::open(bytes).map_err(invalid)?;
+    let (package, placed, mut skipped) = read_build(&archive)?;
+    if placed.len() > MAX_OBJECTS {
+        return Err(too_many(InputFormat::ThreeMf, placed.len()));
+    }
+    if placed.is_empty() {
+        return Err(nothing_placed(skipped));
+    }
+
+    let mut objects = Vec::with_capacity(placed.len());
+    let (mut empty, mut volumes) = (0, 0);
+    for item in placed {
+        let left_outs: Vec<LeftOut> = item
+            .instances
+            .iter()
+            .map(|instance| package.left_out_of(instance))
+            .collect();
+        if left_outs.iter().any(|left_out| left_out.has_cut) {
+            return Err(cut());
+        }
+        volumes += left_outs
+            .iter()
+            .map(|left_out| left_out.volumes)
+            .sum::<usize>();
+        let mesh = package.mesh_of(&item.instances, &left_outs)?;
+        if mesh.triangle_count() == 0 {
+            empty += 1;
+            continue;
+        }
+        objects.push(ReadObject {
+            mesh,
+            name: item.name,
+            part_number: item.part_number,
+        });
+    }
+    if objects.is_empty() {
+        return Err(invalid(no_triangles(volumes)));
+    }
+    skipped += volumes;
+    let mut warnings = Vec::new();
+    if skipped > 0 {
+        warnings.push(Warning::SkippedObjects(skipped));
+    }
+    if empty > 0 {
+        warnings.push(Warning::EmptyObjects(empty));
+    }
+    Ok(ParsedObjects {
+        objects,
+        unit: Some(package.parts[0].unit),
+        warnings,
+    })
+}
+
+/// Reads the model of the package and follows the build: what the items place.
+fn read_build<'a>(archive: &'a Archive<'a>) -> Result<(Package<'a>, Vec<Placed>, usize)> {
+    let root = root_part(archive)?;
+    let mut package = Package {
+        archive,
+        parts: Vec::new(),
+        names: Vec::new(),
+        budget: Budget::default(),
+        visits: 0,
+        placed_meshes: 0,
+        hints: Hints::of(archive),
+    };
+    package.load(&root)?;
+
+    let items: Vec<_> = package.parts[0]
+        .items
+        .iter()
+        .map(|item| {
+            (
+                item.object,
+                item.path.clone(),
+                item.transform,
+                item.printable,
+                item.partnumber.clone(),
+            )
+        })
+        .collect();
+    if items.is_empty() {
+        return Err(invalid(
+            "the `<build>` has no items, so there is nothing to convert",
+        ));
+    }
+    let (mut placed, mut skipped) = (Vec::new(), 0);
+    for (object, path, transform, printable, partnumber) in items {
+        // What a slicer keeps on the plate but does not print is not the model.
+        if !printable {
+            skipped += 1;
+            continue;
+        }
+        let part = match path {
+            Some(path) => package.load(&path)?,
+            None => 0,
+        };
+        let mut instances = Vec::new();
+        package.collect(part, object, transform, 0, &mut instances, &mut skipped)?;
+        if instances.is_empty() {
+            continue;
+        }
+        let found = &package.parts[part].objects[&object];
+        placed.push(Placed {
+            name: found.name.clone(),
+            part_number: partnumber.or_else(|| found.partnumber.clone()),
+            instances,
+        });
+    }
+    Ok((package, placed, skipped))
+}
+
+/// Why nothing is placed: the build holds only what is not the model, or no triangles.
+fn nothing_placed(skipped: usize) -> Error {
+    if skipped > 0 {
+        return invalid(
+            "the build holds only supports, helper objects and items that are not printable, \
+             no object of the model",
+        );
+    }
+    invalid("the file contains no triangles")
+}
+
+/// The words for a model whose objects have no triangles: with modifiers and supports left out
+/// (`volumes` of them) or without.
+fn no_triangles(volumes: usize) -> &'static str {
+    if volumes > 0 {
+        "the file contains no triangles once its modifiers and supports are left out"
+    } else {
+        "the file contains no triangles"
+    }
 }
 
 fn invalid(detail: impl Into<String>) -> Error {
@@ -205,10 +303,19 @@ fn root_part(archive: &Archive<'_>) -> Result<String> {
 
 /// A mesh object that the build places: which part and object, and the transform
 /// that takes its coordinates to the world.
+#[derive(Clone)]
 struct Instance {
     part: usize,
     object: u32,
     transform: Transform,
+}
+
+/// What a build item places: an object of the file, with its name and part number, and the meshes
+/// it is made of (one, or a mesh for each component).
+struct Placed {
+    name: Option<String>,
+    part_number: Option<String>,
+    instances: Vec<Instance>,
 }
 
 /// The parts of the package that have been read.
@@ -221,6 +328,8 @@ struct Package<'a> {
     budget: Budget,
     /// How many objects of the tree have been visited.
     visits: usize,
+    /// How many meshes the build places, instances of one object counted each time.
+    placed_meshes: usize,
     /// What the settings files of the slicers say about the parts that are not the shape.
     hints: Hints,
 }
@@ -292,11 +401,12 @@ impl Package<'_> {
         }
         match &found.content {
             Content::Mesh(_) => {
-                if instances.len() >= MAX_INSTANCES {
+                if self.placed_meshes >= MAX_INSTANCES {
                     return Err(invalid(format!(
                         "the build places more than {MAX_INSTANCES} objects"
                     )));
                 }
+                self.placed_meshes += 1;
                 instances.push(Instance {
                     part,
                     object,
@@ -339,84 +449,117 @@ impl Package<'_> {
         }
     }
 
-    /// The mesh of `instance`: its numbers turned, scaled and mirrored by the transform in
-    /// `f64`, and, when the transform is a mirror, the triangles turned round so that they still
-    /// face outwards. The triangles in `left_out` are not part of it.
+    /// The triangles of the object of `instance` that a slicer says are not its shape
+    /// (PrusaSlicer's volumes: modifiers and supports; only in the root model).
+    fn left_out_of(&self, instance: &Instance) -> LeftOut {
+        match &self.parts[instance.part].objects[&instance.object].content {
+            Content::Mesh(data) if instance.part == 0 => {
+                self.hints.left_out(instance.object, data.triangles.len())
+            }
+            _ => LeftOut::default(),
+        }
+    }
+
+    /// The mesh of an object made of `instances` (one for a mesh object, one for each component of
+    /// an assembly): their numbers turned, scaled and mirrored by their transforms in `f64`, and,
+    /// when a transform is a mirror, its triangles turned round so that they still face outwards.
+    /// The triangles in `left_outs` (one for each instance) are not part of it. The meshes of the
+    /// instances are not welded to one another.
     ///
     /// Where the build puts the object is NOT added to the numbers before they are rounded to
     /// `f32` (that would round a coordinate of 20 at 128 mm from the origin to steps of 1.5e-5):
     /// the translation of the transform is kept apart as an exact `f64`, with the round centre
     /// that is taken off a mesh that stands far from its own origin (see `position.rs`), in
     /// [`Mesh::offset`]. The object is recognised in its own frame, from small numbers, and the
-    /// faces are moved to where the build puts it when they are written.
-    fn mesh_of(&self, instance: &Instance, left_out: &LeftOut) -> Result<Mesh> {
-        let Content::Mesh(data) = &self.parts[instance.part].objects[&instance.object].content
-        else {
-            unreachable!("an instance is a mesh");
-        };
-        let determinant = determinant(&instance.transform);
-        if determinant == 0.0 || !determinant.is_finite() {
-            return Err(invalid(
-                "the transform of the object flattens it or is not a number",
-            ));
-        }
-        let mirrored = determinant < 0.0;
-        let transform = &instance.transform;
-        let translation = [transform[9], transform[10], transform[11]];
-        let identity = transform[..9] == IDENTITY[..9];
-        let mut turn = *transform;
-        turn[9..].fill(0.0);
+    /// faces are moved to where the build puts it when they are written. With several instances
+    /// the frame is that of the first one: the others are moved by how far they stand from it.
+    fn mesh_of(&self, instances: &[Instance], left_outs: &[LeftOut]) -> Result<Mesh> {
+        let first = instances[0].transform;
+        let translation = [first[9], first[10], first[11]];
+        // Every instance in the frame of the object, in `f64`, with the corners its triangles use.
+        let mut placed = Vec::with_capacity(instances.len());
+        for (instance, left_out) in instances.iter().zip(left_outs) {
+            let Content::Mesh(data) = &self.parts[instance.part].objects[&instance.object].content
+            else {
+                unreachable!("an instance is a mesh");
+            };
+            let determinant = determinant(&instance.transform);
+            if determinant == 0.0 || !determinant.is_finite() {
+                return Err(invalid(
+                    "the transform of the object flattens it or is not a number",
+                ));
+            }
+            let transform = &instance.transform;
+            let apart: [f64; 3] = std::array::from_fn(|i| transform[9 + i] - translation[i]);
+            let identity = transform[..9] == IDENTITY[..9];
+            let mut turn = *transform;
+            turn[9..].fill(0.0);
 
-        // The corners that the triangles of the object use (the triangles that are left out
-        // have corners of their own, which must not move the centre).
-        let mut used = vec![false; data.vertices.len()];
-        let mut position = 0;
-        for (index, triangle) in data.triangles.iter().enumerate() {
-            if !left_out.contains(index, &mut position) {
-                for &corner in triangle {
-                    used[corner as usize] = true;
+            // The corners that the triangles of the object use (the triangles that are left out
+            // have corners of their own, which must not move the centre).
+            let mut used = vec![false; data.vertices.len()];
+            let mut position = 0;
+            for (index, triangle) in data.triangles.iter().enumerate() {
+                if !left_out.contains(index, &mut position) {
+                    for &corner in triangle {
+                        used[corner as usize] = true;
+                    }
                 }
             }
-        }
-        // The object in its own frame, in `f64`.
-        let own: Vec<[f64; 3]> = data
-            .vertices
-            .iter()
-            .zip(&used)
-            .map(|(&vertex, &used)| match (used, identity) {
-                (false, _) => [0.0; 3],
-                (true, true) => vertex,
-                (true, false) => apply(&turn, vertex),
-            })
-            .collect();
-        let centre = position::bounds(
-            own.iter()
+            let own: Vec<[f64; 3]> = data
+                .vertices
+                .iter()
                 .zip(&used)
-                .filter_map(|(point, &used)| used.then_some(*point)),
-        )
+                .map(|(&vertex, &used)| match (used, identity) {
+                    (false, _) => [0.0; 3],
+                    (true, true) => vertex,
+                    (true, false) => apply(&turn, vertex),
+                })
+                .map(|point| {
+                    if apart == [0.0; 3] {
+                        point
+                    } else {
+                        std::array::from_fn(|i| point[i] + apart[i])
+                    }
+                })
+                .collect();
+            placed.push((data, left_out, determinant < 0.0, used, own));
+        }
+        let centre = position::bounds(placed.iter().flat_map(|(_, _, _, used, own)| {
+            own.iter()
+                .zip(used)
+                .filter_map(|(point, &used)| used.then_some(*point))
+        }))
         .map_or([0.0; 3], |(low, high)| position::round_centre(low, high));
-        let narrow: Vec<[f32; 3]> = own
-            .iter()
-            .map(|point| std::array::from_fn(|i| (point[i] - centre[i]) as f32))
-            .collect();
-        if narrow
-            .iter()
-            .zip(&used)
-            .any(|(point, &used)| used && !point.iter().all(|c| c.is_finite()))
-        {
-            return Err(invalid("a coordinate is too large for a 32-bit number"));
-        }
 
-        let mut builder = MeshBuilder::with_capacity(data.triangles.len());
-        let mut position = 0;
-        for (index, &[a, b, c]) in data.triangles.iter().enumerate() {
-            if left_out.contains(index, &mut position) {
-                continue;
+        let mut mesh: Option<Mesh> = None;
+        for (data, left_out, mirrored, used, own) in &placed {
+            let narrow: Vec<[f32; 3]> = own
+                .iter()
+                .map(|point| std::array::from_fn(|i| (point[i] - centre[i]) as f32))
+                .collect();
+            if narrow
+                .iter()
+                .zip(used)
+                .any(|(point, &used)| used && !point.iter().all(|c| c.is_finite()))
+            {
+                return Err(invalid("a coordinate is too large for a 32-bit number"));
             }
-            let (a, b, c) = (narrow[a as usize], narrow[b as usize], narrow[c as usize]);
-            builder.push_triangle(if mirrored { [a, c, b] } else { [a, b, c] });
+            let mut builder = MeshBuilder::with_capacity(data.triangles.len());
+            let mut position = 0;
+            for (index, &[a, b, c]) in data.triangles.iter().enumerate() {
+                if left_out.contains(index, &mut position) {
+                    continue;
+                }
+                let (a, b, c) = (narrow[a as usize], narrow[b as usize], narrow[c as usize]);
+                builder.push_triangle(if *mirrored { [a, c, b] } else { [a, b, c] });
+            }
+            match &mut mesh {
+                None => mesh = Some(builder.finish()),
+                Some(all) => all.append(builder.finish()),
+            }
         }
-        let mut mesh = builder.finish();
+        let mut mesh = mesh.expect("an object has an instance");
         mesh.offset = std::array::from_fn(|i| translation[i] + centre[i]);
         Ok(mesh)
     }

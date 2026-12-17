@@ -918,18 +918,148 @@ fn info_shows_the_unit_a_file_declares() {
 }
 
 #[test]
-fn a_3mf_with_several_objects_is_refused_and_writes_nothing() {
+fn the_objects_of_a_3mf_are_written_together_as_the_solids_of_one_file() {
     let file = write_3mf("several.3mf", "millimeter", 3);
     let step = file.with_extension("step");
     let out = solidify(&["convert", file.to_str().unwrap()]);
-    assert_eq!(out.status.code(), Some(1));
-    let stderr = text(&out.stderr);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
     assert!(
-        stderr.contains("3MF file holds 3 objects")
-            && stderr.contains("does not support several yet"),
-        "{stderr}"
+        stdout.contains("3 objects, 36 triangles, closed solids"),
+        "{stdout}"
     );
-    assert!(!step.exists());
+    assert!(
+        stdout.contains("3 solid(s), 18 faces (18 planar)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "Objects: 3 objects written together as 3 solid(s) in one file; \
+             `--objects separate` writes one file for each."
+        ),
+        "{stdout}"
+    );
+    // A solid for each placed copy, named after the file and its number, each at its place.
+    let content = std::fs::read_to_string(&step).unwrap();
+    for name in ["several-1", "several-2", "several-3"] {
+        assert!(
+            content.contains(&format!("MANIFOLD_SOLID_BREP('{name}',")),
+            "{name}"
+        );
+    }
+    assert!(
+        content.contains("CARTESIAN_POINT('',(12.,2.,2.))"),
+        "{content}"
+    );
+    assert!(content.contains("PRODUCT('several',"), "{content}");
+}
+
+#[test]
+fn the_objects_of_a_file_can_be_written_as_a_file_each_next_to_one_another() {
+    let file = write_3mf("separate.3mf", "millimeter", 3);
+    let folder = file.parent().unwrap().join("out");
+    let out = solidify(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--objects",
+        "separate",
+        "--out-dir",
+        folder.to_str().unwrap(),
+    ]);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{stdout}\n{}", text(&out.stderr));
+    for k in 1..=3 {
+        let step = folder.join(format!("separate-{k}.step"));
+        let content = std::fs::read_to_string(&step).unwrap();
+        assert_eq!(content.matches("MANIFOLD_SOLID_BREP(").count(), 1, "{k}");
+        assert!(
+            content.contains(&format!("MANIFOLD_SOLID_BREP('separate-{k}',")),
+            "{k}"
+        );
+    }
+    assert!(!folder.join("separate.step").exists());
+    // A row for each object, under the column that names it.
+    let header = stdout.lines().find(|l| l.starts_with("File ")).unwrap();
+    assert!(header.contains("Object"), "{stdout}");
+    let rows = stdout.lines().filter(|l| l.contains(" converted ")).count();
+    assert_eq!(rows, 3, "{stdout}");
+    assert!(
+        stdout.contains(
+            "separate.3mf: 3 objects written as separate files (--objects together writes one file)"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Batch: 1 file (3 results): 1 converted."),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_single_file_name_does_not_go_with_the_objects_written_as_a_file_each() {
+    let file = write_3mf("name-clash.3mf", "millimeter", 2);
+    let out = solidify(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--objects",
+        "separate",
+        "-o",
+        "one.step",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("`-o` names a single file"),
+        "{}",
+        text(&out.stderr)
+    );
+    // Nor does one report.
+    let report = solidify(&[
+        "convert",
+        file.to_str().unwrap(),
+        "--objects",
+        "separate",
+        "--report",
+        "r.json",
+    ]);
+    assert_eq!(report.status.code(), Some(2));
+    assert!(
+        text(&report.stderr).contains("`--report` names a single file"),
+        "{}",
+        text(&report.stderr)
+    );
+    // Nor a face report of a file that holds several objects written together.
+    let together = solidify(&["convert", file.to_str().unwrap(), "--report", "r.json"]);
+    assert_eq!(together.status.code(), Some(2));
+    assert!(
+        text(&together.stderr).contains("holds 2 objects"),
+        "{}",
+        text(&together.stderr)
+    );
+    for bad in [["--objects", "both"].as_slice(), ["--objects"].as_slice()] {
+        let out = solidify(&[&["convert", file.to_str().unwrap()][..], bad].concat());
+        assert_eq!(out.status.code(), Some(2), "{bad:?}");
+    }
+}
+
+#[test]
+fn info_lists_the_objects_of_a_file_and_what_is_possible_for_each() {
+    let file = write_3mf("info-objects.3mf", "millimeter", 2);
+    let out = solidify(&["info", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("Object        : 1 of 2, (no name)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Object        : 2 of 2, (no name)"),
+        "{stdout}"
+    );
+    assert_eq!(
+        stdout.matches("STEP export: possible.").count(),
+        2,
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -1006,6 +1136,17 @@ fn write_obj_with_faces(name: &str, objects: usize, kept: usize) -> PathBuf {
     path
 }
 
+/// Writes an OBJ with a free-form surface, which is not read: a model that is refused.
+fn write_obj_surface(name: &str) -> PathBuf {
+    let path = private(name);
+    std::fs::write(
+        &path,
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nsurf 0 1 0 1 1 2 3 4\n",
+    )
+    .unwrap();
+    path
+}
+
 #[test]
 fn an_obj_is_converted_and_the_tool_says_it_declares_no_unit() {
     let file = write_obj("cube.obj", 1);
@@ -1055,18 +1196,61 @@ fn info_describes_an_obj() {
 }
 
 #[test]
-fn an_obj_with_several_objects_is_refused_and_writes_nothing() {
+fn an_obj_with_several_objects_is_written_with_a_solid_named_after_each() {
     let file = write_obj("several.obj", 2);
     let step = file.with_extension("step");
     let out = solidify(&["convert", file.to_str().unwrap()]);
-    assert_eq!(out.status.code(), Some(1));
-    let stderr = text(&out.stderr);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let content = std::fs::read_to_string(&step).unwrap();
+    for name in ["cube0", "cube1"] {
+        assert!(
+            content.contains(&format!("MANIFOLD_SOLID_BREP('{name}',")),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_ascii_stl_with_several_solids_is_written_with_a_solid_named_after_each() {
+    // Two unit cubes that touch, a `solid` each: as one mesh they would share a face and be no solid.
+    let faces: [[[f32; 3]; 4]; 6] = [
+        [[0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [1., 0., 0.]],
+        [[0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]],
+        [[0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [0., 0., 1.]],
+        [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]],
+        [[0., 0., 0.], [0., 0., 1.], [0., 1., 1.], [0., 1., 0.]],
+        [[1., 0., 0.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]],
+    ];
+    let mut stl = String::new();
+    for (name, x) in [("left", 0.0), ("right", 1.0)] {
+        stl += &format!("solid {name}\n");
+        for q in faces {
+            for [a, b, c] in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+                stl += "facet normal 0 0 0\nouter loop\n";
+                for [px, py, pz] in [a, b, c] {
+                    stl += &format!("vertex {} {py} {pz}\n", px + x);
+                }
+                stl += "endloop\nendfacet\n";
+            }
+        }
+        stl += &format!("endsolid {name}\n");
+    }
+    let file = private("solids.stl");
+    std::fs::write(&file, stl).unwrap();
+    let out = solidify(&["convert", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
     assert!(
-        stderr.contains("OBJ file holds 2 objects")
-            && stderr.contains("does not support several yet"),
-        "{stderr}"
+        stdout.contains("Read ") && stdout.contains("2 objects"),
+        "{stdout}"
     );
-    assert!(!step.exists());
+    let content = std::fs::read_to_string(file.with_extension("step")).unwrap();
+    for name in ["left", "right"] {
+        assert!(
+            content.contains(&format!("MANIFOLD_SOLID_BREP('{name}',")),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -1864,8 +2048,8 @@ fn a_failure_never_stops_the_batch_and_the_exit_code_says_so() {
     );
     put(
         &dir,
-        "3-two.3mf",
-        &write_3mf("batch-fail-two.3mf", "millimeter", 2),
+        "3-surface.obj",
+        &write_obj_surface("batch-fail-surface.obj"),
     );
     std::fs::write(dir.join("4-junk.stl"), b"this is not a mesh").unwrap();
     put(&dir, "5-good.obj", &write_obj("batch-fail-good.obj", 1));
@@ -1874,14 +2058,19 @@ fn a_failure_never_stops_the_batch_and_the_exit_code_says_so() {
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{stdout}");
     assert!(dir.join("1-good.step").is_file() && dir.join("5-good.step").is_file());
-    for name in ["2-open.step", "3-two.step", "4-junk.step", "6-missing.step"] {
+    for name in [
+        "2-open.step",
+        "3-surface.step",
+        "4-junk.step",
+        "6-missing.step",
+    ] {
         assert!(!dir.join(name).exists(), "{name} must not exist");
     }
     assert!(row(&stdout, "1-good.stl").contains("converted"));
     assert!(row(&stdout, "2-open.stl").contains("refused"));
     assert!(row(&stdout, "2-open.stl").contains("boundary edges"));
-    assert!(row(&stdout, "3-two.3mf").contains("refused"));
-    assert!(row(&stdout, "3-two.3mf").contains("2 objects"));
+    assert!(row(&stdout, "3-surface.obj").contains("refused"));
+    assert!(row(&stdout, "3-surface.obj").contains("free-form surface"));
     assert!(row(&stdout, "4-junk.stl").contains("failed"));
     assert!(row(&stdout, "6-missing.stl").contains("failed"));
     assert!(row(&stdout, "6-missing.stl").contains("no such file"));
@@ -2056,8 +2245,8 @@ fn the_summary_is_written_as_json_or_csv_and_is_not_overwritten_unasked() {
     put(&dir, "a.stl", &write_cube("batch-summary-a.stl"));
     put(
         &dir,
-        "two.3mf",
-        &write_3mf("batch-summary-two.3mf", "millimeter", 2),
+        "surface.obj",
+        &write_obj_surface("batch-summary-surface.obj"),
     );
     let json = dir.join("out/report.json");
     let csv = dir.join("report.csv");
@@ -2242,7 +2431,7 @@ fn step_without_time(path: &std::path::Path) -> String {
 }
 
 /// A mixed folder `models/` in `base`: a model of each format, an open one that the repair
-/// mends, one with two objects (refused) and one that is not a mesh (failed).
+/// mends, one with a surface that is not read (refused) and one that is not a mesh (failed).
 fn mixed_models(base: &std::path::Path, tag: &str) {
     let models = base.join("models");
     put(&models, "a.stl", &write_cube(&format!("batch-{tag}-a.stl")));
@@ -2268,8 +2457,8 @@ fn mixed_models(base: &std::path::Path, tag: &str) {
     );
     put(
         &models,
-        "two.3mf",
-        &write_3mf(&format!("batch-{tag}-two.3mf"), "millimeter", 2),
+        "surface.obj",
+        &write_obj_surface(&format!("batch-{tag}-surface.obj")),
     );
     std::fs::write(models.join("junk.stl"), b"this is not a mesh").unwrap();
 }
@@ -2304,7 +2493,7 @@ fn a_batch_writes_a_face_report_per_converted_model_that_is_the_one_made_alone()
     );
 
     // A model that was refused or failed has no report; the others have one.
-    for name in ["two", "junk"] {
+    for name in ["surface", "junk"] {
         assert!(!dir.join(format!("rep/{name}.report.json")).exists());
     }
     let alone = dir.join("alone");

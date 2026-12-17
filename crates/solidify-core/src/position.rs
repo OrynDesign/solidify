@@ -404,6 +404,7 @@ pub(crate) mod testing {
             mesh,
             report,
             warnings: Vec::new(),
+            object: None,
         }
     }
 

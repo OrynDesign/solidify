@@ -29,10 +29,12 @@ use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
 use crate::inspect::quoted;
+use crate::objects::object_stems;
 use crate::step::Compact;
 use crate::{
-    Error, ExportOptions, ExportReport, FaceMode, InputFormat, LengthUnit, OutputFormat, Warning,
-    analyse_with_fit, export_with_fit, load, repair,
+    Error, ExportOptions, ExportReport, FaceMode, InputFormat, LengthUnit, LoadedModel, ObjectInfo,
+    Objects, OutputFormat, Warning, analyse_with_fit, export_together, export_with_fit, load,
+    load_objects, repair,
 };
 
 /// The most files converted at the same time, whatever is asked.
@@ -550,6 +552,9 @@ pub struct Options {
     /// Look for the surfaces that no circle leads to by fitting (see
     /// [`export_with_fit`](crate::export_with_fit)).
     pub fit: bool,
+    /// What to do with a file that holds several objects (see [`Objects`]): by default it is
+    /// refused, as it always was.
+    pub objects: Objects,
 }
 
 impl Default for Options {
@@ -561,6 +566,7 @@ impl Default for Options {
             overwrite: false,
             compact: Compact::default(),
             fit: crate::fit::BY_DEFAULT,
+            objects: Objects::One,
         }
     }
 }
@@ -687,6 +693,19 @@ pub struct FileResult {
     pub existing: Option<PathBuf>,
     /// Seconds it took, from the first byte read to the last written.
     pub seconds: f64,
+    /// Which object of its file this is the result of: one of the parts of a file that holds
+    /// several objects and is written as a file each (`--objects separate`).
+    pub object: Option<ObjectInfo>,
+    /// How many objects the file holds, when it holds several (0 for a file of one): the result
+    /// of all of them in one file (`--objects together`), or the parts of it that are one each.
+    pub objects: usize,
+    /// For a file of several objects that is written as a file each, the result of each object
+    /// in the order of the file; this result then stands for the file as a whole and writes
+    /// nothing itself. Empty otherwise. See [`FileResult::rows`].
+    pub parts: Vec<FileResult>,
+    /// What there is to say about the objects of the file besides what [`FileResult::warnings`]
+    /// say, as sentences (which object a repair was about, how many were written).
+    pub notes: Vec<String>,
 }
 
 impl FileResult {
@@ -704,6 +723,39 @@ impl FileResult {
             face_report: None,
             existing: None,
             seconds: 0.0,
+            object: None,
+            objects: 0,
+            parts: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+
+    /// The results that make a row each in a table or a summary: those of the objects for a file
+    /// written as a file each, this one otherwise.
+    pub fn rows(&self) -> Vec<&FileResult> {
+        if self.parts.is_empty() {
+            vec![self]
+        } else {
+            self.parts.iter().collect()
+        }
+    }
+
+    /// Whether some of the objects of the file were written and some were not.
+    pub fn is_partial(&self) -> bool {
+        let written = self
+            .parts
+            .iter()
+            .filter(|p| p.verdict() == Verdict::Converted)
+            .count();
+        written > 0 && written < self.parts.len()
+    }
+
+    /// The model, and the object of it when it is the result of one: `plate.3mf (gear)`, with
+    /// the number of the object when the file gives it no name.
+    pub fn label(&self) -> String {
+        match &self.object {
+            Some(info) => format!("{} ({})", self.input.display(), info.display_name()),
+            None => self.input.display().to_string(),
         }
     }
 
@@ -744,6 +796,7 @@ impl FileResult {
         self.warnings
             .iter()
             .map(ToString::to_string)
+            .chain(self.notes.iter().cloned())
             .chain(self.unit_notice())
             .collect()
     }
@@ -805,40 +858,68 @@ pub fn convert_job(job: &Job, options: &Options) -> FileResult {
     result
 }
 
+/// The first of the result and its face report that exists, unless a result may be replaced.
+fn first_existing(output: &Path, report: Option<&Path>, options: &Options) -> Option<PathBuf> {
+    if options.overwrite {
+        return None;
+    }
+    std::iter::once(output)
+        .chain(report)
+        .find(|p| p.exists())
+        .map(Path::to_path_buf)
+}
+
+/// Whether the name of the result and of its face report can be one (see [`check_file_name`]).
+fn check_names(output: &Path, report: Option<&Path>) -> Result<(), Error> {
+    std::iter::once(output)
+        .chain(report)
+        .try_for_each(crate::convert::check_file_name)
+}
+
 fn convert_into(result: &mut FileResult, job: &Job, options: &Options) -> Status {
     let (input, output) = (&job.input, &job.output);
     // The name of the face report is longer than the one of the result (`.report.json`,
     // against `.step`): with a model of 245 characters the result can be written and the
     // report cannot, and the result would be there without it. Nothing is written then.
-    for path in std::iter::once(output).chain(&job.report) {
-        if let Err(error) = crate::convert::check_file_name(path) {
-            return Status::Failed(error);
+    if let Err(error) = check_names(output, job.report.as_deref()) {
+        return Status::Failed(error);
+    }
+    // `separate` names the results of a file after the objects it holds: they are looked for
+    // when the file is read.
+    if options.objects != Objects::Separate
+        && let Some(path) = first_existing(output, job.report.as_deref(), options)
+    {
+        result.existing = Some(path);
+        return Status::Exists;
+    }
+    let mut models = match options.objects {
+        Objects::One => match load(input) {
+            Ok(model) => vec![model],
+            Err(error) => return Status::Failed(error),
+        },
+        Objects::Together | Objects::Separate => match load_objects(input) {
+            Ok(file) => {
+                result.warnings = file.warnings;
+                file.objects
+            }
+            Err(error) => return Status::Failed(error),
+        },
+    };
+    let single = models.len() == 1;
+    result.format = Some(models[0].format);
+    result.triangles = models.iter().map(|m| m.mesh.triangle_count()).sum();
+    if single {
+        result.warnings = models[0].warnings.clone();
+    }
+    for model in &mut models {
+        if let Some(done) = options.repair.then(|| repair(model)).flatten() {
+            *model = done.model;
+            if single {
+                result.warnings = model.warnings.clone();
+            }
         }
     }
-    if !options.overwrite {
-        let existing = std::iter::once(output)
-            .chain(&job.report)
-            .find(|p| p.exists());
-        if let Some(path) = existing {
-            result.existing = Some(path.clone());
-            return Status::Exists;
-        }
-    }
-    let model = match load(input) {
-        Ok(model) => model,
-        Err(error) => return Status::Failed(error),
-    };
-    result.format = Some(model.format);
-    result.triangles = model.mesh.triangle_count();
-    result.warnings = model.warnings.clone();
-    let model = match options.repair.then(|| repair(&model)).flatten() {
-        Some(done) => {
-            result.warnings = done.model.warnings.clone();
-            done.model
-        }
-        None => model,
-    };
-    let (unit, source) = match (model.declared_unit, options.unit) {
+    let (unit, source) = match (models[0].declared_unit, options.unit) {
         (Some(declared), chosen) => {
             // The file keeps its unit; if another one was asked for, the result says so.
             result.ignored_unit = chosen.filter(|chosen| *chosen != declared);
@@ -848,6 +929,13 @@ fn convert_into(result: &mut FileResult, job: &Job, options: &Options) -> Status
         (None, None) => (LengthUnit::default(), UnitSource::Default),
     };
     result.unit = Some((unit, source));
+    if single
+        && options.objects == Objects::Separate
+        && let Some(path) = first_existing(output, job.report.as_deref(), options)
+    {
+        result.existing = Some(path);
+        return Status::Exists;
+    }
     for path in std::iter::once(output).chain(&job.report) {
         if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty())
             && let Err(error) = fs::create_dir_all(folder)
@@ -860,18 +948,44 @@ fn convert_into(result: &mut FileResult, job: &Job, options: &Options) -> Status
         overwrite: options.overwrite,
         compact: options.compact,
     };
-    let made = match &job.report {
+    match models.as_slice() {
+        [model] => write_one(
+            result,
+            model,
+            output,
+            job.report.as_deref(),
+            &export,
+            options,
+        ),
+        _ if options.objects == Objects::Together => {
+            write_together(result, &models, job, &export, options)
+        }
+        _ => write_separate(result, &models, job, &export, options),
+    }
+}
+
+/// Writes the result of one model, and its face report if `report` is a place for one: the file
+/// and the report are made from the same faces.
+fn write_one(
+    result: &mut FileResult,
+    model: &LoadedModel,
+    output: &Path,
+    report: Option<&Path>,
+    export: &ExportOptions,
+    options: &Options,
+) -> Status {
+    let made = match report {
         None => export_with_fit(
-            &model,
+            model,
             OutputFormat::Step,
             output,
-            &export,
+            export,
             options.faces,
             options.fit,
         )
         .map(|report| (report, None)),
-        Some(_) => analyse_with_fit(&model, options.faces, options.fit).and_then(|analysis| {
-            let report = analysis.export(output, &export)?;
+        Some(_) => analyse_with_fit(model, options.faces, options.fit).and_then(|analysis| {
+            let report = analysis.export(output, export)?;
             Ok((report, Some(analysis)))
         }),
     };
@@ -888,13 +1002,152 @@ fn convert_into(result: &mut FileResult, job: &Job, options: &Options) -> Status
         Err(error) => return Status::Failed(error),
     };
     // The file is there; the report comes from the same faces.
-    if let (Some(path), Some(analysis)) = (&job.report, analysis) {
-        match analysis.write_report(path, &export) {
-            Ok(()) => result.face_report = Some(path.clone()),
+    if let (Some(path), Some(analysis)) = (report, analysis) {
+        match analysis.write_report(path, export) {
+            Ok(()) => result.face_report = Some(path.to_path_buf()),
             Err(error) => return Status::Failed(error),
         }
     }
     Status::Converted
+}
+
+/// The objects of a file as the solids of the one result (`--objects together`): all or nothing.
+/// A face report is about one object, and the file holds several: there is none.
+fn write_together(
+    result: &mut FileResult,
+    models: &[LoadedModel],
+    job: &Job,
+    export: &ExportOptions,
+    options: &Options,
+) -> Status {
+    result.objects = models.len();
+    for model in models {
+        for warning in &model.warnings {
+            let name = model
+                .object
+                .as_ref()
+                .map_or_else(String::new, ObjectInfo::display_name);
+            result.notes.push(format!("{name}: {warning}"));
+        }
+    }
+    match export_together(
+        models,
+        OutputFormat::Step,
+        &job.output,
+        export,
+        options.faces,
+        options.fit,
+    ) {
+        Ok(report) => {
+            result.warnings.extend(report.warnings.iter().cloned());
+            result.report = Some(report);
+        }
+        Err(Error::OutputExists(path)) => {
+            result.existing = Some(path);
+            return Status::Exists;
+        }
+        Err(error) => return Status::Failed(error),
+    }
+    if job.report.is_some() {
+        result.notes.push(
+            "no face report: the file holds several objects written together \
+             (--objects separate writes one for each object)"
+                .into(),
+        );
+    }
+    Status::Converted
+}
+
+/// The objects of a file as a result each (`--objects separate`), next to one another: an object
+/// that cannot be written does not stop the others, and the result of the file is that of the
+/// first that was not (written, or none).
+fn write_separate(
+    result: &mut FileResult,
+    models: &[LoadedModel],
+    job: &Job,
+    export: &ExportOptions,
+    options: &Options,
+) -> Status {
+    let names: Vec<Option<String>> = models
+        .iter()
+        .map(|m| m.object.as_ref().and_then(|o| o.name.clone()))
+        .collect();
+    result.objects = models.len();
+    for (model, stem) in models.iter().zip(object_stems(&names)) {
+        let started = Instant::now();
+        let output = beside(&job.output, &stem);
+        let report = job.report.as_deref().map(|r| report_beside(r, &output));
+        let mut part = FileResult::new(&job.input, &output, Status::Converted);
+        part.format = result.format;
+        part.unit = result.unit;
+        part.triangles = model.mesh.triangle_count();
+        part.warnings = model.warnings.clone();
+        part.object = model.object.clone();
+        part.objects = models.len();
+        part.status = match check_names(&output, report.as_deref()) {
+            Err(error) => Status::Failed(error),
+            Ok(()) => match first_existing(&output, report.as_deref(), options) {
+                Some(path) => {
+                    part.existing = Some(path);
+                    Status::Exists
+                }
+                None => write_one(
+                    &mut part,
+                    model,
+                    &output,
+                    report.as_deref(),
+                    export,
+                    options,
+                ),
+            },
+        };
+        part.seconds = started.elapsed().as_secs_f64();
+        result.parts.push(part);
+    }
+    let written = result
+        .parts
+        .iter()
+        .filter(|p| p.verdict() == Verdict::Converted)
+        .count();
+    let total = models.len();
+    result.notes.push(if written == total {
+        format!("{total} objects written as separate files (--objects together writes one file)")
+    } else {
+        format!("{total} objects, {written} written as separate files")
+    });
+    match result
+        .parts
+        .iter()
+        .find(|p| p.verdict() != Verdict::Converted)
+    {
+        Some(first) => {
+            result.existing = first.existing.clone();
+            first.status.clone()
+        }
+        None => Status::Converted,
+    }
+}
+
+/// The result of an object next to `output`, the result of its file: `plate.step` has
+/// `plate-gear.step`.
+fn beside(output: &Path, stem: &str) -> PathBuf {
+    let mut name = output.file_stem().unwrap_or_default().to_os_string();
+    name.push(format!("-{stem}."));
+    name.push(OutputFormat::Step.extension());
+    output.with_file_name(name)
+}
+
+/// The face report of an object, in the folder and in the form of the report of its file, named
+/// after the result of the object.
+fn report_beside(report: &Path, output: &Path) -> PathBuf {
+    let extension = if crate::inspect::report_is_csv(report) {
+        "report.csv"
+    } else {
+        "report.json"
+    };
+    let mut name = output.file_stem().unwrap_or_default().to_os_string();
+    name.push(format!(".{extension}"));
+    report.with_file_name(name)
 }
 
 // --- Converting all -------------------------------------------------------------------
@@ -1073,12 +1326,18 @@ pub struct Totals {
     pub failed: usize,
     /// Never started.
     pub cancelled: usize,
+    /// Files of several objects of which some were written and some were not (each of them
+    /// counted here and in none of the others).
+    pub partial: usize,
+    /// The results there are: a file of several objects that is written as a file each has one
+    /// for each object, any other file has one.
+    pub results: usize,
 }
 
 impl Totals {
     /// How many files there were.
     pub fn files(&self) -> usize {
-        self.converted + self.exists + self.refused + self.failed + self.cancelled
+        self.converted + self.exists + self.refused + self.failed + self.cancelled + self.partial
     }
 
     /// Whether every file was converted (and there was at least one).
@@ -1091,6 +1350,11 @@ impl Totals {
 pub fn totals(results: &[FileResult]) -> Totals {
     let mut totals = Totals::default();
     for result in results {
+        totals.results += result.rows().len();
+        if result.is_partial() {
+            totals.partial += 1;
+            continue;
+        }
         match result.verdict() {
             Verdict::Converted => totals.converted += 1,
             Verdict::Exists => totals.exists += 1,
@@ -1103,7 +1367,7 @@ pub fn totals(results: &[FileResult]) -> Totals {
 }
 
 /// The names of the columns of the machine-readable summary, in order.
-pub const COLUMNS: [&str; 19] = [
+pub const COLUMNS: [&str; 22] = [
     "file",
     "output",
     "face_report",
@@ -1123,6 +1387,9 @@ pub const COLUMNS: [&str; 19] = [
     "output_bytes",
     "seconds",
     "notes",
+    "object",
+    "object_number",
+    "objects",
 ];
 
 /// One value of the summary.
@@ -1170,6 +1437,16 @@ fn cells(result: &FileResult) -> Vec<Cell> {
         report.map_or(Cell::Empty, |r| Cell::Count(r.bytes as usize)),
         Cell::Number(result.seconds),
         Cell::Text(result.notices().join("; ")),
+        result
+            .object
+            .as_ref()
+            .and_then(|o| o.name.clone())
+            .map_or(Cell::Empty, Cell::Text),
+        result
+            .object
+            .as_ref()
+            .map_or(Cell::Empty, |o| Cell::Count(o.number)),
+        count((result.objects > 0).then_some(result.objects)),
     ]
 }
 
@@ -1186,10 +1463,11 @@ pub fn write_summary(path: &Path, text: &str) -> Result<(), Error> {
     crate::convert::write_atomically(path, |writer| io::Write::write_all(writer, text.as_bytes()))
 }
 
-/// The summary as JSON: `{"files": [{"file": ..., "result": ...}, ...], "totals": {...}}`.
+/// The summary as JSON: `{"files": [{"file": ..., "result": ...}, ...], "totals": {...}}`, a row
+/// for each result (see [`FileResult::rows`]).
 pub fn to_json(results: &[FileResult]) -> String {
     let mut out = String::from("{\n  \"files\": [");
-    for (i, result) in results.iter().enumerate() {
+    for (i, result) in results.iter().flat_map(FileResult::rows).enumerate() {
         out.push_str(if i == 0 { "\n    {" } else { ",\n    {" });
         for (k, (name, cell)) in COLUMNS.iter().zip(cells(result)).enumerate() {
             if k > 0 {
@@ -1213,23 +1491,25 @@ pub fn to_json(results: &[FileResult]) -> String {
     let _ = write!(
         out,
         "\n  ],\n  \"totals\": {{\"files\": {}, \"converted\": {}, \"exists\": {}, \"refused\": {}, \
-         \"failed\": {}, \"cancelled\": {}}}\n}}\n",
+         \"failed\": {}, \"cancelled\": {}, \"partial\": {}, \"results\": {}}}\n}}\n",
         t.files(),
         t.converted,
         t.exists,
         t.refused,
         t.failed,
-        t.cancelled
+        t.cancelled,
+        t.partial,
+        t.results
     );
     out
 }
 
-/// The summary as CSV (a header row, then a row per file; fields with a comma, a
+/// The summary as CSV (a header row, then a row per result; fields with a comma, a
 /// quote or a line break are quoted).
 pub fn to_csv(results: &[FileResult]) -> String {
     let mut out = COLUMNS.join(",");
     out.push('\n');
-    for result in results {
+    for result in results.iter().flat_map(FileResult::rows) {
         let row: Vec<String> = cells(result)
             .into_iter()
             .map(|cell| match cell {

@@ -55,9 +55,10 @@ use solidify_core::inspect::{REPORT_VERSION, report_is_csv};
 use solidify_core::nurbs::StudyOptions;
 use solidify_core::step::Compact;
 use solidify_core::{
-    Analysis, Error, ExportOptions, FaceKind, FaceMode, InputFormat, LengthUnit, LoadedModel,
-    OutputFormat, analyse_for_nurbs, analyse_with_fit, export_blockers, export_with_fit,
-    format_distance, human_size, prepare, repair,
+    Analysis, Error, ExportOptions, ExportReport, FaceKind, FaceMode, InputFormat, LengthUnit,
+    LoadedModel, ObjectFile, Objects, OutputFormat, Warning, analyse_for_nurbs, analyse_with_fit,
+    export_blockers, export_together, export_with_fit, format_distance, human_size, prepare,
+    repair,
 };
 
 /// What the user asked for.
@@ -117,6 +118,12 @@ enum Failure {
     Usage(String),
     /// The command was fine but failed (exit code 1).
     Runtime(String),
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Failure::Runtime(message)
+    }
 }
 
 fn main() -> ExitCode {
@@ -211,6 +218,7 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
     let mut nurbs = None;
     let mut blends = false;
     let mut report = None;
+    let mut objects_given = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -290,6 +298,24 @@ fn parse_convert(args: Vec<OsString>) -> Result<Convert, String> {
                 }
             }
             Some("--report-csv") => batch.report_csv = true,
+            Some("--objects") => {
+                let value = args
+                    .next()
+                    .ok_or("`--objects` needs `separate` or `together`")?;
+                if std::mem::replace(&mut objects_given, true) {
+                    return Err("`--objects` given more than once".into());
+                }
+                match value.to_str() {
+                    Some("separate") => batch.separate = true,
+                    Some("together") => batch.separate = false,
+                    _ => {
+                        return Err(format!(
+                            "`--objects` needs `separate` or `together`, not `{}`",
+                            value.to_string_lossy()
+                        ));
+                    }
+                }
+            }
             Some("--summary") => {
                 let value = args
                     .next()
@@ -358,7 +384,11 @@ fn run(command: Command) -> Result<ExitCode, Failure> {
 }
 
 fn run_info(options: Convert) -> Result<(), String> {
-    let model = load(&options.inputs[0])?;
+    let mut file = load_objects(&options.inputs[0])?;
+    if file.objects.len() > 1 {
+        return info_objects(&options, &file);
+    }
+    let model = file.objects.remove(0);
     print_report(&model);
     let Some(report) = &options.report else {
         return Ok(());
@@ -375,6 +405,38 @@ fn run_info(options: Convert) -> Result<(), String> {
     };
     analysis.write_report(report, &export).map_err(explain)?;
     outln!("{}", report_line(&analysis, report));
+    Ok(())
+}
+
+/// `info` of a file that holds several objects: what the file says, then each object as a model of
+/// its own, with what `convert` could do with it.
+fn info_objects(options: &Convert, file: &ObjectFile) -> Result<(), String> {
+    if options.report.is_some() {
+        return Err(format!(
+            "`--report` writes the report of one object, but {} holds {}: \
+             `convert --objects separate --report-dir DIR` writes one for each",
+            options.inputs[0].display(),
+            file.objects.len()
+        ));
+    }
+    for warning in &file.warnings {
+        outln!("Warning       : {warning}");
+    }
+    for model in &file.objects {
+        if let Some(info) = &model.object {
+            let part = info
+                .part_number
+                .as_ref()
+                .map_or(String::new(), |p| format!(", part number {p}"));
+            outln!(
+                "\nObject        : {} of {}, {}{part}",
+                info.number,
+                info.count,
+                info.name.as_deref().unwrap_or("(no name)")
+            );
+        }
+        print_report(model);
+    }
     Ok(())
 }
 
@@ -515,22 +577,30 @@ fn run_convert(convert: Convert) -> Result<ExitCode, Failure> {
         ));
     }
     if is_single(&convert) {
-        return run_single(convert)
-            .map(|()| ExitCode::SUCCESS)
-            .map_err(Failure::Runtime);
+        return run_single(convert).map(|()| ExitCode::SUCCESS);
     }
     if convert.output.is_some() {
         return Err(Failure::Usage(
-            "`-o` names a single file, but several models are being converted: \
-             use `--out-dir` to choose a folder"
-                .into(),
+            if convert.batch.separate {
+                "`-o` names a single file, but `--objects separate` writes a file for each object \
+                 of a model: use `--out-dir` to choose a folder, or leave `--objects separate` out"
+            } else {
+                "`-o` names a single file, but several models are being converted: \
+                 use `--out-dir` to choose a folder"
+            }
+            .into(),
         ));
     }
     if convert.report.is_some() {
         return Err(Failure::Usage(
-            "`--report` names a single file, but several models are being converted: \
-             use `--report-dir` to choose a folder for one report per model"
-                .into(),
+            if convert.batch.separate {
+                "`--report` names a single file, but `--objects separate` writes a report for each \
+                 object of a model: use `--report-dir` to choose a folder for them"
+            } else {
+                "`--report` names a single file, but several models are being converted: \
+                 use `--report-dir` to choose a folder for one report per model"
+            }
+            .into(),
         ));
     }
     let options = solidify_core::batch::Options {
@@ -540,13 +610,22 @@ fn run_convert(convert: Convert) -> Result<ExitCode, Failure> {
         overwrite: convert.overwrite,
         compact: compact_of(&convert),
         fit: FIT,
+        objects: if convert.batch.separate {
+            Objects::Separate
+        } else {
+            Objects::Together
+        },
     };
     batch::run(&convert.inputs, &convert.batch, &options).map_err(Failure::Runtime)
 }
 
-fn run_single(convert: Convert) -> Result<(), String> {
+fn run_single(convert: Convert) -> Result<(), Failure> {
     let input = convert.inputs[0].clone();
-    let model = load(&input)?;
+    let mut file = load_objects(&input)?;
+    if file.objects.len() > 1 {
+        return run_objects(&convert, file);
+    }
+    let model = file.objects.remove(0);
     outln!("{}", summary_line(&model));
     for warning in &model.warnings {
         errln!("warning: {warning}");
@@ -599,45 +678,7 @@ fn run_single(convert: Convert) -> Result<(), String> {
     for warning in &report.warnings {
         errln!("warning: {warning}");
     }
-    let kinds = [
-        (report.planar_faces, "planar"),
-        (report.cylindrical_faces, "cylindrical"),
-        (report.conical_faces, "conical"),
-        (report.toroidal_faces, "toroidal"),
-        (report.spherical_faces, "spherical"),
-        (report.extruded_faces, "free-form"),
-        (report.nurbs_faces, "B-spline"),
-    ];
-    let named: Vec<String> = kinds
-        .iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, name)| format!("{n} {name}"))
-        .collect();
-    let faces = if named.is_empty() {
-        format!("{} faces", report.faces)
-    } else {
-        format!("{} faces ({})", report.faces, named.join(", "))
-    };
-    // The cavities are told when there are some; the line of a part without any is as it was.
-    let solids = if report.voids > 0 {
-        format!("{} solid(s) and {} void(s)", report.solids, report.voids)
-    } else {
-        format!("{} solid(s)", report.solids)
-    };
-    outln!(
-        "Wrote {}: {solids}, {faces}, {} edges, {} vertices, {}",
-        report.output.display(),
-        report.edges,
-        report.vertices,
-        human_size(report.bytes)
-    );
-    outln!(
-        "Deviation: {} {unit} at most, {} {unit} on average (distance from the vertices of the {format} to the result).",
-        format_distance(report.max_deviation),
-        format_distance(report.mean_deviation),
-        unit = unit.symbol(),
-        format = model.format,
-    );
+    print_written(&report, unit, model.format);
     if let Some(patches) = &patches {
         let unit = unit.symbol();
         outln!(
@@ -679,6 +720,131 @@ fn run_single(convert: Convert) -> Result<(), String> {
     Ok(())
 }
 
+/// What was written, as the two lines that every conversion ends with: the file and its faces, and how far
+/// the result is from the vertices of the model (read as `read_as`).
+fn print_written(report: &ExportReport, unit: LengthUnit, read_as: InputFormat) {
+    let kinds = [
+        (report.planar_faces, "planar"),
+        (report.cylindrical_faces, "cylindrical"),
+        (report.conical_faces, "conical"),
+        (report.toroidal_faces, "toroidal"),
+        (report.spherical_faces, "spherical"),
+        (report.extruded_faces, "free-form"),
+        (report.nurbs_faces, "B-spline"),
+    ];
+    let named: Vec<String> = kinds
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, name)| format!("{n} {name}"))
+        .collect();
+    let faces = if named.is_empty() {
+        format!("{} faces", report.faces)
+    } else {
+        format!("{} faces ({})", report.faces, named.join(", "))
+    };
+    // The cavities are told when there are some; the line of a part without any is as it was.
+    let solids = if report.voids > 0 {
+        format!("{} solid(s) and {} void(s)", report.solids, report.voids)
+    } else {
+        format!("{} solid(s)", report.solids)
+    };
+    outln!(
+        "Wrote {}: {solids}, {faces}, {} edges, {} vertices, {}",
+        report.output.display(),
+        report.edges,
+        report.vertices,
+        human_size(report.bytes)
+    );
+    outln!(
+        "Deviation: {} {unit} at most, {} {unit} on average (distance from the vertices of the {format} to the result).",
+        format_distance(report.max_deviation),
+        format_distance(report.mean_deviation),
+        unit = unit.symbol(),
+        format = read_as,
+    );
+}
+
+/// `convert` of a file that holds several objects, written as the solids of one file (`--objects
+/// separate` is a batch: see `run_convert`): each object is repaired on its own, and all of them
+/// are written or none.
+fn run_objects(convert: &Convert, file: ObjectFile) -> Result<(), Failure> {
+    let input = &convert.inputs[0];
+    let count = file.objects.len();
+    if convert.nurbs.is_some() {
+        return Err(Failure::Usage(format!(
+            "`--nurbs` and `--blends` are for a model of one object, but {} holds {count}",
+            input.display()
+        )));
+    }
+    if convert.report.is_some() {
+        return Err(Failure::Usage(format!(
+            "`--report` names a single file, but {} holds {count} objects: \
+             `--objects separate --report-dir DIR` writes one report for each",
+            input.display()
+        )));
+    }
+    let triangles: usize = file.objects.iter().map(|m| m.report.triangles).sum();
+    let open = file
+        .objects
+        .iter()
+        .filter(|m| !m.report.is_valid_solid())
+        .count();
+    let state = if open == 0 {
+        "closed solids".to_string()
+    } else {
+        format!("{open} with issues, see `solidify info`")
+    };
+    outln!(
+        "Read {}: {count} objects, {triangles} triangles, {state}",
+        input.display()
+    );
+    for warning in &file.warnings {
+        errln!("warning: {warning}");
+    }
+    let models: Vec<LoadedModel> = file
+        .objects
+        .into_iter()
+        .map(|model| {
+            let model = repaired(model, convert, false);
+            // The repair of an object is said with the object it was about.
+            let name = model
+                .object
+                .as_ref()
+                .map(solidify_core::ObjectInfo::display_name);
+            for note in &model.warnings {
+                errln!("warning: {}: {note}", name.as_deref().unwrap_or_default());
+            }
+            model
+        })
+        .collect();
+    let output = convert
+        .output
+        .clone()
+        .unwrap_or_else(|| OutputFormat::Step.default_output_path(input, None));
+    let (unit, origin) = choose_unit(convert.unit, models[0].declared_unit);
+    let options = ExportOptions {
+        unit,
+        overwrite: convert.overwrite,
+        compact: compact_of(convert),
+    };
+    let report = export_together(&models, OutputFormat::Step, &output, &options, FACES, FIT)
+        .map_err(explain)?;
+    for warning in &report.warnings {
+        // Said below, with the way to the other choice.
+        if !matches!(warning, Warning::ObjectsTogether { .. }) {
+            errln!("warning: {warning}");
+        }
+    }
+    print_written(&report, unit, models[0].format);
+    outln!(
+        "Objects: {count} objects written together as {} solid(s) in one file; \
+         `--objects separate` writes one file for each.",
+        report.solids
+    );
+    outln!("Units: {} ({}).", unit.name(), origin.explanation());
+    Ok(())
+}
+
 /// Where the unit of a conversion comes from.
 enum Origin {
     /// `--unit` said so.
@@ -699,10 +865,11 @@ impl Origin {
     }
 }
 
-/// Reads a model; an error that does not say which file it is about (a truncated STL, a
-/// 3MF with two objects...) is given the name of the file, as the one of an I/O error has.
-fn load(path: &std::path::Path) -> Result<LoadedModel, String> {
-    solidify_core::load(path).map_err(|error| match error {
+/// Reads a file as the objects it holds (one for most files); an error that does not say which file
+/// it is about (a truncated STL, a 3MF with a feature that is not read...) is given the name of the
+/// file, as the one of an I/O error has.
+fn load_objects(path: &std::path::Path) -> Result<ObjectFile, String> {
+    solidify_core::load_objects(path).map_err(|error| match error {
         Error::Io { .. } => error.to_string(),
         other => format!("{}: {other}", path.display()),
     })
@@ -837,6 +1004,13 @@ fn help() -> String {
          \x20                         explains, as faces on the exact surface of the ball's tube, and\n\
          \x20                         leave every other patch as it is in the plain conversion; the\n\
          \x20                         file declares no more uncertainty than the plain one\n\
+         \x20       --objects <MODE>  what to do with a file that holds several objects (a 3MF with\n\
+         \x20                         several items, an OBJ with several `o` blocks): `together` (the\n\
+         \x20                         default) writes one file with a solid for each object, all or\n\
+         \x20                         nothing; `separate` writes a file for each object next to one\n\
+         \x20                         another (model-object.step, with the name of the object or its\n\
+         \x20                         number), and an object that cannot be written does not stop the\n\
+         \x20                         others. `separate` is an option of a batch: not with -o or --report\n\
          \x20       --report <FILE>   also write what every face became, for a program to read: JSON\n\
          \x20                         (CSV when FILE ends in .csv). `info` takes it too, with `--unit`,\n\
          \x20                         `--overwrite` and `--no-repair`, and writes the report without\n\
@@ -857,8 +1031,9 @@ fn help() -> String {
          \x20                         also write the face report of every converted model there,\n\
          \x20                         named after its result (part-stl.report.json, with the\n\
          \x20                         subfolders copied as for --out-dir), made from the same faces\n\
-         \x20                         as the STEP file; a model that was not converted has none.\n\
-         \x20                         `--report` is for a single model only\n\
+         \x20                         as the STEP file; a model that was not converted has none, nor\n\
+         \x20                         has a file of several objects written together (with `--objects\n\
+         \x20                         separate` each object has one). `--report` is for a single model only\n\
          \x20       --report-csv      the face reports are CSV, not JSON\n\
          \x20   Every model is converted on its own, in the unit it declares or else --unit or mm;\n\
          \x20   one that fails does not stop the others; -o and --report are for a single file only.\n\
@@ -1114,6 +1289,7 @@ mod tests {
                 quiet: true,
                 report_dir: Some("rep".into()),
                 report_csv: true,
+                separate: true,
             },
             ..convert("a.stl")
         }));
@@ -1136,6 +1312,8 @@ mod tests {
                 "--report-dir",
                 "rep",
                 "--report-csv",
+                "--objects",
+                "separate",
                 "-u",
                 "in",
             ])),
@@ -1161,6 +1339,8 @@ mod tests {
                 "--report-csv",
                 "--report-dir",
                 "rep",
+                "--objects",
+                "separate",
                 "--unit",
                 "inch",
             ])),

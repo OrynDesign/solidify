@@ -276,19 +276,48 @@ pub(crate) fn write_brep_with<W: Write>(
     out: W,
     share: bool,
 ) -> io::Result<StepStats> {
+    write_breps_with(&[(brep, &options.name)], options, out, share)
+}
+
+/// Writes the B-reps of several objects as one file: one product (`options.name`) whose
+/// representation lists the solids of every B-rep, in the order of `parts`, each solid under the
+/// name that goes with its B-rep. Each B-rep keeps its faces, edges and vertices (nothing is
+/// merged across two of them); the file declares the uncertainty that its worst part needs and
+/// writes the computed positions with the digits that its most exact part asks for. With one
+/// part it is [`write_brep`], byte for byte.
+pub(crate) fn write_breps<W: Write>(
+    parts: &[(&Brep, &str)],
+    options: &StepOptions,
+    out: W,
+) -> io::Result<StepStats> {
+    write_breps_with(parts, options, out, true)
+}
+
+fn write_breps_with<W: Write>(
+    parts: &[(&Brep, &str)],
+    options: &StepOptions,
+    out: W,
+    share: bool,
+) -> io::Result<StepStats> {
     let mut sink = Sink::new(out, share);
-    let mismatch = edge_mismatch(brep).max(brep.nurbs_mismatch());
-    let uncertainty = MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * brep.deviation.max(mismatch));
-    // The digits of the coordinates follow what the placed corners are known to, not the chords
-    // that widen the uncertainty, and a file with chords keeps seven decimals at least: a thin
-    // triangle rounded to a micron is no longer a valid face (three of a part with thin fillets, 3.3 mm long and 0.04 wide, are not).
-    let mut exact = MIN_UNCERTAINTY
-        .max(UNCERTAINTY_MARGIN * brep.exact_deviation.max(edge_mismatch(brep)))
-        .min(uncertainty);
-    if brep.deviation > brep.exact_deviation || brep.fitted || brep.nurbs_faces > 0 {
-        exact = exact
-            .min(CHORD_POSITION_UNCERTAINTY * diagonal(&brep.points))
-            .max(MIN_UNCERTAINTY);
+    let (mut uncertainty, mut exact) = (MIN_UNCERTAINTY, f64::INFINITY);
+    for (brep, _) in parts {
+        let mismatch = edge_mismatch(brep).max(brep.nurbs_mismatch());
+        let declared = MIN_UNCERTAINTY.max(UNCERTAINTY_MARGIN * brep.deviation.max(mismatch));
+        // The digits of the coordinates follow what the placed corners are known to, not the chords
+        // that widen the declared uncertainty, and a file with chords keeps seven decimals at
+        // least: a thin triangle rounded to a micron is no longer a valid face (three of a part
+        // with thin fillets, 3.3 mm long and 0.04 wide, are not).
+        let mut known = MIN_UNCERTAINTY
+            .max(UNCERTAINTY_MARGIN * brep.exact_deviation.max(edge_mismatch(brep)))
+            .min(declared);
+        if brep.deviation > brep.exact_deviation || brep.fitted || brep.nurbs_faces > 0 {
+            known = known
+                .min(CHORD_POSITION_UNCERTAINTY * diagonal(&brep.points))
+                .max(MIN_UNCERTAINTY);
+        }
+        uncertainty = uncertainty.max(declared);
+        exact = exact.min(known);
     }
     let style = Style {
         compact: options.compact,
@@ -303,70 +332,91 @@ pub(crate) fn write_brep_with<W: Write>(
             0
         };
     sink.reserve_to(fixed as Id);
-    // at most: a corner for each vertex, a direction for each edge and each face (and a few for the
-    // curved surfaces), a placement for each face
-    sink.reserve(
-        brep.points.len(),
-        brep.edges.len() + brep.faces.len() + 2 * brep.curved.len(),
-        brep.faces.len(),
-    );
 
-    // Points and vertices.
-    let mut points: Vec<Id> = Vec::with_capacity(brep.points.len());
-    let mut vertices: Vec<Id> = Vec::with_capacity(brep.points.len());
-    for (c, &moved) in brep.points.iter().zip(&brep.moved) {
-        let point = sink.point(
-            *c,
-            if moved {
-                style.positions
-            } else {
-                Digits::Exact
-            },
-        )?;
-        points.push(point);
-        vertices.push(sink.entity("VERTEX_POINT", |a| {
-            a.label();
-            a.reference(point);
-        })?);
+    let mut solids = Vec::new();
+    for (brep, name) in parts {
+        // at most: a corner for each vertex, a direction for each edge and each face (and a few for the
+        // curved surfaces), a placement for each face
+        sink.reserve(
+            brep.points.len(),
+            brep.edges.len() + brep.faces.len() + 2 * brep.curved.len(),
+            brep.faces.len(),
+        );
+
+        // Points and vertices.
+        let mut points: Vec<Id> = Vec::with_capacity(brep.points.len());
+        let mut vertices: Vec<Id> = Vec::with_capacity(brep.points.len());
+        for (c, &moved) in brep.points.iter().zip(&brep.moved) {
+            let point = sink.point(
+                *c,
+                if moved {
+                    style.positions
+                } else {
+                    Digits::Exact
+                },
+            )?;
+            points.push(point);
+            vertices.push(sink.entity("VERTEX_POINT", |a| {
+                a.label();
+                a.reference(point);
+            })?);
+        }
+
+        // Edges: a line or a circle from the first to the second vertex, shared by two faces.
+        let mut edges: Vec<Id> = Vec::with_capacity(brep.edges.len());
+        for e in 0..brep.edges.len() {
+            edges.push(write_edge(&mut sink, brep, e, &points, &vertices, style)?);
+        }
+
+        // Faces: a plane each, its normal pointing out of the solid, bounded by an
+        // outer loop and one loop for each hole.
+        let mut faces = Faces::new(brep, &edges, &points, style);
+        let mut faces_of_shell: Vec<Vec<Id>> = vec![Vec::new(); brep.shells];
+        for face in &brep.faces {
+            let id = faces.write(&mut sink, face)?;
+            faces_of_shell[face.shell as usize].push(id);
+        }
+
+        // The solids: each is its outer shell and the shells of its cavities.
+        solids.extend(write_solids(&mut sink, brep, name, &faces_of_shell)?);
     }
-
-    // Edges: a line or a circle from the first to the second vertex, shared by two faces.
-    let mut edges: Vec<Id> = Vec::with_capacity(brep.edges.len());
-    for e in 0..brep.edges.len() {
-        edges.push(write_edge(&mut sink, brep, e, &points, &vertices, style)?);
-    }
-
-    // Faces: a plane each, its normal pointing out of the solid, bounded by an
-    // outer loop and one loop for each hole.
-    let mut faces = Faces::new(brep, &edges, &points, style);
-    let mut faces_of_shell: Vec<Vec<Id>> = vec![Vec::new(); brep.shells];
-    for face in &brep.faces {
-        let id = faces.write(&mut sink, face)?;
-        faces_of_shell[face.shell as usize].push(id);
-    }
-
-    // The solids: each is its outer shell and the shells of its cavities.
-    let solids = write_solids(&mut sink, brep, &options.name, &faces_of_shell)?;
     write_representation(&mut sink, &solids)?;
 
     sink.write_all(b"ENDSEC;\nEND-ISO-10303-21;\n")?;
     sink.flush()?;
+    let sum = |count: fn(&Brep) -> usize| parts.iter().map(|(brep, _)| count(brep)).sum();
+    let vertices_of_mesh: usize = sum(|brep| brep.vertex_distance.len());
     Ok(StepStats {
-        vertices: brep.points.len(),
-        edges: brep.edges.len(),
-        faces: brep.faces.len(),
-        planar_faces: brep.planar_faces,
-        cylindrical_faces: brep.cylindrical_faces,
-        conical_faces: brep.conical_faces,
-        toroidal_faces: brep.toroidal_faces,
-        spherical_faces: brep.spherical_faces,
-        extruded_faces: brep.extruded_faces,
-        nurbs_faces: brep.nurbs_faces,
+        vertices: sum(|brep| brep.points.len()),
+        edges: sum(|brep| brep.edges.len()),
+        faces: sum(|brep| brep.faces.len()),
+        planar_faces: sum(|brep| brep.planar_faces),
+        cylindrical_faces: sum(|brep| brep.cylindrical_faces),
+        conical_faces: sum(|brep| brep.conical_faces),
+        toroidal_faces: sum(|brep| brep.toroidal_faces),
+        spherical_faces: sum(|brep| brep.spherical_faces),
+        extruded_faces: sum(|brep| brep.extruded_faces),
+        nurbs_faces: sum(|brep| brep.nurbs_faces),
         solids: solids.len(),
-        voids: brep.shells - solids.len(),
+        voids: sum(|brep| brep.shells) - solids.len(),
         bytes: sink.bytes(),
-        max_distance: brep.max_distance,
-        mean_distance: brep.mean_distance,
+        max_distance: parts
+            .iter()
+            .map(|(brep, _)| brep.max_distance)
+            .reduce(f64::max)
+            .unwrap_or(0.0),
+        // The mean over all the vertices of the meshes: each part weighs by its vertices.
+        mean_distance: match parts {
+            [(brep, _)] => brep.mean_distance,
+            _ if vertices_of_mesh == 0 => 0.0,
+            _ => {
+                parts
+                    .iter()
+                    .map(|(brep, _)| brep.mean_distance * brep.vertex_distance.len() as f64)
+                    .sum::<f64>()
+                    / vertices_of_mesh as f64
+            }
+        },
     })
 }
 

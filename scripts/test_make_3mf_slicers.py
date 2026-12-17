@@ -112,7 +112,7 @@ class Packages(unittest.TestCase):
         for wanted in ("bambu", "bambu-production", "prusa", "cura", "mirrored", "nested"):
             self.assertIn(wanted, names)
         results = {case.result for case in self.cases.values()}
-        self.assertEqual(results, {"read", "read, notice", "refuse"})
+        self.assertEqual(results, {"read", "read, notice", "objects", "shells", "refuse"})
 
     def test_every_package_is_a_zip_whose_xml_parts_are_well_formed(self):
         with tempfile.TemporaryDirectory() as folder:

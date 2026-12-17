@@ -1094,6 +1094,7 @@ pub fn model_of(triangles: &[Tri]) -> LoadedModel {
         mesh,
         report,
         warnings: Vec::new(),
+        object: None,
     }
 }
 
@@ -3122,4 +3123,42 @@ pub fn counterbore_beside_countersink(noise: f64) -> Vec<Tri> {
         }
     }
     triangles
+}
+
+/// An OBJ file of boxes, each an object of its own (`o`, and `""` is one without a name) with the
+/// eight corners and the six faces of its own; a box is its name, the corner nearest the origin
+/// and the three sides.
+pub fn boxes(list: &[(Option<&str>, [f64; 3], [f64; 3])]) -> String {
+    let mut text = String::new();
+    for (k, (name, at, side)) in list.iter().enumerate() {
+        text += &format!("o {}\n", name.unwrap_or_default());
+        for (x, y, z) in [
+            (0, 0, 0),
+            (1, 0, 0),
+            (1, 1, 0),
+            (0, 1, 0),
+            (0, 0, 1),
+            (1, 0, 1),
+            (1, 1, 1),
+            (0, 1, 1),
+        ] {
+            let corner = [x, y, z].map(f64::from);
+            text += &format!(
+                "v {} {} {}\n",
+                at[0] + corner[0] * side[0],
+                at[1] + corner[1] * side[1],
+                at[2] + corner[2] * side[2]
+            );
+        }
+        for face in [
+            "1 4 3 2", "5 6 7 8", "1 2 6 5", "4 8 7 3", "1 5 8 4", "2 3 7 6",
+        ] {
+            let numbers: Vec<String> = face
+                .split(' ')
+                .map(|n| (n.parse::<usize>().unwrap() + 8 * k).to_string())
+                .collect();
+            text += &format!("f {}\n", numbers.join(" "));
+        }
+    }
+    text
 }

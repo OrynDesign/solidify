@@ -16,7 +16,7 @@ Usage:    python scripts/make_3mf.py model.stl out.3mf [options]
   --move X Y Z        move it by (X, Y, Z) in the build transform
   --mirror            mirror it in x (a transform with a negative determinant)
   --objects N         place N copies of the object side by side (N > 1 makes a file
-                      that Solidify must refuse)
+                      of several objects: `solidify convert --objects` says what is written)
   --layout plain      one model file (default), the layout of Fusion and most tools
   --layout production the root model has only components that point, with the
                       production extension (`p:path`), into `3D/Objects/object_1.model`,

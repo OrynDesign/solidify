@@ -702,3 +702,211 @@ fn a_damaged_3mf_is_repaired_and_keeps_its_unit_and_its_notices() {
         verify(&StepFile::parse(&text));
     }
 }
+
+/// A bed of cubes: object 1 is "bracket" (part number "B-1"), object 2 is "gear", object 3 has no name.
+fn bed(build: &str) -> Vec<u8> {
+    let model = model_xml(
+        "",
+        "",
+        &format!(
+            r#"<object id="1" name="bracket" partnumber="B-1">{}</object>
+               <object id="2" name="gear &amp; wheel">{}</object>
+               <object id="3">{}</object>"#,
+            mesh_xml(&unit_cube()),
+            mesh_xml(&cube([5.0, 0.0, 0.0], 1.0, false)),
+            mesh_xml(&cube([0.0, 0.0, 0.0], 2.0, false)),
+        ),
+        build,
+    );
+    package_with(&model, &[])
+}
+
+#[test]
+fn the_items_of_a_build_are_objects_with_their_names_and_places() {
+    let found = parse_objects(&bed(
+        r#"<item objectid="2" transform="1 0 0 0 1 0 0 0 1 0 0 40"/>
+           <item objectid="1" partnumber="from the item"/>
+           <item objectid="3" transform="1 0 0 0 1 0 0 0 1 100 0 0"/>"#,
+    ))
+    .unwrap();
+    assert_eq!(found.unit, Some(LengthUnit::Millimetre));
+    assert!(found.warnings.is_empty());
+    let objects = &found.objects;
+    // The order of the build, not of the resources.
+    let names: Vec<_> = objects.iter().map(|o| o.name.as_deref()).collect();
+    assert_eq!(names, [Some("gear & wheel"), Some("bracket"), None]);
+    // The part number of an item wins over the one of its object.
+    let parts: Vec<_> = objects.iter().map(|o| o.part_number.as_deref()).collect();
+    assert_eq!(parts, [None, Some("from the item"), None]);
+    // Each object where the build puts it, whole and closed.
+    assert_eq!(
+        bounds(&objects[0].mesh),
+        ([5.0, 0.0, 40.0], [6.0, 1.0, 41.0])
+    );
+    assert_eq!(bounds(&objects[1].mesh), ([0.0; 3], [1.0; 3]));
+    assert_eq!(
+        bounds(&objects[2].mesh),
+        ([100.0, 0.0, 0.0], [102.0, 2.0, 2.0])
+    );
+    assert!(objects.iter().all(|o| analyze(&o.mesh).is_valid_solid()));
+}
+
+#[test]
+fn the_part_number_of_an_object_is_used_when_its_item_has_none() {
+    let found = parse_objects(&bed(r#"<item objectid="1"/><item objectid="3"/>"#)).unwrap();
+    assert_eq!(found.objects[0].part_number.as_deref(), Some("B-1"));
+}
+
+#[test]
+fn the_same_object_placed_twice_is_two_objects() {
+    let found = parse_objects(&two_cubes(
+        r#"<item objectid="1"/><item objectid="1" transform="1 0 0 0 1 0 0 0 1 9 0 0"/>"#,
+    ))
+    .unwrap();
+    assert_eq!(found.objects.len(), 2);
+    assert_eq!(bounds(&found.objects[0].mesh).0, [0.0; 3]);
+    assert_eq!(bounds(&found.objects[1].mesh).0, [9.0, 0.0, 0.0]);
+}
+
+#[test]
+fn an_assembly_is_one_object_of_several_shells_that_are_not_welded_together() {
+    // Two cubes that share a face: welded they would be one box with the face between them gone.
+    let model = model_xml(
+        "",
+        "",
+        &format!(
+            r#"<object id="1" name="two parts">{}</object>
+               <object id="2" name="assembly"><components>
+                 <component objectid="1"/>
+                 <component objectid="1" transform="1 0 0 0 1 0 0 0 1 1 0 0"/>
+               </components></object>"#,
+            mesh_xml(&unit_cube())
+        ),
+        r#"<item objectid="2" transform="1 0 0 0 1 0 0 0 1 0 0 10"/>"#,
+    );
+    let found = parse_objects(&package_with(&model, &[])).unwrap();
+    assert_eq!(found.objects.len(), 1);
+    let object = &found.objects[0];
+    // The name of the object the item places, not of its components.
+    assert_eq!(object.name.as_deref(), Some("assembly"));
+    assert_eq!(bounds(&object.mesh), ([0.0, 0.0, 10.0], [2.0, 1.0, 11.0]));
+    let report = analyze(&object.mesh);
+    assert_eq!((report.shells, report.triangles), (2, 24));
+    assert!(report.is_valid_solid(), "{report}");
+    // `parse` still counts what the build places: two meshes are two objects.
+    assert!(matches!(
+        parse(&package_with(&model, &[])),
+        Err(Error::SeveralObjects { found: 2, .. })
+    ));
+}
+
+#[test]
+fn an_object_with_no_triangles_is_left_out_with_a_notice() {
+    let empty = r#"<mesh><vertices><vertex x="0" y="0" z="0"/></vertices><triangles/></mesh>"#;
+    let model = model_xml(
+        "",
+        "",
+        &format!(
+            r#"<object id="1">{}</object><object id="2">{empty}</object>
+               <object id="3" type="support">{}</object>"#,
+            mesh_xml(&unit_cube()),
+            mesh_xml(&unit_cube())
+        ),
+        r#"<item objectid="1"/><item objectid="2"/><item objectid="3"/>"#,
+    );
+    let found = parse_objects(&package_with(&model, &[])).unwrap();
+    assert_eq!(found.objects.len(), 1);
+    assert_eq!(
+        found.warnings,
+        [Warning::SkippedObjects(1), Warning::EmptyObjects(1)]
+    );
+    // Only empty objects: the same refusal as for an empty file.
+    let only = model_xml(
+        "",
+        "",
+        &format!(r#"<object id="2">{empty}</object>"#),
+        r#"<item objectid="2"/>"#,
+    );
+    let error = parse_objects(&package_with(&only, &[]))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("no triangles"), "{error}");
+}
+
+#[test]
+fn a_file_of_one_object_reads_the_same_whichever_way_it_is_read() {
+    let mirrored = r#" transform="-1 0 0 0 1 0 0 0 1 3 0 0""#;
+    let far = r#" transform="1 0 0 0 1 0 0 0 1 16777216 -450 300""#;
+    let turned = r#" transform="0 1 0 -1 0 0 0 0 1 5 6 7""#;
+    let mut packages = vec![production_package("millimeter")];
+    for attributes in ["", mirrored, far, turned] {
+        packages.push(cube_package("inch", attributes));
+    }
+    for package in packages {
+        let alone = parse(&package).unwrap();
+        let found = parse_objects(&package).unwrap();
+        assert_eq!(found.objects.len(), 1);
+        assert_eq!(found.objects[0].mesh, alone.mesh);
+        assert_eq!((found.unit, &found.warnings), (alone.unit, &alone.warnings));
+    }
+}
+
+#[test]
+fn no_more_than_the_limit_of_objects_are_read() {
+    let items = r#"<item objectid="1"/>"#.repeat(crate::objects::MAX_OBJECTS + 1);
+    let error = parse_objects(&cube_package_with_build(&items))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("1001 objects") && error.contains("at most 1000"),
+        "{error}"
+    );
+    let items = r#"<item objectid="1"/>"#.repeat(crate::objects::MAX_OBJECTS);
+    assert_eq!(
+        parse_objects(&cube_package_with_build(&items))
+            .unwrap()
+            .objects
+            .len(),
+        crate::objects::MAX_OBJECTS
+    );
+}
+
+fn cube_package_with_build(build: &str) -> Vec<u8> {
+    let resources = format!(r#"<object id="1">{}</object>"#, mesh_xml(&unit_cube()));
+    package_with(&model_xml("", "", &resources, build), &[])
+}
+
+#[test]
+fn load_objects_gives_each_object_its_place_in_the_file() {
+    use crate::{ObjectInfo, load_objects};
+    let file = TempFile::new(
+        "bed.3mf",
+        &bed(r#"<item objectid="2"/><item objectid="3"/>"#),
+    );
+    let read = load_objects(file.path()).unwrap();
+    assert_eq!(read.objects.len(), 2);
+    let info: Vec<_> = read
+        .objects
+        .iter()
+        .map(|m| m.object.clone().unwrap())
+        .collect();
+    assert_eq!(
+        info[0],
+        ObjectInfo {
+            number: 1,
+            count: 2,
+            name: Some("gear & wheel".into()),
+            part_number: None
+        }
+    );
+    assert_eq!((info[1].number, info[1].name.as_deref()), (2, None));
+    for model in &read.objects {
+        assert_eq!(model.declared_unit, Some(LengthUnit::Millimetre));
+        assert!(model.report.is_valid_solid() && model.warnings.is_empty());
+    }
+    // `load` still refuses what holds several.
+    assert!(matches!(
+        crate::load(file.path()),
+        Err(Error::SeveralObjects { found: 2, .. })
+    ));
+}

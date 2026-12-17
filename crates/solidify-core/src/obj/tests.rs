@@ -488,3 +488,129 @@ fn quads_of_a_damaged_obj_are_repaired_too() {
     assert!(export_blockers(&done.model).is_empty());
     assert!((done.model.report.signed_volume - 1.0).abs() < 1e-9);
 }
+
+/// The unit cube twice as two objects of one vertex pool: the second shares four corners (a face)
+/// with the first, and has a name with a blank in it.
+fn two_touching_cubes() -> String {
+    let mut text = String::from("o first\n");
+    for (x, y, z) in [
+        (0, 0, 0),
+        (1, 0, 0),
+        (1, 1, 0),
+        (0, 1, 0),
+        (0, 0, 1),
+        (1, 0, 1),
+        (1, 1, 1),
+        (0, 1, 1),
+        (2, 0, 0),
+        (2, 1, 0),
+        (2, 0, 1),
+        (2, 1, 1),
+    ] {
+        text += &format!("v {x} {y} {z}\n");
+    }
+    // The first cube, then the second on the face x = 1 (vertices 2, 3, 6, 7).
+    for face in [
+        "1 4 3 2", "5 6 7 8", "1 2 6 5", "4 8 7 3", "1 5 8 4", "2 3 7 6",
+    ] {
+        text += &format!("f {face}\n");
+    }
+    text += "o Left Arm # a comment\n";
+    for face in [
+        "2 3 10 9",
+        "6 11 12 7",
+        "2 9 11 6",
+        "3 7 12 10",
+        "2 6 7 3",
+        "9 10 12 11",
+    ] {
+        text += &format!("f {face}\n");
+    }
+    text
+}
+
+#[test]
+fn the_objects_of_a_file_come_with_their_names_and_are_not_welded_together() {
+    let found = parse_objects(two_touching_cubes().as_bytes()).unwrap();
+    assert_eq!(found.unit, None);
+    assert!(found.warnings.is_empty());
+    let names: Vec<_> = found.objects.iter().map(|o| o.name.as_deref()).collect();
+    assert_eq!(names, [Some("first"), Some("Left Arm")]);
+    // Each object has the corners of its own: the face they share is two faces, not none.
+    for object in &found.objects {
+        assert_eq!(object.mesh.vertex_count(), 8, "{:?}", object.name);
+        assert!(analyze(&object.mesh).is_valid_solid());
+    }
+    // And `parse` refuses the same file with the number it holds.
+    assert!(matches!(
+        parse(two_touching_cubes().as_bytes()),
+        Err(Error::SeveralObjects { found: 2, .. })
+    ));
+}
+
+#[test]
+fn faces_before_the_first_object_are_an_object_without_a_name_and_an_empty_one_is_nothing() {
+    let text = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\no named\no empty\no named too\nf 1 3 2\n";
+    let found = parse_objects(text.as_bytes()).unwrap();
+    let names: Vec<_> = found.objects.iter().map(|o| o.name.as_deref()).collect();
+    assert_eq!(names, [None, Some("named too")]);
+    assert!(matches!(
+        parse_objects(b"o only a name\n"),
+        Err(Error::InvalidFile { .. })
+    ));
+}
+
+#[test]
+fn a_file_of_one_object_reads_the_same_whichever_way_it_is_read() {
+    for text in [
+        CUBE.to_string(),
+        format!("o cube\n{CUBE}"),
+        scaled_cube("2.5"),
+    ] {
+        let alone = parse(text.as_bytes()).unwrap();
+        let found = parse_objects(text.as_bytes()).unwrap();
+        assert_eq!(found.objects.len(), 1);
+        assert_eq!(found.objects[0].mesh, alone.mesh);
+    }
+}
+
+#[test]
+fn blocks_that_are_no_solid_alone_but_one_together_are_one_object() {
+    use crate::testutil::boxes;
+    // A box that is a solid alone, then a cube whose top is a block of its own: five faces and one.
+    let mut text = boxes(&[(Some("other"), [5.0, 0.0, 0.0], [1.0, 1.0, 1.0])]);
+    for (x, y, z) in [
+        (0, 0, 0),
+        (1, 0, 0),
+        (1, 1, 0),
+        (0, 1, 0),
+        (0, 0, 1),
+        (1, 0, 1),
+        (1, 1, 1),
+        (0, 1, 1),
+    ] {
+        text += &format!("v {x} {y} {z}\n");
+    }
+    text += "o body\nf 9 12 11 10\nf 9 10 14 13\nf 12 16 15 11\nf 9 13 16 12\nf 10 11 15 14\no lid\nf 13 14 15 16\n";
+    let found = parse_objects(text.as_bytes()).unwrap();
+    let names: Vec<_> = found.objects.iter().map(|o| o.name.as_deref()).collect();
+    assert_eq!(names, [Some("other"), Some("body")]);
+    for object in &found.objects {
+        assert_eq!(object.mesh.triangle_count(), 12);
+        assert!(analyze(&object.mesh).is_valid_solid(), "{:?}", object.name);
+    }
+    // Blocks that do not close together stay what they are: a cube's top and a stray triangle.
+    let open = text.replace("o lid\nf 13 14 15 16\n", "o lid\nf 13 14 15\n");
+    let found = parse_objects(open.as_bytes()).unwrap();
+    assert_eq!(found.objects.len(), 3);
+    // And a file of solids is read as the blocks it has.
+    let two = parse_objects(
+        boxes(&[
+            (Some("a"), [0.0; 3], [1.0; 3]),
+            (Some("b"), [3.0, 0.0, 0.0], [1.0; 3]),
+        ])
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(two.objects.len(), 2);
+}

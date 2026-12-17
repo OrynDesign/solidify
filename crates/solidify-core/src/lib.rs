@@ -33,6 +33,7 @@ mod nesting;
 pub mod nurbs;
 mod nurbs_faces;
 pub mod obj;
+pub mod objects;
 mod planar;
 pub mod ply;
 mod polygon;
@@ -58,8 +59,8 @@ pub mod zipwrite;
 mod testutil;
 
 pub use convert::{
-    ExportOptions, ExportReport, FaceMode, LoadedModel, export, export_with, export_with_fit, load,
-    load_as, remove_unfinished_temporary_files,
+    ExportOptions, ExportReport, FaceMode, LoadedModel, export, export_together, export_with,
+    export_with_fit, load, load_as, remove_unfinished_temporary_files,
 };
 pub use error::{Error, Result};
 pub use format::{InputFormat, OutputFormat, format_distance, human_size};
@@ -67,6 +68,7 @@ pub use inspect::{Analysis, FaceKind, analyse, analyse_for_nurbs, analyse_with_f
 pub use mesh::{Mesh, MeshBuilder};
 pub use nurbs_faces::NurbsReport;
 pub use obj::ParsedObj;
+pub use objects::{ObjectFile, ObjectInfo, Objects, load_objects, load_objects_as};
 pub use ply::ParsedPly;
 pub use repair::{Repaired, Repairs, repair};
 pub use solid::{Blocker, Solid, blockers as export_blockers, prepare};

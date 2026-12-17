@@ -28,4 +28,6 @@ pub(crate) mod testkit;
 mod void_tests;
 
 pub use writer::{Compact, StepOptions, StepStats, write_step};
-pub(crate) use writer::{MIN_UNCERTAINTY, UNCERTAINTY_MARGIN, edge_mismatch, write_brep};
+pub(crate) use writer::{
+    MIN_UNCERTAINTY, UNCERTAINTY_MARGIN, edge_mismatch, write_brep, write_breps,
+};

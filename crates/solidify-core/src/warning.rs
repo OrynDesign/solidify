@@ -47,6 +47,15 @@ pub enum Warning {
     /// This many objects of the file are not part of the model (supports, surfaces,
     /// helper objects) and were left out.
     SkippedObjects(usize),
+    /// This many objects of the file hold no triangles and were left out.
+    EmptyObjects(usize),
+    /// The objects of the file were written together, as solids of one file.
+    ObjectsTogether {
+        /// Objects of the file that were written.
+        objects: usize,
+        /// Solids they make in the file (an object may hold several).
+        solids: usize,
+    },
 }
 
 impl fmt::Display for Warning {
@@ -87,6 +96,13 @@ impl fmt::Display for Warning {
             Warning::SkippedObjects(n) => write!(
                 f,
                 "objects that are not part of the model (supports, surfaces, helpers) were left out: {n}"
+            ),
+            Warning::EmptyObjects(n) => {
+                write!(f, "objects that hold no triangles were left out: {n}")
+            }
+            Warning::ObjectsTogether { objects, solids } => write!(
+                f,
+                "{objects} objects were written together as {solids} solids in one file"
             ),
         }
     }

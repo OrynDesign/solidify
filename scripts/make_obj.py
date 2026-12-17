@@ -25,7 +25,8 @@ Usage:    python scripts/make_obj.py model.stl out.obj [options]
   --crlf          end the lines with CR LF
   --continuation  break each face line over two lines with a backslash
   --objects N     write N objects (`o`), each a copy of the part side by side (N > 1
-                  makes a file that Solidify must refuse)
+                  makes a file of several objects: `solidify convert --objects` says
+                  what is written)
 
 Then:     solidify convert out.obj
           python scripts/verify_step.py model.stl out.step      (same units, same size)

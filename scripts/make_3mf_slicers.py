@@ -25,7 +25,8 @@ Without `--stl` the part is a small L-shaped bracket (one closed shell, 20 trian
 origin, and the item says where it stands: so does this script). `--check` writes the packages
 in OUT_DIR, runs `info` on each one and compares what it prints with what each case promises:
 "read" (the part comes out whole, with its bounding box), "read, notice" (read, with a word about
-what was left out), or "refuse" (an error that names the cause). Exit status 1 if any differs.
+what was left out), "objects" (several objects, each the part, listed by `info`), "shells" (one object of
+several shells) or "refuse" (an error that names the cause). Exit status 1 if any differs.
 
 Cases (see `CASES`):
   bambu                the layout of the real Bambu Studio file: everything in 3D/3dmodel.model, the
@@ -36,16 +37,16 @@ Cases (see `CASES`):
                        OrcaSlicer write it
   bambu-modifier       an object with a second part of the kind `modifier_part` (left out)
   bambu-negative       an object with a `negative_part` (a cut the slicer applies: refused)
-  bambu-copies         two items in the build (two copies, or two plates): refused with their number
+  bambu-copies         two items in the build (two copies, or two plates): two objects
   bambu-unprintable    a second item with printable="0" (left out)
   prusa                PrusaSlicer: one mesh, Slic3r_PE*.config, `slic3rpe:` metadata
   prusa-modifier       a volume of the kind ParameterModifier in the same mesh (left out)
   prusa-negative       a NegativeVolume in the same mesh (refused)
-  prusa-instances      two instances of the object: two items (refused with their number)
+  prusa-instances      two instances of the object: two items (two objects)
   cura                 Cura: the mesh in its own Y-up frame and a rotation to Z-up in the item
   mirrored             a build transform with a negative determinant (the winding is turned back)
   nested               components of components, one level of them mirrored
-  reused               one mesh used by two components of one object (two placed meshes: refused)
+  reused               one mesh used by two components of one object (one object of two shells)
 
 Not checked against a real file: every case but `bambu` (the exporters' code and documentation were
 read, no real 3MF of them was). The slicers' own settings files are written with a few keys only.
@@ -536,9 +537,9 @@ def plain_files(part, resources, build):
 
 
 class Case:
-    """`result` is "read", "read, notice" or "refuse"; `placed` is the transform that stands the
-    part where the build puts it (a mirror among them); `message` is a word that the refusal
-    must contain."""
+    """`result` is "read", "read, notice", "objects", "shells" or "refuse"; `placed` is the transform
+    that stands the part where the build puts it (a mirror among them); `message` is a word that the
+    refusal must contain, or the number of objects of an "objects" case."""
 
     def __init__(self, name, files, placed_by, result, message=None, note=None):
         self.name = name
@@ -578,8 +579,8 @@ def make_cases(part):
         "bambu-copies",
         bambu_files(part, items=[(2, STAND), (2, copy)]),
         STAND,
-        "refuse",
-        message="2 objects",
+        "objects",
+        message="2",
     )
     cases["bambu-unprintable"] = Case(
         "bambu-unprintable",
@@ -604,7 +605,7 @@ def make_cases(part):
         message="negative",
     )
     cases["prusa-instances"] = Case(
-        "prusa-instances", prusa_files(part, items=[STAND, copy]), STAND, "refuse", message="2 objects"
+        "prusa-instances", prusa_files(part, items=[STAND, copy]), STAND, "objects", message="2"
     )
     # Written y-up and turned back by the item, the part stands where it was built, moved by the
     # translation of the item.
@@ -648,8 +649,7 @@ def make_cases(part):
         "reused",
         plain_files(part, resources, '  <item objectid="2"/>\n'),
         IDENTITY,
-        "refuse",
-        message="2 objects",
+        "shells",
     )
     return cases
 
@@ -692,6 +692,27 @@ def check(binary, out_dir, cases, part):
                 problems.append("it was read, a refusal was expected")
             if case.message and case.message not in out:
                 problems.append(f"the message lacks {case.message!r}")
+        elif case.result == "objects":
+            count = int(case.message)
+            want = expected_extent(case, part)
+            boxes = re.findall(r"Bounding box\s*:\s*(\S+) x (\S+) x (\S+)", out)
+            if run.returncode != 0:
+                problems.append("it was refused: " + out.strip().splitlines()[-1][:120])
+            elif f"Object        : {count} of {count}" not in out:
+                problems.append(f"it does not list {count} objects")
+            elif len(boxes) != count or any(
+                abs(float(a) - b) > 1e-3 for box_ in boxes for a, b in zip(box_, want)
+            ):
+                problems.append(f"bounding boxes {boxes}, expected {count} of {want}")
+            elif out.count("Verdict: valid closed solid.") != count:
+                problems.append("an object is not a valid closed solid")
+        elif case.result == "shells":
+            if run.returncode != 0:
+                problems.append("it was refused: " + out.strip().splitlines()[-1][:120])
+            elif "Object        :" in out or "Shells        : 2" not in out:
+                problems.append("it is not one object of two shells")
+            elif f"Triangles     : {2 * len(part)}" not in out or "Verdict: valid closed solid." not in out:
+                problems.append("it is not a valid closed solid of two parts")
         else:
             if run.returncode != 0:
                 problems.append("it was refused: " + out.strip().splitlines()[-1][:120])

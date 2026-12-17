@@ -15,10 +15,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
+use crate::brep::Brep;
 use crate::obj;
+use crate::objects::{ObjectInfo, object_label, solid_names};
 use crate::ply;
-use crate::solid::prepare;
-use crate::step::{Compact, StepOptions, StepStats, write_step};
+use crate::solid::{Blocker, prepare};
+use crate::step::{Compact, StepOptions, StepStats, write_breps, write_step};
 use crate::stl::{self, StlKind};
 use crate::threemf;
 use crate::unit::LengthUnit;
@@ -43,11 +45,20 @@ pub struct LoadedModel {
     pub report: MeshReport,
     /// Non-fatal oddities found while reading.
     pub warnings: Vec<Warning>,
+    /// Which object of its file this is, when the file holds several (see
+    /// [`load_objects`](crate::load_objects)); `None` for a file of one object, and from
+    /// [`load`].
+    pub object: Option<ObjectInfo>,
 }
 
 /// Reads and validates `path`, choosing the format from its extension.
 pub fn load(path: &Path) -> Result<LoadedModel> {
-    let format = InputFormat::from_path(path).ok_or_else(|| {
+    load_as(path, format_of(path)?)
+}
+
+/// The format `path` is read as, from its extension.
+pub(crate) fn format_of(path: &Path) -> Result<InputFormat> {
+    InputFormat::from_path(path).ok_or_else(|| {
         let ext = path.extension().map_or_else(
             || "no extension".into(),
             |e| format!("`.{}`", e.to_string_lossy()),
@@ -60,26 +71,13 @@ pub fn load(path: &Path) -> Result<LoadedModel> {
                 .collect::<Vec<_>>()
                 .join(", ")
         ))
-    })?;
-    load_as(path, format)
+    })
 }
 
 /// Reads and validates `path` as the given `format`, ignoring its extension.
 pub fn load_as(path: &Path, format: InputFormat) -> Result<LoadedModel> {
     match format {
-        InputFormat::Stl => {
-            let parsed = stl::read_file(path)?;
-            let report = analyze(&parsed.mesh);
-            Ok(LoadedModel {
-                path: path.to_path_buf(),
-                format,
-                stl_kind: Some(parsed.kind),
-                declared_unit: None,
-                mesh: parsed.mesh,
-                report,
-                warnings: parsed.warnings,
-            })
-        }
+        InputFormat::Stl => Ok(from_stl(path, stl::read_file(path)?)),
         InputFormat::ThreeMf => {
             let parsed = threemf::read_file(path)?;
             let report = analyze(&parsed.mesh);
@@ -91,6 +89,7 @@ pub fn load_as(path: &Path, format: InputFormat) -> Result<LoadedModel> {
                 mesh: parsed.mesh,
                 report,
                 warnings: parsed.warnings,
+                object: None,
             })
         }
         InputFormat::Obj => {
@@ -104,6 +103,7 @@ pub fn load_as(path: &Path, format: InputFormat) -> Result<LoadedModel> {
                 mesh: parsed.mesh,
                 report,
                 warnings: parsed.warnings,
+                object: None,
             })
         }
         InputFormat::Ply => {
@@ -117,8 +117,24 @@ pub fn load_as(path: &Path, format: InputFormat) -> Result<LoadedModel> {
                 mesh: parsed.mesh,
                 report,
                 warnings: parsed.warnings,
+                object: None,
             })
         }
+    }
+}
+
+/// The model of an STL read from `path`, checked.
+pub(crate) fn from_stl(path: &Path, parsed: stl::ParsedStl) -> LoadedModel {
+    let report = analyze(&parsed.mesh);
+    LoadedModel {
+        path: path.to_path_buf(),
+        format: InputFormat::Stl,
+        stl_kind: Some(parsed.kind),
+        declared_unit: None,
+        mesh: parsed.mesh,
+        report,
+        warnings: parsed.warnings,
+        object: None,
     }
 }
 
@@ -280,9 +296,101 @@ fn export_step(
     check_output(&model.path, output, options)?;
     let solid = prepare(model)?;
     let warnings = solid_warnings(solid.flipped, solid.dropped_triangles);
-    let mut step_options = step_options(&part_name(&model.path), output, options, faces);
+    let mut step_options = step_options(&product_name(model), output, options, faces);
     step_options.fit = fit;
     let stats = write_atomically(output, |writer| write_step(&solid, &step_options, writer))?;
+    Ok(report_of(&stats, output, warnings))
+}
+
+/// Writes the objects of one file, `models` (see [`load_objects`](crate::load_objects)), to `output`
+/// as the solids of ONE file: one product named like the file, a solid for each object (or for
+/// each of its shells) under the name of the object, each at the place the file puts it. Every
+/// object is prepared, recognised and aligned on its own, as it is when alone, and only the writer
+/// joins them, so what an object becomes does not depend on its neighbours; the file declares the
+/// uncertainty that its worst object needs. All or nothing: when any object cannot be a solid
+/// the error names each of them (`Error::Unsuitable`) and nothing is written. With one model it
+/// is [`export_with_fit`], byte for byte.
+///
+/// # Errors
+/// As [`export`], with the objects that cannot be solids named. Panics if `models` is empty.
+pub fn export_together(
+    models: &[LoadedModel],
+    format: OutputFormat,
+    output: &Path,
+    options: &ExportOptions,
+    faces: FaceMode,
+    fit: bool,
+) -> Result<ExportReport> {
+    let [first, ..] = models else {
+        panic!("export_together needs at least one object");
+    };
+    if let [only] = models {
+        return export_with_fit(only, format, output, options, faces, fit);
+    }
+    match format {
+        OutputFormat::Step => {
+            check_output(&first.path, output, options)?;
+            let (merge, cylinders, align) = recognition(faces);
+            let (mut breps, mut warnings, mut refused) = (Vec::new(), Vec::new(), Vec::new());
+            let mut labels = Vec::new();
+            for model in models {
+                let name = product_name(model);
+                match prepare(model) {
+                    Ok(solid) => {
+                        for warning in solid_warnings(solid.flipped, solid.dropped_triangles) {
+                            if !warnings.contains(&warning) {
+                                warnings.push(warning);
+                            }
+                        }
+                        match solid.placed_brep_chords(merge, cylinders, align, true, fit) {
+                            Ok(brep) => {
+                                breps.push(brep);
+                                let own = model.object.as_ref().is_some_and(|o| o.name.is_some());
+                                labels.push((name, own));
+                            }
+                            Err(reason) => {
+                                refused.push(Blocker::Topology(format!("{name}: {reason}")))
+                            }
+                        }
+                    }
+                    Err(Error::Unsuitable(blockers)) => refused.extend(
+                        blockers
+                            .iter()
+                            .map(|b| Blocker::Topology(format!("{name}: {b}"))),
+                    ),
+                    Err(other) => return Err(other),
+                }
+            }
+            if !refused.is_empty() {
+                return Err(Error::Unsuitable(refused));
+            }
+            let names = solid_names(labels);
+            let parts: Vec<_> = breps
+                .iter()
+                .zip(&names)
+                .map(|(brep, name)| (brep, name.as_str()))
+                .collect();
+            write_together(&parts, &first.path, output, options, faces, warnings)
+        }
+    }
+}
+
+/// Writes the B-reps of the objects of one file, each with the name of its solids, as the one file
+/// `output`; the product is named like `path`, the file of the objects.
+pub(crate) fn write_together(
+    parts: &[(&Brep, &str)],
+    path: &Path,
+    output: &Path,
+    options: &ExportOptions,
+    faces: FaceMode,
+    mut warnings: Vec<Warning>,
+) -> Result<ExportReport> {
+    let step = step_options(&part_name(path), output, options, faces);
+    let stats = write_atomically(output, |writer| write_breps(parts, &step, writer))?;
+    warnings.push(Warning::ObjectsTogether {
+        objects: parts.len(),
+        solids: stats.solids,
+    });
     Ok(report_of(&stats, output, warnings))
 }
 
@@ -368,6 +476,15 @@ pub(crate) fn part_name(model: &Path) -> String {
         .map(|s| s.to_string_lossy().into_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "part".into())
+}
+
+/// The name of the product of the STEP file of `model`: the file's name for a file of one object,
+/// the object's own name (else `<file>-<number>`) for one of several.
+pub(crate) fn product_name(model: &LoadedModel) -> String {
+    match &model.object {
+        Some(info) => object_label(&model.path, info),
+        None => part_name(&model.path),
+    }
 }
 
 /// What recognition a [`FaceMode`] asks for: whether to merge planes, to find the curved

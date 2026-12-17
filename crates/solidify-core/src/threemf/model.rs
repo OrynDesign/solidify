@@ -9,8 +9,8 @@
 //! millions of triangles needs memory for its numbers and nothing else. The
 //! reader keeps only what a conversion needs: the unit, the objects (a mesh, or
 //! components that place other objects) and the items of the build. Colours,
-//! materials, names, metadata, thumbnails and the elements of extensions that
-//! are not required are read past.
+//! materials, metadata, thumbnails and the elements of extensions that
+//! are not required are read past; the names and part numbers of the objects are kept.
 //!
 //! Hostile input is expected: DOCTYPE declarations are refused (nothing is ever
 //! expanded), nesting and element size are limited, and the number of vertices
@@ -23,6 +23,7 @@ use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
+use crate::objects::kept_name;
 use crate::{Error, InputFormat, LengthUnit, Result};
 
 /// The most vertices of all the parts of a package together.
@@ -116,6 +117,9 @@ pub(super) struct Object {
     /// Whether it is of type `model`, the only kind that is part of the result.
     pub is_model: bool,
     pub content: Content,
+    /// The `name` and the `partnumber` of the object, when it has them.
+    pub name: Option<String>,
+    pub partnumber: Option<String>,
 }
 
 /// An entry of `<build>`: an object placed in the world.
@@ -127,6 +131,8 @@ pub(super) struct Item {
     /// Whether the item is meant to be printed: the `printable` attribute, which is true when
     /// it is not there. A slicer marks what it keeps on the plate but does not print as `0`.
     pub printable: bool,
+    /// The `partnumber` of the item, when it has one.
+    pub partnumber: Option<String>,
 }
 
 /// What was read from one model part.
@@ -383,11 +389,14 @@ pub(super) fn read_part<R: BufRead>(source: R, budget: &mut Budget) -> Result<Pa
                     Some(Scope::Resources) if name == b"object" => {
                         let mut id = None;
                         let mut is_model = true;
+                        let (mut name, mut partnumber) = (None, None);
                         for attribute in e.attributes().with_checks(false) {
                             let attribute = attribute.map_err(xml_error)?;
                             match attribute.key.as_ref() {
                                 b"id" => id = Some(index(&attribute.value)?),
                                 b"type" => is_model = attribute.value.as_ref() == b"model",
+                                b"name" => name = kept_name(&value_of(&attribute)?),
+                                b"partnumber" => partnumber = kept_name(&value_of(&attribute)?),
                                 _ => {}
                             }
                         }
@@ -400,6 +409,8 @@ pub(super) fn read_part<R: BufRead>(source: R, budget: &mut Budget) -> Result<Pa
                             Object {
                                 is_model,
                                 content: Content::Nothing,
+                                name,
+                                partnumber,
                             },
                         ));
                         Scope::Object
@@ -491,6 +502,7 @@ pub(super) fn read_part<R: BufRead>(source: R, budget: &mut Budget) -> Result<Pa
                     Some(Scope::Build) if name == b"item" => {
                         let (mut object, mut path, mut placed) = (None, None, IDENTITY);
                         let mut printable = true;
+                        let mut partnumber = None;
                         for attribute in e.attributes().with_checks(false) {
                             let attribute = attribute.map_err(xml_error)?;
                             let key = attribute.key.as_ref();
@@ -500,6 +512,8 @@ pub(super) fn read_part<R: BufRead>(source: R, budget: &mut Budget) -> Result<Pa
                                 placed = transform(&attribute.value)?;
                             } else if key == b"printable" {
                                 printable = !is_false(&attribute.value);
+                            } else if key == b"partnumber" {
+                                partnumber = kept_name(&value_of(&attribute)?);
                             } else if is_path(key, &production) {
                                 path = Some(path_of(&attribute)?);
                             }
@@ -511,6 +525,7 @@ pub(super) fn read_part<R: BufRead>(source: R, budget: &mut Budget) -> Result<Pa
                             path,
                             transform: placed,
                             printable,
+                            partnumber,
                         });
                         Scope::Other
                     }

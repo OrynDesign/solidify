@@ -167,6 +167,9 @@ impl Lang {
             Warning::TriangleCountFromSize { declared, found } => {
                 self.tf(Msg::WarnCountFromSize, &[declared, found])
             }
+            // The window converts files of one object (it does not ask for several), so these
+            // cannot come up: the library's own words will do.
+            Warning::EmptyObjects(_) | Warning::ObjectsTogether { .. } => warning.to_string(),
         }
     }
 

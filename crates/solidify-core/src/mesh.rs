@@ -59,6 +59,17 @@ impl Mesh {
             self.vertices[c as usize],
         ]
     }
+
+    /// Adds the triangles of `other` after those of this mesh, with vertices of their own: nothing is
+    /// welded across the two, so shells that touch stay two shells. The resolution and the offset stay
+    /// those of this mesh (the caller puts both meshes in one frame).
+    pub(crate) fn append(&mut self, other: Mesh) {
+        let base =
+            u32::try_from(self.vertices.len()).expect("mesh has more than u32::MAX vertices");
+        self.vertices.extend(other.vertices);
+        self.triangles
+            .extend(other.triangles.into_iter().map(|t| t.map(|i| i + base)));
+    }
 }
 
 /// Builds a [`Mesh`] triangle by triangle, welding identical vertices.
@@ -218,6 +229,19 @@ mod tests {
         let mesh = b.finish();
         assert_eq!(mesh.vertex_count(), 8);
         assert_eq!(mesh.triangle_count(), 12);
+    }
+
+    #[test]
+    fn appended_meshes_keep_their_vertices_apart() {
+        let mut first = MeshBuilder::new();
+        first.push_triangle([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+        let mut second = MeshBuilder::new();
+        second.push_triangle([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]);
+        let mut mesh = first.finish();
+        mesh.append(second.finish());
+        // The corners that the two share by position are not welded.
+        assert_eq!((mesh.vertex_count(), mesh.triangle_count()), (6, 2));
+        assert_eq!(mesh.triangles[1], [3, 4, 5]);
     }
 
     #[test]

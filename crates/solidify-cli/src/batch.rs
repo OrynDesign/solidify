@@ -38,6 +38,9 @@ pub struct Settings {
     pub report_dir: Option<PathBuf>,
     /// The face reports are CSV, not JSON.
     pub report_csv: bool,
+    /// A file of several objects gives a file for each object (`--objects separate`), not one
+    /// file with all of them as solids.
+    pub separate: bool,
 }
 
 impl Settings {
@@ -249,6 +252,30 @@ pub fn run(inputs: &[PathBuf], settings: &Settings, options: &Options) -> Result
 /// The line about a model that has ended.
 fn progress(result: &FileResult) -> String {
     let name = result.input.display();
+    if !result.parts.is_empty() {
+        let ended: Vec<String> = [
+            Verdict::Converted,
+            Verdict::Exists,
+            Verdict::Refused,
+            Verdict::Failed,
+            Verdict::Cancelled,
+        ]
+        .into_iter()
+        .filter_map(|verdict| {
+            let n = result
+                .parts
+                .iter()
+                .filter(|p| p.verdict() == verdict)
+                .count();
+            (n > 0).then(|| format!("{n} {}", verdict.label()))
+        })
+        .collect();
+        return format!(
+            "{name}: {} objects: {}",
+            result.parts.len(),
+            ended.join(", ")
+        );
+    }
     match (result.verdict(), &result.report) {
         (Verdict::Converted, Some(report)) => {
             let face_report = result
@@ -266,13 +293,17 @@ fn progress(result: &FileResult) -> String {
     }
 }
 
-/// The notices of every model that has any, one per line, under the name of the model: what
-/// was repaired, and that a unit that was asked for was not used.
+/// The notices of every model that has any, one per line, under the name of the model (and of the
+/// object, for a file written as a file each): what was repaired, how many objects were written,
+/// and that a unit that was asked for was not used.
 fn notices(results: &[FileResult]) -> String {
     let mut out = String::new();
-    for result in results {
-        for notice in result.notices() {
-            let _ = writeln!(out, "  {}: {notice}", result.input.display());
+    for row in results
+        .iter()
+        .flat_map(|r| std::iter::once(r).chain(&r.parts))
+    {
+        for notice in row.notices() {
+            let _ = writeln!(out, "  {}: {notice}", row.label());
         }
     }
     out
@@ -281,8 +312,14 @@ fn notices(results: &[FileResult]) -> String {
 /// The line about the face reports: how many were written and where, and that a model
 /// that was not converted has none.
 pub fn reports_line(results: &[FileResult], dir: &Path) -> String {
-    let written = results.iter().filter(|r| r.face_report.is_some()).count();
-    let without = results.len() - written;
+    let rows: Vec<&FileResult> = results.iter().flat_map(FileResult::rows).collect();
+    let written = rows.iter().filter(|r| r.face_report.is_some()).count();
+    // A file of several objects written together is converted and has no report: its notice says so.
+    let together = rows
+        .iter()
+        .filter(|r| r.face_report.is_none() && r.objects > 0 && r.verdict() == Verdict::Converted)
+        .count();
+    let without = rows.len() - written - together;
     let mut line = format!("Face reports: {written} written in {}", dir.display());
     if without > 0 {
         let _ = write!(
@@ -292,16 +329,25 @@ pub fn reports_line(results: &[FileResult], dir: &Path) -> String {
             if without == 1 { "was" } else { "were" }
         );
     }
+    if together > 0 {
+        let _ = write!(
+            line,
+            "; none for the {together} file{} of several objects written together",
+            if together == 1 { "" } else { "s" }
+        );
+    }
     line.push('.');
     line
 }
 
-/// "Batch: 3 files: 1 converted, 1 refused, 1 skipped (result exists)."
+/// "Batch: 3 files: 1 converted, 1 refused, 1 skipped (result exists)." A file of several
+/// objects written as a file each is told with its results: "Batch: 2 files (4 results): ...".
 pub fn totals_line(totals: &Totals) -> String {
     let files = totals.files();
     let mut parts = Vec::new();
     for (count, what) in [
         (totals.converted, "converted"),
+        (totals.partial, "partial (some objects not written)"),
         (totals.refused, "refused"),
         (totals.failed, "failed"),
         (totals.exists, "skipped (result exists)"),
@@ -311,8 +357,13 @@ pub fn totals_line(totals: &Totals) -> String {
             parts.push(format!("{count} {what}"));
         }
     }
+    let results = if totals.results <= files {
+        String::new()
+    } else {
+        format!(" ({} results)", totals.results)
+    };
     format!(
-        "Batch: {files} file{}: {}.",
+        "Batch: {files} file{}{results}: {}.",
         if files == 1 { "" } else { "s" },
         parts.join(", ")
     )
@@ -330,20 +381,22 @@ fn shorten(name: &str) -> String {
     format!("...{tail}")
 }
 
-/// The table of results: a row per model, in the order that was asked for.
+/// The table of results: a row per result, in the order that was asked for. A table that has a file
+/// of several objects has the column `Object` too: the name of the object, or `all N` for the
+/// result of the objects written together.
 pub fn table(results: &[FileResult]) -> String {
-    const HEADER: [&str; 7] = [
-        "File",
-        "Result",
-        "Faces",
-        "Loose",
-        "Deviation",
-        "Time",
-        "Reason",
-    ];
+    let rows_of: Vec<&FileResult> = results.iter().flat_map(FileResult::rows).collect();
+    let with_objects = rows_of.iter().any(|r| r.objects > 0);
+    let mut header = vec!["File"];
     // Numbers are lined up on the right, words on the left.
-    const RIGHT: [bool; 7] = [false, false, true, true, false, true, false];
-    let rows: Vec<[String; 7]> = results
+    let mut right = vec![false];
+    if with_objects {
+        header.push("Object");
+        right.push(false);
+    }
+    header.extend(["Result", "Faces", "Loose", "Deviation", "Time", "Reason"]);
+    right.extend([false, true, true, false, true, false]);
+    let rows: Vec<Vec<String>> = rows_of
         .iter()
         .map(|result| {
             let dash = || "-".to_string();
@@ -359,22 +412,31 @@ pub fn table(results: &[FileResult]) -> String {
                 ),
                 _ => (dash(), dash(), dash()),
             };
-            [
-                shorten(&result.input.display().to_string()),
+            let mut row = vec![shorten(&result.input.display().to_string())];
+            if with_objects {
+                row.push(match &result.object {
+                    Some(info) => info.display_name(),
+                    None if result.objects > 0 => format!("all {}", result.objects),
+                    None => dash(),
+                });
+            }
+            row.extend([
                 result.verdict().label().to_string(),
                 faces,
                 loose,
                 deviation,
                 format!("{:.1}s", result.seconds),
                 result.reason(),
-            ]
+            ]);
+            row
         })
         .collect();
-    let widths: Vec<usize> = (0..7)
+    let columns = header.len();
+    let widths: Vec<usize> = (0..columns)
         .map(|c| {
             rows.iter()
                 .map(|row| row[c].chars().count())
-                .chain([HEADER[c].len()])
+                .chain([header[c].chars().count()])
                 .max()
                 .unwrap_or(0)
         })
@@ -382,9 +444,9 @@ pub fn table(results: &[FileResult]) -> String {
     let line = |cells: Vec<&str>| {
         let mut out = String::new();
         for (c, cell) in cells.iter().enumerate() {
-            if c == 6 {
+            if c == columns - 1 {
                 out.push_str(cell);
-            } else if RIGHT[c] {
+            } else if right[c] {
                 let _ = write!(out, "{cell:>w$}  ", w = widths[c]);
             } else {
                 let _ = write!(out, "{cell:<w$}  ", w = widths[c]);
@@ -394,7 +456,7 @@ pub fn table(results: &[FileResult]) -> String {
         out.push('\n');
         out
     };
-    let mut out = line(HEADER.to_vec());
+    let mut out = line(header.clone());
     for row in &rows {
         out.push_str(&line(row.iter().map(String::as_str).collect()));
     }
@@ -454,6 +516,10 @@ mod tests {
             },
             Settings {
                 jobs: Some(2),
+                ..Settings::default()
+            },
+            Settings {
+                separate: true,
                 ..Settings::default()
             },
         ] {
@@ -526,10 +592,23 @@ mod tests {
             refused: 2,
             failed: 0,
             cancelled: 0,
+            partial: 0,
+            results: 8,
         };
         assert_eq!(
             totals_line(&totals),
             "Batch: 8 files: 5 converted, 2 refused, 1 skipped (result exists)."
+        );
+        // A file of several objects written as a file each: its results are told too.
+        let objects = Totals {
+            converted: 1,
+            partial: 1,
+            results: 5,
+            ..Totals::default()
+        };
+        assert_eq!(
+            totals_line(&objects),
+            "Batch: 2 files (5 results): 1 converted, 1 partial (some objects not written)."
         );
         let one = Totals {
             converted: 1,

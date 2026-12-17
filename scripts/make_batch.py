@@ -8,7 +8,7 @@
 It builds a folder of models in all four input formats (STL, 3MF, OBJ, PLY) from CAD-like
 parts (scripts/make_parts.py, so the meshes are what a CAD system exports), with units
 declared by some of the 3MF files, models of one name in several formats, a model that is
-damaged but can be repaired, a model with two objects (refused), a file that is not a mesh
+damaged but can be repaired, a model with a free-form surface (refused), a file that is not a mesh
 (failed), a model whose result already exists, and a file that is not a model at all.
 Then it runs one batch,
 
@@ -159,9 +159,11 @@ def build(work):
     damaged.write_bytes(data[:80] + keep.to_bytes(4, "little") + data[84 : 84 + 50 * keep])
     expect["damaged/open.stl"] = {"result": "converted", "repaired": True}
 
-    # Refused (two objects), failed (not a mesh), exists (its result is there).
-    to("obj", "stepped", "refused/two.obj", "--objects", "2")
-    expect["refused/two.obj"] = {"result": "refused"}
+    # Refused (a free-form surface), failed (not a mesh), exists (its result is there).
+    surface = root / "refused" / "surface.obj"
+    surface.parent.mkdir(parents=True, exist_ok=True)
+    surface.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nsurf 0 1 0 1 1 2 3 4\n")
+    expect["refused/surface.obj"] = {"result": "refused"}
     junk = root / "failed" / "garbage.ply"
     junk.parent.mkdir(parents=True, exist_ok=True)
     junk.write_bytes(b"ply\nthis is not what it says it is\n")

@@ -16,8 +16,9 @@
 //!   more than three corners (quads, and polygons that are not convex) are cut
 //!   into triangles that keep every corner, so that neighbouring faces still
 //!   share their edges;
-//! - `o name` an object. A file that places faces in more than one object is
-//!   refused with the number found, never merged. Groups (`g`), smoothing groups,
+//! - `o name` an object. [`parse`] refuses a file that places faces in more than one
+//!   object, with the number found, and never merges them; [`parse_objects`] hands
+//!   over each object, with its name, and welds nothing across two of them. Groups (`g`), smoothing groups,
 //!   materials (`usemtl`, `mtllib`), normals, texture coordinates, lines and
 //!   points do not matter and are skipped; free-form surfaces (`surf`) would
 //!   change the solid and are refused by name.
@@ -31,6 +32,9 @@
 use std::fs;
 use std::path::Path;
 
+use crate::objects::{
+    MAX_OBJECTS, ParsedObjects, ReadObject, join_open_blocks, kept_name, too_many,
+};
 use crate::polygon::{Cutter, MAX_CORNERS, whole};
 use crate::precision::{Digits, largest_coordinate};
 use crate::{Error, InputFormat, Mesh, MeshBuilder, Result, Warning};
@@ -63,6 +67,55 @@ fn invalid(detail: impl Into<String>) -> Error {
 
 /// Parses OBJ data held in memory.
 pub fn parse(bytes: &[u8]) -> Result<ParsedObj> {
+    let mut blocks = read_blocks(bytes)?;
+    match blocks.len() {
+        0 => Err(invalid("the file contains no triangles")),
+        1 => Ok(ParsedObj {
+            mesh: blocks.remove(0).1,
+            warnings: Vec::new(),
+        }),
+        found => Err(Error::SeveralObjects {
+            format: InputFormat::Obj,
+            found,
+        }),
+    }
+}
+
+/// Reads the OBJ file at `path` as the objects it holds (see [`parse_objects`]).
+pub fn read_objects(path: &Path) -> Result<ParsedObjects> {
+    let bytes = fs::read(path).map_err(|e| Error::io(path, e))?;
+    parse_objects(&bytes)
+}
+
+/// Parses OBJ data held in memory as the objects it holds: each `o` block that has faces (and the
+/// faces before the first `o`), in file order, with its name. The vertices of a block are welded
+/// among themselves only: two blocks that share a corner or a face stay two shells. At most
+/// [`MAX_OBJECTS`] are read.
+///
+/// # Errors
+/// What [`parse`] refuses, but for several objects; more than [`MAX_OBJECTS`] objects.
+pub fn parse_objects(bytes: &[u8]) -> Result<ParsedObjects> {
+    let blocks = join_open_blocks(read_blocks(bytes)?);
+    match blocks.len() {
+        0 => Err(invalid("the file contains no triangles")),
+        n if n > MAX_OBJECTS => Err(too_many(InputFormat::Obj, n)),
+        _ => Ok(ParsedObjects {
+            objects: blocks
+                .into_iter()
+                .map(|(name, mesh)| ReadObject {
+                    mesh,
+                    name,
+                    part_number: None,
+                })
+                .collect(),
+            unit: None,
+            warnings: Vec::new(),
+        }),
+    }
+}
+
+/// The blocks of the file that have faces, each with its name and its mesh.
+fn read_blocks(bytes: &[u8]) -> Result<Vec<(Option<String>, Mesh)>> {
     let bytes = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
     if bytes[..bytes.len().min(SNIFF_LEN)].contains(&0) {
         return Err(invalid("this is binary data, not the text of an OBJ"));
@@ -97,7 +150,8 @@ pub fn parse(bytes: &[u8]) -> Result<ParsedObj> {
         }
         reader.statement(&joined, start)?;
     }
-    reader.finish()
+    reader.end_block();
+    Ok(reader.blocks)
 }
 
 /// Whether the line ends with the backslash that joins it to the next one.
@@ -114,10 +168,14 @@ fn without_backslash(line: &[u8]) -> &[u8] {
 #[derive(Default)]
 struct Reader {
     positions: Vec<[f32; 3]>,
+    /// The triangles of the block that is being read.
     builder: MeshBuilder,
     triangles: usize,
-    /// Objects (`o` blocks, or what comes before the first one) that have faces.
-    objects: usize,
+    /// The blocks that are done and have faces (`o` blocks, or what comes before the first
+    /// one): the name each has, and its mesh.
+    blocks: Vec<(Option<String>, Mesh)>,
+    /// The name of the block that is being read.
+    name: Option<String>,
     /// Whether the current block has had a face yet.
     faces_in_block: bool,
     // Scratch space, kept between faces.
@@ -143,7 +201,9 @@ impl Reader {
             b"v" => self.vertex(words, line_no),
             b"f" => self.face(words, line_no),
             b"o" => {
-                self.faces_in_block = false;
+                self.end_block();
+                let words: Vec<_> = words.map(String::from_utf8_lossy).collect();
+                self.name = kept_name(&words.join(" "));
                 Ok(())
             }
             b"surf" => Err(Error::UnsupportedFeature {
@@ -215,10 +275,7 @@ impl Reader {
             )));
         }
 
-        if !self.faces_in_block {
-            self.faces_in_block = true;
-            self.objects += 1;
-        }
+        self.faces_in_block = true;
         if self.corners.len() == 3 {
             self.triangle(self.corners[0], self.corners[1], self.corners[2])?;
         } else {
@@ -244,22 +301,15 @@ impl Reader {
         Ok(())
     }
 
-    fn finish(self) -> Result<ParsedObj> {
-        match self.objects {
-            0 => Err(invalid("the file contains no triangles")),
-            1 => {
-                let mut mesh = self.builder.finish();
-                mesh.resolution = self.digits.step(largest_coordinate(&mesh.vertices));
-                Ok(ParsedObj {
-                    mesh,
-                    warnings: Vec::new(),
-                })
-            }
-            found => Err(Error::SeveralObjects {
-                format: InputFormat::Obj,
-                found,
-            }),
+    /// Ends the block that is being read: with faces it is kept, with its digits.
+    fn end_block(&mut self) {
+        let name = self.name.take();
+        if !std::mem::take(&mut self.faces_in_block) {
+            return;
         }
+        let mut mesh = std::mem::take(&mut self.builder).finish();
+        mesh.resolution = self.digits.step(largest_coordinate(&mesh.vertices));
+        self.blocks.push((name, mesh));
     }
 }
 
